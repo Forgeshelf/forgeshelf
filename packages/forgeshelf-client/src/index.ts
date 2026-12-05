@@ -1,7 +1,9 @@
 export type {
+  Asset,
   Health,
   LoginResponse,
   PackageFormat,
+  Release,
   Role,
   Source,
   SourceInput,

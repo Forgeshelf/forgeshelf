@@ -2,5 +2,7 @@
 //! forge, and hands new release lists to a `ReleaseSink`.
 
 mod poller;
+mod sink;
 
 pub use poller::{PollOutcome, PollSummary, Poller, ReleaseSink};
+pub use sink::{DbReleaseSink, release_data};

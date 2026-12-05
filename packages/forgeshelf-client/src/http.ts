@@ -1,6 +1,6 @@
 import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
-import type { Health, LoginResponse, Source, SourceInput, User } from './types';
+import type { Health, LoginResponse, Release, Source, SourceInput, User } from './types';
 
 export interface HttpClientOptions {
   /** Origin of the backend, e.g. `https://forgeshelf.example`. Empty means
@@ -80,6 +80,11 @@ export class ForgeshelfClient {
     return this.request<{ queued: boolean }>(`/api/v1/sources/${encodeURIComponent(id)}/poll`, {
       method: 'POST',
     });
+  }
+
+  /** Stored releases of a source with their package assets, newest first. */
+  listReleases(sourceId: string): Promise<Release[]> {
+    return this.request<Release[]>(`/api/v1/sources/${encodeURIComponent(sourceId)}/releases`);
   }
 
   protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {

@@ -60,6 +60,27 @@ export interface Source {
   updatedAt: string;
 }
 
+/** A package file of a release. */
+export interface Asset {
+  id: string;
+  name: string;
+  format: PackageFormat;
+  size: number;
+  /** Lowercase hex SHA-256 published by the forge. */
+  sha256: string;
+  downloadUrl: string;
+}
+
+/** A release stored for a source (`/api/v1/sources/{id}/releases`). */
+export interface Release {
+  id: string;
+  tag: string;
+  name: string | null;
+  prerelease: boolean;
+  publishedAt: string;
+  assets: Asset[];
+}
+
 /** `POST /api/v1/auth/login` response. */
 export interface LoginResponse {
   /** Session token, sent back as `Authorization: Bearer <token>`. */

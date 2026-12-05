@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
 use crate::model::ForgeKind;
+use crate::release::{Release, ReleaseData, SyncReport};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::user::{NewUser, User};
 
@@ -72,4 +73,18 @@ pub struct ForgeInfo {
 #[async_trait]
 pub trait ForgeRepository: Send + Sync {
     async fn find_forge(&self, kind: ForgeKind) -> Result<ForgeInfo>;
+}
+
+#[async_trait]
+pub trait ReleaseRepository: Send + Sync {
+    /// Make the stored releases of `source_id` match `releases` (the full
+    /// list fetched from the forge), in one transaction: insert new ones,
+    /// update changed ones, delete the others with their assets.
+    async fn sync_releases(
+        &self,
+        source_id: Uuid,
+        releases: Vec<ReleaseData>,
+    ) -> Result<SyncReport>;
+    /// Stored releases of a source with their assets, newest first.
+    async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
 }

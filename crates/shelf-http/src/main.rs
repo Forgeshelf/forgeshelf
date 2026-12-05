@@ -10,7 +10,7 @@ use shelf_core::user::NewUser;
 use shelf_http::auth::{AuthSettings, hash_password};
 use shelf_http::config::{Config, DEV_JWT_SECRET, IN_MEMORY_DATABASE_URL, InitialAdmin};
 use shelf_http::rbac::Rbac;
-use shelf_http::worker::{self, LoggingSink, PollTrigger};
+use shelf_http::worker::{self, PollTrigger};
 use shelf_http::{build_cors, configure, request_id};
 use shelf_persistence::SeaOrmRepository;
 
@@ -95,7 +95,7 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             Arc::new(forge),
             github.id,
-            Arc::new(LoggingSink),
+            Arc::new(shelf_sync::DbReleaseSink::new(Arc::new(repo.clone()))),
         );
         let (trigger, requests) = PollTrigger::channel();
         worker::spawn(Arc::new(poller), requests);
