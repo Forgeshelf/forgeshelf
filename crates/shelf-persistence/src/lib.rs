@@ -1,2 +1,10 @@
 //! Persistence: sea-orm entities, migrations and repository
 //! implementations for SQLite and PostgreSQL.
+
+pub mod db;
+pub mod entity;
+pub mod migration;
+
+pub use db::{connect, run_migrations};
+pub use migration::Migrator;
+pub use sea_orm::DatabaseConnection;

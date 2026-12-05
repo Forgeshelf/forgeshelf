@@ -1,0 +1,351 @@
+//! Schema tests. Every scenario runs on an in-memory SQLite database, and on
+//! PostgreSQL when `FORGESHELF_TEST_POSTGRES_URL` points at a disposable
+//! database (it is wiped).
+
+use chrono::Utc;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm_migration::MigratorTrait;
+use serde_json::json;
+use shelf_core::model::{
+    Channel, GrantLevel, ObjectKind, PackageFormat, ShelfFormat, SnapshotStatus, SubjectKind,
+    TaskStatus, Visibility,
+};
+use shelf_persistence::entity::{
+    asset, cache_entry, forge, grant, package_meta, read_token, release, shelf, shelf_source,
+    snapshot, source, task, user,
+};
+use shelf_persistence::{Migrator, connect, run_migrations};
+use uuid::Uuid;
+
+async fn sqlite() -> DatabaseConnection {
+    let conn = connect("sqlite::memory:").await.unwrap();
+    run_migrations(&conn).await.unwrap();
+    conn
+}
+
+async fn github(conn: &DatabaseConnection) -> forge::Model {
+    forge::Entity::find().one(conn).await.unwrap().unwrap()
+}
+
+async fn new_source(conn: &DatabaseConnection, repo: &str) -> source::ActiveModel {
+    let now = Utc::now();
+    source::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        forge_id: Set(github(conn).await.id),
+        owner: Set("neovim".into()),
+        repo: Set(repo.into()),
+        enabled: Set(true),
+        formats: Set(json!([
+            PackageFormat::Deb.as_str(),
+            PackageFormat::Rpm.as_str()
+        ])),
+        architectures: Set(json!([])),
+        include_pattern: Set(None),
+        exclude_pattern: Set(Some(r"-debug\.".into())),
+        keep_releases: Set(Some(5)),
+        include_prereleases: Set(false),
+        poll_interval_secs: Set(3600),
+        etag: Set(None),
+        last_polled_at: Set(None),
+        last_error: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+    }
+}
+
+async fn insert_source(conn: &DatabaseConnection, repo: &str) -> source::Model {
+    new_source(conn, repo).await.insert(conn).await.unwrap()
+}
+
+async fn insert_user(conn: &DatabaseConnection) -> user::Model {
+    let now = Utc::now();
+    user::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        username: Set("admin".into()),
+        display_name: Set("Admin".into()),
+        password_hash: Set("$argon2id$placeholder".into()),
+        role: Set("admin".into()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        disabled_at: Set(None),
+    }
+    .insert(conn)
+    .await
+    .unwrap()
+}
+
+// --- scenarios -------------------------------------------------------------
+
+/// The seed creates the GitHub forge and one public, aggregated shelf per
+/// repository format.
+async fn seeds_default_forge_and_shelves(conn: &DatabaseConnection) {
+    assert_eq!(github(conn).await.base_url, "https://api.github.com");
+
+    let shelves = shelf::Entity::find().all(conn).await.unwrap();
+    let mut formats: Vec<_> = shelves.iter().map(|s| s.format.clone()).collect();
+    formats.sort();
+    assert_eq!(formats, ["apt", "fdroid", "rpm"]);
+    for s in &shelves {
+        assert_eq!(s.slug, "default");
+        assert_eq!(s.visibility, Visibility::Public.as_str());
+        assert!(s.auto_include);
+        assert!(s.format.parse::<ShelfFormat>().is_ok());
+    }
+}
+
+/// Every entity can write and read back its row: the column types of the
+/// entities match the migration on this backend.
+async fn every_entity_round_trips(conn: &DatabaseConnection) {
+    let now = Utc::now();
+    let admin = insert_user(conn).await;
+    let src = insert_source(conn, "neovim").await;
+    assert_eq!(src.formats, json!(["deb", "rpm"]));
+
+    let rel = release::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        source_id: Set(src.id),
+        forge_release_id: Set("123456789".into()),
+        tag: Set("v0.11.5".into()),
+        name: Set(Some("Nvim 0.11.5".into())),
+        prerelease: Set(false),
+        published_at: Set(now),
+        created_at: Set(now),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    let sha = "a".repeat(64);
+    asset::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        release_id: Set(rel.id),
+        forge_asset_id: Set("987".into()),
+        name: Set("nvim-linux-x86_64.deb".into()),
+        size: Set(12_345_678_901),
+        sha256: Set(Some(sha.clone())),
+        download_url: Set(
+            "https://github.com/neovim/neovim/releases/download/v0.11.5/nvim.deb".into(),
+        ),
+        content_type: Set(Some("application/vnd.debian.binary-package".into())),
+        format: Set(Some(PackageFormat::Deb.as_str().into())),
+        created_at: Set(now),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    package_meta::ActiveModel {
+        format: Set(PackageFormat::Deb.as_str().into()),
+        parser_version: Set(1),
+        sha256: Set(sha.clone()),
+        data: Set(json!({"Package": "neovim", "Version": "0.11.5"})),
+        created_at: Set(now),
+        expires_at: Set(now),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    let apt = shelf::Entity::find()
+        .filter(shelf::Column::Format.eq(ShelfFormat::Apt.as_str()))
+        .one(conn)
+        .await
+        .unwrap()
+        .unwrap();
+    shelf_source::ActiveModel {
+        shelf_id: Set(apt.id),
+        source_id: Set(src.id),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    snapshot::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        shelf_id: Set(apt.id),
+        channel: Set(Channel::Stable.as_str().into()),
+        status: Set(SnapshotStatus::Ready.as_str().into()),
+        manifest: Set(json!({"dists/stable/InRelease": "blob/abc"})),
+        created_at: Set(now),
+        published_at: Set(Some(now)),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    cache_entry::ActiveModel {
+        sha256: Set(sha),
+        size: Set(12_345_678_901),
+        storage_key: Set("aa/aaaa".into()),
+        created_at: Set(now),
+        last_access_at: Set(now),
+        hit_count: Set(1),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    task::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        kind: Set("poll_source".into()),
+        status: Set(TaskStatus::Queued.as_str().into()),
+        payload: Set(json!({})),
+        source_id: Set(Some(src.id)),
+        shelf_id: Set(None),
+        created_at: Set(now),
+        started_at: Set(None),
+        finished_at: Set(None),
+        error: Set(None),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    read_token::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        name: Set("ci".into()),
+        token_hash: Set("b".repeat(64)),
+        created_by: Set(admin.id),
+        created_at: Set(now),
+        last_used_at: Set(None),
+        expires_at: Set(None),
+        revoked_at: Set(None),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    grant::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        subject_kind: Set(SubjectKind::Anonymous.as_str().into()),
+        subject_id: Set(Uuid::nil()),
+        object_kind: Set(ObjectKind::Shelf.as_str().into()),
+        object_id: Set(apt.id),
+        level: Set(GrantLevel::Read.as_str().into()),
+        created_by: Set(Some(admin.id)),
+        created_at: Set(now),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    let stored = asset::Entity::find().one(conn).await.unwrap().unwrap();
+    assert_eq!(stored.size, 12_345_678_901, "sizes above 4 GiB fit");
+    assert_eq!(snapshot::Entity::find().all(conn).await.unwrap().len(), 1);
+}
+
+/// Deleting a source removes its releases, assets and shelf links, and
+/// detaches its tasks.
+async fn deleting_a_source_cascades(conn: &DatabaseConnection) {
+    every_entity_round_trips(conn).await;
+    let src = source::Entity::find().one(conn).await.unwrap().unwrap();
+
+    source::Entity::delete_by_id(src.id)
+        .exec(conn)
+        .await
+        .unwrap();
+
+    assert!(release::Entity::find().all(conn).await.unwrap().is_empty());
+    assert!(asset::Entity::find().all(conn).await.unwrap().is_empty());
+    assert!(
+        shelf_source::Entity::find()
+            .all(conn)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let task = task::Entity::find().one(conn).await.unwrap().unwrap();
+    assert_eq!(task.source_id, None);
+    // Parsed headers are keyed by content, not by asset: they stay.
+    assert_eq!(
+        package_meta::Entity::find().all(conn).await.unwrap().len(),
+        1
+    );
+}
+
+/// A subject holds at most one grant per object, including `anonymous` on a
+/// shelf (stored with the nil UUID, not NULL).
+async fn grants_are_unique_per_subject_and_object(conn: &DatabaseConnection) {
+    let shelf_id = shelf::Entity::find().one(conn).await.unwrap().unwrap().id;
+    let anonymous_read = || grant::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        subject_kind: Set(SubjectKind::Anonymous.as_str().into()),
+        subject_id: Set(Uuid::nil()),
+        object_kind: Set(ObjectKind::Shelf.as_str().into()),
+        object_id: Set(shelf_id),
+        level: Set(GrantLevel::Read.as_str().into()),
+        created_by: Set(None),
+        created_at: Set(Utc::now()),
+    };
+    anonymous_read().insert(conn).await.unwrap();
+    assert!(anonymous_read().insert(conn).await.is_err());
+}
+
+/// A source is declared once per forge.
+async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
+    insert_source(conn, "neovim").await;
+    assert!(new_source(conn, "neovim").await.insert(conn).await.is_err());
+}
+
+/// The migration can be rolled back and applied again.
+async fn migrations_are_reversible(conn: &DatabaseConnection) {
+    Migrator::down(conn, None).await.unwrap();
+    Migrator::up(conn, None).await.unwrap();
+    seeds_default_forge_and_shelves(conn).await;
+}
+
+// --- SQLite: one fresh database per scenario --------------------------------
+
+#[tokio::test]
+async fn sqlite_seeds_default_forge_and_shelves() {
+    seeds_default_forge_and_shelves(&sqlite().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_every_entity_round_trips() {
+    every_entity_round_trips(&sqlite().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_deleting_a_source_cascades() {
+    deleting_a_source_cascades(&sqlite().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_grants_are_unique_per_subject_and_object() {
+    grants_are_unique_per_subject_and_object(&sqlite().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_sources_are_unique_per_forge() {
+    sources_are_unique_per_forge(&sqlite().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_migrations_are_reversible() {
+    migrations_are_reversible(&sqlite().await).await;
+}
+
+// --- PostgreSQL: one database, wiped between scenarios ----------------------
+
+#[tokio::test]
+async fn postgres_scenarios() {
+    let Ok(url) = std::env::var("FORGESHELF_TEST_POSTGRES_URL") else {
+        eprintln!("FORGESHELF_TEST_POSTGRES_URL not set: PostgreSQL scenarios skipped");
+        return;
+    };
+    let conn = connect(&url).await.unwrap();
+    macro_rules! fresh {
+        ($scenario:ident) => {
+            Migrator::fresh(&conn).await.unwrap();
+            $scenario(&conn).await;
+        };
+    }
+    fresh!(seeds_default_forge_and_shelves);
+    fresh!(every_entity_round_trips);
+    fresh!(deleting_a_source_cascades);
+    fresh!(grants_are_unique_per_subject_and_object);
+    fresh!(sources_are_unique_per_forge);
+    fresh!(migrations_are_reversible);
+}

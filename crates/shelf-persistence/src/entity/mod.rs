@@ -1,0 +1,15 @@
+//! One sea-orm entity per table, as created by the migrations.
+
+pub mod asset;
+pub mod cache_entry;
+pub mod forge;
+pub mod grant;
+pub mod package_meta;
+pub mod read_token;
+pub mod release;
+pub mod shelf;
+pub mod shelf_source;
+pub mod snapshot;
+pub mod source;
+pub mod task;
+pub mod user;

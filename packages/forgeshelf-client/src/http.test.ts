@@ -12,15 +12,18 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('ForgeshelfClient', () => {
   it('calls /health on the base URL, without a trailing slash', async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ status: 'ok', version: '0.1.0' }));
+    const health = { status: 'ok', version: '0.1.0', database: 'up' };
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(health));
     const client = new ForgeshelfClient({ baseUrl: 'http://api/', fetchImpl });
 
-    await expect(client.health()).resolves.toEqual({ status: 'ok', version: '0.1.0' });
+    await expect(client.health()).resolves.toEqual(health);
     expect(fetchImpl.mock.calls[0][0]).toBe('http://api/health');
   });
 
   it('sends the bearer token when signed in', async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ status: 'ok', version: '0' }));
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ status: 'ok', version: '0', database: 'up' }));
     const client = new ForgeshelfClient({ tokenGetter: () => 'tok', fetchImpl });
 
     await client.health();

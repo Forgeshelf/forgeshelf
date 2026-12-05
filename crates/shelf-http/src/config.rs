@@ -3,12 +3,17 @@
 use std::net::ToSocketAddrs;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
+/// Dev-mode default: wiped on every restart.
+pub const IN_MEMORY_DATABASE_URL: &str = "sqlite::memory:";
 
 /// Runtime configuration of the HTTP server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// `BIND_ADDR`, default `127.0.0.1:8080`.
     pub bind_addr: String,
+    /// `DATABASE_URL`: `sqlite://…?mode=rwc` or `postgres://…`. Required,
+    /// except in dev mode where it defaults to an in-memory SQLite database.
+    pub database_url: String,
     /// `FORGESHELF_DEV_MODE`: permissive CORS. Only allowed on a loopback bind.
     pub dev_mode: bool,
     /// `FORGESHELF_ALLOWED_ORIGINS`: comma-separated origins allowed by CORS
@@ -31,6 +36,15 @@ impl Config {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_BIND_ADDR.to_owned());
         let dev_mode = parse_flag(lookup("FORGESHELF_DEV_MODE").as_deref());
+        let database_url = match lookup("DATABASE_URL").map(|v| v.trim().to_owned()) {
+            Some(url) if !url.is_empty() => url,
+            _ if dev_mode => IN_MEMORY_DATABASE_URL.to_owned(),
+            _ => {
+                return Err(
+                    "DATABASE_URL is required (e.g. sqlite://forgeshelf.db?mode=rwc)".to_owned(),
+                );
+            }
+        };
         let allowed_origins = lookup("FORGESHELF_ALLOWED_ORIGINS")
             .map(|raw| {
                 raw.split(',')
@@ -43,6 +57,7 @@ impl Config {
 
         let config = Self {
             bind_addr,
+            database_url,
             dev_mode,
             allowed_origins,
         };
@@ -94,20 +109,26 @@ mod tests {
         Config::from_lookup(|key| vars.get(key).cloned())
     }
 
+    const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
+
     #[test]
     fn defaults_are_local_and_strict() {
-        let c = config(&[]).unwrap();
+        let c = config(&[DB]).unwrap();
         assert_eq!(c.bind_addr, "127.0.0.1:8080");
+        assert_eq!(c.database_url, "sqlite://test.db?mode=rwc");
         assert!(!c.dev_mode);
         assert!(c.allowed_origins.is_empty());
     }
 
     #[test]
     fn origins_are_trimmed_and_empty_entries_dropped() {
-        let c = config(&[(
-            "FORGESHELF_ALLOWED_ORIGINS",
-            " https://a.example , ,https://b.example",
-        )])
+        let c = config(&[
+            DB,
+            (
+                "FORGESHELF_ALLOWED_ORIGINS",
+                " https://a.example , ,https://b.example",
+            ),
+        ])
         .unwrap();
         assert_eq!(
             c.allowed_origins,
@@ -133,9 +154,20 @@ mod tests {
     #[test]
     fn unknown_flag_values_mean_off() {
         assert!(
-            !config(&[("FORGESHELF_DEV_MODE", "maybe")])
+            !config(&[DB, ("FORGESHELF_DEV_MODE", "maybe")])
                 .unwrap()
                 .dev_mode
+        );
+    }
+
+    #[test]
+    fn database_url_is_required_outside_dev_mode() {
+        assert!(config(&[]).unwrap_err().contains("DATABASE_URL"));
+        assert_eq!(
+            config(&[("FORGESHELF_DEV_MODE", "1")])
+                .unwrap()
+                .database_url,
+            super::IN_MEMORY_DATABASE_URL
         );
     }
 }

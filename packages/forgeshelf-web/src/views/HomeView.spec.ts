@@ -12,7 +12,11 @@ function mountHome() {
 
 describe('HomeView', () => {
   it('shows the API version when the backend answers', async () => {
-    vi.spyOn(client, 'health').mockResolvedValue({ status: 'ok', version: '1.2.3' });
+    vi.spyOn(client, 'health').mockResolvedValue({
+      status: 'ok',
+      version: '1.2.3',
+      database: 'up',
+    });
     const wrapper = mountHome();
     await flushPromises();
     expect(wrapper.get('[data-test="api-status"]').text()).toContain('Online (v1.2.3)');
