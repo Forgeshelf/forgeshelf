@@ -32,3 +32,32 @@ docs/_book
 # TODO: where does this rule come from?
 test/
 
+
+# ---> Node / Bun
+node_modules/
+dist/
+.vite/
+.eslintcache
+*.tsbuildinfo
+
+# ---> Playwright
+packages/forgeshelf-e2e/test-results/
+packages/forgeshelf-e2e/playwright-report/
+
+# ---> Devbox / direnv
+.devbox/
+.envrc.local
+
+# ---> Local secrets / env
+.env
+.env.local
+.env.*.local
+
+# ---> Local dev data (SQLite databases, cache, blobs)
+.devdata/
+
+# ---> Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

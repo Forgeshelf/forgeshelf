@@ -1,0 +1,24 @@
+{
+  "app": {
+    "name": "Forgeshelf",
+    "tagline": "Release-driven package proxy cache"
+  },
+  "nav": {
+    "home": "Home"
+  },
+  "home": {
+    "title": "Welcome to Forgeshelf",
+    "intro": "Watch forge releases and serve their packages as apt, rpm and F-Droid repositories.",
+    "apiStatus": "API status",
+    "apiUp": "Online (v{version})",
+    "apiDown": "Unreachable",
+    "apiChecking": "Checking…"
+  },
+  "settings": {
+    "theme": "Theme",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "themeSystem": "System",
+    "language": "Language"
+  }
+}

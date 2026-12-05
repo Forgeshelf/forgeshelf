@@ -1,0 +1,63 @@
+import { HttpError } from './errors';
+import type { FetchLike } from './fetch';
+import type { Health } from './types';
+
+export interface HttpClientOptions {
+  /** Origin of the backend, e.g. `https://forgeshelf.example`. Empty means
+   *  same origin (the web front is served behind the same reverse proxy). */
+  baseUrl?: string;
+  /** Returns the current JWT, or null when signed out. */
+  tokenGetter?: () => string | null;
+  /** Called on any 401, so the app can drop the session and redirect. */
+  onUnauthorized?: () => void;
+  /** Transport; defaults to the global `fetch`. */
+  fetchImpl?: FetchLike;
+}
+
+export class ForgeshelfClient {
+  private readonly baseUrl: string;
+  private readonly tokenGetter: () => string | null;
+  private readonly onUnauthorized?: () => void;
+  private readonly fetchImpl: FetchLike;
+
+  constructor(options: HttpClientOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? '').replace(/\/$/, '');
+    this.tokenGetter = options.tokenGetter ?? (() => null);
+    this.onUnauthorized = options.onUnauthorized;
+    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  }
+
+  /** Liveness probe; not under `/api/v1`. */
+  health(): Promise<Health> {
+    return this.request<Health>('/health');
+  }
+
+  protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    headers.set('Accept', 'application/json');
+    if (init.body !== undefined && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const token = this.tokenGetter();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+    if (!response.ok) {
+      if (response.status === 401) this.onUnauthorized?.();
+      throw new HttpError(response.status, await errorMessage(response));
+    }
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  }
+}
+
+/** The backend answers `{ "error": "..." }`; fall back to the status text. */
+async function errorMessage(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { error?: unknown };
+    if (typeof body.error === 'string') return body.error;
+  } catch {
+    // not JSON
+  }
+  return response.statusText || 'request failed';
+}
