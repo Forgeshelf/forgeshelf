@@ -43,6 +43,33 @@ describe('ForgeshelfClient', () => {
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
 
+  it('posts credentials to the login endpoint as JSON', async () => {
+    const response = {
+      token: 'jwt',
+      expiresAt: '2026-12-15T00:00:00Z',
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin' },
+    };
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(response));
+    const client = new ForgeshelfClient({ fetchImpl });
+
+    await expect(client.login('alice', 'pw')).resolves.toEqual(response);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('/api/v1/auth/login');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ username: 'alice', password: 'pw' });
+    expect((init.headers as Headers).get('Content-Type')).toBe('application/json');
+  });
+
+  it('reads the current user with the session token', async () => {
+    const user = { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' };
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(user));
+    const client = new ForgeshelfClient({ tokenGetter: () => 'jwt', fetchImpl });
+
+    await expect(client.me()).resolves.toEqual(user);
+    expect(fetchImpl.mock.calls[0][0]).toBe('/api/v1/auth/me');
+    expect((fetchImpl.mock.calls[0][1].headers as Headers).get('Authorization')).toBe('Bearer jwt');
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()

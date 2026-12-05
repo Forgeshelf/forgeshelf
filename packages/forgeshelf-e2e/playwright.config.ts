@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from '@playwright/test';
 
-import { API_PORT, WEB_PORT } from './fixtures/env';
+import { ADMIN_PASSWORD, ADMIN_USERNAME, API_PORT, WEB_PORT } from './fixtures/env';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const database = `${root}target/e2e/forgeshelf-e2e.db`;
@@ -32,6 +32,8 @@ export default defineConfig({
         BIND_ADDR: `127.0.0.1:${API_PORT}`,
         FORGESHELF_DEV_MODE: '1',
         DATABASE_URL: `sqlite://${database}?mode=rwc`,
+        FORGESHELF_ADMIN_USERNAME: ADMIN_USERNAME,
+        FORGESHELF_ADMIN_PASSWORD: ADMIN_PASSWORD,
         RUST_LOG: 'warn',
       },
       // The first run compiles the backend.

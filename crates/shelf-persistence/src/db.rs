@@ -20,3 +20,51 @@ pub async fn connect(database_url: &str) -> Result<DatabaseConnection, DbErr> {
 pub async fn run_migrations(conn: &DatabaseConnection) -> Result<(), DbErr> {
     Migrator::up(conn, None).await
 }
+
+use shelf_core::repository::PersistenceError;
+
+/// Translate a driver error into the domain error. Only field names leave
+/// this function: driver messages may quote stored values.
+pub(crate) fn map_db_err(err: DbErr) -> PersistenceError {
+    use sea_orm::SqlErr;
+
+    if matches!(err, DbErr::RecordNotFound(_) | DbErr::RecordNotUpdated) {
+        return PersistenceError::NotFound;
+    }
+    if let Some(SqlErr::UniqueConstraintViolation(detail)) = err.sql_err() {
+        log::debug!("unique violation: {detail}");
+        return PersistenceError::UniqueViolation(unique_violation_message(&detail).into());
+    }
+    let message = err.to_string();
+    if [
+        "deadlock detected",
+        "could not serialize access",
+        "database is locked",
+    ]
+    .iter()
+    .any(|lost| message.contains(lost))
+    {
+        log::debug!("lost a write race: {message}");
+        return PersistenceError::Conflict("a concurrent change won, reload and retry".into());
+    }
+    PersistenceError::Db(message)
+}
+
+fn unique_violation_message(detail: &str) -> &'static str {
+    let lower = detail.to_lowercase();
+    if lower.contains("username") {
+        "this username is already taken"
+    } else {
+        "a record with the same value already exists"
+    }
+}
+
+/// Parse a stored enum string.
+pub(crate) fn parse_enum<T>(raw: &str) -> Result<T, PersistenceError>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    raw.parse()
+        .map_err(|e: T::Err| PersistenceError::Mapping(e.to_string()))
+}

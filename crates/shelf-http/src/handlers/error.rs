@@ -3,6 +3,7 @@
 use actix_web::http::StatusCode;
 use actix_web::{HttpResponse, ResponseError};
 use serde::Serialize;
+use shelf_core::repository::PersistenceError;
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -84,6 +85,17 @@ impl ResponseError for ApiError {
             other => other.message(),
         };
         HttpResponse::build(self.status_code()).json(ErrorBody { error })
+    }
+}
+
+impl From<PersistenceError> for ApiError {
+    fn from(err: PersistenceError) -> Self {
+        match err {
+            PersistenceError::NotFound => Self::not_found("resource not found"),
+            PersistenceError::UniqueViolation(m) => Self::Conflict(m),
+            PersistenceError::Conflict(m) => Self::Conflict(m),
+            PersistenceError::Mapping(m) | PersistenceError::Db(m) => Self::Internal(m),
+        }
     }
 }
 

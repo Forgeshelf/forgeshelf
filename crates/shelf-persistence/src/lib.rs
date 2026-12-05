@@ -4,7 +4,9 @@
 pub mod db;
 pub mod entity;
 pub mod migration;
+mod repository;
 
 pub use db::{connect, run_migrations};
 pub use migration::Migrator;
+pub use repository::SeaOrmRepository;
 pub use sea_orm::DatabaseConnection;

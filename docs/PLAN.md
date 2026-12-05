@@ -112,7 +112,7 @@ On garde le schéma de GearTrack : modèle `sub, obj, act` avec un matcher d'ég
 | Actions (niveaux) | `read` < `maintain` < `admin`. `admin` implique `maintain` et `read`. |
 
 Règles :
-- **Shelf `public`** : on ajoute la policy `anonymous, shelf:<id>, read`. Passer la shelf en `private` retire la ligne. La visibilité est donc gérée par casbin, sans cas particulier dans le code.
+- **Shelf `public`** : la policy `anonymous, shelf:<id>, read` est **dérivée de `shelves.visibility`** à chaque chargement des policies, et n'est jamais stockée dans `grants`. Les deux ne peuvent donc pas diverger. Passer la shelf en `private`, puis recharger, retire la policy. La visibilité est ainsi gérée par casbin, sans cas particulier dans le code.
 - **Token de lecture** : il reçoit `read` sur une ou plusieurs shelves (au MVP, sur toutes les shelves `default`).
 - **Instance admin** (`users.role = admin`) : contourne casbin, comme `OrgAuthority::InstanceAdmin` dans GearTrack.
 - **Maintainer** : peut gérer les sources et déclencher une synchronisation ou une republication, mais pas les utilisateurs ni les clés.
@@ -196,7 +196,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 0.4 *(reportée : le runner Forgejo est trop limité, à revoir en cas de passage sur GitHub)* Mettre en place la CI : `task lint` et `task test`, avec les tests Rust sur SQLite et sur PostgreSQL
 - [x] 0.5 Créer `shelf-http` : Actix, `/health`, config par variables d'env (`DATABASE_URL`, `JWT_SECRET`, `BIND_ADDR`…), request-id, CORS
 - [x] 0.6 Écrire les entités sea-orm et les migrations : `users`, `grants`, `read_tokens`, `forges`, `sources`, `releases`, `assets`, `package_meta`, `shelves`, `shelf_sources`, `snapshots`, `cache_entries`, `tasks`
-- [ ] 0.7 Ajouter l'authentification (login, JWT, argon2, admin initial) et casbin (`model.conf`, `Rbac::bootstrap/reload`, `require_access`, policy `anonymous`)
+- [x] 0.7 Ajouter l'authentification (login, JWT, argon2, admin initial) et casbin (`model.conf`, `Rbac::bootstrap/reload`, `require_access`, policy `anonymous`)
 - [ ] 0.8 Ajouter `docker/` (http et web avec Caddy, qui proxifie aussi `/apt/*`, `/rpm/*`, `/fdroid/*` et `/s/*`, avec le slash final pour que `/s` ne capture pas d'autres chemins) et `docker-compose.yml` (postgres:18)
 
 ### Phase 1 — Surveillance GitHub (≈ 4 j)

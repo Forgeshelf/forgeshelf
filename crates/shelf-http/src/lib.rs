@@ -7,8 +7,10 @@ use actix_web::web;
 use crate::config::Config;
 use crate::handlers::error::ApiError;
 
+pub mod auth;
 pub mod config;
 pub mod handlers;
+pub mod rbac;
 pub mod request_id;
 
 /// Register every route. Shared by `main` and the integration tests.
@@ -36,7 +38,15 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     }));
 
     cfg.route("/health", web::get().to(handlers::health::get))
-        .service(web::scope("/api/v1").default_service(web::to(api_not_found)));
+        .service(
+            web::scope("/api/v1")
+                .service(
+                    web::scope("/auth")
+                        .route("/login", web::post().to(handlers::auth::login))
+                        .route("/me", web::get().to(handlers::auth::me)),
+                )
+                .default_service(web::to(api_not_found)),
+        );
 }
 
 /// Unknown `/api/v1/*` routes answer JSON like every other API error.

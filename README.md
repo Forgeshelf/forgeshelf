@@ -45,9 +45,15 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 |---|---|---|
 | `BIND_ADDR` | `127.0.0.1:8080` | Address the HTTP server listens on |
 | `DATABASE_URL` | *(required)* | `sqlite://forgeshelf.db?mode=rwc` or `postgres://…`; migrations run at startup. In dev mode, defaults to an in-memory SQLite database |
+| `JWT_SECRET` | *(required)* | Session signing key, at least 32 characters; dev mode falls back to a public key |
+| `JWT_TTL_HOURS` | `168` | Session lifetime |
+| `FORGESHELF_ADMIN_USERNAME` | `admin` | First administrator, created when the database has no user |
+| `FORGESHELF_ADMIN_PASSWORD` | *(unset)* | Password of that first administrator; nothing is created without it |
 | `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
+
+Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
 
 `GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.
 

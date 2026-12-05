@@ -3,4 +3,7 @@
 //! This crate holds no I/O: persistence, forges, storage and HTTP live in
 //! their own crates and depend on it.
 
+pub mod access;
 pub mod model;
+pub mod repository;
+pub mod user;

@@ -1,9 +1,54 @@
 //! `forgeshelf` binary: starts the HTTP server.
 
+use std::sync::Arc;
+
 use actix_web::middleware::{Logger, from_fn};
 use actix_web::{App, HttpServer, web};
-use shelf_http::config::{Config, IN_MEMORY_DATABASE_URL};
+use shelf_core::model::Role;
+use shelf_core::repository::UserRepository;
+use shelf_core::user::NewUser;
+use shelf_http::auth::{AuthSettings, hash_password};
+use shelf_http::config::{Config, DEV_JWT_SECRET, IN_MEMORY_DATABASE_URL, InitialAdmin};
+use shelf_http::rbac::Rbac;
 use shelf_http::{build_cors, configure, request_id};
+use shelf_persistence::SeaOrmRepository;
+
+fn fatal(message: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(message.to_string())
+}
+
+/// Create the first administrator when the database holds no user.
+async fn ensure_initial_admin(
+    repo: &SeaOrmRepository,
+    admin: Option<&InitialAdmin>,
+) -> std::io::Result<()> {
+    if repo.count_users().await.map_err(fatal)? > 0 {
+        return Ok(());
+    }
+    let Some(admin) = admin else {
+        log::warn!(
+            "no user yet: set FORGESHELF_ADMIN_PASSWORD (and optionally \
+             FORGESHELF_ADMIN_USERNAME) to create the first administrator"
+        );
+        return Ok(());
+    };
+    let password = admin.password.clone();
+    let password_hash = web::block(move || hash_password(&password))
+        .await
+        .map_err(fatal)?
+        .map_err(fatal)?;
+    let user = repo
+        .create_user(NewUser {
+            username: admin.username.clone(),
+            display_name: admin.username.clone(),
+            password_hash,
+            role: Role::Admin,
+        })
+        .await
+        .map_err(fatal)?;
+    log::info!("created initial administrator {:?}", user.username);
+    Ok(())
+}
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
@@ -19,28 +64,43 @@ async fn main() -> std::io::Result<()> {
     if config.database_url == IN_MEMORY_DATABASE_URL {
         log::warn!("using an in-memory database, wiped on every restart");
     }
+    if config.jwt_secret == DEV_JWT_SECRET {
+        log::warn!("JWT_SECRET not set: signing sessions with the public dev key");
+    }
 
     let db = shelf_persistence::connect(&config.database_url)
         .await
-        .map_err(|e| std::io::Error::other(format!("database connection failed: {e}")))?;
+        .map_err(|e| fatal(format!("database connection failed: {e}")))?;
     shelf_persistence::run_migrations(&db)
         .await
-        .map_err(|e| std::io::Error::other(format!("migrations failed: {e}")))?;
+        .map_err(|e| fatal(format!("migrations failed: {e}")))?;
     log::info!("database ready, migrations applied");
-    let db = web::Data::new(db);
+    let repo = SeaOrmRepository::new(db);
+
+    ensure_initial_admin(&repo, config.initial_admin.as_ref()).await?;
+    let rbac = Rbac::bootstrap(&repo)
+        .await
+        .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
+    let auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
+
+    let repo = web::Data::new(repo);
+    let rbac = web::Data::from(Arc::new(rbac));
+    let auth = web::Data::new(auth);
+
     log::info!(
         "Forgeshelf {} listening on {}",
         env!("CARGO_PKG_VERSION"),
         config.bind_addr
     );
-
     let bind_addr = config.bind_addr.clone();
     HttpServer::new(move || {
         App::new()
             .wrap(build_cors(&config))
             .wrap(from_fn(request_id::assign))
             .wrap(Logger::new("%r %s %Dms %{x-request-id}o"))
-            .app_data(db.clone())
+            .app_data(repo.clone())
+            .app_data(rbac.clone())
+            .app_data(auth.clone())
             .configure(configure)
     })
     .bind(&bind_addr)?

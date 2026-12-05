@@ -1,0 +1,107 @@
+mod common;
+
+use chrono::Utc;
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use shelf_core::access::{Object, Subject};
+use shelf_core::model::{GrantLevel, ObjectKind, ShelfFormat, SubjectKind, Visibility};
+use shelf_http::rbac::Rbac;
+use shelf_persistence::SeaOrmRepository;
+use shelf_persistence::entity::{grant, shelf};
+use uuid::Uuid;
+
+async fn apt_shelf(repo: &SeaOrmRepository) -> shelf::Model {
+    shelf::Entity::find()
+        .filter(shelf::Column::Format.eq(ShelfFormat::Apt.as_str()))
+        .one(repo.connection())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn grant(repo: &SeaOrmRepository, subject: Subject, object: Object, level: GrantLevel) {
+    grant::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        subject_kind: Set(subject.kind().as_str().into()),
+        subject_id: Set(subject.id()),
+        object_kind: Set(object.kind().as_str().into()),
+        object_id: Set(object.id()),
+        level: Set(level.as_str().into()),
+        created_by: Set(None),
+        created_at: Set(Utc::now()),
+    }
+    .insert(repo.connection())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn anonymous_reads_public_shelves_only() {
+    let repo = common::repo().await;
+    let apt = apt_shelf(&repo).await;
+    let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    let shelf = Object::Shelf(apt.id);
+
+    assert!(
+        rbac.allows(Subject::Anonymous, shelf, GrantLevel::Read)
+            .await
+    );
+    assert!(
+        !rbac
+            .allows(Subject::Anonymous, shelf, GrantLevel::Maintain)
+            .await
+    );
+
+    let mut row: shelf::ActiveModel = apt.into();
+    row.visibility = Set(Visibility::Private.as_str().into());
+    row.update(repo.connection()).await.unwrap();
+    rbac.reload(&repo).await.unwrap();
+
+    assert!(
+        !rbac
+            .allows(Subject::Anonymous, shelf, GrantLevel::Read)
+            .await
+    );
+}
+
+#[tokio::test]
+async fn grants_imply_lower_levels_and_stay_on_their_object() {
+    let repo = common::repo().await;
+    let apt = Object::Shelf(apt_shelf(&repo).await.id);
+    let other = Object::Shelf(Uuid::now_v7());
+    let user = Subject::User(Uuid::now_v7());
+    let token = Subject::Token(Uuid::now_v7());
+    grant(&repo, user, apt, GrantLevel::Maintain).await;
+    grant(&repo, token, apt, GrantLevel::Read).await;
+    let rbac = Rbac::bootstrap(&repo).await.unwrap();
+
+    assert!(rbac.allows(user, apt, GrantLevel::Read).await);
+    assert!(rbac.allows(user, apt, GrantLevel::Maintain).await);
+    assert!(!rbac.allows(user, apt, GrantLevel::Admin).await);
+    assert!(!rbac.allows(user, other, GrantLevel::Read).await);
+    assert!(rbac.allows(token, apt, GrantLevel::Read).await);
+    assert!(!rbac.allows(token, apt, GrantLevel::Maintain).await);
+    assert!(
+        rbac.require(token, apt, GrantLevel::Maintain)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn reload_drops_revoked_grants() {
+    let repo = common::repo().await;
+    let user = Subject::User(Uuid::now_v7());
+    grant(&repo, user, Object::Instance, GrantLevel::Admin).await;
+    let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    assert!(rbac.allows(user, Object::Instance, GrantLevel::Admin).await);
+
+    grant::Entity::delete_many()
+        .filter(grant::Column::SubjectKind.eq(SubjectKind::User.as_str()))
+        .filter(grant::Column::ObjectKind.eq(ObjectKind::Instance.as_str()))
+        .exec(repo.connection())
+        .await
+        .unwrap();
+    rbac.reload(&repo).await.unwrap();
+
+    assert!(!rbac.allows(user, Object::Instance, GrantLevel::Read).await);
+}

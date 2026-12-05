@@ -3,6 +3,25 @@
 use std::net::ToSocketAddrs;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
+const DEFAULT_JWT_TTL_HOURS: i64 = 24 * 7;
+const MIN_JWT_SECRET_LEN: usize = 32;
+/// Dev-mode session key. Public: never valid outside dev mode.
+pub const DEV_JWT_SECRET: &str = "forgeshelf-dev-jwt-secret-not-for-production";
+
+/// First administrator, created when the user table is empty.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InitialAdmin {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for InitialAdmin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InitialAdmin")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
 /// Dev-mode default: wiped on every restart.
 pub const IN_MEMORY_DATABASE_URL: &str = "sqlite::memory:";
 
@@ -16,6 +35,15 @@ pub struct Config {
     pub database_url: String,
     /// `FORGESHELF_DEV_MODE`: permissive CORS. Only allowed on a loopback bind.
     pub dev_mode: bool,
+    /// `JWT_SECRET`: HMAC key of session tokens, at least 32 characters.
+    /// Dev mode falls back to a public constant.
+    pub jwt_secret: String,
+    /// `JWT_TTL_HOURS`, default 168 (7 days).
+    pub jwt_ttl_hours: i64,
+    /// `FORGESHELF_ADMIN_USERNAME` (default `admin`) and
+    /// `FORGESHELF_ADMIN_PASSWORD`: account created at startup when the
+    /// database holds no user yet.
+    pub initial_admin: Option<InitialAdmin>,
     /// `FORGESHELF_ALLOWED_ORIGINS`: comma-separated origins allowed by CORS
     /// outside dev mode. Empty means same-origin only (the web front is served
     /// behind the same reverse proxy).
@@ -45,6 +73,37 @@ impl Config {
                 );
             }
         };
+        let jwt_secret = match lookup("JWT_SECRET").map(|v| v.trim().to_owned()) {
+            Some(secret) if !secret.is_empty() => {
+                if !dev_mode && secret.len() < MIN_JWT_SECRET_LEN {
+                    return Err(format!(
+                        "JWT_SECRET must be at least {MIN_JWT_SECRET_LEN} characters \
+                         (generate one with: openssl rand -base64 48)"
+                    ));
+                }
+                secret
+            }
+            _ if dev_mode => DEV_JWT_SECRET.to_owned(),
+            _ => return Err("JWT_SECRET is required".to_owned()),
+        };
+        let jwt_ttl_hours = match lookup("JWT_TTL_HOURS") {
+            None => DEFAULT_JWT_TTL_HOURS,
+            Some(raw) => raw
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|h| *h > 0)
+                .ok_or_else(|| format!("JWT_TTL_HOURS must be a positive integer, got {raw:?}"))?,
+        };
+        let initial_admin = lookup("FORGESHELF_ADMIN_PASSWORD")
+            .filter(|p| !p.is_empty())
+            .map(|password| InitialAdmin {
+                username: lookup("FORGESHELF_ADMIN_USERNAME")
+                    .map(|u| u.trim().to_owned())
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or_else(|| "admin".to_owned()),
+                password,
+            });
         let allowed_origins = lookup("FORGESHELF_ALLOWED_ORIGINS")
             .map(|raw| {
                 raw.split(',')
@@ -59,6 +118,9 @@ impl Config {
             bind_addr,
             database_url,
             dev_mode,
+            jwt_secret,
+            jwt_ttl_hours,
+            initial_admin,
             allowed_origins,
         };
         config.ensure_dev_bind_is_local()?;
@@ -110,10 +172,13 @@ mod tests {
     }
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
+    const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
 
     #[test]
     fn defaults_are_local_and_strict() {
-        let c = config(&[DB]).unwrap();
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(c.jwt_ttl_hours, 168);
+        assert_eq!(c.initial_admin, None);
         assert_eq!(c.bind_addr, "127.0.0.1:8080");
         assert_eq!(c.database_url, "sqlite://test.db?mode=rwc");
         assert!(!c.dev_mode);
@@ -124,6 +189,7 @@ mod tests {
     fn origins_are_trimmed_and_empty_entries_dropped() {
         let c = config(&[
             DB,
+            JWT,
             (
                 "FORGESHELF_ALLOWED_ORIGINS",
                 " https://a.example , ,https://b.example",
@@ -154,15 +220,57 @@ mod tests {
     #[test]
     fn unknown_flag_values_mean_off() {
         assert!(
-            !config(&[DB, ("FORGESHELF_DEV_MODE", "maybe")])
+            !config(&[DB, JWT, ("FORGESHELF_DEV_MODE", "maybe")])
                 .unwrap()
                 .dev_mode
         );
     }
 
     #[test]
+    fn jwt_secret_is_required_and_long_outside_dev_mode() {
+        assert!(
+            config(&[DB])
+                .unwrap_err()
+                .contains("JWT_SECRET is required")
+        );
+        assert!(
+            config(&[DB, ("JWT_SECRET", "short")])
+                .unwrap_err()
+                .contains("at least 32")
+        );
+        assert_eq!(
+            config(&[("FORGESHELF_DEV_MODE", "1")]).unwrap().jwt_secret,
+            super::DEV_JWT_SECRET
+        );
+    }
+
+    #[test]
+    fn jwt_ttl_must_be_positive() {
+        assert!(config(&[DB, JWT, ("JWT_TTL_HOURS", "0")]).is_err());
+        assert_eq!(
+            config(&[DB, JWT, ("JWT_TTL_HOURS", "12")])
+                .unwrap()
+                .jwt_ttl_hours,
+            12
+        );
+    }
+
+    #[test]
+    fn initial_admin_needs_a_password() {
+        let c = config(&[DB, JWT, ("FORGESHELF_ADMIN_USERNAME", "root")]).unwrap();
+        assert_eq!(c.initial_admin, None);
+        let c = config(&[DB, JWT, ("FORGESHELF_ADMIN_PASSWORD", "s3cret")]).unwrap();
+        let admin = c.initial_admin.unwrap();
+        assert_eq!(admin.username, "admin");
+        assert!(
+            !format!("{admin:?}").contains("s3cret"),
+            "password never logged"
+        );
+    }
+
+    #[test]
     fn database_url_is_required_outside_dev_mode() {
-        assert!(config(&[]).unwrap_err().contains("DATABASE_URL"));
+        assert!(config(&[JWT]).unwrap_err().contains("DATABASE_URL"));
         assert_eq!(
             config(&[("FORGESHELF_DEV_MODE", "1")])
                 .unwrap()
