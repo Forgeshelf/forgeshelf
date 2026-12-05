@@ -1,0 +1,195 @@
+version: "3"
+
+dotenv: [".env"]
+
+vars:
+  PLAYWRIGHT_NIX_REF: "github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980#playwright-driver.browsers-chromium"
+
+tasks:
+  default:
+    desc: "Afficher la liste des taches"
+    silent: true
+    cmds:
+      - "task --list"
+
+  # ---------------------------------------------------------------------------
+  # Precommit (prek)
+  # ---------------------------------------------------------------------------
+  precommit:install:
+    desc: "Installer les hooks git via prek"
+    status:
+      - "test -f \"$(git rev-parse --git-common-dir 2>/dev/null)/hooks/pre-commit\""
+    cmds:
+      - "prek install"
+
+  precommit:run:
+    desc: "Executer tous les hooks sur les fichiers modifies"
+    cmds:
+      - "prek run"
+
+  precommit:run:all:
+    desc: "Executer tous les hooks sur l'integralite du repo"
+    cmds:
+      - "prek run --all-files"
+
+  precommit:autoupdate:
+    desc: "Mettre a jour les versions des hooks"
+    cmds:
+      - "prek autoupdate"
+
+  # ---------------------------------------------------------------------------
+  # Deps (bun install is a no-op when node_modules matches bun.lock)
+  # ---------------------------------------------------------------------------
+  deps:web:
+    internal: true
+    run: "once"
+    cmds:
+      - "bun install --frozen-lockfile"
+
+  # ---------------------------------------------------------------------------
+  # Audit (known vulnerabilities in dependencies)
+  # ---------------------------------------------------------------------------
+  audit:rust:
+    desc: "cargo audit sur Cargo.lock (exceptions dans .cargo/audit.toml)"
+    cmds:
+      - "cargo audit"
+
+  audit:web:
+    desc: "bun audit sur bun.lock"
+    deps: ["deps:web"]
+    cmds:
+      - "bun audit"
+
+  audit:
+    desc: "Audit des dependances Rust et web"
+    cmds:
+      - task: "audit:rust"
+      - task: "audit:web"
+
+  # ---------------------------------------------------------------------------
+  # Lint
+  # ---------------------------------------------------------------------------
+  lint:rust:
+    desc: "cargo fmt --check + clippy sur tout le workspace"
+    cmds:
+      - "cargo fmt --all -- --check"
+      - "cargo clippy --workspace --all-targets -- -D warnings"
+
+  lint:web:
+    desc: "Type-check des packages front (vue-tsc / tsc)"
+    deps: ["deps:web"]
+    cmds:
+      - "bun run lint"
+
+  lint:toml:
+    desc: "taplo fmt --check"
+    cmds:
+      - "taplo fmt --check"
+
+  lint:
+    desc: "Lint complet (rust + web + toml)"
+    cmds:
+      - task: "lint:rust"
+      - task: "lint:web"
+      - task: "lint:toml"
+
+  # ---------------------------------------------------------------------------
+  # Format
+  # ---------------------------------------------------------------------------
+  fmt:rust:
+    desc: "Formater le code Rust"
+    cmds:
+      - "cargo fmt --all"
+
+  fmt:toml:
+    desc: "Formater les fichiers TOML"
+    cmds:
+      - "taplo fmt"
+
+  fmt:
+    desc: "Formater tout (rust + toml)"
+    cmds:
+      - task: "fmt:rust"
+      - task: "fmt:toml"
+
+  # ---------------------------------------------------------------------------
+  # Tests
+  # ---------------------------------------------------------------------------
+  test:rust:
+    desc: "cargo test sur tout le workspace"
+    cmds:
+      - "cargo test --workspace"
+
+  test:web:
+    desc: "Tests unitaires front (vitest)"
+    deps: ["deps:web"]
+    cmds:
+      - "bun run test:unit"
+
+  test:
+    desc: "Tous les tests unitaires (rust + web)"
+    cmds:
+      - task: "test:rust"
+      - task: "test:web"
+
+  test:e2e:
+    desc: "Tests end-to-end Playwright (task test:e2e -- <filtre>)"
+    deps: ["deps:web"]
+    env:
+      PLAYWRIGHT_BROWSERS_PATH:
+        sh: "nix build --no-link --print-out-paths '{{.PLAYWRIGHT_NIX_REF}}'"
+      PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS: "true"
+    cmds:
+      - "bun run --filter '@forgeshelf/e2e' test:e2e {{.CLI_ARGS}}"
+
+  # ---------------------------------------------------------------------------
+  # Build
+  # ---------------------------------------------------------------------------
+  build:rust:
+    desc: "Compiler le binaire forgeshelf en release"
+    cmds:
+      - "cargo build --release --locked -p shelf-http"
+
+  build:web:
+    desc: "Build de production du front (packages/forgeshelf-web/dist)"
+    deps: ["deps:web"]
+    cmds:
+      - "bun run --filter '@forgeshelf/web' build"
+
+  build:
+    desc: "Build complet (rust + web)"
+    cmds:
+      - task: "build:rust"
+      - task: "build:web"
+
+  # ---------------------------------------------------------------------------
+  # Dev
+  # ---------------------------------------------------------------------------
+  dev:backend:
+    desc: "Backend Actix en mode dev, recompilation auto (cargo-watch)"
+    env:
+      DATABASE_URL: "{{.DATABASE_URL | default \"sqlite://.devdata/forgeshelf-dev.db?mode=rwc\"}}"
+      RUST_LOG: "{{.RUST_LOG | default \"info\"}}"
+    cmds:
+      - "mkdir -p .devdata"
+      - "cargo watch --why --watch crates -x 'run -p shelf-http'"
+
+  dev:web:
+    desc: "Frontend Vue (Vite) en mode dev, HMR"
+    deps: ["deps:web"]
+    cmds:
+      - "bun run --filter '@forgeshelf/web' dev"
+
+  dev:
+    desc: "Lancer backend + frontend en parallele"
+    deps: ["dev:backend", "dev:web"]
+
+  # ---------------------------------------------------------------------------
+  # Setup
+  # ---------------------------------------------------------------------------
+  install:
+    desc: "Installer les dependances (front + Rust) et les hooks precommit"
+    cmds:
+      - task: "precommit:install"
+      - task: "deps:web"
+      - "cargo build"

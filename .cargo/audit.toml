@@ -1,0 +1,4 @@
+# cargo audit configuration. List each ignored advisory with the reason it
+# does not apply, and remove it as soon as a fixed release exists.
+[advisories]
+ignore = []
