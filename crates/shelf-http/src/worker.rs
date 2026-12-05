@@ -1,12 +1,13 @@
-//! Background polling: a tokio task that polls due sources every minute and
-//! on demand (`PollTrigger`).
+//! Background work: a tokio task that polls due sources every minute and on
+//! demand (`PollTrigger`), and one that indexes the headers of new packages
+//! after each poll and every minute (`IndexTrigger`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use shelf_sync::Poller;
-use tokio::sync::mpsc;
+use shelf_sync::{Indexer, Poller};
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 /// How often due sources are looked for.
@@ -32,8 +33,19 @@ impl PollTrigger {
     }
 }
 
-/// Run the polling loop until the process exits.
-pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>) {
+/// Handle to wake the indexer up, e.g. after new releases were stored.
+#[derive(Clone, Default)]
+pub struct IndexTrigger(Arc<Notify>);
+
+impl IndexTrigger {
+    pub fn request(&self) {
+        self.0.notify_one();
+    }
+}
+
+/// Run the polling loop until the process exits. Each poll wakes the
+/// indexer up.
+pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>, index: IndexTrigger) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -42,15 +54,37 @@ pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>) {
                 _ = tick.tick() => match poller.poll_due(Utc::now()).await {
                     Ok(summary) if summary != Default::default() => {
                         log::info!("polling: {summary:?}");
+                        index.request();
                     }
                     Ok(_) => {}
                     Err(e) => log::error!("polling failed: {e}"),
                 },
                 Some(id) = requests.recv() => {
-                    if let Err(e) = poller.poll_now(id, Utc::now()).await {
-                        log::warn!("poll of {id} skipped: {e}");
+                    match poller.poll_now(id, Utc::now()).await {
+                        Ok(_) => index.request(),
+                        Err(e) => log::warn!("poll of {id} skipped: {e}"),
                     }
                 }
+            }
+        }
+    });
+}
+
+/// Run the indexing loop until the process exits: every `TICK` (failed
+/// headers come due for a retry) and whenever `trigger` fires.
+pub fn spawn_indexer(indexer: Arc<Indexer>, trigger: IndexTrigger) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = trigger.0.notified() => {}
+            }
+            match indexer.index_all(Utc::now()).await {
+                Ok(summary) if summary.total() > 0 => log::info!("indexing: {summary:?}"),
+                Ok(_) => {}
+                Err(e) => log::error!("indexing failed: {e}"),
             }
         }
     });

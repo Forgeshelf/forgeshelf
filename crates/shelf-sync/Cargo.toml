@@ -10,6 +10,7 @@ description = "Forgeshelf synchronization: polls the forges and stores their rel
 [dependencies]
 shelf-core.workspace = true
 shelf-forge.workspace = true
+shelf-formats.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 log.workspace = true
@@ -18,3 +19,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 shelf-persistence.workspace = true
+tar.workspace = true

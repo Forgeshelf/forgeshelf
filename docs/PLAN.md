@@ -208,11 +208,11 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 1.5 Émettre un événement « nouvelle release » (base des notifications, voir phase 7)
 
 ### Phase 2 — Parsing des en-têtes (≈ 5 j)
-- [ ] 2.1 Écrire un `RangeReader` (HTTP Range qui suit les redirections GitHub, avec une échelle de tailles)
-- [ ] 2.2 Écrire le parser `.deb` : ar → `control.tar.{gz,xz,zst}` → champs control
-- [ ] 2.3 Écrire le parser `.rpm` : lead, signature, header, tags nécessaires à primary/filelists/other
-- [ ] 2.4 Mettre en place le store `package_meta` indexé `{format}/v{n}/{sha256}`, avec un indexer à concurrence limitée
-- [ ] 2.5 Écrire les tests sur des fixtures réelles (`.deb` en gz/xz/zst, `.rpm` avec en-têtes UTF-8 et volumineux)
+- [x] 2.1 Écrire un `RangeReader` (HTTP Range qui suit les redirections GitHub, avec une échelle de tailles)
+- [x] 2.2 Écrire le parser `.deb` : ar → `control.tar.{gz,xz,zst}` → champs control
+- [x] 2.3 Écrire le parser `.rpm` : lead, signature, header, tags nécessaires à primary/filelists/other
+- [x] 2.4 Mettre en place le store `package_meta` indexé `{format}/v{n}/{sha256}`, avec un indexer à concurrence limitée
+- [x] 2.5 Écrire les tests sur des fixtures réelles (`.deb` en gz/xz/zst, `.rpm` avec en-têtes UTF-8 et volumineux)
 
 ### Phase 3 — Publication APT et RPM (≈ 6 j)
 - [ ] 3.1 Gérer les clés OpenPGP : générer ou importer une clé par instance, une clé par shelf en option, exposer `public.key`
@@ -241,7 +241,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
 - [x] 5.2 Écrire la page Sources : liste (formats, dernière vérification, état), ajout depuis `owner/repo` ou une URL GitHub, choix des formats et filtres, édition, suppression avec confirmation, « Vérifier maintenant »
 - [ ] 5.2b Ajouter l'autocomplétion GitHub et l'aperçu des assets détectés par format, avec la route backend correspondante (recherche de dépôts, liste des assets de la dernière release)
-- [x] 5.3 Écrire le détail d'une Source : règles, dernière vérification et erreur, releases et paquets (taille, SHA-256, téléchargement), édition et « Vérifier maintenant ». L'état de parsing s'y ajoutera avec la phase 2.
+- [x] 5.3 Écrire le détail d'une Source : règles, dernière vérification et erreur, releases et paquets (taille, SHA-256, téléchargement), édition et « Vérifier maintenant ». L'état d'indexation des en-têtes y est affiché depuis la 2.4.
 - [ ] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code)
 - [ ] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation
 - [ ] 5.5 Écrire la page Tâches avec les logs en direct (SSE)

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
 use shelf_core::model::{ForgeKind, PackageFormat};
+use shelf_core::range::RangeReader;
 use shelf_core::repository::{ForgeRepository, SourceRepository};
 use shelf_core::source::{SelectionRules, Source, SourceInput};
 use shelf_forge::{Changed, Forge, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef};
@@ -49,6 +50,9 @@ impl Forge for ScriptedForge {
             .unwrap()
             .pop_front()
             .expect("unexpected forge call")
+    }
+    fn range_reader(&self, _download_url: &str) -> Box<dyn RangeReader> {
+        unimplemented!("the poller never reads assets")
     }
 }
 

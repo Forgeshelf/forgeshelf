@@ -10,7 +10,7 @@ use shelf_core::user::NewUser;
 use shelf_http::auth::{AuthSettings, hash_password};
 use shelf_http::config::{Config, DEV_JWT_SECRET, IN_MEMORY_DATABASE_URL, InitialAdmin};
 use shelf_http::rbac::Rbac;
-use shelf_http::worker::{self, PollTrigger};
+use shelf_http::worker::{self, IndexTrigger, PollTrigger};
 use shelf_http::{build_cors, configure, request_id};
 use shelf_persistence::SeaOrmRepository;
 
@@ -93,9 +93,18 @@ async fn main() -> std::io::Result<()> {
         if config.github_token.is_none() {
             log::warn!("FORGESHELF_GITHUB_TOKEN not set: GitHub allows 60 requests per hour");
         }
+        let forge = Arc::new(forge);
+        let index = IndexTrigger::default();
+        worker::spawn_indexer(
+            Arc::new(shelf_sync::Indexer::new(
+                Arc::new(repo.clone()),
+                forge.clone(),
+            )),
+            index.clone(),
+        );
         let poller = shelf_sync::Poller::new(
             Arc::new(repo.clone()),
-            Arc::new(forge),
+            forge,
             github.id,
             Arc::new(shelf_sync::DbReleaseSink::new(
                 Arc::new(repo.clone()),
@@ -104,9 +113,9 @@ async fn main() -> std::io::Result<()> {
             )),
         );
         let (trigger, requests) = PollTrigger::channel();
-        worker::spawn(Arc::new(poller), requests);
+        worker::spawn(Arc::new(poller), requests, index);
         log::info!(
-            "background polling started (every {}s)",
+            "background polling and indexing started (every {}s)",
             worker::TICK.as_secs()
         );
         Some(web::Data::new(trigger))

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::access::{Grant, ShelfAccess};
 use crate::event::{Event, NewEvent};
 use crate::model::ForgeKind;
+use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::user::{NewUser, User};
@@ -98,4 +99,32 @@ pub trait EventRepository: Send + Sync {
     async fn list_events(&self, limit: u64) -> Result<Vec<Event>>;
     /// How many events of `kind` were recorded since `since`.
     async fn count_events_since(&self, kind: &str, since: DateTime<Utc>) -> Result<u64>;
+}
+
+#[async_trait]
+pub trait PackageMetaRepository: Send + Sync {
+    /// Headers to parse, at most `limit`: one per key, for the package
+    /// assets of enabled sources that have no entry for the current parser
+    /// version, or a failed one whose retry time has come.
+    async fn pending_index_jobs(
+        &self,
+        versions: &ParserVersions,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<IndexJob>>;
+    /// Store a parsed header, replacing a previous failure.
+    async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()>;
+    /// Record a failed attempt. `transient`: retry later with a growing
+    /// delay; otherwise never retry with this parser version.
+    async fn record_index_failure(
+        &self,
+        key: &MetaKey,
+        error: &str,
+        transient: bool,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+    /// The full parser output (JSON) of an indexed header.
+    async fn package_meta(&self, key: &MetaKey) -> Result<Option<String>>;
+    /// Indexing state of each key; keys without an entry are `Pending`.
+    async fn index_states(&self, keys: &[MetaKey]) -> Result<Vec<IndexState>>;
 }

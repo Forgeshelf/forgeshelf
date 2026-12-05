@@ -13,3 +13,6 @@ chrono.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

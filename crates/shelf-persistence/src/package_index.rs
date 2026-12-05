@@ -1,0 +1,261 @@
+//! `PackageMetaRepository`: parsed headers and indexing failures.
+
+use std::collections::{HashMap, HashSet};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sea_orm::ActiveValue::Set;
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use shelf_core::model::PackageFormat;
+use shelf_core::package::{
+    IndexJob, IndexState, MetaKey, PackageSummary, ParsedMeta, ParserVersions, retry_delay,
+};
+use shelf_core::repository::{PackageMetaRepository, PersistenceError, Result};
+
+use crate::SeaOrmRepository;
+use crate::db::{map_db_err, parse_enum};
+use crate::entity::{asset, package_meta, release, source};
+
+const INDEXED: &str = "indexed";
+const FAILED: &str = "failed";
+/// Values per `IN (...)` list, well below every backend's limit.
+const CHUNK: usize = 500;
+
+fn version_i32(version: u32) -> i32 {
+    i32::try_from(version).unwrap_or(i32::MAX)
+}
+
+/// Stored rows for these SHA-256s, by key.
+async fn rows_for(
+    repo: &SeaOrmRepository,
+    shas: impl IntoIterator<Item = String>,
+) -> Result<HashMap<(String, i32, String), package_meta::Model>> {
+    let shas: Vec<String> = shas
+        .into_iter()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let mut rows = HashMap::new();
+    for chunk in shas.chunks(CHUNK) {
+        for row in package_meta::Entity::find()
+            .filter(package_meta::Column::Sha256.is_in(chunk.iter().cloned()))
+            .all(repo.connection())
+            .await
+            .map_err(map_db_err)?
+        {
+            rows.insert(
+                (row.format.clone(), row.parser_version, row.sha256.clone()),
+                row,
+            );
+        }
+    }
+    Ok(rows)
+}
+
+fn row_key(key: &MetaKey) -> (String, i32, String) {
+    (
+        key.format.as_str().to_owned(),
+        version_i32(key.parser_version),
+        key.sha256.clone(),
+    )
+}
+
+fn upsert() -> OnConflict {
+    OnConflict::columns([
+        package_meta::Column::Format,
+        package_meta::Column::ParserVersion,
+        package_meta::Column::Sha256,
+    ])
+    .update_columns([
+        package_meta::Column::Status,
+        package_meta::Column::PackageName,
+        package_meta::Column::PackageVersion,
+        package_meta::Column::PackageArch,
+        package_meta::Column::Data,
+        package_meta::Column::Error,
+        package_meta::Column::Attempts,
+        package_meta::Column::RetryAt,
+        package_meta::Column::UpdatedAt,
+    ])
+    .to_owned()
+}
+
+#[async_trait]
+impl PackageMetaRepository for SeaOrmRepository {
+    async fn pending_index_jobs(
+        &self,
+        versions: &ParserVersions,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<IndexJob>> {
+        let formats: Vec<&str> = versions.0.iter().map(|(f, _)| f.as_str()).collect();
+        if formats.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sources: Vec<_> = source::Entity::find()
+            .filter(source::Column::Enabled.eq(true))
+            .all(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let mut releases = Vec::new();
+        for chunk in sources.chunks(CHUNK) {
+            releases.extend(
+                release::Entity::find()
+                    .filter(release::Column::SourceId.is_in(chunk.iter().copied()))
+                    .all(self.connection())
+                    .await
+                    .map_err(map_db_err)?
+                    .into_iter()
+                    .map(|r| r.id),
+            );
+        }
+        let mut assets = Vec::new();
+        for chunk in releases.chunks(CHUNK) {
+            assets.extend(
+                asset::Entity::find()
+                    .filter(asset::Column::ReleaseId.is_in(chunk.iter().copied()))
+                    .filter(asset::Column::Format.is_in(formats.iter().copied()))
+                    .filter(asset::Column::Sha256.is_not_null())
+                    .order_by_desc(asset::Column::CreatedAt)
+                    .all(self.connection())
+                    .await
+                    .map_err(map_db_err)?,
+            );
+        }
+        // Newest assets first, across chunks.
+        assets.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+
+        let rows = rows_for(self, assets.iter().filter_map(|a| a.sha256.clone())).await?;
+        let mut seen = HashSet::new();
+        let mut jobs = Vec::new();
+        for a in assets {
+            let (Some(format), Some(sha256)) = (a.format.as_deref(), a.sha256) else {
+                continue;
+            };
+            let format: PackageFormat = parse_enum(format)?;
+            let Some(key) = versions.key(format, &sha256) else {
+                continue;
+            };
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let due = match rows.get(&row_key(&key)) {
+                None => true,
+                Some(row) if row.status == FAILED => row.retry_at.is_some_and(|t| t <= now),
+                Some(_) => false,
+            };
+            if due {
+                jobs.push(IndexJob {
+                    key,
+                    download_url: a.download_url,
+                    size: u64::try_from(a.size).unwrap_or(0),
+                });
+                if jobs.len() as u64 >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(jobs)
+    }
+
+    async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()> {
+        let data: serde_json::Value = serde_json::from_str(&meta.data)
+            .map_err(|e| PersistenceError::Mapping(format!("package meta: {e}")))?;
+        package_meta::Entity::insert(package_meta::ActiveModel {
+            format: Set(key.format.as_str().to_owned()),
+            parser_version: Set(version_i32(key.parser_version)),
+            sha256: Set(key.sha256.clone()),
+            status: Set(INDEXED.to_owned()),
+            package_name: Set(Some(meta.summary.name)),
+            package_version: Set(Some(meta.summary.version)),
+            package_arch: Set(Some(meta.summary.arch)),
+            data: Set(Some(data)),
+            error: Set(None),
+            attempts: Set(0),
+            retry_at: Set(None),
+            updated_at: Set(Utc::now()),
+        })
+        .on_conflict(upsert())
+        .exec(self.connection())
+        .await
+        .map_err(map_db_err)?;
+        Ok(())
+    }
+
+    async fn record_index_failure(
+        &self,
+        key: &MetaKey,
+        error: &str,
+        transient: bool,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let (format, version, sha) = row_key(key);
+        let previous = package_meta::Entity::find_by_id((format.clone(), version, sha.clone()))
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .filter(|row| row.status == FAILED)
+            .map_or(0, |row| row.attempts);
+        let attempts = previous.saturating_add(1);
+        let retry_at =
+            transient.then(|| now + retry_delay(u32::try_from(attempts).unwrap_or(u32::MAX)));
+        package_meta::Entity::insert(package_meta::ActiveModel {
+            format: Set(format),
+            parser_version: Set(version),
+            sha256: Set(sha),
+            status: Set(FAILED.to_owned()),
+            package_name: Set(None),
+            package_version: Set(None),
+            package_arch: Set(None),
+            data: Set(None),
+            error: Set(Some(error.to_owned())),
+            attempts: Set(attempts),
+            retry_at: Set(retry_at),
+            updated_at: Set(now),
+        })
+        .on_conflict(upsert())
+        .exec(self.connection())
+        .await
+        .map_err(map_db_err)?;
+        Ok(())
+    }
+
+    async fn package_meta(&self, key: &MetaKey) -> Result<Option<String>> {
+        Ok(package_meta::Entity::find_by_id(row_key(key))
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .filter(|row| row.status == INDEXED)
+            .and_then(|row| row.data)
+            .map(|data| data.to_string()))
+    }
+
+    async fn index_states(&self, keys: &[MetaKey]) -> Result<Vec<IndexState>> {
+        let rows = rows_for(self, keys.iter().map(|k| k.sha256.clone())).await?;
+        keys.iter()
+            .map(|key| {
+                let Some(row) = rows.get(&row_key(key)) else {
+                    return Ok(IndexState::Pending);
+                };
+                match row.status.as_str() {
+                    INDEXED => Ok(IndexState::Indexed(PackageSummary {
+                        name: row.package_name.clone().unwrap_or_default(),
+                        version: row.package_version.clone().unwrap_or_default(),
+                        arch: row.package_arch.clone().unwrap_or_default(),
+                    })),
+                    FAILED => Ok(IndexState::Failed {
+                        error: row.error.clone().unwrap_or_default(),
+                        retry_at: row.retry_at,
+                    }),
+                    other => Err(PersistenceError::Mapping(format!(
+                        "unknown package_meta status {other:?}"
+                    ))),
+                }
+            })
+            .collect()
+    }
+}

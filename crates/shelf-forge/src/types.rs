@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use shelf_core::model::ForgeKind;
+use shelf_core::range::RangeReader;
 
 /// `owner/repo` on a forge.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -116,4 +117,8 @@ pub trait Forge: Send + Sync {
         etag: Option<&str>,
         max_releases: usize,
     ) -> Result<ReleaseList, ForgeError>;
+
+    /// Ranged reads of an asset, from its `download_url`: package headers
+    /// are parsed without downloading the package.
+    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader>;
 }

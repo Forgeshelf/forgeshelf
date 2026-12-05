@@ -139,9 +139,15 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
         format: Set(PackageFormat::Deb.as_str().into()),
         parser_version: Set(1),
         sha256: Set(sha.clone()),
-        data: Set(json!({"Package": "neovim", "Version": "0.11.5"})),
-        created_at: Set(now),
-        expires_at: Set(now),
+        status: Set("indexed".into()),
+        package_name: Set(Some("neovim".into())),
+        package_version: Set(Some("0.11.5".into())),
+        package_arch: Set(Some("amd64".into())),
+        data: Set(Some(json!({"Package": "neovim", "Version": "0.11.5"}))),
+        error: Set(None),
+        attempts: Set(0),
+        retry_at: Set(None),
+        updated_at: Set(now),
     }
     .insert(conn)
     .await

@@ -8,8 +8,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat};
-use shelf_core::release::{Asset, Release};
-use shelf_core::repository::{ReleaseRepository, SourceRepository};
+use shelf_core::package::{IndexState, MetaKey};
+use shelf_core::release::Asset;
+use shelf_core::repository::{PackageMetaRepository, ReleaseRepository, SourceRepository};
 use shelf_core::source::{DEFAULT_POLL_INTERVAL_SECS, SelectionRules, Source, SourceInput};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
@@ -254,10 +255,48 @@ pub struct AssetView {
     size: u64,
     sha256: String,
     download_url: String,
+    index: IndexView,
 }
 
-impl From<Asset> for AssetView {
-    fn from(a: Asset) -> Self {
+/// Where a package's header stands: `pending`, `indexed` (with what the
+/// package declares), `failed` (with the error, and when it is retried),
+/// or `unsupported` (no parser for the format yet).
+#[derive(Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum IndexView {
+    Pending,
+    Indexed {
+        package: String,
+        version: String,
+        arch: String,
+    },
+    Failed {
+        error: String,
+        retry_at: Option<DateTime<Utc>>,
+    },
+    Unsupported,
+}
+
+impl From<IndexState> for IndexView {
+    fn from(state: IndexState) -> Self {
+        match state {
+            IndexState::Pending => Self::Pending,
+            IndexState::Indexed(s) => Self::Indexed {
+                package: s.name,
+                version: s.version,
+                arch: s.arch,
+            },
+            IndexState::Failed { error, retry_at } => Self::Failed { error, retry_at },
+        }
+    }
+}
+
+impl AssetView {
+    fn new(a: Asset, index: IndexView) -> Self {
         Self {
             id: a.id,
             name: a.name,
@@ -265,6 +304,7 @@ impl From<Asset> for AssetView {
             size: a.size,
             sha256: a.sha256,
             download_url: a.download_url,
+            index,
         }
     }
 }
@@ -280,19 +320,6 @@ pub struct ReleaseView {
     assets: Vec<AssetView>,
 }
 
-impl From<Release> for ReleaseView {
-    fn from(r: Release) -> Self {
-        Self {
-            id: r.id,
-            tag: r.tag,
-            name: r.name,
-            prerelease: r.prerelease,
-            published_at: r.published_at,
-            assets: r.assets.into_iter().map(AssetView::from).collect(),
-        }
-    }
-}
-
 /// `GET /api/v1/sources/{id}/releases`: stored releases and their package
 /// assets, newest first.
 pub async fn releases(
@@ -305,7 +332,37 @@ pub async fn releases(
     auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
     repo.find_source(id).await?.ok_or_else(not_found)?;
     let releases = repo.list_releases(id).await?;
-    Ok(web::Json(
-        releases.into_iter().map(ReleaseView::from).collect(),
-    ))
+
+    // Index states of every package, in one query.
+    let versions = shelf_formats::parser_versions();
+    let keys: Vec<MetaKey> = releases
+        .iter()
+        .flat_map(|r| &r.assets)
+        .filter_map(|a| versions.key(a.format, &a.sha256))
+        .collect();
+    let mut states = repo.index_states(&keys).await?.into_iter();
+
+    let views = releases
+        .into_iter()
+        .map(|r| ReleaseView {
+            id: r.id,
+            tag: r.tag,
+            name: r.name,
+            prerelease: r.prerelease,
+            published_at: r.published_at,
+            assets: r
+                .assets
+                .into_iter()
+                .map(|a| {
+                    // Same order as `keys`: one state per parsed format.
+                    let index = match versions.get(a.format) {
+                        Some(_) => states.next().map_or(IndexView::Pending, IndexView::from),
+                        None => IndexView::Unsupported,
+                    };
+                    AssetView::new(a, index)
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(web::Json(views))
 }
