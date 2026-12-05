@@ -222,7 +222,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 3.5 Écrire le publisher : snapshot immuable, blobs adressés par contenu, bascule atomique vers le snapshot courant. Un nouveau snapshot est créé à chaque changement de source.
 - [x] 3.6 Router `/apt/...` et `/rpm/...` vers la shelf `default` (le routeur est prêt pour `/s/{shelf}/…`)
 - [x] 3.6b Définir la visibilité d'une shelf (`public` ou `private`, qui ajoute ou retire la policy casbin `anonymous`). Écrire un extracteur Actix HTTP Basic qui transforme un token de lecture en sujet `token:<id>`, et permettre de créer et révoquer ces tokens.
-- [ ] 3.7 Tester de bout en bout dans des conteneurs `debian:13` et `fedora` (`apt update && apt install`, `dnf install`), en anonyme puis avec authentification
+- [x] 3.7 Tester de bout en bout dans des conteneurs `debian:13` et `fedora` (`apt update && apt install`, `dnf install`), en anonyme puis avec authentification
 
 ### Phase 4 — Lazy cache des binaires (≈ 4 j)
 - [ ] 4.1 Créer l'abstraction de stockage OpenDAL (FS local, S3)

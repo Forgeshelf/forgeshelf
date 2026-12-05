@@ -324,6 +324,9 @@ async fn private_shelves_ask_for_credentials() {
         header(&resp, "www-authenticate"),
         r#"Basic realm="Forgeshelf", charset="UTF-8""#
     );
+    // The public key stays public: clients fetch it before any credential.
+    let resp = test::call_service(&app, get("/apt/public.key")).await;
+    assert_eq!(resp.status(), 200);
     // The rpm shelf stays public.
     let resp = test::call_service(&app, get("/rpm/stable/repodata/repomd.xml")).await;
     assert_eq!(resp.status(), 200);

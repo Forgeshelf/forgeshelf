@@ -157,6 +157,11 @@ tasks:
       - "FORGESHELF_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:{{.PG_PORT}}/forgeshelf_test cargo test -p shelf-persistence postgres_scenarios -- --nocapture"
       - "FORGESHELF_TEST_REPO_PG=1 FORGESHELF_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:{{.PG_PORT}}/forgeshelf_test cargo test -p shelf-persistence --test repository -- --test-threads=1"
 
+  test:clients:
+    desc: "apt (Debian 13) et dnf (Fedora 43) installent un vrai paquet depuis Forgeshelf, en anonyme puis avec un token (podman, réseau)"
+    cmds:
+      - "bun scripts/client-e2e.ts"
+
   test:e2e:
     desc: "Tests end-to-end Playwright (task test:e2e -- <filtre>)"
     deps: ["deps:web"]

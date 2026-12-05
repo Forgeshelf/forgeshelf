@@ -88,13 +88,14 @@ async fn serve(
         .find_shelf(format, slug)
         .await?
         .ok_or_else(not_found)?;
-    authorize(req, ctx, &shelf).await?;
-
+    // The public key is public even for a private shelf: dnf fetches its
+    // `gpgkey` without the repository credentials.
     if tail == "public.key" {
         return Ok(HttpResponse::Ok()
             .content_type("application/pgp-keys")
             .body(ctx.key.signer.public_key_armored()));
     }
+    authorize(req, ctx, &shelf).await?;
     let (channel, path) = match format {
         // dists/<channel>/… and pool/… share the shelf root.
         ShelfFormat::Apt => {
