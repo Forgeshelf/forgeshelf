@@ -1,5 +1,5 @@
-//! `.rpm` parsing on packages built in memory. Real packages from GitHub
-//! releases come with task 2.5.
+//! `.rpm` parsing on packages built in memory. Real packages:
+//! `real_packages.rs`.
 
 use shelf_core::range::{LadderReader, RangeError};
 use shelf_formats::FormatError;

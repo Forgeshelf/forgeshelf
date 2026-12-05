@@ -1,5 +1,5 @@
 //! `.deb` parsing on packages built in memory, one per control.tar
-//! compression. Real packages from GitHub releases come with task 2.5.
+//! compression. Real packages: `real_packages.rs`.
 
 use std::io::Write;
 
