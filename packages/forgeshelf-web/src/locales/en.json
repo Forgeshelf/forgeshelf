@@ -5,7 +5,8 @@
   },
   "nav": {
     "home": "Dashboard",
-    "menu": "Menu"
+    "menu": "Menu",
+    "sources": "Sources"
   },
   "home": {
     "title": "Welcome to Forgeshelf",
@@ -35,5 +36,50 @@
     "roleAdmin": "Administrator",
     "roleUser": "User",
     "logout": "Sign out"
+  },
+  "common": {
+    "cancel": "Cancel",
+    "save": "Save",
+    "delete": "Delete",
+    "forbidden": "You do not have the rights for this action.",
+    "failed": "Something went wrong, try again."
+  },
+  "sources": {
+    "title": "Sources",
+    "add": "Add a source",
+    "edit": "Edit the source",
+    "repository": "GitHub repository",
+    "repositoryHint": "owner/repo, or the repository URL",
+    "repositoryInvalid": "Expected owner/repo or a GitHub URL",
+    "formats": "Package formats",
+    "architectures": "Architectures",
+    "architecturesHint": "Empty: every architecture",
+    "includePattern": "Include (regex on file names)",
+    "excludePattern": "Exclude (regex on file names)",
+    "keepReleases": "Releases kept",
+    "keepReleasesHint": "The N newest; empty keeps up to 1000",
+    "pollInterval": "Check for releases",
+    "includePrereleases": "Include prereleases",
+    "enabled": "Enabled",
+    "lastPoll": "Last check",
+    "never": "Never",
+    "status": "Status",
+    "statusOk": "Up to date",
+    "statusError": "Error",
+    "statusPending": "Pending",
+    "disabled": "disabled",
+    "pollNow": "Check now",
+    "empty": "No source yet: add a GitHub repository to start.",
+    "created": "{name} added, first check queued.",
+    "saved": "{name} saved.",
+    "deleted": "{name} deleted.",
+    "pollQueued": "Check of {name} queued.",
+    "deleteTitle": "Delete this source?",
+    "deleteMessage": "{name} and its stored releases will be deleted. Packages already cached are kept.",
+    "every15m": "Every 15 minutes",
+    "everyHour": "Every hour",
+    "every6h": "Every 6 hours",
+    "everyDay": "Every day",
+    "everyMinutes": "Every {n} minutes"
   }
 }

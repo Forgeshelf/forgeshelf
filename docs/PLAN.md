@@ -238,7 +238,8 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 
 - [x] 5.1 Créer le layout, la page de login et le store d'auth Pinia, et compléter `@forgeshelf/client` au fil de l'API
 - [ ] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
-- [ ] 5.2 Écrire la page Sources : ajout `owner/repo` avec autocomplétion GitHub et aperçu des assets détectés par format, puis sélection des formats et filtres
+- [x] 5.2 Écrire la page Sources : liste (formats, dernière vérification, état), ajout depuis `owner/repo` ou une URL GitHub, choix des formats et filtres, édition, suppression avec confirmation, « Vérifier maintenant »
+- [ ] 5.2b Ajouter l'autocomplétion GitHub et l'aperçu des assets détectés par format, avec la route backend correspondante (recherche de dépôts, liste des assets de la dernière release)
 - [ ] 5.3 Écrire le détail d'une Source : releases, assets, état de parsing, erreurs
 - [ ] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code)
 - [ ] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation

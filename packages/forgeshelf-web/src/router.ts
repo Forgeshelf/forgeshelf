@@ -25,7 +25,10 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/',
     component: MainLayout,
-    children: [{ path: '', name: 'home', component: () => import('@/views/HomeView.vue') }],
+    children: [
+      { path: '', name: 'home', component: () => import('@/views/HomeView.vue') },
+      { path: 'sources', name: 'sources', component: () => import('@/views/SourcesView.vue') },
+    ],
   },
   { path: '/:pathMatch(.*)*', redirect: { name: 'home' } },
 ];

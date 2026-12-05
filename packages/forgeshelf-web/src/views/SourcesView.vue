@@ -1,0 +1,231 @@
+<script setup lang="ts">
+import { HttpError, isForbiddenError, type Source, type SourceInput } from '@forgeshelf/client';
+import { onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
+
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import SourceDialog from '@/components/SourceDialog.vue';
+import { client } from '@/services/client';
+import { relativeTime } from '@/services/format';
+
+const { t, locale } = useI18n();
+
+const sources = ref<Source[]>([]);
+const loading = ref(true);
+const loadError = ref<string | null>(null);
+
+const dialog = ref(false);
+const editing = ref<Source | null>(null);
+const saving = ref(false);
+const saveError = ref<string | null>(null);
+
+const toDelete = ref<Source | null>(null);
+const confirmOpen = ref(false);
+const deleting = ref(false);
+
+const snackbar = ref({ show: false, text: '', color: 'success' });
+
+const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 'success' };
+
+function message(e: unknown): string {
+  if (isForbiddenError(e)) return t('common.forbidden');
+  return e instanceof HttpError ? e.message.replace(/^HTTP \d+: /, '') : t('common.failed');
+}
+
+function notify(text: string, color = 'success') {
+  snackbar.value = { show: true, text, color };
+}
+
+async function load() {
+  loading.value = true;
+  loadError.value = null;
+  try {
+    sources.value = await client.listSources();
+  } catch (e) {
+    loadError.value = message(e);
+  } finally {
+    loading.value = false;
+  }
+}
+onMounted(load);
+
+function openCreate() {
+  editing.value = null;
+  saveError.value = null;
+  dialog.value = true;
+}
+
+function openEdit(source: Source) {
+  editing.value = source;
+  saveError.value = null;
+  dialog.value = true;
+}
+
+async function save(input: SourceInput) {
+  saving.value = true;
+  saveError.value = null;
+  try {
+    if (editing.value) {
+      await client.updateSource(editing.value.id, input);
+      notify(t('sources.saved', { name: `${input.owner}/${input.repo}` }));
+    } else {
+      await client.createSource(input);
+      notify(t('sources.created', { name: `${input.owner}/${input.repo}` }));
+    }
+    dialog.value = false;
+    await load();
+  } catch (e) {
+    saveError.value = message(e);
+  } finally {
+    saving.value = false;
+  }
+}
+
+function askDelete(source: Source) {
+  toDelete.value = source;
+  confirmOpen.value = true;
+}
+
+async function confirmDelete() {
+  if (!toDelete.value) return;
+  deleting.value = true;
+  try {
+    await client.deleteSource(toDelete.value.id);
+    notify(t('sources.deleted', { name: `${toDelete.value.owner}/${toDelete.value.repo}` }));
+    confirmOpen.value = false;
+    await load();
+  } catch (e) {
+    notify(message(e), 'error');
+  } finally {
+    deleting.value = false;
+  }
+}
+
+async function poll(source: Source) {
+  try {
+    await client.pollSource(source.id);
+    notify(t('sources.pollQueued', { name: `${source.owner}/${source.repo}` }));
+  } catch (e) {
+    notify(message(e), 'error');
+  }
+}
+
+const headers = [
+  { key: 'repo', title: 'sources.repository' },
+  { key: 'formats', title: 'sources.formats' },
+  { key: 'lastPolledAt', title: 'sources.lastPoll' },
+  { key: 'status', title: 'sources.status' },
+  { key: 'actions', title: '', align: 'end' as const, sortable: false },
+];
+</script>
+
+<template>
+  <div class="d-flex align-center mb-6">
+    <h1 class="text-h4">{{ t('sources.title') }}</h1>
+    <v-spacer />
+    <v-btn color="accent" variant="flat" prepend-icon="mdi-plus" data-test="add-source" @click="openCreate">
+      {{ t('sources.add') }}
+    </v-btn>
+  </div>
+
+  <v-alert v-if="loadError" type="error" variant="tonal" class="mb-4">{{ loadError }}</v-alert>
+
+  <v-card variant="outlined">
+    <v-data-table
+      :headers="headers.map((h) => ({ ...h, title: h.title ? t(h.title) : '' }))"
+      :items="sources"
+      :loading="loading"
+      item-value="id"
+      :no-data-text="t('sources.empty')"
+      density="comfortable"
+      data-test="sources-table"
+    >
+      <template #[`item.repo`]="{ item }">
+        <div class="d-flex align-center">
+          <v-icon icon="mdi-github" size="small" class="me-2" />
+          <a
+            :href="`https://github.com/${item.owner}/${item.repo}`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="font-weight-medium text-high-emphasis text-decoration-none"
+          >
+            {{ item.owner }}/{{ item.repo }}
+          </a>
+          <v-chip v-if="!item.enabled" size="x-small" class="ms-2">{{ t('sources.disabled') }}</v-chip>
+        </div>
+      </template>
+      <template #[`item.formats`]="{ item }">
+        <v-chip
+          v-for="f in item.formats"
+          :key="f"
+          size="small"
+          variant="tonal"
+          :color="FORMAT_COLORS[f]"
+          class="me-1"
+        >
+          {{ f }}
+        </v-chip>
+      </template>
+      <template #[`item.lastPolledAt`]="{ item }">
+        <span v-if="item.lastPolledAt" :title="new Date(item.lastPolledAt).toLocaleString(locale)">
+          {{ relativeTime(item.lastPolledAt, locale) }}
+        </span>
+        <span v-else class="text-medium-emphasis">{{ t('sources.never') }}</span>
+      </template>
+      <template #[`item.status`]="{ item }">
+        <v-tooltip v-if="item.lastError" :text="item.lastError" location="top">
+          <template #activator="{ props }">
+            <v-chip v-bind="props" size="small" color="error" prepend-icon="mdi-alert-circle">
+              {{ t('sources.statusError') }}
+            </v-chip>
+          </template>
+        </v-tooltip>
+        <v-chip v-else-if="item.lastPolledAt" size="small" color="success" prepend-icon="mdi-check-circle">
+          {{ t('sources.statusOk') }}
+        </v-chip>
+        <v-chip v-else size="small" prepend-icon="mdi-timer-sand">{{ t('sources.statusPending') }}</v-chip>
+      </template>
+      <template #[`item.actions`]="{ item }">
+        <v-btn
+          icon="mdi-sync"
+          size="small"
+          variant="text"
+          :aria-label="t('sources.pollNow')"
+          :disabled="!item.enabled"
+          data-test="poll-source"
+          @click="poll(item)"
+        />
+        <v-btn
+          icon="mdi-pencil"
+          size="small"
+          variant="text"
+          :aria-label="t('sources.edit')"
+          data-test="edit-source"
+          @click="openEdit(item)"
+        />
+        <v-btn
+          icon="mdi-delete"
+          size="small"
+          variant="text"
+          color="error"
+          :aria-label="t('common.delete')"
+          data-test="delete-source"
+          @click="askDelete(item)"
+        />
+      </template>
+    </v-data-table>
+  </v-card>
+
+  <SourceDialog v-model="dialog" :source="editing" :error="saveError" :saving="saving" @submit="save" />
+  <ConfirmDialog
+    v-model="confirmOpen"
+    :title="t('sources.deleteTitle')"
+    :message="t('sources.deleteMessage', { name: toDelete ? `${toDelete.owner}/${toDelete.repo}` : '' })"
+    :confirm-label="t('common.delete')"
+    :loading="deleting"
+    @confirm="confirmDelete"
+  />
+  <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="4000" data-test="snackbar">
+    {{ snackbar.text }}
+  </v-snackbar>
+</template>

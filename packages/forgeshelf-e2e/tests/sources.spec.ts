@@ -1,0 +1,45 @@
+import { expect, test } from '@playwright/test';
+
+import { signIn } from '../fixtures/ui';
+
+test('a source is added, edited, checked and deleted', async ({ page }) => {
+  const repo = `e2e-${Date.now()}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Sources' }).click();
+  await expect(page.getByRole('heading', { name: 'Sources' })).toBeVisible();
+
+  // Add, from a GitHub URL, with two formats.
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`https://github.com/example/${repo}`);
+  await page.getByTestId('format-rpm').click();
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`example/${repo} added`);
+  const row = page.getByRole('row', { name: new RegExp(`example/${repo}`) });
+  await expect(row).toContainText('deb');
+  await expect(row).toContainText('rpm');
+  await expect(row).toContainText('Pending');
+
+  // The same repository cannot be added twice.
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('source-error')).toHaveText('this repository is already watched');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  // Edit: drop rpm.
+  await row.getByTestId('edit-source').click();
+  await page.getByTestId('format-rpm').click();
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('saved');
+  await expect(row).not.toContainText('rpm');
+
+  // The e2e backend runs without polling: checking now is refused clearly.
+  await row.getByTestId('poll-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('background polling is disabled');
+
+  // Delete, after confirmation.
+  await row.getByTestId('delete-source').click();
+  await page.getByTestId('confirm').click();
+  await expect(page.getByTestId('snackbar')).toContainText('deleted');
+  await expect(row).toHaveCount(0);
+});
