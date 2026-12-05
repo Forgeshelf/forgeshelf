@@ -67,3 +67,21 @@ test('a source opens on its detail page', async ({ page }) => {
   await page.getByRole('link', { name: 'Sources' }).first().click();
   await expect(page.getByRole('heading', { name: 'Sources' })).toBeVisible();
 });
+
+test('the dashboard counts the sources and links to them', async ({ page }) => {
+  await signIn(page);
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByTestId('no-activity')).toBeVisible();
+  const before = Number(await page.getByTestId('kpi-sources').locator('.v-card-title').innerText());
+
+  await page.goto('/sources');
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`example/dash-${Date.now()}`);
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('added');
+
+  await page.getByRole('link', { name: 'Dashboard' }).click();
+  // Other tests add sources in parallel: at least one more.
+  const count = page.getByTestId('kpi-sources').locator('.v-card-title');
+  await expect.poll(async () => Number(await count.innerText())).toBeGreaterThan(before);
+});

@@ -9,9 +9,6 @@
     "sources": "Sources"
   },
   "home": {
-    "title": "Bienvenue sur Forgeshelf",
-    "intro": "Surveillez les releases des forges et servez leurs packages en dépôts apt, rpm et F-Droid.",
-    "apiStatus": "État de l'API",
     "apiUp": "En ligne (v{version})",
     "apiDown": "Injoignable",
     "apiChecking": "Vérification…"
@@ -106,5 +103,21 @@
     "copied": "Copié dans le presse-papiers.",
     "download": "Télécharger depuis GitHub",
     "lastCheck": "Dernière vérification :"
+  },
+  "dashboard": {
+    "title": "Tableau de bord",
+    "sources": "Sources",
+    "enabled": "{n} activées",
+    "failing": "Sources en erreur",
+    "seeBelow": "Voir la liste ci-dessous",
+    "allGood": "Toutes les vérifications ont réussi",
+    "newReleases": "Nouvelles releases",
+    "last7days": "7 derniers jours",
+    "activity": "Activité récente",
+    "noActivity": "Aucune nouvelle release pour l'instant. Les releases publiées après la première vérification d'une source apparaissent ici.",
+    "published": "publiée {when}",
+    "attention": "À surveiller",
+    "noFailing": "Toutes les sources sont vérifiées sans erreur.",
+    "noSources": "Aucune source : ajoutez un dépôt GitHub pour commencer."
   }
 }

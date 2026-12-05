@@ -16,12 +16,12 @@ test('signing in opens the dashboard, signing out comes back to the login page',
   await page.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole('heading', { name: 'Welcome to Forgeshelf' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   await expect(page.getByTestId('api-status')).toContainText(/Online \(v\d+\.\d+\.\d+\)/);
 
   // The session survives a reload.
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'Welcome to Forgeshelf' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
   await page.getByTestId('user-menu').click();
   await expect(page.getByTestId('user-name')).toContainText('Administrator');

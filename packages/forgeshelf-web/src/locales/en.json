@@ -9,9 +9,6 @@
     "sources": "Sources"
   },
   "home": {
-    "title": "Welcome to Forgeshelf",
-    "intro": "Watch forge releases and serve their packages as apt, rpm and F-Droid repositories.",
-    "apiStatus": "API status",
     "apiUp": "Online (v{version})",
     "apiDown": "Unreachable",
     "apiChecking": "Checking…"
@@ -106,5 +103,21 @@
     "copied": "Copied to the clipboard.",
     "download": "Download from GitHub",
     "lastCheck": "Last check:"
+  },
+  "dashboard": {
+    "title": "Dashboard",
+    "sources": "Sources",
+    "enabled": "{n} enabled",
+    "failing": "Sources in error",
+    "seeBelow": "See the list below",
+    "allGood": "Every check succeeded",
+    "newReleases": "New releases",
+    "last7days": "Last 7 days",
+    "activity": "Recent activity",
+    "noActivity": "No new release yet. Releases published after the first check of a source show up here.",
+    "published": "published {when}",
+    "attention": "Needs attention",
+    "noFailing": "Every source is checked without error.",
+    "noSources": "No source yet: add a GitHub repository to start."
   }
 }
