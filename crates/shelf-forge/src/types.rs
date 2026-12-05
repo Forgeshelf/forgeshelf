@@ -1,0 +1,119 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use shelf_core::model::ForgeKind;
+
+/// `owner/repo` on a forge.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoRef {
+    pub owner: String,
+    pub repo: String,
+}
+
+impl RepoRef {
+    pub fn new(owner: impl Into<String>, repo: impl Into<String>) -> Self {
+        Self {
+            owner: owner.into(),
+            repo: repo.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for RepoRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.owner, self.repo)
+    }
+}
+
+/// A published release. Drafts are never returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeRelease {
+    /// Forge-side id, stable across tag renames.
+    pub id: String,
+    pub tag: String,
+    pub name: Option<String>,
+    pub prerelease: bool,
+    pub published_at: DateTime<Utc>,
+    pub assets: Vec<ForgeAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeAsset {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    /// Lowercase hex SHA-256 when the forge publishes it.
+    pub sha256: Option<String>,
+    /// Public download URL (may redirect to a CDN).
+    pub download_url: String,
+    pub content_type: Option<String>,
+}
+
+/// Result of a conditional request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed<T> {
+    /// The forge answered 304 to `If-None-Match`: nothing changed.
+    NotModified,
+    Modified {
+        value: T,
+        /// Send back on the next request.
+        etag: Option<String>,
+    },
+}
+
+/// API quota reported by the forge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimit {
+    pub remaining: u32,
+    pub reset_at: DateTime<Utc>,
+}
+
+/// `Forge::list_releases` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseList {
+    pub releases: Changed<Vec<ForgeRelease>>,
+    /// Quota after the last request, when the forge reports it.
+    pub rate_limit: Option<RateLimit>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ForgeError {
+    #[error("repository not found or not accessible")]
+    NotFound,
+    #[error("the forge rejected the credentials")]
+    Unauthorized,
+    /// Quota exhausted: retry after `reset_at`.
+    #[error("rate limited until {reset_at}")]
+    RateLimited { reset_at: DateTime<Utc> },
+    #[error("unexpected HTTP status {status}")]
+    Status { status: u16 },
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("unexpected response: {0}")]
+    Decode(String),
+}
+
+impl ForgeError {
+    /// Whether retrying later may succeed (as opposed to fixing the source).
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited { .. } | Self::Network(_) | Self::Status { status: 500.. }
+        )
+    }
+}
+
+#[async_trait]
+pub trait Forge: Send + Sync {
+    fn kind(&self) -> ForgeKind;
+
+    /// Every published release of `repo`, newest first, up to `max_releases`.
+    /// `etag` is the value returned by the previous call: when nothing
+    /// changed, the forge answers `NotModified` without counting the request
+    /// against the quota (GitHub).
+    async fn list_releases(
+        &self,
+        repo: &RepoRef,
+        etag: Option<&str>,
+        max_releases: usize,
+    ) -> Result<ReleaseList, ForgeError>;
+}

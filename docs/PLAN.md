@@ -91,7 +91,7 @@ Shelf (étagère)  = un dépôt publié, d'un format donné (apt | rpm | fdroid)
 | Logs | `log` + `env_logger`, plus un middleware request-id | GearTrack |
 | Erreurs | `thiserror` 2 dans les crates lib, `anyhow` dans le binaire | GearTrack |
 | IDs | `uuid` v7 | GearTrack |
-| Client forge | `reqwest` 0.13 (rustls, Range, ETag) | nouveau |
+| Client forge | `reqwest` 0.13 (rustls avec aws-lc-rs, pour l'échange de clés post-quantique ; Range, ETag) | nouveau |
 | Stockage | `opendal` 0.60 (FS, S3) | nouveau |
 | Parsing `.deb` | `ar` + `tar` + `flate2` / `liblzma` / `zstd` | nouveau |
 | Parsing `.rpm` | `rpm` (rpm-rs), ou un parser d'en-tête maison | nouveau |
@@ -200,7 +200,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 0.8 Ajouter `docker/` (http et web avec Caddy, qui proxifie aussi `/apt/*`, `/rpm/*`, `/fdroid/*` et `/s/*`, avec le slash final pour que `/s` ne capture pas d'autres chemins) et `docker-compose.yml` (postgres:19)
 
 ### Phase 1 — Surveillance GitHub (≈ 4 j)
-- [ ] 1.1 Définir le trait `Forge` et l'implémenter pour GitHub (releases paginées, token, ETag)
+- [x] 1.1 Définir le trait `Forge` et l'implémenter pour GitHub (releases paginées, token, ETag)
 - [ ] 1.2 Écrire le CRUD des Sources (API) avec les règles de sélection : formats, regex, architectures, N dernières releases, prerelease
 - [ ] 1.3 Écrire le worker de polling (intervalle par source, backoff, compteur de rate limit)
 - [ ] 1.4 Synchroniser `releases` et `assets` en base, en excluant les drafts et les assets sans digest
