@@ -1,0 +1,10 @@
+[package]
+name = "shelf-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Forgeshelf blob storage and lazy binary cache"
+[dependencies]
+shelf-core.workspace = true
