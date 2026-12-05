@@ -52,7 +52,36 @@ async fn the_feed_lists_recent_events_for_readers() {
     assert_eq!(list[0]["repo"], "bat");
     assert!(list[0].get("publishedAt").is_some());
 
+    // The summary counts every release of the period, beyond any page size.
+    let resp = test::call_service(
+        &app,
+        get(
+            "/api/v1/events/summary?days=7",
+            Some(&common::token(&admin)),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["days"], 7);
+    assert_eq!(body["releasesPublished"], 3);
+    let resp = test::call_service(
+        &app,
+        get(
+            "/api/v1/events/summary?days=9999",
+            Some(&common::token(&admin)),
+        ),
+    )
+    .await;
+    assert_eq!(test::read_body_json::<Value, _>(resp).await["days"], 365);
+
     let resp = test::call_service(&app, get("/api/v1/events", Some(&common::token(&nobody)))).await;
+    assert_eq!(resp.status(), 403);
+    let resp = test::call_service(
+        &app,
+        get("/api/v1/events/summary", Some(&common::token(&nobody))),
+    )
+    .await;
     assert_eq!(resp.status(), 403);
     let resp = test::call_service(&app, get("/api/v1/events", None)).await;
     assert_eq!(resp.status(), 401);

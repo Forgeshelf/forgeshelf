@@ -96,4 +96,6 @@ pub trait EventRepository: Send + Sync {
     async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>>;
     /// The `limit` most recent events, newest first.
     async fn list_events(&self, limit: u64) -> Result<Vec<Event>>;
+    /// How many events of `kind` were recorded since `since`.
+    async fn count_events_since(&self, kind: &str, since: DateTime<Utc>) -> Result<u64>;
 }
