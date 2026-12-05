@@ -1,0 +1,284 @@
+# Forgeshelf — Plan de conception
+
+> Proxy cache centralisé, multi-forges, piloté par les releases : surveillance des releases, gestion de dépôts de packages et mise en cache à la demande.
+
+## 1. Principes de conception
+
+| Principe | Pourquoi |
+|---|---|
+| Lecture des en-têtes de package par **HTTP Range** (64 Ko pour un `.deb`, 256 Ko pour un `.rpm`) | Permet de générer les métadonnées **sans télécharger le binaire**. C'est la base du lazy caching. |
+| **Store d'en-têtes parsés**, indexé par le SHA256 de l'asset et versionné (`deb/v1/{sha}`) | Chaque asset n'est parsé qu'une fois, et on peut invalider en changeant de version de parser. |
+| Filtre sur le **digest SHA256 GitHub** (exposé depuis juin 2025) | Fournit des checksums fiables sans avoir téléchargé le fichier. |
+| **Blobs de métadonnées adressés par contenu** (`by-hash`, `{sha}-primary.xml.gz`) | Un client qui lit un `repomd.xml` ou un `InRelease` ancien n'a jamais d'incohérence. |
+| **Snapshot complet ou rien** (503 + `Retry-After` si un en-tête manque) | On ne publie jamais un index partiel. |
+| Hash des IDs de release + digests pour **invalider le cache** | Permet de détecter un changement côté forge à moindre coût. |
+| **Canaux** `stable` et `prerelease` | Le client choisit d'inclure ou non les prereleases. |
+| Signature des métadonnées seulement (`repo_gpgcheck=1`, `gpgcheck=0`) | Les packages ne sont pas re-signés, donc ils n'ont pas besoin d'être téléchargés. |
+| **Snapshots immuables + environnements** (`preprod`, `prod`) qui pointent vers un snapshot | La promotion et le rollback sont atomiques. |
+| Rafraîchissement du `Date:` du Release lors d'un rollback | Sinon apt refuse un Release plus ancien. |
+| Bascule atomique, avec `InRelease` remplacé en dernier | Les clients ne voient jamais d'état cassé. |
+| **File de tâches** + logs par étapes visibles en direct dans l'interface | Donne de la visibilité sur la synchronisation. |
+| Statistiques d'accès comptées dans l'application | Pas besoin de parser les logs d'un reverse proxy. |
+| Génération des métadonnées en Rust natif, **sans appels shell** (pas d'apt-ftparchive, de createrepo_c ni de gpg) | Ni injection de commande, ni dépendance système. Le code est testable unitairement. |
+| `repomd.xml` **signé**, clé par instance avec option par shelf | Cohérence de sécurité entre apt et rpm. |
+
+## 2. Concepts métier
+
+```
+Forge (GitHub, plus tard GitLab, Forgejo/Codeberg)
+  └─ Source       = un dépôt surveillé (owner/repo) + règles de sélection
+       └─ Release → Asset (fichier .deb/.rpm/.apk + digest)
+                      └─ PackageMeta (en-tête parsé, indexé par sha256)
+
+Shelf (étagère)  = un dépôt publié, d'un format donné (apt | rpm | fdroid)
+  ├─ agrège N Sources (ou une seule)
+  ├─ Channel : stable | prerelease
+  ├─ Snapshot : état figé et signé des métadonnées
+  └─ Environment (optionnel) : prod → snapshot X
+```
+
+- **Source** : on déclare `owner/repo`, puis on coche les formats voulus (`deb`, `rpm`, `apk`). On peut ajouter des filtres : regex d'inclusion ou d'exclusion sur le nom des assets, architectures, garder les N dernières releases, inclure ou non les prereleases.
+- **Shelf** : c'est ce que voient les clients.
+  - **MVP : une shelf agrégée unique par format.** Elle regroupe toutes les sources qui ont coché ce format.
+    - `/apt` → `deb https://forgeshelf/apt stable main`
+    - `/rpm` → `baseurl=https://forgeshelf/rpm`
+    - `/fdroid/repo` → URL à ajouter dans F-Droid
+  - **Ensuite : plusieurs shelves par format** (`/s/{shelf}/apt`, …). On choisit les sources de chaque shelf, et on peut ajouter une shelf automatique par source.
+  - Le modèle de données prévoit plusieurs shelves dès le départ. Au MVP, seule la shelf `default` est créée par format, et l'interface ne permet pas d'en ajouter d'autres.
+- **Visibilité** : chaque shelf est `public` (accès anonyme) ou `private` (authentification obligatoire).
+  - Les clients s'authentifient en HTTP Basic, avec un **token de lecture** comme mot de passe :
+    - apt : `/etc/apt/auth.conf.d/forgeshelf.conf`
+    - dnf : `username=` et `password=` dans le `.repo`
+    - F-Droid : identifiants du dépôt
+  - Une source n'apparaît que dans les shelves qui la contiennent. On ne génère pas d'index différent selon l'utilisateur.
+  - Au MVP, la visibilité se règle donc par format. Un format est entièrement public ou entièrement privé.
+- **Lazy cache** :
+  - Les métadonnées sont générées à partir des en-têtes, récupérés par Range.
+  - Un binaire n'est téléchargé qu'à la **première requête client**. Il est alors streamé vers le client et écrit en cache en même temps, puis vérifié contre le digest.
+  - Les requêtes suivantes sont servies depuis le cache.
+  - Une politique d'éviction (taille max ou ancienneté) vide le cache.
+
+## 3. Architecture technique
+
+> La stack reprend celle de **GearTrack**, sans la partie Tauri : workspace Cargo en couches (core / persistence / http), Actix-web, sea-orm, JWT + argon2, casbin, monorepo bun avec Vue 3 + Vuetify, devbox, Taskfile, prek, deux images Docker derrière Caddy.
+
+```
+┌─ web (Caddy) ───────────────────────────────────────────────┐
+│  /            front Vue 3 + Vuetify (statique, SPA)         │
+│  /api/*       ─┐                                            │
+│  /apt/* /rpm/* /fdroid/* /s/* ─┴─► reverse_proxy http:8080  │
+└─────────────────────────────────────────────────────────────┘
+┌─ http (binaire Rust shelf-http) ────────────────────────────┐
+│ Actix-web                                                   │
+│  ├─ /api/v1/*   API REST (JWT, contrôle casbin)             │
+│  ├─ /apt /rpm /fdroid  shelves (anonyme ou HTTP Basic)      │
+│  └─ /health                                                 │
+│ Workers tokio : poller · indexer · publisher · janitor      │
+│ Stockage : SQLite ou PostgreSQL (sea-orm)                   │
+│            blobs + cache binaires via OpenDAL (FS | S3)     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Stack backend (Rust 1.95, edition 2021, licence MPL-2.0)
+
+| Besoin | Choix | Origine |
+|---|---|---|
+| HTTP | `actix-web` 4 + `actix-cors` | GearTrack |
+| Base de données | `sea-orm` 1.1 + `sea-orm-migration`, features `sqlx-sqlite` et `sqlx-postgres`. `connect()` choisit le backend selon `DATABASE_URL`, `map_db_err()` traduit les erreurs (unicité, conflit). | GearTrack (`gear-persistence/src/db.rs`) |
+| Auth UI / API | `argon2` pour les mots de passe, `jsonwebtoken` pour le JWT (`JWT_SECRET`, `JWT_TTL_HOURS`), extracteur Actix `AuthUser` | GearTrack (`gear-http/src/auth.rs`) |
+| Permissions | `casbin` 2.20 (`runtime-tokio`, `incremental`), avec `MemoryAdapter` rechargé depuis la base. Détails plus bas. | GearTrack (`gear-http/src/rbac.rs`) |
+| Auth clients apt/dnf/F-Droid | HTTP Basic, avec un token de lecture hashé en SHA256 | nouveau |
+| Logs | `log` + `env_logger`, plus un middleware request-id | GearTrack |
+| Erreurs | `thiserror` dans les crates lib, `anyhow` dans le binaire | GearTrack |
+| IDs | `uuid` v7 | GearTrack |
+| Client forge | `reqwest` (rustls, Range, ETag) | nouveau |
+| Stockage | `opendal` (FS, S3) | nouveau |
+| Parsing `.deb` | `ar` + `tar` + `flate2` / `liblzma` / `zstd` | nouveau |
+| Parsing `.rpm` | `rpm` (rpm-rs), ou un parser d'en-tête maison | nouveau |
+| Parsing `.apk` | `zip` (central directory par Range) + `axmldecoder` + parsing de l'APK Signing Block | nouveau |
+| XML | `quick-xml` | nouveau |
+| Signature OpenPGP | `pgp` (rPGP) | nouveau |
+| Signature F-Droid | `cms` + `rsa` + `x509-cert` (RustCrypto) | nouveau |
+| Planification | `tokio` (intervalles), `tokio-cron-scheduler` si besoin | nouveau |
+
+### Permissions (casbin)
+
+On garde le schéma de GearTrack : modèle `sub, obj, act` avec un matcher d'égalité stricte. Les niveaux implicites sont **pré-expansés au chargement** des policies, donc `enforce()` se réduit à une recherche dans un index. Les policies sont reconstruites depuis la table `grants` au démarrage et après chaque modification, avec un verrou de rechargement.
+
+| Élément | Valeurs |
+|---|---|
+| Sujets | `user:<uuid>` (session UI/API), `token:<uuid>` (token de lecture), `anonymous` |
+| Objets | `instance`, `shelf:<uuid>`, `source:<uuid>` |
+| Actions (niveaux) | `read` < `maintain` < `admin`. `admin` implique `maintain` et `read`. |
+
+Règles :
+- **Shelf `public`** : on ajoute la policy `anonymous, shelf:<id>, read`. Passer la shelf en `private` retire la ligne. La visibilité est donc gérée par casbin, sans cas particulier dans le code.
+- **Token de lecture** : il reçoit `read` sur une ou plusieurs shelves (au MVP, sur toutes les shelves `default`).
+- **Instance admin** (`users.role = admin`) : contourne casbin, comme `OrgAuthority::InstanceAdmin` dans GearTrack.
+- **Maintainer** : peut gérer les sources et déclencher une synchronisation ou une republication, mais pas les utilisateurs ni les clés.
+- Un refus renvoie toujours **403**, que l'objet existe ou non (`require_access`). Pour les endpoints de dépôt anonymes : 401 avec `WWW-Authenticate: Basic`, pour que apt et dnf envoient leurs identifiants.
+
+### Stack frontend (monorepo bun)
+
+Reprise de `packages/gear-web` sans `@tauri-apps/api` ni `zxing-wasm` :
+- Vue 3.5, Vuetify 3 (`vite-plugin-vuetify`), `@mdi/font`, `@fontsource-variable/inter`
+- Pinia avec `pinia-plugin-persistedstate`, vue-router 4
+- vue-i18n (FR/EN)
+- `qrcode`, utile pour afficher l'URL du dépôt F-Droid
+- Vite 6, TypeScript 5.9, `vue-tsc`, Vitest + `happy-dom` + `@vue/test-utils`
+- **`@forgeshelf/client`** : client TypeScript écrit à la main sur le modèle de `gear-client`, sans l'implémentation Tauri (seulement `http.ts`, `auth.ts`, `errors.ts`, `types.ts`)
+- **`@forgeshelf/e2e`** : tests Playwright sur le backend et le front
+
+### Organisation du code
+
+```
+forgeshelf/
+├─ Cargo.toml                 workspace + [workspace.dependencies]
+├─ crates/
+│  ├─ shelf-core/             modèles, traits Repository, services métier (sans I/O)
+│  ├─ shelf-persistence/      entités sea-orm, migrations mNNNN_*.rs, SeaOrmRepository
+│  ├─ shelf-forge/            trait Forge + impl GitHub (Forgejo/GitLab ensuite)
+│  ├─ shelf-formats/          parsers deb/rpm/apk + générateurs apt/rpm/fdroid
+│  ├─ shelf-signing/          OpenPGP + signature JAR
+│  ├─ shelf-storage/          OpenDAL, cache LRU, single-flight
+│  └─ shelf-http/             main Actix, handlers, auth.rs, rbac.rs, casbin/model.conf,
+│                             workers ; tests/ d'intégration (SQLite en mémoire)
+├─ packages/
+│  ├─ forgeshelf-web/
+│  ├─ forgeshelf-client/
+│  └─ forgeshelf-e2e/
+├─ docker/  http.Dockerfile · web.Dockerfile · Caddyfile
+├─ docker-compose.yml         db (postgres:18) + http + web
+├─ devbox.json · Taskfile.yml · prek.toml · .taplo.toml · .cargo/audit.toml
+├─ package.json (workspaces bun) · .env.example · .envrc
+└─ README.md · README.fr.md
+```
+
+### Traits d'extension
+
+```rust
+#[async_trait]
+trait Forge {
+    async fn list_releases(&self, repo: &RepoRef, etag: Option<&str>) -> Result<Changed<Vec<Release>>>;
+    async fn asset_url(&self, asset: &Asset) -> Result<Url>;
+    fn auth_headers(&self) -> HeaderMap;
+}
+
+trait PackageFormat {            // deb, rpm, apk
+    fn matches(&self, asset: &Asset) -> bool;
+    async fn read_meta(&self, src: &dyn RangeReader) -> Result<PackageMeta>;
+}
+
+trait RepoPublisher {            // apt, rpm, fdroid
+    async fn build(&self, pkgs: &[PackageEntry], signer: &Signer) -> Result<Snapshot>;
+    fn route(&self, path: &str, snap: &Snapshot) -> Resolved; // blob | binaire | 404
+}
+```
+
+## 4. Points d'attention
+
+1. **APK Android et dépôt F-Droid** : il faut parser l'AndroidManifest binaire (package, versionCode, minSdk), récupérer le certificat du signataire et l'icône. Il faut aussi signer l'index au format JAR (PKCS#7). C'est le format le plus coûteux : on le traite en dernier.
+2. **Un APK qui n'est pas signé** par le développeur ne s'installe pas. On exclut ces fichiers et on le signale dans l'interface.
+3. **Rate limit GitHub** : 5000 requêtes/h avec un token. On utilise les requêtes conditionnelles (`If-None-Match`, les réponses 304 ne sont pas décomptées) et un intervalle de polling adaptatif. Les webhooks sont prévus en option.
+4. **Ordre des versions** : il faut comparer les versions Debian (epoch:upstream-revision), rpmvercmp et le versionCode Android. On s'appuie sur les crates existantes ou sur des tests de référence.
+5. **Intégrité du cache** : un binaire n'est publié dans le cache qu'après vérification du SHA256. Le streaming vers le client se fait en parallèle. Si le hash est faux, on supprime le fichier et on renvoie une erreur sur la requête suivante.
+6. **Pas de re-signature des packages par défaut** (`gpgcheck=0`, `repo_gpgcheck=1`). La re-signature RPM pourra être une option, mais elle impose de télécharger le binaire et va donc contre le lazy caching.
+
+## 5. Liste des tâches
+
+Estimations pour une personne seule, à temps partiel raisonnable. j = jour de travail.
+
+### Phase 0 — Socle repris de GearTrack (≈ 3 j)
+- [ ] 0.1 Créer le workspace Cargo (`shelf-core`, `shelf-persistence`, `shelf-http` et les crates vides des autres couches), en reprenant le `[workspace.dependencies]` de GearTrack sans Tauri
+- [ ] 0.2 Créer le monorepo bun : `forgeshelf-web` (copie allégée de `gear-web`), `forgeshelf-client` (sur le modèle de `gear-client`, HTTP seulement), `forgeshelf-e2e` (Playwright)
+- [ ] 0.3 Ajouter `devbox.json` (copie de GearTrack, sans les libs GTK/webkit/gstreamer ni `cargo-tauri`), `Taskfile.yml` (mêmes noms de tâches : `lint`, `fmt`, `test`, `test:e2e`, `dev`, `audit`, `precommit:*`, sans `tauri:*`), `prek.toml`, `.taplo.toml` et `.cargo/audit.toml` (le `CLAUDE.md` reste hors du dépôt, dans le répertoire parent)
+- [ ] 0.4 Mettre en place la CI : `task lint` et `task test`, avec les tests Rust sur SQLite et sur PostgreSQL
+- [ ] 0.5 Créer `shelf-http` : Actix, `/health`, config par variables d'env (`DATABASE_URL`, `JWT_SECRET`, `BIND_ADDR`…), request-id, CORS
+- [ ] 0.6 Écrire les entités sea-orm et les migrations : `users`, `grants`, `read_tokens`, `forges`, `sources`, `releases`, `assets`, `package_meta`, `shelves`, `shelf_sources`, `snapshots`, `cache_entries`, `tasks`
+- [ ] 0.7 Ajouter l'authentification (login, JWT, argon2, admin initial) et casbin (`model.conf`, `Rbac::bootstrap/reload`, `require_access`, policy `anonymous`)
+- [ ] 0.8 Ajouter `docker/` (http et web avec Caddy, qui proxifie aussi `/apt`, `/rpm`, `/fdroid` et `/s`) et `docker-compose.yml` (postgres:18)
+
+### Phase 1 — Surveillance GitHub (≈ 4 j)
+- [ ] 1.1 Définir le trait `Forge` et l'implémenter pour GitHub (releases paginées, token, ETag)
+- [ ] 1.2 Écrire le CRUD des Sources (API) avec les règles de sélection : formats, regex, architectures, N dernières releases, prerelease
+- [ ] 1.3 Écrire le worker de polling (intervalle par source, backoff, compteur de rate limit)
+- [ ] 1.4 Synchroniser `releases` et `assets` en base, en excluant les drafts et les assets sans digest
+- [ ] 1.5 Émettre un événement « nouvelle release » (base des notifications, voir phase 7)
+
+### Phase 2 — Parsing des en-têtes (≈ 5 j)
+- [ ] 2.1 Écrire un `RangeReader` (HTTP Range qui suit les redirections GitHub, avec une échelle de tailles)
+- [ ] 2.2 Écrire le parser `.deb` : ar → `control.tar.{gz,xz,zst}` → champs control
+- [ ] 2.3 Écrire le parser `.rpm` : lead, signature, header, tags nécessaires à primary/filelists/other
+- [ ] 2.4 Mettre en place le store `package_meta` indexé `{format}/v{n}/{sha256}`, avec un indexer à concurrence limitée
+- [ ] 2.5 Écrire les tests sur des fixtures réelles (`.deb` en gz/xz/zst, `.rpm` avec en-têtes UTF-8 et volumineux)
+
+### Phase 3 — Publication APT et RPM (≈ 6 j)
+- [ ] 3.1 Gérer les clés OpenPGP : générer ou importer une clé par instance, une clé par shelf en option, exposer `public.key`
+- [ ] 3.2 Écrire le générateur APT : `Packages(.gz)`, `Release`, `InRelease`, `Release.gpg`, avec `by-hash`
+- [ ] 3.3 Écrire le générateur RPM : primary, filelists et other en `.xml.gz`, `repomd.xml` et `repomd.xml.asc` (noms préfixés par le hash)
+- [ ] 3.4 Créer le modèle Shelf, prévu pour plusieurs shelves. Au MVP, créer automatiquement une shelf `default` par format, qui agrège toutes les sources ayant coché ce format, avec les canaux stable et prerelease.
+- [ ] 3.5 Écrire le publisher : snapshot immuable, blobs adressés par contenu, bascule atomique vers le snapshot courant. Un nouveau snapshot est créé à chaque changement de source.
+- [ ] 3.6 Router `/apt/...` et `/rpm/...` vers la shelf `default` (le routeur est prêt pour `/s/{shelf}/…`)
+- [ ] 3.6b Définir la visibilité d'une shelf (`public` ou `private`, qui ajoute ou retire la policy casbin `anonymous`). Écrire un extracteur Actix HTTP Basic qui transforme un token de lecture en sujet `token:<id>`, et permettre de créer et révoquer ces tokens.
+- [ ] 3.7 Tester de bout en bout dans des conteneurs `debian:13` et `fedora` (`apt update && apt install`, `dnf install`), en anonyme puis avec authentification
+
+### Phase 4 — Lazy cache des binaires (≈ 4 j)
+- [ ] 4.1 Créer l'abstraction de stockage OpenDAL (FS local, S3)
+- [ ] 4.2 Sur cache miss : récupérer depuis la forge, streamer vers le client et écrire en cache en même temps, vérifier le SHA256, puis valider l'entrée
+- [ ] 4.3 Dédupliquer les téléchargements concurrents d'un même asset (single-flight)
+- [ ] 4.4 Supporter les requêtes `Range` et `HEAD` côté client, avec `ETag` et `Last-Modified`
+- [ ] 4.5 Écrire le janitor : éviction LRU par taille max ou âge, purge des snapshots non référencés
+- [ ] 4.6 Gérer les dépôts privés : proxy authentifié, sans jamais rediriger vers une URL portant un token
+
+### Phase 5 — Interface Vue 3 + Vuetify (≈ 6 j)
+- [ ] 5.1 Créer le layout, la page de login et le store d'auth Pinia, et compléter `@forgeshelf/client` au fil de l'API
+- [ ] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
+- [ ] 5.2 Écrire la page Sources : ajout `owner/repo` avec autocomplétion GitHub et aperçu des assets détectés par format, puis sélection des formats et filtres
+- [ ] 5.3 Écrire le détail d'une Source : releases, assets, état de parsing, erreurs
+- [ ] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code)
+- [ ] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation
+- [ ] 5.5 Écrire la page Tâches avec les logs en direct (SSE)
+- [ ] 5.6 Écrire la page Cache et Stats : taille, taux de hit, téléchargements par package
+
+### Phase 6 — Android / F-Droid (≈ 6 j)
+- [ ] 6.1 Écrire le parser APK par Range : EOCD → central directory → `AndroidManifest.xml` → APK Signing Block (certificat signataire)
+- [ ] 6.2 Extraire l'icône (lazy, mise en cache)
+- [ ] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
+- [ ] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
+- [ ] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
+- [ ] 6.6 Tester avec le client F-Droid ou Droid-ify sur un émulateur, en anonyme puis avec authentification
+
+### Phase 7 — Exploitation (≈ 4 j)
+- [ ] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
+- [ ] 7.2 Envoyer les notifications de nouvelle release : webhook, ntfy, email
+- [ ] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
+- [ ] 7.4 Ajouter les environnements (`prod` → snapshot X) avec promotion et rollback, en rafraîchissant `Date:`
+- [ ] 7.5 Écrire la documentation : README, guide d'installation, exemples client
+
+### Phase 8 — Plusieurs shelves par format (≈ 4 j)
+- [ ] 8.0a Écrire l'API et l'interface de CRUD des shelves (nom, format, sources choisies, visibilité)
+- [ ] 8.0b Ajouter les routes `/s/{shelf}/{apt|rpm|fdroid}`, en gardant `/apt`, `/rpm` et `/fdroid` comme alias de `default`
+- [ ] 8.0c Ajouter la shelf automatique par source (`/gh/{owner}/{repo}/…`), désactivable
+- [ ] 8.0d Permettre de restreindre un token de lecture à certaines shelves
+- [ ] 8.0e Permettre en option une clé de signature par shelf
+
+### Phase 9 — Multi-forges (≈ 3 j par forge)
+- [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)
+- [ ] 9.2 Implémenter GitLab (releases + generic packages ; vérifier la disponibilité des digests)
+- [ ] 9.3 Ajouter d'autres formats : Alpine `.apk`, Arch `.pkg.tar.zst`, AppImage
+
+**Total MVP (phases 0 à 5 : APT + RPM, une shelf par format, accès anonyme et authentifié, UI)** : environ 31 jours de travail. Le socle copié de GearTrack fait gagner du temps sur l'auth, la persistance et l'outillage, mais il faut ajouter casbin et la page Utilisateurs.
+**Avec F-Droid (phase 6) et l'exploitation (phase 7)** : environ 41 jours.
+**Avec plusieurs shelves par format (phase 8)** : environ 45 jours.
+
+## 6. Décisions
+
+| Sujet | Décision |
+|---|---|
+| `.apk` | Dépôt **F-Droid** (Android), pas Alpine |
+| Shelves | MVP : **une shelf agrégée par format** (`/apt`, `/rpm`, `/fdroid`). Plusieurs shelves par format en phase 8. Le modèle de données est prévu pour plusieurs shelves dès le départ. |
+| Base de données | **SQLite et PostgreSQL**, via sea-orm, avec des migrations communes et une CI qui teste les deux |
+| Stack | Celle de GearTrack sans Tauri : Actix-web, sea-orm, JWT + argon2, casbin, monorepo bun Vue 3 + Vuetify, devbox, Taskfile, prek, Caddy |
+| Licence | MPL-2.0 (comme GearTrack) |
+| Workflow Git | Une branche et un worktree dédiés par tâche |
+| Accès clients | **Anonyme et authentifié** : visibilité `public` ou `private` par shelf, HTTP Basic avec des tokens de lecture |
