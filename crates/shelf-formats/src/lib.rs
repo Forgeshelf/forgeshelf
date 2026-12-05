@@ -7,5 +7,6 @@
 
 pub mod deb;
 mod error;
+pub mod rpm;
 
 pub use error::FormatError;
