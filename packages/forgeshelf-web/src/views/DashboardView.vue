@@ -16,7 +16,9 @@ const events = ref<ActivityEvent[]>([]);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 
-const WEEK_MS = 7 * 24 * 3600 * 1000;
+/** New releases over the last week, counted by the server (the feed only
+ *  holds the latest events). */
+const weekReleases = ref<number | null>(null);
 
 const failing = computed(() => sources.value.filter((s) => s.enabled && s.lastError));
 const kpis = computed(() => [
@@ -41,19 +43,19 @@ const kpis = computed(() => [
     icon: 'mdi-tag-arrow-up',
     color: 'accent',
     label: t('dashboard.newReleases'),
-    value: String(
-      events.value.filter((e) => Date.now() - new Date(e.createdAt).getTime() < WEEK_MS).length
-    ),
+    value: weekReleases.value === null ? '…' : String(weekReleases.value),
     hint: t('dashboard.last7days'),
   },
 ]);
 
 onMounted(async () => {
-  const [health, list, feed] = await Promise.allSettled([
+  const [health, list, feed, summary] = await Promise.allSettled([
     client.health(),
     client.listSources(),
     client.listEvents(20),
+    client.eventsSummary(7),
   ]);
+  if (summary.status === 'fulfilled') weekReleases.value = summary.value.releasesPublished;
   api.value =
     health.status === 'fulfilled' ? { kind: 'up', version: health.value.version } : { kind: 'down' };
   if (list.status === 'fulfilled') sources.value = list.value;

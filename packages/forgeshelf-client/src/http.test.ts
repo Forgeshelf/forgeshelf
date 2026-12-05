@@ -110,6 +110,13 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('reads the activity summary', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ days: 7, since: '', releasesPublished: 30 }));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await expect(client.eventsSummary()).resolves.toMatchObject({ releasesPublished: 30 });
+    expect(fetchImpl.mock.calls[0][0]).toBe('/api/v1/events/summary?days=7');
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()

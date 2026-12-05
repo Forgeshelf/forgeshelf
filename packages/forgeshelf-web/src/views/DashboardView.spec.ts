@@ -61,6 +61,7 @@ describe('DashboardView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(client, 'health').mockResolvedValue({ status: 'ok', version: '1.2.3', database: 'up' });
+    vi.spyOn(client, 'eventsSummary').mockResolvedValue({ days: 7, since: '', releasesPublished: 0 });
   });
 
   it('summarizes sources, failures and recent releases', async () => {
@@ -74,12 +75,14 @@ describe('DashboardView', () => {
       event('v0.27.0-rc1', 3, true),
       event('v0.26.0', 30),
     ]);
+    // 30 releases this week: more than the feed holds.
+    vi.spyOn(client, 'eventsSummary').mockResolvedValue({ days: 7, since: '', releasesPublished: 30 });
     const wrapper = await mountDashboard();
 
     expect(wrapper.get('[data-test="kpi-sources"]').text()).toContain('3');
     expect(wrapper.get('[data-test="kpi-sources"]').text()).toContain('2 enabled');
     expect(wrapper.get('[data-test="kpi-failing"]').text()).toContain('1');
-    expect(wrapper.get('[data-test="kpi-releases"]').text()).toContain('2');
+    expect(wrapper.get('[data-test="kpi-releases"]').text()).toContain('30');
     expect(wrapper.get('[data-test="failing"]').text()).toContain('sharkdp/gone');
     expect(wrapper.get('[data-test="failing"]').text()).not.toContain('sharkdp/off');
     const activity = wrapper.get('[data-test="activity"]').text();

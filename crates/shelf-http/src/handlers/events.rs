@@ -85,3 +85,38 @@ pub async fn list(
     let events = repo.list_events(limit).await?;
     Ok(web::Json(events.into_iter().map(EventView::from).collect()))
 }
+
+#[derive(Deserialize)]
+pub struct SummaryQuery {
+    days: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryView {
+    days: i64,
+    since: DateTime<Utc>,
+    /// New releases detected over the period (every one, not only the
+    /// latest events).
+    releases_published: u64,
+}
+
+/// `GET /api/v1/events/summary?days=7`: activity counts over the last days
+/// (1 to 365, default 7).
+pub async fn summary(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    query: web::Query<SummaryQuery>,
+) -> Result<web::Json<SummaryView>, ApiError> {
+    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
+        .await?;
+    let days = query.days.unwrap_or(7).clamp(1, 365);
+    let since = Utc::now() - chrono::Duration::days(days);
+    let releases_published = repo.count_events_since("release_published", since).await?;
+    Ok(web::Json(SummaryView {
+        days,
+        since,
+        releases_published,
+    }))
+}

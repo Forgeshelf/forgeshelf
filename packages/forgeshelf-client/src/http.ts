@@ -2,6 +2,7 @@ import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
 import type {
   ActivityEvent,
+  EventsSummary,
   Health,
   LoginResponse,
   Release,
@@ -99,6 +100,11 @@ export class ForgeshelfClient {
   listEvents(limit?: number): Promise<ActivityEvent[]> {
     const query = limit === undefined ? '' : `?limit=${limit}`;
     return this.request<ActivityEvent[]>(`/api/v1/events${query}`);
+  }
+
+  /** Activity counts over the last `days` (default 7). */
+  eventsSummary(days = 7): Promise<EventsSummary> {
+    return this.request<EventsSummary>(`/api/v1/events/summary?days=${days}`);
   }
 
   protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {

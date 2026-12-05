@@ -109,3 +109,11 @@ export interface LoginResponse {
   expiresAt: string;
   user: User;
 }
+
+/** Activity counts over the last days (`/api/v1/events/summary`). */
+export interface EventsSummary {
+  days: number;
+  since: string;
+  /** New releases detected over the period. */
+  releasesPublished: number;
+}

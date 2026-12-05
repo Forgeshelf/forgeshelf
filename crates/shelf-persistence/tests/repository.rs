@@ -409,5 +409,22 @@ mod events {
         let listed = repo.list_events(2).await.unwrap();
         let tags: Vec<_> = listed.iter().map(|e| tag(&e.payload)).collect();
         assert_eq!(tags, ["v3", "v2"]);
+
+        // Counted over the period, not limited to a page of events.
+        let hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
+        assert_eq!(
+            repo.count_events_since("release_published", hour_ago)
+                .await
+                .unwrap(),
+            3
+        );
+        let later = chrono::Utc::now() + chrono::Duration::hours(1);
+        assert_eq!(
+            repo.count_events_since("release_published", later)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(repo.count_events_since("other", hour_ago).await.unwrap(), 0);
     }
 }

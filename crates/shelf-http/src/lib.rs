@@ -47,6 +47,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/me", web::get().to(handlers::auth::me)),
                 )
                 .route("/events", web::get().to(handlers::events::list))
+                .route("/events/summary", web::get().to(handlers::events::summary))
                 .service(
                     web::scope("/sources")
                         .route("", web::get().to(handlers::sources::list))

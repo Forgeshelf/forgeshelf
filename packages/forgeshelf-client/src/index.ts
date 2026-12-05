@@ -1,5 +1,6 @@
 export type {
   ActivityEvent,
+  EventsSummary,
   Asset,
   Health,
   LoginResponse,
