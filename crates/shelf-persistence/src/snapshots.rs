@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use async_trait::async_trait;
 use chrono::Utc;
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shelf_core::model::{Channel, SnapshotStatus};
@@ -85,7 +85,7 @@ impl SnapshotRepository for SeaOrmRepository {
             files.insert(path, sha);
         }
 
-        let txn = self.connection().begin().await.map_err(map_db_err)?;
+        let txn = self.begin_write().await?;
         // Blobs already stored (by an earlier snapshot) are kept as is.
         let known: HashSet<String> = blob::Entity::find()
             .select_only()

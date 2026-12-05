@@ -1093,3 +1093,56 @@ mod read_tokens {
         );
     }
 }
+
+mod concurrency {
+    use chrono::Utc;
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{ShelfRepository, SnapshotRepository};
+    use shelf_core::snapshot::NewSnapshot;
+
+    /// A file-backed SQLite database shared by several connections, like
+    /// production (an in-memory one has a single connection).
+    #[tokio::test]
+    async fn concurrent_publications_of_the_same_blobs_all_succeed() {
+        let dir = std::env::temp_dir().join(format!("forgeshelf-conc-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+        let conn = shelf_persistence::connect(&url).await.unwrap();
+        shelf_persistence::run_migrations(&conn).await.unwrap();
+        let repo = shelf_persistence::SeaOrmRepository::new(conn);
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let repo = repo.clone();
+                tokio::spawn(async move {
+                    repo.publish_snapshot(NewSnapshot {
+                        shelf_id: apt.id,
+                        channel: Channel::Stable,
+                        fingerprint: format!("f{i}"),
+                        packages: 0,
+                        files: vec![
+                            (
+                                "dists/stable/main/binary-all/Packages".into(),
+                                b"shared".to_vec(),
+                            ),
+                            (
+                                "dists/stable/Release".into(),
+                                format!("Release {i} {}", Utc::now()).into_bytes(),
+                            ),
+                        ],
+                    })
+                    .await
+                })
+            })
+            .collect();
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

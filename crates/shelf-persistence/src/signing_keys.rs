@@ -3,9 +3,7 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use sea_orm::ActiveValue::Set;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use shelf_core::repository::{Result, SigningKeyRepository};
 use shelf_core::signing::{NewSigningKey, SigningKey};
 use uuid::Uuid;
@@ -38,7 +36,7 @@ impl SigningKeyRepository for SeaOrmRepository {
     }
 
     async fn save_instance_signing_key(&self, key: NewSigningKey) -> Result<SigningKey> {
-        let txn = self.connection().begin().await.map_err(map_db_err)?;
+        let txn = self.begin_write().await?;
         signing_key::Entity::delete_many()
             .filter(signing_key::Column::ShelfId.is_null())
             .exec(&txn)
