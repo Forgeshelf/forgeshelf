@@ -45,6 +45,14 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/login", web::post().to(handlers::auth::login))
                         .route("/me", web::get().to(handlers::auth::me)),
                 )
+                .service(
+                    web::scope("/sources")
+                        .route("", web::get().to(handlers::sources::list))
+                        .route("", web::post().to(handlers::sources::create))
+                        .route("/{id}", web::get().to(handlers::sources::get))
+                        .route("/{id}", web::put().to(handlers::sources::update))
+                        .route("/{id}", web::delete().to(handlers::sources::delete)),
+                )
                 .default_service(web::to(api_not_found)),
         );
 }

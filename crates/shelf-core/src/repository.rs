@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
+use crate::model::ForgeKind;
+use crate::source::{Source, SourceInput};
 use crate::user::{NewUser, User};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,4 +40,18 @@ pub trait UserRepository: Send + Sync {
 pub trait AccessRepository: Send + Sync {
     async fn list_grants(&self) -> Result<Vec<Grant>>;
     async fn list_shelf_access(&self) -> Result<Vec<ShelfAccess>>;
+}
+
+#[async_trait]
+pub trait SourceRepository: Send + Sync {
+    /// Id of the configured forge of `kind` (seeded by the migrations).
+    async fn forge_id(&self, kind: ForgeKind) -> Result<Uuid>;
+    async fn list_sources(&self) -> Result<Vec<Source>>;
+    async fn find_source(&self, id: Uuid) -> Result<Option<Source>>;
+    /// `UniqueViolation` when the repository is already watched on this forge.
+    async fn create_source(&self, forge_id: Uuid, input: SourceInput) -> Result<Source>;
+    /// Replace the editable fields; `NotFound` if the source is gone.
+    async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source>;
+    /// `NotFound` if the source is gone.
+    async fn delete_source(&self, id: Uuid) -> Result<()>;
 }

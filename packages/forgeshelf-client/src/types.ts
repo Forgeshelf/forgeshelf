@@ -16,6 +16,50 @@ export interface User {
   role: Role;
 }
 
+export type PackageFormat = 'deb' | 'rpm' | 'apk';
+
+/** Editable fields of a source (`POST` and `PUT /api/v1/sources`). */
+export interface SourceInput {
+  owner: string;
+  repo: string;
+  /** Default true. */
+  enabled?: boolean;
+  /** At least one. */
+  formats: PackageFormat[];
+  /** Empty or omitted: every architecture. */
+  architectures?: string[];
+  /** Regex an asset name must match. */
+  includePattern?: string | null;
+  /** Regex excluding matching asset names. */
+  excludePattern?: string | null;
+  /** Keep only the N newest releases (1-1000). */
+  keepReleases?: number | null;
+  /** Default false. */
+  includePrereleases?: boolean;
+  /** 300 to 604800, default 3600. */
+  pollIntervalSecs?: number;
+}
+
+/** A watched repository. */
+export interface Source {
+  id: string;
+  forgeId: string;
+  owner: string;
+  repo: string;
+  enabled: boolean;
+  formats: PackageFormat[];
+  architectures: string[];
+  includePattern: string | null;
+  excludePattern: string | null;
+  keepReleases: number | null;
+  includePrereleases: boolean;
+  pollIntervalSecs: number;
+  lastPolledAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** `POST /api/v1/auth/login` response. */
 export interface LoginResponse {
   /** Session token, sent back as `Authorization: Bearer <token>`. */

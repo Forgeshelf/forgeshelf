@@ -61,3 +61,99 @@ async fn seeded_shelves_are_public_and_have_no_stored_grant() {
         && g.level == GrantLevel::Read));
     assert!(repo.list_grants().await.unwrap().is_empty());
 }
+
+mod sources {
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::repository::{PersistenceError, SourceRepository};
+    use shelf_core::source::{SelectionRules, SourceInput};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn input(repo: &str) -> SourceInput {
+        SourceInput {
+            owner: "neovim".into(),
+            repo: repo.into(),
+            enabled: true,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb, PackageFormat::Rpm],
+                architectures: vec!["amd64".into()],
+                include_pattern: Some("linux".into()),
+                exclude_pattern: None,
+                keep_releases: Some(5),
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        }
+        .validated()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_read_update_delete() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+
+        let created = repo.create_source(github, input("neovim")).await.unwrap();
+        assert_eq!(
+            created.rules.formats,
+            [PackageFormat::Deb, PackageFormat::Rpm]
+        );
+        assert_eq!(created.rules.keep_releases, Some(5));
+        assert_eq!(
+            repo.find_source(created.id).await.unwrap(),
+            Some(created.clone())
+        );
+
+        let mut changed = input("neovim");
+        changed.enabled = false;
+        changed.rules.formats = vec![PackageFormat::Apk];
+        changed.rules.keep_releases = None;
+        let updated = repo.update_source(created.id, changed).await.unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.rules.formats, [PackageFormat::Apk]);
+        assert_eq!(updated.rules.keep_releases, None);
+        assert_eq!(updated.created_at, created.created_at);
+
+        repo.delete_source(created.id).await.unwrap();
+        assert!(repo.list_sources().await.unwrap().is_empty());
+        assert_eq!(
+            repo.delete_source(created.id).await,
+            Err(PersistenceError::NotFound)
+        );
+        assert_eq!(
+            repo.update_source(Uuid::now_v7(), input("x")).await,
+            Err(PersistenceError::NotFound)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_watched_once() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        repo.create_source(github, input("neovim")).await.unwrap();
+        assert_eq!(
+            repo.create_source(github, input("neovim"))
+                .await
+                .unwrap_err(),
+            PersistenceError::UniqueViolation("this repository is already watched".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn sources_are_listed_by_name() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        for name in ["zed", "alpha", "mid"] {
+            repo.create_source(github, input(name)).await.unwrap();
+        }
+        let names: Vec<_> = repo
+            .list_sources()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.repo)
+            .collect();
+        assert_eq!(names, ["alpha", "mid", "zed"]);
+    }
+}

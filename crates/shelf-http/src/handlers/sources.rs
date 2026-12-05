@@ -1,0 +1,212 @@
+//! `/api/v1/sources`: watched repositories and their selection rules.
+//!
+//! Read: `read` on the instance (or on the source). Write: `maintain`.
+//! Instance admins pass every check.
+
+use actix_web::{HttpResponse, web};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use shelf_core::access::Object;
+use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat};
+use shelf_core::repository::SourceRepository;
+use shelf_core::source::{DEFAULT_POLL_INTERVAL_SECS, SelectionRules, Source, SourceInput};
+use shelf_persistence::SeaOrmRepository;
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::handlers::error::ApiError;
+use crate::rbac::Rbac;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_poll_interval() -> u32 {
+    DEFAULT_POLL_INTERVAL_SECS
+}
+
+/// Body of `POST /sources` and `PUT /sources/{id}`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceRequest {
+    owner: String,
+    repo: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    formats: Vec<String>,
+    #[serde(default)]
+    architectures: Vec<String>,
+    include_pattern: Option<String>,
+    exclude_pattern: Option<String>,
+    keep_releases: Option<u32>,
+    #[serde(default)]
+    include_prereleases: bool,
+    #[serde(default = "default_poll_interval")]
+    poll_interval_secs: u32,
+}
+
+impl SourceRequest {
+    fn into_input(self) -> Result<SourceInput, ApiError> {
+        let formats = self
+            .formats
+            .iter()
+            .map(|f| {
+                f.parse::<PackageFormat>()
+                    .map_err(|_| ApiError::bad_request(format!("unknown package format {f:?}")))
+            })
+            .collect::<Result<_, _>>()?;
+        SourceInput {
+            owner: self.owner,
+            repo: self.repo,
+            enabled: self.enabled,
+            rules: SelectionRules {
+                formats,
+                architectures: self.architectures,
+                include_pattern: self.include_pattern,
+                exclude_pattern: self.exclude_pattern,
+                keep_releases: self.keep_releases,
+                include_prereleases: self.include_prereleases,
+            },
+            poll_interval_secs: self.poll_interval_secs,
+        }
+        .validated()
+        .map_err(|e| ApiError::bad_request(e.0))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceView {
+    id: Uuid,
+    forge_id: Uuid,
+    owner: String,
+    repo: String,
+    enabled: bool,
+    formats: Vec<&'static str>,
+    architectures: Vec<String>,
+    include_pattern: Option<String>,
+    exclude_pattern: Option<String>,
+    keep_releases: Option<u32>,
+    include_prereleases: bool,
+    poll_interval_secs: u32,
+    last_polled_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<Source> for SourceView {
+    fn from(s: Source) -> Self {
+        Self {
+            id: s.id,
+            forge_id: s.forge_id,
+            owner: s.owner,
+            repo: s.repo,
+            enabled: s.enabled,
+            formats: s.rules.formats.iter().map(|f| f.as_str()).collect(),
+            architectures: s.rules.architectures,
+            include_pattern: s.rules.include_pattern,
+            exclude_pattern: s.rules.exclude_pattern,
+            keep_releases: s.rules.keep_releases,
+            include_prereleases: s.rules.include_prereleases,
+            poll_interval_secs: s.poll_interval_secs,
+            last_polled_at: s.last_polled_at,
+            last_error: s.last_error,
+            created_at: s.created_at,
+            updated_at: s.updated_at,
+        }
+    }
+}
+
+fn scope(id: Uuid) -> [Object; 2] {
+    [Object::Source(id), Object::Instance]
+}
+
+fn not_found() -> ApiError {
+    ApiError::not_found("source not found")
+}
+
+/// `GET /api/v1/sources`
+pub async fn list(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+) -> Result<web::Json<Vec<SourceView>>, ApiError> {
+    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
+        .await?;
+    let sources = repo.list_sources().await?;
+    Ok(web::Json(
+        sources.into_iter().map(SourceView::from).collect(),
+    ))
+}
+
+/// `POST /api/v1/sources`: 201, or 409 if the repository is already watched.
+pub async fn create(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    body: web::Json<SourceRequest>,
+) -> Result<HttpResponse, ApiError> {
+    auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
+        .await?;
+    let input = body.into_inner().into_input()?;
+    let forge_id = repo.forge_id(ForgeKind::Github).await?;
+    let source = repo.create_source(forge_id, input).await?;
+    log::info!(
+        "source {}/{} created by {}",
+        source.owner,
+        source.repo,
+        auth.0.username
+    );
+    Ok(HttpResponse::Created().json(SourceView::from(source)))
+}
+
+/// `GET /api/v1/sources/{id}`
+pub async fn get(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<SourceView>, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
+    let source = repo.find_source(id).await?.ok_or_else(not_found)?;
+    Ok(web::Json(source.into()))
+}
+
+/// `PUT /api/v1/sources/{id}`: replace every editable field.
+pub async fn update(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+    body: web::Json<SourceRequest>,
+) -> Result<web::Json<SourceView>, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Maintain)
+        .await?;
+    let input = body.into_inner().into_input()?;
+    let source = repo.update_source(id, input).await.map_err(|e| match e {
+        shelf_core::repository::PersistenceError::NotFound => not_found(),
+        other => other.into(),
+    })?;
+    Ok(web::Json(source.into()))
+}
+
+/// `DELETE /api/v1/sources/{id}`: 204. Its releases and assets go with it.
+pub async fn delete(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Maintain)
+        .await?;
+    repo.delete_source(id).await.map_err(|e| match e {
+        shelf_core::repository::PersistenceError::NotFound => not_found(),
+        other => other.into(),
+    })?;
+    log::info!("source {id} deleted by {}", auth.0.username);
+    Ok(HttpResponse::NoContent().finish())
+}

@@ -1,0 +1,226 @@
+mod common;
+
+use actix_web::http::Method;
+use actix_web::test;
+use chrono::Utc;
+use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+use serde_json::{Value, json};
+use shelf_core::access::{Object, Subject};
+use shelf_core::model::{GrantLevel, Role};
+use shelf_persistence::SeaOrmRepository;
+use shelf_persistence::entity::grant;
+use uuid::Uuid;
+
+fn req(method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> actix_http::Request {
+    let mut r = test::TestRequest::default().method(method).uri(uri);
+    if let Some(token) = token {
+        r = r.insert_header(("Authorization", format!("Bearer {token}")));
+    }
+    if let Some(body) = body {
+        r = r.set_json(body);
+    }
+    r.to_request()
+}
+
+fn neovim() -> Value {
+    json!({
+        "owner": "neovim",
+        "repo": "neovim",
+        "formats": ["rpm", "deb"],
+        "architectures": ["amd64"],
+        "excludePattern": "-debug\\.",
+        "keepReleases": 5
+    })
+}
+
+async fn grant(repo: &SeaOrmRepository, user: Uuid, object: Object, level: GrantLevel) {
+    grant::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        subject_kind: Set(Subject::User(user).kind().as_str().into()),
+        subject_id: Set(user),
+        object_kind: Set(object.kind().as_str().into()),
+        object_id: Set(object.id()),
+        level: Set(level.as_str().into()),
+        created_by: Set(None),
+        created_at: Set(Utc::now()),
+    }
+    .insert(repo.connection())
+    .await
+    .unwrap();
+}
+
+#[actix_web::test]
+async fn admin_manages_the_full_lifecycle() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+    let t = Some(token.as_str());
+
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(neovim())),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        created["formats"],
+        json!(["deb", "rpm"]),
+        "sorted and deduplicated"
+    );
+    assert_eq!(created["enabled"], true);
+    assert_eq!(created["pollIntervalSecs"], 3600);
+    assert_eq!(created["includePrereleases"], false);
+    let id = created["id"].as_str().unwrap().to_owned();
+    let uri = format!("/api/v1/sources/{id}");
+
+    let resp = test::call_service(&app, req(Method::GET, "/api/v1/sources", t, None)).await;
+    let list: Value = test::read_body_json(resp).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let mut changed = neovim();
+    changed["enabled"] = json!(false);
+    changed["formats"] = json!(["apk"]);
+    let resp = test::call_service(&app, req(Method::PUT, &uri, t, Some(changed))).await;
+    assert_eq!(resp.status(), 200);
+    let updated: Value = test::read_body_json(resp).await;
+    assert_eq!(updated["enabled"], false);
+    assert_eq!(updated["formats"], json!(["apk"]));
+
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, t, None)).await;
+    assert_eq!(resp.status(), 204);
+    let resp = test::call_service(&app, req(Method::GET, &uri, t, None)).await;
+    assert_eq!(resp.status(), 404);
+}
+
+#[actix_web::test]
+async fn invalid_input_is_rejected_with_a_message() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+
+    for (field, value, message) in [
+        ("formats", json!(["exe"]), "unknown package format"),
+        ("formats", json!([]), "at least one package format"),
+        (
+            "includePattern",
+            json!("("),
+            "includePattern is not a valid regex",
+        ),
+        ("pollIntervalSecs", json!(10), "pollIntervalSecs"),
+        ("owner", json!("a b"), "owner"),
+    ] {
+        let mut body = neovim();
+        body[field] = value;
+        let resp = test::call_service(
+            &app,
+            req(Method::POST, "/api/v1/sources", Some(&token), Some(body)),
+        )
+        .await;
+        assert_eq!(resp.status(), 400, "{field}");
+        let err: Value = test::read_body_json(resp).await;
+        assert!(err["error"].as_str().unwrap().contains(message), "{err}");
+    }
+
+    let mut body = neovim();
+    body["unexpected"] = json!(1);
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", Some(&token), Some(body)),
+    )
+    .await;
+    assert_eq!(resp.status(), 400, "unknown fields are refused");
+}
+
+#[actix_web::test]
+async fn a_repository_cannot_be_added_twice() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+    let t = Some(token.as_str());
+
+    test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(neovim())),
+    )
+    .await;
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(neovim())),
+    )
+    .await;
+    assert_eq!(resp.status(), 409);
+    let err: Value = test::read_body_json(resp).await;
+    assert_eq!(err["error"], "this repository is already watched");
+}
+
+#[actix_web::test]
+async fn permissions_follow_grants() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let reader = common::create_user(&repo, "reader", Role::User).await;
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    let nobody = common::create_user(&repo, "nobody", Role::User).await;
+    grant(&repo, reader.id, Object::Instance, GrantLevel::Read).await;
+    grant(&repo, maintainer.id, Object::Instance, GrantLevel::Maintain).await;
+    let app = common::app(repo).await;
+
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/sources",
+            Some(&common::token(&admin)),
+            Some(neovim()),
+        ),
+    )
+    .await;
+    let id = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/api/v1/sources/{id}");
+
+    let status =
+        |method: Method, uri: String, user: &shelf_core::user::User, body: Option<Value>| {
+            let token = common::token(user);
+            let app = &app;
+            async move {
+                test::call_service(app, req(method, &uri, Some(&token), body))
+                    .await
+                    .status()
+                    .as_u16()
+            }
+        };
+
+    assert_eq!(status(Method::GET, uri.clone(), &reader, None).await, 200);
+    assert_eq!(
+        status(Method::PUT, uri.clone(), &reader, Some(neovim())).await,
+        403
+    );
+    assert_eq!(
+        status(Method::PUT, uri.clone(), &maintainer, Some(neovim())).await,
+        200
+    );
+    assert_eq!(
+        status(Method::GET, "/api/v1/sources".into(), &nobody, None).await,
+        403
+    );
+    assert_eq!(
+        status(Method::DELETE, uri.clone(), &nobody, None).await,
+        403
+    );
+    // A missing source is a 403 for users without rights, never a 404.
+    let missing = format!("/api/v1/sources/{}", Uuid::now_v7());
+    assert_eq!(
+        status(Method::GET, missing.clone(), &nobody, None).await,
+        403
+    );
+    assert_eq!(status(Method::GET, missing, &reader, None).await, 404);
+
+    let resp = test::call_service(&app, req(Method::GET, "/api/v1/sources", None, None)).await;
+    assert_eq!(resp.status(), 401);
+}

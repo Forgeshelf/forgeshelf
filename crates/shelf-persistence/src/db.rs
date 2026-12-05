@@ -54,6 +54,8 @@ fn unique_violation_message(detail: &str) -> &'static str {
     let lower = detail.to_lowercase();
     if lower.contains("username") {
         "this username is already taken"
+    } else if lower.contains("uq_sources_repo") || lower.contains("sources.repo") {
+        "this repository is already watched"
     } else {
         "a record with the same value already exists"
     }
