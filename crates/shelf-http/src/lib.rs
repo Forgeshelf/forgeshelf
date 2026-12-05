@@ -12,6 +12,7 @@ pub mod config;
 pub mod handlers;
 pub mod rbac;
 pub mod request_id;
+pub mod signing;
 pub mod worker;
 
 /// Register every route. Shared by `main` and the integration tests.
@@ -39,6 +40,14 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     }));
 
     cfg.route("/health", web::get().to(handlers::health::get))
+        .route(
+            "/apt/public.key",
+            web::get().to(handlers::signing::public_key),
+        )
+        .route(
+            "/rpm/public.key",
+            web::get().to(handlers::signing::public_key),
+        )
         .service(
             web::scope("/api/v1")
                 .service(
@@ -48,6 +57,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 )
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))
+                .route("/signing-key", web::get().to(handlers::signing::get))
                 .service(
                     web::scope("/sources")
                         .route("", web::get().to(handlers::sources::list))

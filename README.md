@@ -53,6 +53,8 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 | `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
 | `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
+| `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
+| `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
@@ -60,6 +62,10 @@ Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns
 Sources: `GET`/`POST /api/v1/sources` and `GET`/`PUT`/`DELETE /api/v1/sources/{id}` manage the watched repositories and their selection rules (formats, architectures, include/exclude regexes, number of releases kept, prereleases, polling interval). Reading needs `read` on the instance or the source, writing needs `maintain`; administrators pass every check. A new source is polled right away; `POST /api/v1/sources/{id}/poll` queues a poll on demand. Polls send the last ETag (an unchanged repository costs no GitHub quota) and stop before the quota runs out, until it resets.
 
 Each poll stores the published releases (drafts excluded) and their **package assets**: `.deb`, `.rpm` (not `.src.rpm`) and `.apk` files with a SHA-256 published by the forge (GitHub publishes it for assets uploaded since June 2025). A release deleted upstream, or past the number of kept releases, is removed. `GET /api/v1/sources/{id}/releases` lists them.
+
+After each poll, the **headers of new packages are indexed**: read by HTTP `Range` requests through the GitHub download redirect (usually a single request of 64 KiB, never the whole package), parsed in Rust (`.deb` control file, `.rpm` header) and stored once per `{format}/v{parser version}/{sha256}`. A file that is not a valid package is not retried; a network error is retried with a growing delay (up to 6 hours). Each package of `GET /api/v1/sources/{id}/releases` carries its `index` state: `pending`, `indexed` (name, version, architecture), `failed` (error, next retry) or `unsupported` (Android packages, until the F-Droid phase).
+
+Repository metadata is **signed with OpenPGP** in Rust (no `gpg` binary): one key per instance, imported from `FORGESHELF_SIGNING_KEY_FILE` or generated (Ed25519) and kept in the database. Clients import the public key from `/apt/public.key` or `/rpm/public.key`; `GET /api/v1/signing-key` gives its fingerprint, algorithm and creation date.
 
 A new release of an already synchronized source becomes a `release_published` event (the first import of a source emits none): stored for the activity feed, `GET /api/v1/events?limit=50` (counts over a period: `GET /api/v1/events/summary?days=7`), and broadcast in-process for the upcoming notifications. The source rules (formats, patterns, prereleases) apply when repositories are published, so editing them takes effect without a new download.
 

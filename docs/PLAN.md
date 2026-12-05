@@ -215,7 +215,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 2.5 Écrire les tests sur des fixtures réelles (`.deb` en gz/xz/zst, `.rpm` avec en-têtes UTF-8 et volumineux)
 
 ### Phase 3 — Publication APT et RPM (≈ 6 j)
-- [ ] 3.1 Gérer les clés OpenPGP : générer ou importer une clé par instance, une clé par shelf en option, exposer `public.key`
+- [x] 3.1 Gérer les clés OpenPGP : générer ou importer une clé par instance, exposer `public.key` (la clé par shelf, prévue dans le schéma, arrive avec la 8.0e)
 - [ ] 3.2 Écrire le générateur APT : `Packages(.gz)`, `Release`, `InRelease`, `Release.gpg`, avec `by-hash`
 - [ ] 3.3 Écrire le générateur RPM : primary, filelists et other en `.xml.gz`, `repomd.xml` et `repomd.xml.asc` (noms préfixés par le hash)
 - [ ] 3.4 Créer le modèle Shelf, prévu pour plusieurs shelves. Au MVP, créer automatiquement une shelf `default` par format, qui agrège toutes les sources ayant coché ce format, avec les canaux stable et prerelease.

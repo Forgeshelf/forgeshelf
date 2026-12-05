@@ -9,6 +9,7 @@ use shelf_core::repository::UserRepository;
 use shelf_core::user::{NewUser, User};
 use shelf_http::auth::{AuthSettings, hash_password};
 use shelf_http::rbac::Rbac;
+use shelf_http::signing::InstanceKey;
 use shelf_http::worker::PollTrigger;
 use shelf_persistence::{SeaOrmRepository, connect, run_migrations};
 
@@ -51,6 +52,7 @@ pub async fn app_with_trigger(
             .app_data(web::Data::new(repo))
             .app_data(web::Data::from(Arc::new(rbac)))
             .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
+            .app_data(web::Data::new(test_key()))
             .configure(|cfg| {
                 if let Some(trigger) = trigger {
                     cfg.app_data(web::Data::new(trigger));
@@ -68,4 +70,15 @@ pub fn token(user: &User) -> String {
         .issue(user.id)
         .unwrap()
         .0
+}
+
+/// One key per test binary: generating is cheap, but keep tests fast.
+pub fn test_key() -> InstanceKey {
+    static SIGNER: std::sync::OnceLock<shelf_signing::Signer> = std::sync::OnceLock::new();
+    InstanceKey {
+        signer: SIGNER
+            .get_or_init(|| shelf_signing::Signer::generate("test <test@example.test>").unwrap())
+            .clone(),
+        created_at: chrono::Utc::now(),
+    }
 }

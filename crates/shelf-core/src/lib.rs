@@ -10,5 +10,6 @@ pub mod package;
 pub mod range;
 pub mod release;
 pub mod repository;
+pub mod signing;
 pub mod source;
 pub mod user;

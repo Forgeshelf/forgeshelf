@@ -10,6 +10,7 @@ pub mod read_token;
 pub mod release;
 pub mod shelf;
 pub mod shelf_source;
+pub mod signing_key;
 pub mod snapshot;
 pub mod source;
 pub mod task;

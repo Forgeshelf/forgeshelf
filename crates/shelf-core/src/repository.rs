@@ -9,6 +9,7 @@ use crate::event::{Event, NewEvent};
 use crate::model::ForgeKind;
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
+use crate::signing::{NewSigningKey, SigningKey};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::user::{NewUser, User};
 
@@ -127,4 +128,12 @@ pub trait PackageMetaRepository: Send + Sync {
     async fn package_meta(&self, key: &MetaKey) -> Result<Option<String>>;
     /// Indexing state of each key; keys without an entry are `Pending`.
     async fn index_states(&self, keys: &[MetaKey]) -> Result<Vec<IndexState>>;
+}
+
+#[async_trait]
+pub trait SigningKeyRepository: Send + Sync {
+    /// The key signing every shelf without its own key.
+    async fn instance_signing_key(&self) -> Result<Option<SigningKey>>;
+    /// Replace the instance key.
+    async fn save_instance_signing_key(&self, key: NewSigningKey) -> Result<SigningKey>;
 }

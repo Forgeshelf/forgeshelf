@@ -691,3 +691,37 @@ mod package_index {
         );
     }
 }
+
+mod signing_keys {
+    use shelf_core::repository::SigningKeyRepository;
+    use shelf_core::signing::NewSigningKey;
+
+    use super::repo;
+
+    fn key(fingerprint: &str) -> NewSigningKey {
+        NewSigningKey {
+            fingerprint: fingerprint.into(),
+            algorithm: "ed25519".into(),
+            public_key: format!("public {fingerprint}"),
+            secret_key: format!("secret {fingerprint}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_instance_key_is_stored_and_replaced() {
+        let repo = repo().await;
+        assert!(repo.instance_signing_key().await.unwrap().is_none());
+
+        let first = repo.save_instance_signing_key(key("AAAA")).await.unwrap();
+        assert_eq!(
+            repo.instance_signing_key().await.unwrap(),
+            Some(first.clone())
+        );
+        assert!(!format!("{first:?}").contains("secret AAAA"));
+
+        repo.save_instance_signing_key(key("BBBB")).await.unwrap();
+        let current = repo.instance_signing_key().await.unwrap().unwrap();
+        assert_eq!(current.fingerprint, "BBBB");
+        assert_eq!(current.secret_key, "secret BBBB");
+    }
+}

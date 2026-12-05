@@ -124,6 +124,16 @@ async fn main() -> std::io::Result<()> {
         None
     };
 
+    let signing = shelf_http::signing::load_instance_key(&repo, &config)
+        .await
+        .map_err(fatal)?;
+    log::info!(
+        "repositories signed with {} key {}",
+        signing.signer.algorithm(),
+        signing.signer.fingerprint()
+    );
+    let signing = web::Data::new(signing);
+
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
     let auth = web::Data::new(auth);
@@ -142,6 +152,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(repo.clone())
             .app_data(rbac.clone())
             .app_data(auth.clone())
+            .app_data(signing.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

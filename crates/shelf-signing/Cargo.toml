@@ -6,3 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Forgeshelf signing: OpenPGP repository metadata and F-Droid JAR index"
+
+[dependencies]
+shelf-core.workspace = true
+pgp.workspace = true
+rand.workspace = true
+thiserror.workspace = true

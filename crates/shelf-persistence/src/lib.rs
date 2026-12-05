@@ -6,6 +6,7 @@ pub mod entity;
 pub mod migration;
 mod package_index;
 mod repository;
+mod signing_keys;
 
 pub use db::{connect, run_migrations};
 pub use migration::Migrator;
