@@ -60,7 +60,7 @@ Shelf (étagère)  = un dépôt publié, d'un format donné (apt | rpm | fdroid)
 
 ## 3. Architecture technique
 
-> La stack reprend celle de **GearTrack**, sans la partie Tauri : workspace Cargo en couches (core / persistence / http), Actix-web, sea-orm, JWT + argon2, casbin, monorepo bun avec Vue 3 + Vuetify, devbox, Taskfile, prek, deux images Docker derrière Caddy.
+> L'architecture reprend celle de **GearTrack**, sans la partie Tauri, mais **toutes les dépendances sont à leur dernière version** plutôt qu'alignées sur GearTrack : workspace Cargo en couches (core / persistence / http), Actix-web, sea-orm, JWT + argon2, casbin, monorepo bun avec Vue 3 + Vuetify, devbox, Taskfile, prek, deux images Docker derrière Caddy.
 
 ```
 ┌─ web (Caddy) ───────────────────────────────────────────────┐
@@ -79,20 +79,20 @@ Shelf (étagère)  = un dépôt publié, d'un format donné (apt | rpm | fdroid)
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### Stack backend (Rust 1.95, edition 2021, licence MPL-2.0)
+### Stack backend (Rust 1.99, edition 2024, licence MPL-2.0)
 
 | Besoin | Choix | Origine |
 |---|---|---|
-| HTTP | `actix-web` 4 + `actix-cors` | GearTrack |
-| Base de données | `sea-orm` 1.1 + `sea-orm-migration`, features `sqlx-sqlite` et `sqlx-postgres`. `connect()` choisit le backend selon `DATABASE_URL`, `map_db_err()` traduit les erreurs (unicité, conflit). | GearTrack (`gear-persistence/src/db.rs`) |
-| Auth UI / API | `argon2` pour les mots de passe, `jsonwebtoken` pour le JWT (`JWT_SECRET`, `JWT_TTL_HOURS`), extracteur Actix `AuthUser` | GearTrack (`gear-http/src/auth.rs`) |
+| HTTP | `actix-web` 4.22 + `actix-cors` 0.7 | GearTrack |
+| Base de données | `sea-orm` 2.0 + `sea-orm-migration` (sqlx 0.9), features `sqlx-sqlite` et `sqlx-postgres`. `connect()` choisit le backend selon `DATABASE_URL`, `map_db_err()` traduit les erreurs (unicité, conflit). | GearTrack (`gear-persistence/src/db.rs`) |
+| Auth UI / API | `argon2` 0.6 pour les mots de passe, `jsonwebtoken` 12 pour le JWT (`JWT_SECRET`, `JWT_TTL_HOURS`), extracteur Actix `AuthUser` | GearTrack (`gear-http/src/auth.rs`) |
 | Permissions | `casbin` 2.20 (`runtime-tokio`, `incremental`), avec `MemoryAdapter` rechargé depuis la base. Détails plus bas. | GearTrack (`gear-http/src/rbac.rs`) |
 | Auth clients apt/dnf/F-Droid | HTTP Basic, avec un token de lecture hashé en SHA256 | nouveau |
 | Logs | `log` + `env_logger`, plus un middleware request-id | GearTrack |
-| Erreurs | `thiserror` dans les crates lib, `anyhow` dans le binaire | GearTrack |
+| Erreurs | `thiserror` 2 dans les crates lib, `anyhow` dans le binaire | GearTrack |
 | IDs | `uuid` v7 | GearTrack |
-| Client forge | `reqwest` (rustls, Range, ETag) | nouveau |
-| Stockage | `opendal` (FS, S3) | nouveau |
+| Client forge | `reqwest` 0.13 (rustls, Range, ETag) | nouveau |
+| Stockage | `opendal` 0.60 (FS, S3) | nouveau |
 | Parsing `.deb` | `ar` + `tar` + `flate2` / `liblzma` / `zstd` | nouveau |
 | Parsing `.rpm` | `rpm` (rpm-rs), ou un parser d'en-tête maison | nouveau |
 | Parsing `.apk` | `zip` (central directory par Range) + `axmldecoder` + parsing de l'APK Signing Block | nouveau |
@@ -121,11 +121,12 @@ Règles :
 ### Stack frontend (monorepo bun)
 
 Reprise de `packages/gear-web` sans `@tauri-apps/api` ni `zxing-wasm` :
-- Vue 3.5, Vuetify 3 (`vite-plugin-vuetify`), `@mdi/font`, `@fontsource-variable/inter`
-- Pinia avec `pinia-plugin-persistedstate`, vue-router 4
+- Vue 3.5, **Vuetify 4** (`vite-plugin-vuetify`), `@mdi/font`, `@fontsource-variable/inter`
+- Pinia 4 avec `pinia-plugin-persistedstate`, vue-router 5
 - vue-i18n (FR/EN)
 - `qrcode`, utile pour afficher l'URL du dépôt F-Droid
-- Vite 6, TypeScript 5.9, `vue-tsc`, Vitest + `happy-dom` + `@vue/test-utils`
+- Vite 8, TypeScript 6.0 (vue-tsc 3 ne supporte pas encore TypeScript 7 natif), Vitest 5 + `happy-dom` 21 + `@vue/test-utils`
+- Playwright figé sur la version de Chromium packagée dans nix (1.64.1)
 - **`@forgeshelf/client`** : client TypeScript écrit à la main sur le modèle de `gear-client`, sans l'implémentation Tauri (seulement `http.ts`, `auth.ts`, `errors.ts`, `types.ts`)
 - **`@forgeshelf/e2e`** : tests Playwright sur le backend et le front
 
@@ -278,7 +279,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 | `.apk` | Dépôt **F-Droid** (Android), pas Alpine |
 | Shelves | MVP : **une shelf agrégée par format** (`/apt`, `/rpm`, `/fdroid`). Plusieurs shelves par format en phase 8. Le modèle de données est prévu pour plusieurs shelves dès le départ. |
 | Base de données | **SQLite et PostgreSQL**, via sea-orm, avec des migrations communes et une CI qui teste les deux |
-| Stack | Celle de GearTrack sans Tauri : Actix-web, sea-orm, JWT + argon2, casbin, monorepo bun Vue 3 + Vuetify, devbox, Taskfile, prek, Caddy |
+| Stack | Architecture de GearTrack sans Tauri, dépendances à leur dernière version : Actix-web, sea-orm, JWT + argon2, casbin, monorepo bun Vue 3 + Vuetify, devbox, Taskfile, prek, Caddy |
 | Licence | MPL-2.0 (comme GearTrack) |
 | Workflow Git | Une branche et un worktree dédiés par tâche |
 | Accès clients | **Anonyme et authentifié** : visibilité `public` ou `private` par shelf, HTTP Basic avec des tokens de lecture |

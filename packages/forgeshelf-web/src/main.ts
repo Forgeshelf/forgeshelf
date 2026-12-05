@@ -1,4 +1,5 @@
 import '@fontsource-variable/inter';
+import './styles/main.css';
 
 import { createApp } from 'vue';
 

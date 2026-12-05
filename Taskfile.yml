@@ -58,7 +58,11 @@ tasks:
     desc: "bun audit sur bun.lock"
     deps: ["deps:web"]
     cmds:
-      - "bun audit"
+      # glob 13 / minimatch 10 (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g,
+      # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4) only reach js-beautify's CLI
+      # (js/src/cli.js), through @vue/test-utils, a test-only dependency that
+      # calls the library API and never the CLI. js-beautify pins glob ^13.
+      - "bun audit --ignore=GHSA-qxr8-q827-836c --ignore=GHSA-c6wh-w8c3-cv3g --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-c859-jr93-m5j4"
 
   audit:
     desc: "Audit des dependances Rust et web"
