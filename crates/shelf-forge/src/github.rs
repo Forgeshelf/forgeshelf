@@ -6,7 +6,9 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, HeaderMap, IF_NONE_MATCH, LIN
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use shelf_core::model::ForgeKind;
+use shelf_core::range::RangeReader;
 
+use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
 };
@@ -125,6 +127,12 @@ impl Forge for GitHub {
             },
             rate_limit,
         })
+    }
+
+    /// Public assets only: the token is not sent. Private repositories go
+    /// through the API asset endpoint (phase 4).
+    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
+        Box::new(HttpRangeReader::new(self.client.clone(), download_url))
     }
 }
 

@@ -208,7 +208,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 1.5 Émettre un événement « nouvelle release » (base des notifications, voir phase 7)
 
 ### Phase 2 — Parsing des en-têtes (≈ 5 j)
-- [ ] 2.1 Écrire un `RangeReader` (HTTP Range qui suit les redirections GitHub, avec une échelle de tailles)
+- [x] 2.1 Écrire un `RangeReader` (HTTP Range qui suit les redirections GitHub, avec une échelle de tailles)
 - [ ] 2.2 Écrire le parser `.deb` : ar → `control.tar.{gz,xz,zst}` → champs control
 - [ ] 2.3 Écrire le parser `.rpm` : lead, signature, header, tags nécessaires à primary/filelists/other
 - [ ] 2.4 Mettre en place le store `package_meta` indexé `{format}/v{n}/{sha256}`, avec un indexer à concurrence limitée

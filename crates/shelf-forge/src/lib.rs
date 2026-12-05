@@ -1,11 +1,13 @@
-//! Forge clients: release listing and asset download URLs.
+//! Forge clients: release listing and ranged reads of release assets.
 //!
 //! GitHub is the first implementation; Forgejo and GitLab come later.
 
 mod github;
+mod range;
 mod types;
 
 pub use github::GitHub;
+pub use range::HttpRangeReader;
 pub use types::{
     Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
 };
