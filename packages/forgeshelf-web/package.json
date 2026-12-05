@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@forgeshelf/web",
+  "description": "Forgeshelf Vue 3 + Vuetify administration frontend",
+  "version": "0.1.0",
+  "license": "MPL-2.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "vue-tsc --noEmit",
+    "type-check": "vue-tsc --noEmit",
+    "test:unit": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.1.1",
+    "@forgeshelf/client": "workspace:*",
+    "@mdi/font": "^7.4.47",
+    "pinia": "^2.3.1",
+    "pinia-plugin-persistedstate": "^4.7.1",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.13",
+    "vue-i18n": "^10.0.8",
+    "vue-router": "^4.6.4",
+    "vuetify": "^3.7.6"
+  },
+  "devDependencies": {
+    "@intlify/unplugin-vue-i18n": "^6.0.8",
+    "@types/qrcode": "^1.5.6",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "@vue/test-utils": "^2.4.6",
+    "happy-dom": "^20.14.6",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.5",
+    "vite-plugin-vuetify": "^2.0.4",
+    "vitest": "^4.1.11",
+    "vue-tsc": "^2.2.0"
+  }
+}

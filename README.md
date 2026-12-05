@@ -15,6 +15,19 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 | `crates/shelf-signing` | OpenPGP and F-Droid JAR signing |
 | `crates/shelf-storage` | Blob storage and lazy binary cache |
 | `crates/shelf-http` | Actix server, API, package repositories, background workers (`forgeshelf` binary) |
+| `packages/forgeshelf-web` | Vue 3 + Vuetify administration frontend |
+| `packages/forgeshelf-client` | TypeScript HTTP client for the API |
+| `packages/forgeshelf-e2e` | Playwright end-to-end tests |
+
+## Frontend commands
+
+```bash
+bun install
+bun run --filter @forgeshelf/web dev   # http://localhost:5173, proxies the backend on :8080
+bun run type-check
+bun run test:unit
+bun run build
+```
 
 ## License
 
