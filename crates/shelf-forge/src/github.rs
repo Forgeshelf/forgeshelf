@@ -1,0 +1,284 @@
+//! GitHub REST API v3 client.
+
+use async_trait::async_trait;
+use chrono::{DateTime, TimeZone, Utc};
+use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, HeaderMap, IF_NONE_MATCH, LINK, USER_AGENT};
+use reqwest::{Client, StatusCode};
+use serde::Deserialize;
+use shelf_core::model::ForgeKind;
+
+use crate::types::{
+    Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
+};
+
+const API_VERSION: &str = "2022-11-28";
+const PER_PAGE: usize = 100;
+
+pub struct GitHub {
+    client: Client,
+    base_url: String,
+    token: Option<String>,
+}
+
+impl GitHub {
+    /// `base_url`: `https://api.github.com`, or a GitHub Enterprise API root.
+    /// `token`: optional; raises the quota from 60 to 5000 requests per hour
+    /// and gives access to private repositories.
+    pub fn new(base_url: &str, token: Option<String>) -> Result<Self, ForgeError> {
+        let client = Client::builder()
+            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| ForgeError::Network(e.to_string()))?;
+        Ok(Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            token: token.filter(|t| !t.is_empty()),
+        })
+    }
+
+    async fn get(&self, url: &str, etag: Option<&str>) -> Result<reqwest::Response, ForgeError> {
+        let mut req = self
+            .client
+            .get(url)
+            .header(ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .header(
+                USER_AGENT,
+                concat!("forgeshelf/", env!("CARGO_PKG_VERSION")),
+            );
+        if let Some(token) = &self.token {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(etag) = etag {
+            req = req.header(IF_NONE_MATCH, etag);
+        }
+        req.send()
+            .await
+            .map_err(|e| ForgeError::Network(e.without_url().to_string()))
+    }
+}
+
+#[async_trait]
+impl Forge for GitHub {
+    fn kind(&self) -> ForgeKind {
+        ForgeKind::Github
+    }
+
+    async fn list_releases(
+        &self,
+        repo: &RepoRef,
+        etag: Option<&str>,
+        max_releases: usize,
+    ) -> Result<ReleaseList, ForgeError> {
+        let per_page = PER_PAGE.min(max_releases.max(1));
+        let mut url = Some(format!(
+            "{}/repos/{}/{}/releases?per_page={per_page}",
+            self.base_url, repo.owner, repo.repo
+        ));
+        let mut releases = Vec::new();
+        let mut first_etag = None;
+        let mut rate_limit = None;
+        let mut first = true;
+
+        while let Some(page_url) = url.take() {
+            // Only the first page is conditional: its ETag covers the newest
+            // releases, which is where any change shows up.
+            let resp = self.get(&page_url, if first { etag } else { None }).await?;
+            rate_limit = parse_rate_limit(resp.headers()).or(rate_limit);
+            let status = resp.status();
+
+            if first && status == StatusCode::NOT_MODIFIED {
+                return Ok(ReleaseList {
+                    releases: Changed::NotModified,
+                    rate_limit,
+                });
+            }
+            check_status(status, resp.headers())?;
+            if first {
+                first_etag = resp
+                    .headers()
+                    .get(ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+            }
+            let next = next_link(resp.headers());
+            let page: Vec<ApiRelease> = resp
+                .json()
+                .await
+                .map_err(|e| ForgeError::Decode(e.without_url().to_string()))?;
+
+            releases.extend(page.into_iter().filter_map(ApiRelease::into_release));
+            if releases.len() >= max_releases {
+                releases.truncate(max_releases);
+                break;
+            }
+            url = next;
+            first = false;
+        }
+
+        Ok(ReleaseList {
+            releases: Changed::Modified {
+                value: releases,
+                etag: first_etag,
+            },
+            rate_limit,
+        })
+    }
+}
+
+fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ForgeError> {
+    if status.is_success() {
+        return Ok(());
+    }
+    let rate = parse_rate_limit(headers);
+    let quota_exhausted = rate.is_some_and(|r| r.remaining == 0);
+    match status {
+        StatusCode::NOT_FOUND => Err(ForgeError::NotFound),
+        StatusCode::UNAUTHORIZED => Err(ForgeError::Unauthorized),
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+            if quota_exhausted || headers.contains_key("retry-after") =>
+        {
+            let reset_at = retry_after(headers)
+                .or(rate.map(|r| r.reset_at))
+                .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(1));
+            Err(ForgeError::RateLimited { reset_at })
+        }
+        // A 403 without quota headers: the token cannot see the repository.
+        StatusCode::FORBIDDEN => Err(ForgeError::NotFound),
+        other => Err(ForgeError::Status {
+            status: other.as_u16(),
+        }),
+    }
+}
+
+fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.trim().parse().ok()
+}
+
+fn parse_rate_limit(headers: &HeaderMap) -> Option<RateLimit> {
+    let remaining = header_u64(headers, "x-ratelimit-remaining")?;
+    let reset = header_u64(headers, "x-ratelimit-reset")?;
+    Some(RateLimit {
+        remaining: u32::try_from(remaining).unwrap_or(u32::MAX),
+        reset_at: Utc.timestamp_opt(i64::try_from(reset).ok()?, 0).single()?,
+    })
+}
+
+fn retry_after(headers: &HeaderMap) -> Option<DateTime<Utc>> {
+    let secs = header_u64(headers, "retry-after")?;
+    Some(Utc::now() + chrono::Duration::seconds(i64::try_from(secs).ok()?))
+}
+
+/// `Link: <url>; rel="next", <url>; rel="last"`
+fn next_link(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(LINK)?.to_str().ok()?;
+    value.split(',').find_map(|part| {
+        let (url, params) = part.split_once(';')?;
+        params
+            .split(';')
+            .any(|p| p.trim() == r#"rel="next""#)
+            .then(|| {
+                url.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_owned()
+            })
+    })
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    id: u64,
+    tag_name: String,
+    name: Option<String>,
+    draft: bool,
+    prerelease: bool,
+    published_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    assets: Vec<ApiAsset>,
+}
+
+impl ApiRelease {
+    /// None for drafts (unpublished: no `published_at`).
+    fn into_release(self) -> Option<ForgeRelease> {
+        let published_at = self.published_at.filter(|_| !self.draft)?;
+        Some(ForgeRelease {
+            id: self.id.to_string(),
+            tag: self.tag_name,
+            name: self.name.filter(|n| !n.is_empty()),
+            prerelease: self.prerelease,
+            published_at,
+            assets: self.assets.into_iter().map(ApiAsset::into_asset).collect(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiAsset {
+    id: u64,
+    name: String,
+    size: u64,
+    /// `sha256:<hex>`, published since June 2025.
+    digest: Option<String>,
+    browser_download_url: String,
+    content_type: Option<String>,
+}
+
+impl ApiAsset {
+    fn into_asset(self) -> ForgeAsset {
+        ForgeAsset {
+            id: self.id.to_string(),
+            sha256: self.digest.as_deref().and_then(parse_sha256),
+            name: self.name,
+            size: self.size,
+            download_url: self.browser_download_url,
+            content_type: self.content_type,
+        }
+    }
+}
+
+fn parse_sha256(digest: &str) -> Option<String> {
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::header::HeaderValue;
+
+    use super::*;
+
+    #[test]
+    fn digests_keep_only_valid_sha256() {
+        let hex = "AB".repeat(32);
+        assert_eq!(
+            parse_sha256(&format!("sha256:{hex}")),
+            Some(hex.to_lowercase())
+        );
+        assert_eq!(parse_sha256("sha512:abcd"), None);
+        assert_eq!(parse_sha256("sha256:xyz"), None);
+    }
+
+    #[test]
+    fn next_link_is_extracted() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            LINK,
+            HeaderValue::from_static(
+                r#"<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=5>; rel="last""#,
+            ),
+        );
+        assert_eq!(
+            next_link(&headers).as_deref(),
+            Some("https://api.github.com/x?page=2")
+        );
+        headers.insert(
+            LINK,
+            HeaderValue::from_static(r#"<https://a/x?page=1>; rel="prev""#),
+        );
+        assert_eq!(next_link(&headers), None);
+    }
+}
