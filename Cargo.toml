@@ -67,6 +67,8 @@ tar = { version = "0.4.46", default-features = false }
 # OpenPGP signing of repository metadata: pure Rust, no gpg binary.
 pgp = "0.22.0"
 sha2 = "0.11.3"
+# Tests only: checks that generated XML is well-formed.
+roxmltree = "0.21.2"
 # Held back on 0.8: the RNG handed to pgp must implement its rand_core.
 rand = "0.8.6"
 casbin = { version = "2.20", default-features = false, features = [

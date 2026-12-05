@@ -21,6 +21,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 pgp.workspace = true
+roxmltree.workspace = true
 shelf-forge.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 tokio.workspace = true

@@ -5,13 +5,13 @@
 //! as an immutable snapshot is the publisher's job.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
 use shelf_signing::{Signer, SigningError};
 
 use crate::deb::DebControl;
+pub use crate::output::File;
+use crate::output::{gzip, sha256_hex};
 
 /// Fields of `control` that the repository sets itself.
 const REPOSITORY_FIELDS: &[&str] = &[
@@ -53,13 +53,6 @@ pub struct Suite {
     pub component: String,
     pub description: String,
     pub date: DateTime<Utc>,
-}
-
-/// A generated file, path from the repository root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct File {
-    pub path: String,
-    pub bytes: Vec<u8>,
 }
 
 /// Every file of the suite under `dists/<suite>/`: per architecture
@@ -188,22 +181,6 @@ fn release_file(
     out
 }
 
-/// Reproducible gzip: no file name, no timestamp.
-fn gzip(data: &[u8]) -> Vec<u8> {
-    let mut enc = flate2::GzBuilder::new()
-        .mtime(0)
-        .write(Vec::new(), flate2::Compression::best());
-    enc.write_all(data).expect("writing to memory");
-    enc.finish().expect("writing to memory")
-}
-
-pub(crate) fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,10 +191,5 @@ mod tests {
             pool_path("abcdef", "tool_1.0_amd64.deb"),
             "pool/ab/abcdef/tool_1.0_amd64.deb"
         );
-    }
-
-    #[test]
-    fn gzip_is_reproducible() {
-        assert_eq!(gzip(b"Package: x\n"), gzip(b"Package: x\n"));
     }
 }
