@@ -3,7 +3,7 @@ import type { PackageFormat, Source, SourceInput } from '@forgeshelf/client';
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { parseRepository } from '@/services/format';
+import { intervalLabel, parseRepository } from '@/services/format';
 
 const props = defineProps<{
   /** Source being edited; null to create one. */
@@ -48,21 +48,10 @@ function reset() {
 watch(open, (isOpen) => isOpen && reset(), { immediate: true });
 
 const parsed = computed(() => parseRepository(repository.value));
-const INTERVAL_LABELS: Record<number, string> = {
-  900: 'sources.every15m',
-  3600: 'sources.everyHour',
-  21600: 'sources.every6h',
-  86400: 'sources.everyDay',
-};
 const intervals = computed(() =>
   [...new Set([...INTERVALS, pollIntervalSecs.value])]
     .sort((a, b) => a - b)
-    .map((value) => ({
-      value,
-      title: INTERVAL_LABELS[value]
-        ? t(INTERVAL_LABELS[value])
-        : t('sources.everyMinutes', { n: Math.round(value / 60) }),
-    }))
+    .map((value) => ({ value, title: intervalLabel(value, t) }))
 );
 
 const valid = computed(() => parsed.value !== null && formats.value.length > 0);

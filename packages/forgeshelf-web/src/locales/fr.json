@@ -81,5 +81,30 @@
     "every6h": "Toutes les 6 heures",
     "everyDay": "Tous les jours",
     "everyMinutes": "Toutes les {n} minutes"
+  },
+  "detail": {
+    "back": "Sources",
+    "openOnGitHub": "Ouvrir sur GitHub",
+    "lastError": "La dernière vérification a échoué",
+    "status": "État",
+    "stored": "{releases} releases, {packages} paquets stockés",
+    "rules": "Règles de sélection",
+    "all": "Toutes",
+    "upTo1000": "Jusqu'à 1000",
+    "yes": "Oui",
+    "no": "Non",
+    "releases": "Releases",
+    "noReleases": "Aucune release stockée : le dépôt n'a pas encore publié de release.",
+    "notPolledYet": "Pas encore vérifiée : les releases apparaîtront après la première vérification.",
+    "prerelease": "prerelease",
+    "packages": "aucun paquet | 1 paquet | {n} paquets",
+    "noPackages": "Aucun paquet vérifiable : GitHub n'a pas publié de SHA-256 pour ces fichiers (envoyés avant juin 2025), ou aucun n'est un .deb, .rpm ou .apk.",
+    "file": "Fichier",
+    "format": "Format",
+    "size": "Taille",
+    "copySha": "Copier le SHA-256",
+    "copied": "Copié dans le presse-papiers.",
+    "download": "Télécharger depuis GitHub",
+    "lastCheck": "Dernière vérification :"
   }
 }

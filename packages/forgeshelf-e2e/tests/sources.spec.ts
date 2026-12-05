@@ -43,3 +43,27 @@ test('a source is added, edited, checked and deleted', async ({ page }) => {
   await expect(page.getByTestId('snackbar')).toContainText('deleted');
   await expect(row).toHaveCount(0);
 });
+
+test('a source opens on its detail page', async ({ page }) => {
+  const repo = `detail-${Date.now()}`;
+  await signIn(page, '/sources');
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('added');
+
+  await page.getByRole('link', { name: `example/${repo}` }).click();
+  await expect(page.getByTestId('source-title')).toHaveText(`example/${repo}`);
+  await expect(page.getByTestId('no-releases')).toContainText('Not checked yet');
+  await expect(page.getByText('10', { exact: true })).toBeVisible();
+
+  // Edit from the detail page.
+  await page.getByTestId('edit-source').click();
+  await page.getByTestId('format-apk').click();
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('saved');
+  await expect(page.locator('.v-chip', { hasText: 'apk' }).first()).toBeVisible();
+
+  await page.getByRole('link', { name: 'Sources' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Sources' })).toBeVisible();
+});

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { HttpError, isForbiddenError, type Source, type SourceInput } from '@forgeshelf/client';
+import type { Source, SourceInput } from '@forgeshelf/client';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
+import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
 
 const { t, locale } = useI18n();
@@ -28,8 +29,7 @@ const snackbar = ref({ show: false, text: '', color: 'success' });
 const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 'success' };
 
 function message(e: unknown): string {
-  if (isForbiddenError(e)) return t('common.forbidden');
-  return e instanceof HttpError ? e.message.replace(/^HTTP \d+: /, '') : t('common.failed');
+  return errorMessage(e, t);
 }
 
 function notify(text: string, color = 'success') {
@@ -143,14 +143,13 @@ const headers = [
       <template #[`item.repo`]="{ item }">
         <div class="d-flex align-center">
           <v-icon icon="mdi-github" size="small" class="me-2" />
-          <a
-            :href="`https://github.com/${item.owner}/${item.repo}`"
-            target="_blank"
-            rel="noopener noreferrer"
+          <router-link
+            :to="{ name: 'source', params: { id: item.id } }"
             class="font-weight-medium text-high-emphasis text-decoration-none"
+            data-test="source-link"
           >
             {{ item.owner }}/{{ item.repo }}
-          </a>
+          </router-link>
           <v-chip v-if="!item.enabled" size="x-small" class="ms-2">{{ t('sources.disabled') }}</v-chip>
         </div>
       </template>

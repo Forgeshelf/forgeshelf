@@ -18,8 +18,9 @@ const drawer = ref(mdAndUp.value);
 
 /** Navigation. Each feature adds its entry with its page. */
 const nav = [
-  { to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home' },
-  { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources' },
+  { to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home', exact: true },
+  // Not exact: stays highlighted on the detail pages below /sources.
+  { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources', exact: false },
 ];
 
 const themes: { value: ThemePreference; icon: string; label: string }[] = [
@@ -106,7 +107,7 @@ async function logout() {
         :prepend-icon="item.icon"
         :title="t(item.label)"
         color="accent"
-        exact
+        :exact="item.exact"
       />
     </v-list>
   </v-navigation-drawer>

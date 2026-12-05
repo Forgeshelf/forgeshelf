@@ -81,5 +81,30 @@
     "every6h": "Every 6 hours",
     "everyDay": "Every day",
     "everyMinutes": "Every {n} minutes"
+  },
+  "detail": {
+    "back": "Sources",
+    "openOnGitHub": "Open on GitHub",
+    "lastError": "Last check failed",
+    "status": "Status",
+    "stored": "{releases} releases, {packages} packages stored",
+    "rules": "Selection rules",
+    "all": "All",
+    "upTo1000": "Up to 1000",
+    "yes": "Yes",
+    "no": "No",
+    "releases": "Releases",
+    "noReleases": "No release stored: the repository has no published release yet.",
+    "notPolledYet": "Not checked yet: releases appear after the first check.",
+    "prerelease": "prerelease",
+    "packages": "no package | 1 package | {n} packages",
+    "noPackages": "No verifiable package: GitHub published no SHA-256 for these files (uploaded before June 2025), or none is a .deb, .rpm or .apk.",
+    "file": "File",
+    "format": "Format",
+    "size": "Size",
+    "copySha": "Copy the SHA-256",
+    "copied": "Copied to the clipboard.",
+    "download": "Download from GitHub",
+    "lastCheck": "Last check:"
   }
 }

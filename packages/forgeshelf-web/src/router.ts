@@ -28,6 +28,12 @@ export const routes: RouteRecordRaw[] = [
     children: [
       { path: '', name: 'home', component: () => import('@/views/HomeView.vue') },
       { path: 'sources', name: 'sources', component: () => import('@/views/SourcesView.vue') },
+      {
+        path: 'sources/:id',
+        name: 'source',
+        component: () => import('@/views/SourceDetailView.vue'),
+        props: true,
+      },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: { name: 'home' } },
