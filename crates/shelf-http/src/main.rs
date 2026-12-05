@@ -82,7 +82,8 @@ async fn main() -> std::io::Result<()> {
     let rbac = Rbac::bootstrap(&repo)
         .await
         .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
-    let auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
+    let mut auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
+    auth.trust_proxy = config.trusted_proxy;
 
     let signing = shelf_http::signing::load_instance_key(&repo, &config)
         .await
@@ -145,6 +146,7 @@ async fn main() -> std::io::Result<()> {
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
     let auth = web::Data::new(auth);
+    let throttle = web::Data::new(shelf_http::throttle::LoginThrottle::default());
 
     log::info!(
         "Forgeshelf {} listening on {}",
@@ -161,6 +163,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(rbac.clone())
             .app_data(auth.clone())
             .app_data(signing.clone())
+            .app_data(throttle.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

@@ -71,6 +71,11 @@ pub struct Config {
     /// `FORGESHELF_SIGNING_KEY_PASSPHRASE`: unlocks the imported key, and
     /// protects the key stored in the database.
     pub signing_key_passphrase: Option<Secret>,
+    /// `FORGESHELF_TRUSTED_PROXY`: the server is only reachable through a
+    /// reverse proxy, whose `X-Forwarded-For`/`Forwarded` headers give the
+    /// client address (login throttling). Off by default: those headers are
+    /// forgeable when clients reach the server directly.
+    pub trusted_proxy: bool,
 }
 
 impl Config {
@@ -153,6 +158,13 @@ impl Config {
             .filter(|p| !p.is_empty())
             .map(Secret);
 
+        let trusted_proxy = matches!(
+            lookup("FORGESHELF_TRUSTED_PROXY")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        );
+
         let config = Self {
             bind_addr,
             database_url,
@@ -165,6 +177,7 @@ impl Config {
             allowed_origins,
             signing_key_file,
             signing_key_passphrase,
+            trusted_proxy,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)

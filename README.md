@@ -55,9 +55,10 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
 | `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
+| `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from `X-Forwarded-For`/`Forwarded` (login throttling); only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
-Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
+Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. After 5 failed attempts on an account (or 20 from one client address) within 15 minutes, sign-in answers `429` with `Retry-After`, before checking any password. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
 
 Sources: `GET`/`POST /api/v1/sources` and `GET`/`PUT`/`DELETE /api/v1/sources/{id}` manage the watched repositories and their selection rules (formats, architectures, include/exclude regexes, number of releases kept, prereleases, polling interval). Reading needs `read` on the instance or the source, writing needs `maintain`; administrators pass every check. A new source is polled right away; `POST /api/v1/sources/{id}/poll` queues a poll on demand. Polls send the last ETag (an unchanged repository costs no GitHub quota) and stop before the quota runs out, until it resets.
 

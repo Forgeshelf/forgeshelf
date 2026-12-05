@@ -13,6 +13,7 @@ pub mod handlers;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
+pub mod throttle;
 pub mod tokens;
 pub mod worker;
 

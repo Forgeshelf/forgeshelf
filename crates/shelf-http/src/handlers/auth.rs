@@ -1,4 +1,4 @@
-use actix_web::web;
+use actix_web::{HttpRequest, web};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::repository::UserRepository;
@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::auth::{AuthSettings, AuthUser, DUMMY_HASH, verify_password};
 use crate::handlers::error::ApiError;
+use crate::throttle::LoginThrottle;
 
 #[derive(Deserialize)]
 pub struct LoginRequest {
@@ -45,13 +46,35 @@ pub struct LoginResponse {
 
 const BAD_CREDENTIALS: &str = "invalid username or password";
 
-/// `POST /api/v1/auth/login`
+/// The client address: the peer, or the address a trusted reverse proxy
+/// reports (`FORGESHELF_TRUSTED_PROXY`).
+fn client_address(req: &HttpRequest, trust_proxy: bool) -> String {
+    let info = req.connection_info();
+    let address = if trust_proxy {
+        info.realip_remote_addr()
+    } else {
+        info.peer_addr()
+    };
+    address.unwrap_or("unknown").to_owned()
+}
+
+/// `POST /api/v1/auth/login`: throttled per account and per client address
+/// (`429` with `Retry-After` past the limit).
 pub async fn login(
+    req: HttpRequest,
     repo: web::Data<SeaOrmRepository>,
     settings: web::Data<AuthSettings>,
+    throttle: web::Data<LoginThrottle>,
     body: web::Json<LoginRequest>,
 ) -> Result<web::Json<LoginResponse>, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
+    let address = client_address(&req, settings.trust_proxy);
+    if let Err(wait) = throttle.check(&username, &address) {
+        return Err(ApiError::TooManyRequests(
+            "too many failed sign-in attempts, retry later".into(),
+            wait.as_secs(),
+        ));
+    }
     let user = repo.find_user_by_username(username.trim()).await?;
 
     // Hash on blocking threads: argon2 takes tens of milliseconds by design.
@@ -64,8 +87,12 @@ pub async fn login(
 
     let user = match user {
         Some(user) if valid && !user.is_disabled() => user,
-        _ => return Err(ApiError::unauthorized(BAD_CREDENTIALS)),
+        _ => {
+            throttle.record_failure(&username, &address);
+            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+        }
     };
+    throttle.record_success(&username);
     let (token, expires_at) = settings.issue(user.id)?;
     Ok(web::Json(LoginResponse {
         token,

@@ -53,6 +53,9 @@ pub async fn app_with_trigger(
             .app_data(web::Data::from(Arc::new(rbac)))
             .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
             .app_data(web::Data::new(test_key()))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
             .configure(|cfg| {
                 if let Some(trigger) = trigger {
                     cfg.app_data(web::Data::new(trigger));

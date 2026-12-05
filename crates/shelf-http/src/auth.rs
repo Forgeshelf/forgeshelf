@@ -27,6 +27,9 @@ pub struct AuthSettings {
     encoding: EncodingKey,
     decoding: DecodingKey,
     ttl: Duration,
+    /// Take the client address from the reverse proxy's headers (login
+    /// throttling).
+    pub trust_proxy: bool,
 }
 
 impl AuthSettings {
@@ -36,6 +39,7 @@ impl AuthSettings {
             encoding: EncodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             decoding: DecodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             ttl: Duration::hours(ttl_hours),
+            trust_proxy: false,
         })
     }
 

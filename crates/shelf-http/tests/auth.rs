@@ -95,3 +95,26 @@ async fn disabled_accounts_can_neither_log_in_nor_use_a_token() {
         401
     );
 }
+
+#[actix_web::test]
+async fn repeated_failures_lock_the_account_for_a_while() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+    for _ in 0..shelf_http::throttle::PER_ACCOUNT {
+        let resp = test::call_service(&app, login("alice", "wrong password")).await;
+        assert_eq!(resp.status(), 401);
+    }
+    // Even the right password is refused now, before any password check.
+    let resp = test::call_service(&app, login("alice", common::PASSWORD)).await;
+    assert_eq!(resp.status(), 429);
+    let retry: u64 = resp
+        .headers()
+        .get("retry-after")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry > 0 && retry <= 15 * 60, "{retry}");
+}
