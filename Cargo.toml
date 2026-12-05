@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/shelf-core",
+  "crates/shelf-forge",
+  "crates/shelf-formats",
+  "crates/shelf-http",
+  "crates/shelf-persistence",
+  "crates/shelf-signing",
+  "crates/shelf-storage",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.95"
+license = "MPL-2.0"
+version = "0.1.0"
+repository = "https://git.plopoyop.me/clement/Forgeshelf"
+
+[workspace.dependencies]
+# Internal crates
+shelf-core = { path = "crates/shelf-core" }
+shelf-forge = { path = "crates/shelf-forge" }
+shelf-formats = { path = "crates/shelf-formats" }
+shelf-persistence = { path = "crates/shelf-persistence" }
+shelf-signing = { path = "crates/shelf-signing" }
+shelf-storage = { path = "crates/shelf-storage" }
+
+# Shared third-party crates
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1.20", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
+anyhow = "1.0"
+thiserror = "1.0"
+async-trait = "0.1"
+sea-orm = { version = "1.1", default-features = false, features = [
+  "macros",
+  "with-chrono",
+  "with-uuid",
+  "with-json",
+  "runtime-tokio-rustls",
+  "sqlx-sqlite",
+  "sqlx-postgres",
+] }
+sea-orm-migration = { version = "1.1", default-features = false, features = [
+  "runtime-tokio-rustls",
+  "sqlx-sqlite",
+  "sqlx-postgres",
+] }
+
+[profile.release]
+strip = true
+lto = true

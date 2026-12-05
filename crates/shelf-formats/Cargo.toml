@@ -1,0 +1,10 @@
+[package]
+name = "shelf-formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Forgeshelf package parsers (deb, rpm, apk) and repository generators (apt, rpm, F-Droid)"
+[dependencies]
+shelf-core.workspace = true

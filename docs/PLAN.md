@@ -189,7 +189,7 @@ trait RepoPublisher {            // apt, rpm, fdroid
 Estimations pour une personne seule, à temps partiel raisonnable. j = jour de travail.
 
 ### Phase 0 — Socle repris de GearTrack (≈ 3 j)
-- [ ] 0.1 Créer le workspace Cargo (`shelf-core`, `shelf-persistence`, `shelf-http` et les crates vides des autres couches), en reprenant le `[workspace.dependencies]` de GearTrack sans Tauri
+- [x] 0.1 Créer le workspace Cargo (`shelf-core`, `shelf-persistence`, `shelf-http` et les crates vides des autres couches), en reprenant le `[workspace.dependencies]` de GearTrack sans Tauri
 - [ ] 0.2 Créer le monorepo bun : `forgeshelf-web` (copie allégée de `gear-web`), `forgeshelf-client` (sur le modèle de `gear-client`, HTTP seulement), `forgeshelf-e2e` (Playwright)
 - [ ] 0.3 Ajouter `devbox.json` (copie de GearTrack, sans les libs GTK/webkit/gstreamer ni `cargo-tauri`), `Taskfile.yml` (mêmes noms de tâches : `lint`, `fmt`, `test`, `test:e2e`, `dev`, `audit`, `precommit:*`, sans `tauri:*`), `prek.toml`, `.taplo.toml` et `.cargo/audit.toml` (le `CLAUDE.md` reste hors du dépôt, dans le répertoire parent)
 - [ ] 0.4 Mettre en place la CI : `task lint` et `task test`, avec les tests Rust sur SQLite et sur PostgreSQL

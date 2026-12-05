@@ -1,0 +1,20 @@
+[package]
+name = "shelf-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Forgeshelf HTTP server (Actix): API, package repositories and background workers"
+
+[[bin]]
+name = "forgeshelf"
+path = "src/main.rs"
+
+[dependencies]
+shelf-core.workspace = true
+shelf-forge.workspace = true
+shelf-formats.workspace = true
+shelf-persistence.workspace = true
+shelf-signing.workspace = true
+shelf-storage.workspace = true
