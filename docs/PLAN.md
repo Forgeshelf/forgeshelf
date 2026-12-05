@@ -149,7 +149,7 @@ forgeshelf/
 │  ├─ forgeshelf-client/
 │  └─ forgeshelf-e2e/
 ├─ docker/  http.Dockerfile · web.Dockerfile · Caddyfile
-├─ docker-compose.yml         db (postgres:18) + http + web
+├─ docker-compose.yml         db (postgres:19) + http + web
 ├─ devbox.json · Taskfile.yml · prek.toml · .taplo.toml · .cargo/audit.toml
 ├─ package.json (workspaces bun) · .env.example · .envrc
 └─ README.md · README.fr.md
@@ -197,7 +197,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 0.5 Créer `shelf-http` : Actix, `/health`, config par variables d'env (`DATABASE_URL`, `JWT_SECRET`, `BIND_ADDR`…), request-id, CORS
 - [x] 0.6 Écrire les entités sea-orm et les migrations : `users`, `grants`, `read_tokens`, `forges`, `sources`, `releases`, `assets`, `package_meta`, `shelves`, `shelf_sources`, `snapshots`, `cache_entries`, `tasks`
 - [x] 0.7 Ajouter l'authentification (login, JWT, argon2, admin initial) et casbin (`model.conf`, `Rbac::bootstrap/reload`, `require_access`, policy `anonymous`)
-- [ ] 0.8 Ajouter `docker/` (http et web avec Caddy, qui proxifie aussi `/apt/*`, `/rpm/*`, `/fdroid/*` et `/s/*`, avec le slash final pour que `/s` ne capture pas d'autres chemins) et `docker-compose.yml` (postgres:18)
+- [x] 0.8 Ajouter `docker/` (http et web avec Caddy, qui proxifie aussi `/apt/*`, `/rpm/*`, `/fdroid/*` et `/s/*`, avec le slash final pour que `/s` ne capture pas d'autres chemins) et `docker-compose.yml` (postgres:19)
 
 ### Phase 1 — Surveillance GitHub (≈ 4 j)
 - [ ] 1.1 Définir le trait `Forge` et l'implémenter pour GitHub (releases paginées, token, ETag)

@@ -1,0 +1,38 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$WEB_HTTP_PORT:8081} {
+	encode zstd gzip
+
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# Backend: API, health probe and package repositories. The trailing
+	# slashes matter: "/s*" would also match "/src", "/settings"...
+	@backend {
+		path /api/* /health /apt /apt/* /rpm /rpm/* /fdroid /fdroid/* /s/*
+	}
+	handle @backend {
+		# Do NOT override X-Forwarded-For: behind an edge proxy that would
+		# clobber the real client IP.
+		reverse_proxy {$API_HOST:http}:{$API_PORT:8080}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
