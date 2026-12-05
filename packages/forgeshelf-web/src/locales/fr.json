@@ -5,7 +5,8 @@
   },
   "nav": {
     "home": "Tableau de bord",
-    "menu": "Menu"
+    "menu": "Menu",
+    "sources": "Sources"
   },
   "home": {
     "title": "Bienvenue sur Forgeshelf",
@@ -35,5 +36,50 @@
     "roleAdmin": "Administrateur",
     "roleUser": "Utilisateur",
     "logout": "Se déconnecter"
+  },
+  "common": {
+    "cancel": "Annuler",
+    "save": "Enregistrer",
+    "delete": "Supprimer",
+    "forbidden": "Vous n'avez pas les droits pour cette action.",
+    "failed": "Une erreur est survenue, réessayez."
+  },
+  "sources": {
+    "title": "Sources",
+    "add": "Ajouter une source",
+    "edit": "Modifier la source",
+    "repository": "Dépôt GitHub",
+    "repositoryHint": "owner/repo, ou l'URL du dépôt",
+    "repositoryInvalid": "Attendu : owner/repo ou une URL GitHub",
+    "formats": "Formats de paquets",
+    "architectures": "Architectures",
+    "architecturesHint": "Vide : toutes les architectures",
+    "includePattern": "Inclure (regex sur les noms de fichiers)",
+    "excludePattern": "Exclure (regex sur les noms de fichiers)",
+    "keepReleases": "Releases conservées",
+    "keepReleasesHint": "Les N plus récentes ; vide : jusqu'à 1000",
+    "pollInterval": "Vérifier les releases",
+    "includePrereleases": "Inclure les prereleases",
+    "enabled": "Activée",
+    "lastPoll": "Dernière vérification",
+    "never": "Jamais",
+    "status": "État",
+    "statusOk": "À jour",
+    "statusError": "Erreur",
+    "statusPending": "En attente",
+    "disabled": "désactivée",
+    "pollNow": "Vérifier maintenant",
+    "empty": "Aucune source : ajoutez un dépôt GitHub pour commencer.",
+    "created": "{name} ajoutée, première vérification lancée.",
+    "saved": "{name} enregistrée.",
+    "deleted": "{name} supprimée.",
+    "pollQueued": "Vérification de {name} lancée.",
+    "deleteTitle": "Supprimer cette source ?",
+    "deleteMessage": "{name} et ses releases stockées seront supprimées. Les paquets déjà en cache sont conservés.",
+    "every15m": "Toutes les 15 minutes",
+    "everyHour": "Toutes les heures",
+    "every6h": "Toutes les 6 heures",
+    "everyDay": "Tous les jours",
+    "everyMinutes": "Toutes les {n} minutes"
   }
 }

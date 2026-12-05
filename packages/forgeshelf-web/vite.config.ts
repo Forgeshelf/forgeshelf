@@ -19,6 +19,14 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  optimizeDeps: {
+    // vite-plugin-vuetify injects component imports while transforming
+    // templates, which the dependency scanner cannot see: a pre-bundled
+    // vuetify would be re-optimized (and the browser reloaded) on the first
+    // visit of each lazy page. Serve it unbundled, as its README advises.
+    exclude: ['vuetify'],
+    entries: ['index.html', 'src/**/*.vue'],
+  },
   server: {
     // The backend serves the API and the package repositories: proxy both in dev.
     // Keys are path prefixes unless they start with `^`: the repository routes

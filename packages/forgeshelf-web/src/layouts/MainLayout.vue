@@ -16,7 +16,10 @@ const { mdAndUp } = useDisplay();
 const drawer = ref(mdAndUp.value);
 
 /** Navigation. Each feature adds its entry with its page. */
-const nav = [{ to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home' }];
+const nav = [
+  { to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home' },
+  { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources' },
+];
 
 const themes: { value: ThemePreference; icon: string; label: string }[] = [
   { value: 'light', icon: 'mdi-white-balance-sunny', label: 'settings.themeLight' },
