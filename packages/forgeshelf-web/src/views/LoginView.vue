@@ -4,6 +4,7 @@ import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 
+import AppLogo from '@/components/AppLogo.vue';
 import { useAuth } from '@/store';
 
 const { t } = useI18n();
@@ -44,7 +45,7 @@ async function submit() {
   <v-main class="d-flex align-center justify-center">
     <v-card width="380" class="pa-2" variant="flat" border>
       <v-card-item class="text-center">
-        <v-icon icon="mdi-bookshelf" size="40" color="accent" class="mb-2" />
+        <AppLogo :size="56" class="mb-2" />
         <v-card-title class="text-h5">{{ t('app.name') }}</v-card-title>
         <v-card-subtitle>{{ t('login.subtitle') }}</v-card-subtitle>
       </v-card-item>
