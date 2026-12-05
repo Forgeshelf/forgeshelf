@@ -1,0 +1,233 @@
+//! Shelf visibility and read tokens, end to end through the repository
+//! routes.
+
+mod common;
+
+use std::sync::Arc;
+
+use actix_web::http::Method;
+use actix_web::test;
+use base64::Engine;
+use chrono::Utc;
+use serde_json::{Value, json};
+use shelf_core::model::{Role, ShelfFormat};
+use shelf_core::repository::ShelfRepository;
+
+fn req(method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> actix_http::Request {
+    let mut r = test::TestRequest::default().method(method).uri(uri);
+    if let Some(token) = token {
+        r = r.insert_header(("Authorization", format!("Bearer {token}")));
+    }
+    if let Some(body) = body {
+        r = r.set_json(body);
+    }
+    r.to_request()
+}
+
+fn basic(uri: &str, password: &str) -> actix_http::Request {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("apt:{password}"));
+    test::TestRequest::get()
+        .uri(uri)
+        .insert_header(("Authorization", format!("Basic {encoded}")))
+        .to_request()
+}
+
+#[actix_web::test]
+async fn private_shelves_are_read_with_tokens_until_revoked() {
+    let repo = common::repo().await;
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let viewer = common::create_user(&repo, "viewer", Role::User).await;
+    let (admin, viewer) = (common::token(&admin), common::token(&viewer));
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let app = common::app(repo.clone()).await;
+    let in_release = "/apt/dists/stable/InRelease";
+    let visibility = format!("/api/v1/shelves/{}/visibility", apt.id);
+
+    // Only shelf or instance admins change the visibility.
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &visibility,
+            Some(&viewer),
+            Some(json!({"visibility": "private"})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 403);
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &visibility,
+            Some(&admin),
+            Some(json!({"visibility": "secret"})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &visibility,
+            Some(&admin),
+            Some(json!({"visibility": "private"})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["visibility"], "private");
+    assert_eq!(
+        test::call_service(&app, req(Method::GET, in_release, None, None))
+            .await
+            .status(),
+        401
+    );
+
+    // A token: shown once, then listed without its secret.
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/read-tokens",
+            Some(&admin),
+            Some(json!({"name": "ci", "expiresInDays": 30})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    let secret = created["secret"].as_str().unwrap().to_owned();
+    assert!(secret.starts_with("fsr_"));
+    assert!(created["expiresAt"].is_string());
+    let resp = test::call_service(
+        &app,
+        req(Method::GET, "/api/v1/read-tokens", Some(&admin), None),
+    )
+    .await;
+    let listed: Value = test::read_body_json(resp).await;
+    assert_eq!(listed[0]["name"], "ci");
+    assert_eq!(listed[0]["active"], true);
+    assert!(listed[0].get("secret").is_none());
+    assert!(listed[0]["lastUsedAt"].is_null());
+
+    // Basic credentials: the token is the password, any user name.
+    assert_eq!(
+        test::call_service(&app, basic(in_release, &secret))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        test::call_service(&app, basic(in_release, "fsr_wrong"))
+            .await
+            .status(),
+        401
+    );
+    let resp = test::call_service(
+        &app,
+        req(Method::GET, "/api/v1/read-tokens", Some(&admin), None),
+    )
+    .await;
+    let listed: Value = test::read_body_json(resp).await;
+    assert!(listed[0]["lastUsedAt"].is_string());
+
+    // Revoked: access is gone at once.
+    let id = created["id"].as_str().unwrap();
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::DELETE,
+            &format!("/api/v1/read-tokens/{id}"),
+            Some(&admin),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(
+        test::call_service(&app, basic(in_release, &secret))
+            .await
+            .status(),
+        401
+    );
+
+    // Public again: anonymous clients read it.
+    test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &visibility,
+            Some(&admin),
+            Some(json!({"visibility": "public"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        test::call_service(&app, req(Method::GET, in_release, None, None))
+            .await
+            .status(),
+        200
+    );
+}
+
+#[actix_web::test]
+async fn token_requests_are_validated_and_restricted() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let viewer = common::create_user(&repo, "viewer", Role::User).await;
+    let (admin, viewer) = (common::token(&admin), common::token(&viewer));
+    let app = common::app(repo).await;
+
+    for body in [
+        json!({"name": " "}),
+        json!({"name": "x", "expiresInDays": 0}),
+        json!({"name": "x", "expiresInDays": 99999}),
+    ] {
+        let resp = test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/read-tokens",
+                Some(&admin),
+                Some(body.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), 400, "{body}");
+    }
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/read-tokens",
+            Some(&viewer),
+            Some(json!({"name": "x"})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 403);
+    assert_eq!(
+        test::call_service(&app, req(Method::GET, "/api/v1/read-tokens", None, None))
+            .await
+            .status(),
+        401
+    );
+    let missing = format!("/api/v1/read-tokens/{}", uuid::Uuid::now_v7());
+    assert_eq!(
+        test::call_service(&app, req(Method::DELETE, &missing, Some(&admin), None))
+            .await
+            .status(),
+        404
+    );
+}

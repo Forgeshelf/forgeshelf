@@ -12,6 +12,8 @@ pub mod config;
 pub mod handlers;
 pub mod rbac;
 pub mod request_id;
+pub mod signing;
+pub mod tokens;
 pub mod worker;
 
 /// Register every route. Shared by `main` and the integration tests.
@@ -39,6 +41,22 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     }));
 
     cfg.route("/health", web::get().to(handlers::health::get))
+        // Package repositories: GET and HEAD, as apt and dnf use both.
+        .service(
+            web::resource("/apt/{tail:.*}")
+                .route(web::get().to(handlers::repos::apt))
+                .route(web::head().to(handlers::repos::apt)),
+        )
+        .service(
+            web::resource("/rpm/{tail:.*}")
+                .route(web::get().to(handlers::repos::rpm))
+                .route(web::head().to(handlers::repos::rpm)),
+        )
+        .service(
+            web::resource("/s/{shelf}/{format}/{tail:.*}")
+                .route(web::get().to(handlers::repos::shelf))
+                .route(web::head().to(handlers::repos::shelf)),
+        )
         .service(
             web::scope("/api/v1")
                 .service(
@@ -48,6 +66,18 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 )
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))
+                .route("/signing-key", web::get().to(handlers::signing::get))
+                .route("/shelves", web::get().to(handlers::shelves::list))
+                .route(
+                    "/shelves/{id}/visibility",
+                    web::put().to(handlers::shelves::set_visibility),
+                )
+                .service(
+                    web::scope("/read-tokens")
+                        .route("", web::get().to(handlers::tokens::list))
+                        .route("", web::post().to(handlers::tokens::create))
+                        .route("/{id}", web::delete().to(handlers::tokens::revoke)),
+                )
                 .service(
                     web::scope("/sources")
                         .route("", web::get().to(handlers::sources::list))

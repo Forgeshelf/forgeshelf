@@ -499,6 +499,22 @@ impl ReleaseRepository for SeaOrmRepository {
         Ok(report)
     }
 
+    async fn find_asset_by_sha256(
+        &self,
+        format: PackageFormat,
+        sha256: &str,
+    ) -> Result<Option<Asset>> {
+        asset::Entity::find()
+            .filter(asset::Column::Format.eq(format.as_str()))
+            .filter(asset::Column::Sha256.eq(sha256))
+            .order_by_desc(asset::Column::CreatedAt)
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .map(asset_from_row)
+            .transpose()
+    }
+
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
         let rows = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))

@@ -6,7 +6,9 @@
   "nav": {
     "home": "Tableau de bord",
     "menu": "Menu",
-    "sources": "Sources"
+    "sources": "Sources",
+    "repositories": "Dépôts",
+    "tokens": "Tokens de lecture"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -133,5 +135,75 @@
     "attention": "À surveiller",
     "noFailing": "Toutes les sources sont vérifiées sans erreur.",
     "noSources": "Aucune source : ajoutez un dépôt GitHub pour commencer."
+  },
+  "repositories": {
+    "title": "Dépôts",
+    "intro": "Un dépôt par format regroupe les paquets de toutes les sources qui l'ont coché. Stable ne contient que des releases ; prerelease y ajoute les prereleases des sources qui les acceptent.",
+    "visibility": {
+      "public": "Public",
+      "private": "Privé"
+    },
+    "channels": "Canaux",
+    "channel": {
+      "stable": "stable",
+      "prerelease": "prerelease"
+    },
+    "packages": "aucun paquet | 1 paquet | {n} paquets",
+    "pending": "{n} en attente",
+    "pendingHint": "En-têtes pas encore indexés : le canal est publié dès qu'ils le sont.",
+    "invalid": "0 invalide | 1 invalide | {n} invalides",
+    "invalidHint": "Fichiers qui ne sont pas des paquets valides, écartés.",
+    "sources": "Sources",
+    "noSources": "Aucune source ne publie encore de fichiers {ext}.",
+    "addSource": "Ajouter une source",
+    "fdroidLater": "Les paquets Android seront publiés dans une version ultérieure.",
+    "signingKey": "Clé de signature",
+    "createdOn": "créée le {date}",
+    "signingKeyHint": "Les métadonnées des dépôts sont signées avec cette clé OpenPGP. Les clients importent la clé publique ; vérifiez son empreinte.",
+    "copyFingerprint": "Copier l'empreinte",
+    "copied": "Copié dans le presse-papiers.",
+    "downloadKey": "Clé publique",
+    "published": "publié {when}",
+    "notPublished": "pas encore publié",
+    "copyUrl": "Copier l'adresse",
+    "makePrivate": "Rendre privé",
+    "makePublic": "Rendre public",
+    "confirmVisibility": "Confirmer",
+    "privateWarning": "Les clients sans token de lecture perdent l'accès à ce dépôt. Donnez-leur un token depuis la page Tokens de lecture.",
+    "publicWarning": "Toute personne qui connaît l'adresse pourra alors lire ce dépôt, sans token.",
+    "nowVisibility": {
+      "private": "Le dépôt est maintenant privé.",
+      "public": "Le dépôt est maintenant public."
+    }
+  },
+  "tokens": {
+    "title": "Tokens de lecture",
+    "intro": "Les clients de paquets lisent les dépôts privés avec un token comme mot de passe HTTP Basic (nom d'utilisateur libre). Un token lit tous les dépôts.",
+    "create": "Nouveau token",
+    "empty": "Aucun token pour l'instant : les dépôts privés ne peuvent pas être lus.",
+    "name": "Nom",
+    "nameHint": "Qui ou quoi l'utilise, par exemple un serveur ou un job de CI.",
+    "status": {
+      "label": "État",
+      "active": "Actif",
+      "expired": "Expiré",
+      "revoked": "Révoqué"
+    },
+    "createdAt": "Créé",
+    "lastUsedAt": "Dernière utilisation",
+    "expiresAt": "Expiration",
+    "never": "jamais",
+    "noExpiry": "Jamais",
+    "days": "Dans {n} jours",
+    "createdTitle": "Token créé",
+    "secretOnce": "Copiez ce token maintenant : il ne sera plus affiché.",
+    "copy": "Copier le token",
+    "copied": "Copié dans le presse-papiers.",
+    "usage": "apt : dans /etc/apt/auth.conf.d/forgeshelf.conf (machine HÔTE login token password TOKEN). dnf : username=token et password=TOKEN dans le fichier .repo.",
+    "done": "Terminé",
+    "revoke": "Révoquer",
+    "revokeTitle": "Révoquer ce token ?",
+    "revokeMessage": "Les clients qui utilisent « {name} » perdent aussitôt l'accès aux dépôts privés.",
+    "revoked": "Token « {name} » révoqué."
   }
 }

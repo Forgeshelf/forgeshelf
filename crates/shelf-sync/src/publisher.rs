@@ -1,0 +1,231 @@
+//! Publication: turns the content of each shelf channel into an immutable,
+//! signed snapshot, and switches clients to it.
+//!
+//! A channel is republished only when what it is built from changes (its
+//! packages, the signing key, the generator); a channel waiting for package
+//! headers keeps serving its previous snapshot.
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use shelf_core::model::{Channel, ShelfFormat};
+use shelf_core::package::ParserVersions;
+use shelf_core::repository::{
+    PackageMetaRepository, PersistenceError, ReleaseRepository, ShelfRepository,
+    SnapshotRepository, SourceRepository,
+};
+use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
+use shelf_core::snapshot::NewSnapshot;
+use shelf_formats::apt::{self, AptPackage, Suite};
+use shelf_formats::deb::DebControl;
+use shelf_formats::rpm::RpmHeader;
+use shelf_formats::rpm_repo::{self, RpmPackage};
+use shelf_signing::{Signer, SigningError};
+
+/// Bump when generated files change for the same packages: every channel
+/// is republished.
+pub const GENERATOR_VERSION: u32 = 1;
+
+pub const ORIGIN: &str = "Forgeshelf";
+
+#[derive(Debug, thiserror::Error)]
+pub enum PublishError {
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    Signing(#[from] SigningError),
+    #[error("stored header of {0} is unreadable: {1}")]
+    Meta(String, String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishOutcome {
+    Published {
+        packages: usize,
+    },
+    Unchanged,
+    /// Headers still to index: the previous snapshot stays current.
+    Waiting {
+        pending: usize,
+    },
+    /// No generator for the format yet (F-Droid).
+    Unsupported,
+}
+
+/// Every repository the publisher needs.
+pub trait PublishRepository:
+    ShelfRepository + SourceRepository + ReleaseRepository + PackageMetaRepository + SnapshotRepository
+{
+}
+
+impl<T> PublishRepository for T where
+    T: ShelfRepository
+        + SourceRepository
+        + ReleaseRepository
+        + PackageMetaRepository
+        + SnapshotRepository
+{
+}
+
+pub struct Publisher<R> {
+    repo: Arc<R>,
+    signer: Signer,
+    versions: ParserVersions,
+}
+
+impl<R: PublishRepository> Publisher<R> {
+    pub fn new(repo: Arc<R>, signer: Signer) -> Self {
+        Self {
+            repo,
+            signer,
+            versions: shelf_formats::parser_versions(),
+        }
+    }
+
+    /// Every channel of every shelf.
+    pub async fn publish_all(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(Shelf, Channel, PublishOutcome)>, PublishError> {
+        let mut outcomes = Vec::new();
+        for shelf in self.repo.list_shelves().await? {
+            for channel in Channel::ALL.iter().copied() {
+                let outcome = self.publish(&shelf, channel, now).await?;
+                outcomes.push((shelf.clone(), channel, outcome));
+            }
+        }
+        Ok(outcomes)
+    }
+
+    pub async fn publish(
+        &self,
+        shelf: &Shelf,
+        channel: Channel,
+        now: DateTime<Utc>,
+    ) -> Result<PublishOutcome, PublishError> {
+        if shelf.format == ShelfFormat::Fdroid {
+            return Ok(PublishOutcome::Unsupported);
+        }
+        let repo = &*self.repo;
+        let content = shelf_content(shelf, channel, &self.versions, repo, repo, repo, repo).await?;
+        if !content.is_complete() {
+            return Ok(PublishOutcome::Waiting {
+                pending: content.pending,
+            });
+        }
+        let fingerprint = self.fingerprint(shelf, channel, &content);
+        let current = repo.current_snapshot(shelf.id, channel).await?;
+        if current.is_some_and(|s| s.fingerprint == fingerprint) {
+            return Ok(PublishOutcome::Unchanged);
+        }
+
+        let files = match shelf.format {
+            ShelfFormat::Apt => self.apt_files(channel, &content, now).await?,
+            ShelfFormat::Rpm => self.rpm_files(&content, now).await?,
+            ShelfFormat::Fdroid => unreachable!("returned above"),
+        };
+        let packages = content.packages.len();
+        repo.publish_snapshot(NewSnapshot {
+            shelf_id: shelf.id,
+            channel,
+            fingerprint,
+            packages,
+            files: files.into_iter().map(|f| (f.path, f.bytes)).collect(),
+        })
+        .await?;
+        Ok(PublishOutcome::Published { packages })
+    }
+
+    fn fingerprint(&self, shelf: &Shelf, channel: Channel, content: &ShelfContent) -> String {
+        let mut h = Sha256::new();
+        h.update(format!(
+            "generator {GENERATOR_VERSION}\nkey {}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
+            self.signer.fingerprint(),
+            shelf.format.as_str(),
+            shelf.slug,
+            channel.as_str(),
+            self.versions.0,
+        ));
+        for p in &content.packages {
+            h.update(format!(
+                "{} {} {}\n",
+                p.asset.sha256, p.asset.size, p.asset.name
+            ));
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    async fn meta<T: serde::de::DeserializeOwned>(
+        &self,
+        content: &ShelfContent,
+    ) -> Result<Vec<T>, PublishError> {
+        let mut out = Vec::with_capacity(content.packages.len());
+        for p in &content.packages {
+            let format = p.asset.format;
+            let key = self
+                .versions
+                .key(format, &p.asset.sha256)
+                .expect("selected packages have a parser");
+            let json = self
+                .repo
+                .package_meta(&key)
+                .await?
+                .ok_or_else(|| PublishError::Meta(key.to_string(), "missing".into()))?;
+            out.push(
+                serde_json::from_str(&json)
+                    .map_err(|e| PublishError::Meta(key.to_string(), e.to_string()))?,
+            );
+        }
+        Ok(out)
+    }
+
+    async fn apt_files(
+        &self,
+        channel: Channel,
+        content: &ShelfContent,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<shelf_formats::File>, PublishError> {
+        let controls: Vec<DebControl> = self.meta(content).await?;
+        let packages: Vec<AptPackage> = content
+            .packages
+            .iter()
+            .zip(controls)
+            .map(|(p, control)| AptPackage {
+                control,
+                filename: apt::pool_path(&p.asset.sha256, &p.asset.name),
+                size: p.asset.size,
+                sha256: p.asset.sha256.clone(),
+            })
+            .collect();
+        let suite = Suite {
+            origin: ORIGIN.into(),
+            label: ORIGIN.into(),
+            suite: channel.as_str().into(),
+            component: "main".into(),
+            description: format!("{ORIGIN} {} packages from forge releases", channel.as_str()),
+            date: now,
+        };
+        Ok(apt::build_suite(&suite, &packages, &self.signer)?)
+    }
+
+    async fn rpm_files(
+        &self,
+        content: &ShelfContent,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<shelf_formats::File>, PublishError> {
+        let headers: Vec<RpmHeader> = self.meta(content).await?;
+        let packages: Vec<RpmPackage> = content
+            .packages
+            .iter()
+            .zip(headers)
+            .map(|(p, header)| RpmPackage {
+                header,
+                location: apt::pool_path(&p.asset.sha256, &p.asset.name),
+                size: p.asset.size,
+                sha256: p.asset.sha256.clone(),
+            })
+            .collect();
+        Ok(rpm_repo::build_repo(&packages, now, &self.signer)?)
+    }
+}

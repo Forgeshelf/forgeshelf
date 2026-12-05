@@ -9,6 +9,9 @@ use shelf_core::repository::PersistenceError;
 pub enum ApiError {
     BadRequest(String),
     Unauthorized(String),
+    /// A package repository asking clients for HTTP Basic credentials
+    /// (a read token as password).
+    UnauthorizedBasic(String),
     /// Constant message: a 403 never tells whether the target exists.
     Forbidden,
     NotFound(String),
@@ -30,6 +33,10 @@ impl ApiError {
         Self::Unauthorized(msg.into())
     }
 
+    pub fn unauthorized_basic(msg: impl Into<String>) -> Self {
+        Self::UnauthorizedBasic(msg.into())
+    }
+
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::NotFound(msg.into())
     }
@@ -42,6 +49,7 @@ impl ApiError {
         match self {
             Self::BadRequest(m)
             | Self::Unauthorized(m)
+            | Self::UnauthorizedBasic(m)
             | Self::NotFound(m)
             | Self::Conflict(m)
             | Self::PayloadTooLarge(m)
@@ -68,7 +76,7 @@ impl ResponseError for ApiError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Self::Unauthorized(_) | Self::UnauthorizedBasic(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
@@ -88,7 +96,14 @@ impl ResponseError for ApiError {
             }
             other => other.message(),
         };
-        HttpResponse::build(self.status_code()).json(ErrorBody { error })
+        let mut resp = HttpResponse::build(self.status_code());
+        if matches!(self, Self::UnauthorizedBasic(_)) {
+            resp.insert_header((
+                actix_web::http::header::WWW_AUTHENTICATE,
+                r#"Basic realm="Forgeshelf", charset="UTF-8""#,
+            ));
+        }
+        resp.json(ErrorBody { error })
     }
 }
 

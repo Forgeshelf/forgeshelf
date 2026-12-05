@@ -22,6 +22,16 @@ impl std::fmt::Debug for InitialAdmin {
             .finish_non_exhaustive()
     }
 }
+/// A secret setting: its `Debug` output never shows the value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
 /// Dev-mode default: wiped on every restart.
 pub const IN_MEMORY_DATABASE_URL: &str = "sqlite::memory:";
 
@@ -54,6 +64,13 @@ pub struct Config {
     /// outside dev mode. Empty means same-origin only (the web front is served
     /// behind the same reverse proxy).
     pub allowed_origins: Vec<String>,
+    /// `FORGESHELF_SIGNING_KEY_FILE`: ASCII-armored OpenPGP secret key that
+    /// signs the repositories. Without it, the key stored in the database is
+    /// used, or one is generated on first start.
+    pub signing_key_file: Option<String>,
+    /// `FORGESHELF_SIGNING_KEY_PASSPHRASE`: unlocks the imported key, and
+    /// protects the key stored in the database.
+    pub signing_key_passphrase: Option<Secret>,
 }
 
 impl Config {
@@ -129,6 +146,13 @@ impl Config {
             })
             .unwrap_or_default();
 
+        let signing_key_file = lookup("FORGESHELF_SIGNING_KEY_FILE")
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        let signing_key_passphrase = lookup("FORGESHELF_SIGNING_KEY_PASSPHRASE")
+            .filter(|p| !p.is_empty())
+            .map(Secret);
+
         let config = Self {
             bind_addr,
             database_url,
@@ -139,6 +163,8 @@ impl Config {
             github_token,
             polling,
             allowed_origins,
+            signing_key_file,
+            signing_key_passphrase,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -190,6 +216,23 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn the_signing_passphrase_never_shows_in_debug_output() {
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_SIGNING_KEY_FILE", " /run/secrets/key.asc "),
+            ("FORGESHELF_SIGNING_KEY_PASSPHRASE", "hunter2"),
+        ])
+        .unwrap();
+        assert_eq!(c.signing_key_file.as_deref(), Some("/run/secrets/key.asc"));
+        assert_eq!(
+            c.signing_key_passphrase.as_ref().map(|p| p.0.as_str()),
+            Some("hunter2")
+        );
+        assert!(!format!("{c:?}").contains("hunter2"));
+    }
 
     #[test]
     fn defaults_are_local_and_strict() {

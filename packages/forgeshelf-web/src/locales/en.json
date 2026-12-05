@@ -6,7 +6,9 @@
   "nav": {
     "home": "Dashboard",
     "menu": "Menu",
-    "sources": "Sources"
+    "sources": "Sources",
+    "repositories": "Repositories",
+    "tokens": "Read tokens"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -133,5 +135,75 @@
     "attention": "Needs attention",
     "noFailing": "Every source is checked without error.",
     "noSources": "No source yet: add a GitHub repository to start."
+  },
+  "repositories": {
+    "title": "Repositories",
+    "intro": "One repository per format gathers the packages of every source that ticked it. Stable holds releases only; prerelease adds the prereleases of the sources that accept them.",
+    "visibility": {
+      "public": "Public",
+      "private": "Private"
+    },
+    "channels": "Channels",
+    "channel": {
+      "stable": "stable",
+      "prerelease": "prerelease"
+    },
+    "packages": "no package | 1 package | {n} packages",
+    "pending": "{n} pending",
+    "pendingHint": "Headers not indexed yet: the channel is published once they are.",
+    "invalid": "{n} invalid",
+    "invalidHint": "Files that are not valid packages, left out.",
+    "sources": "Sources",
+    "noSources": "No source publishes {ext} files yet.",
+    "addSource": "Add a source",
+    "fdroidLater": "Android packages are published in a later version.",
+    "signingKey": "Signing key",
+    "createdOn": "created on {date}",
+    "signingKeyHint": "Repository metadata is signed with this OpenPGP key. Clients import the public key; check its fingerprint.",
+    "copyFingerprint": "Copy the fingerprint",
+    "copied": "Copied to the clipboard.",
+    "downloadKey": "Public key",
+    "published": "published {when}",
+    "notPublished": "not published yet",
+    "copyUrl": "Copy the address",
+    "makePrivate": "Make private",
+    "makePublic": "Make public",
+    "confirmVisibility": "Confirm",
+    "privateWarning": "Clients without a read token lose access to this repository. Give them a token from the Read tokens page.",
+    "publicWarning": "Anyone who knows the address can then read this repository, without a token.",
+    "nowVisibility": {
+      "private": "The repository is now private.",
+      "public": "The repository is now public."
+    }
+  },
+  "tokens": {
+    "title": "Read tokens",
+    "intro": "Package clients read private repositories with a token as HTTP Basic password (any user name). A token reads every repository.",
+    "create": "New token",
+    "empty": "No token yet: private repositories cannot be read.",
+    "name": "Name",
+    "nameHint": "Who or what uses it, e.g. a server or a CI job.",
+    "status": {
+      "label": "Status",
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "createdAt": "Created",
+    "lastUsedAt": "Last used",
+    "expiresAt": "Expires",
+    "never": "never",
+    "noExpiry": "Never",
+    "days": "In {n} days",
+    "createdTitle": "Token created",
+    "secretOnce": "Copy this token now: it is not shown again.",
+    "copy": "Copy the token",
+    "copied": "Copied to the clipboard.",
+    "usage": "apt: put it in /etc/apt/auth.conf.d/forgeshelf.conf (machine HOST login token password TOKEN). dnf: username=token and password=TOKEN in the .repo file.",
+    "done": "Done",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke this token?",
+    "revokeMessage": "Clients using “{name}” lose access to private repositories at once.",
+    "revoked": "Token “{name}” revoked."
   }
 }

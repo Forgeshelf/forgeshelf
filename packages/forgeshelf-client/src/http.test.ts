@@ -117,6 +117,30 @@ describe('ForgeshelfClient', () => {
     expect(fetchImpl.mock.calls[0][0]).toBe('/api/v1/events/summary?days=7');
   });
 
+  it('lists the shelves and reads the signing key', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse([])));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listShelves();
+    await client.getSigningKey();
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/shelves', '/api/v1/signing-key']);
+  });
+
+  it('manages read tokens and shelf visibility', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.createReadToken('ci', 30);
+    await client.listReadTokens();
+    await client.revokeReadToken('t1');
+    await client.setShelfVisibility('s1', 'private');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/read-tokens', 'POST', JSON.stringify({ name: 'ci', expiresInDays: 30 })],
+      ['/api/v1/read-tokens', 'GET', undefined],
+      ['/api/v1/read-tokens/t1', 'DELETE', undefined],
+      ['/api/v1/shelves/s1/visibility', 'PUT', JSON.stringify({ visibility: 'private' })],
+    ]);
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()

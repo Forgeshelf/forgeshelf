@@ -8,15 +8,20 @@ repository.workspace = true
 description = "Forgeshelf package parsers (deb, rpm, apk) and repository generators (apt, rpm, F-Droid)"
 [dependencies]
 shelf-core.workspace = true
+shelf-signing.workspace = true
+chrono.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
 ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tar.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+pgp.workspace = true
+roxmltree.workspace = true
 shelf-forge.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 tokio.workspace = true

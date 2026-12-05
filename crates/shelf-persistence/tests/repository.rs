@@ -691,3 +691,360 @@ mod package_index {
         );
     }
 }
+
+mod signing_keys {
+    use shelf_core::repository::SigningKeyRepository;
+    use shelf_core::signing::NewSigningKey;
+
+    use super::repo;
+
+    fn key(fingerprint: &str) -> NewSigningKey {
+        NewSigningKey {
+            fingerprint: fingerprint.into(),
+            algorithm: "ed25519".into(),
+            public_key: format!("public {fingerprint}"),
+            secret_key: format!("secret {fingerprint}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_instance_key_is_stored_and_replaced() {
+        let repo = repo().await;
+        assert!(repo.instance_signing_key().await.unwrap().is_none());
+
+        let first = repo.save_instance_signing_key(key("AAAA")).await.unwrap();
+        assert_eq!(
+            repo.instance_signing_key().await.unwrap(),
+            Some(first.clone())
+        );
+        assert!(!format!("{first:?}").contains("secret AAAA"));
+
+        repo.save_instance_signing_key(key("BBBB")).await.unwrap();
+        let current = repo.instance_signing_key().await.unwrap().unwrap();
+        assert_eq!(current.fingerprint, "BBBB");
+        assert_eq!(current.secret_key, "secret BBBB");
+    }
+}
+
+mod shelves {
+    use chrono::{Duration, Utc};
+    use shelf_core::model::{Channel, ForgeKind, PackageFormat, ShelfFormat, Visibility};
+    use shelf_core::package::{PackageSummary, ParsedMeta, ParserVersions};
+    use shelf_core::release::{AssetData, ReleaseData};
+    use shelf_core::repository::{
+        ForgeRepository, PackageMetaRepository, ReleaseRepository, ShelfRepository,
+        SourceRepository,
+    };
+    use shelf_core::shelf::shelf_content;
+    use shelf_core::source::{SelectionRules, SourceInput};
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn one_public_default_shelf_per_format_is_seeded() {
+        let repo = repo().await;
+        let shelves = repo.list_shelves().await.unwrap();
+        let formats: Vec<_> = shelves.iter().map(|s| s.format).collect();
+        assert_eq!(
+            formats,
+            [ShelfFormat::Apt, ShelfFormat::Fdroid, ShelfFormat::Rpm]
+        );
+        assert!(
+            shelves
+                .iter()
+                .all(|s| s.slug == "default" && s.auto_include)
+        );
+        assert!(shelves.iter().all(|s| s.visibility == Visibility::Public));
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(apt.id, shelves[0].id);
+        assert!(
+            repo.find_shelf(ShelfFormat::Apt, "nope")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn content_aggregates_sources_by_format_and_channel() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let versions = ParserVersions(vec![(PackageFormat::Deb, 1), (PackageFormat::Rpm, 1)]);
+        let mut shas = Vec::new();
+        for (name, formats) in [
+            ("both", vec![PackageFormat::Deb, PackageFormat::Rpm]),
+            ("rpm-only", vec![PackageFormat::Rpm]),
+        ] {
+            let source = repo
+                .create_source(
+                    github.id,
+                    SourceInput {
+                        owner: "o".into(),
+                        repo: name.into(),
+                        enabled: true,
+                        rules: SelectionRules {
+                            formats,
+                            architectures: vec![],
+                            include_pattern: None,
+                            exclude_pattern: None,
+                            keep_releases: None,
+                            include_prereleases: true,
+                        },
+                        poll_interval_secs: 3600,
+                    },
+                )
+                .await
+                .unwrap();
+            let release = |tag: &str, prerelease: bool, age: i64| {
+                let sha = format!("{name}-{tag}")
+                    .bytes()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                let sha = format!("{sha:0<64}");
+                ReleaseData {
+                    forge_release_id: tag.into(),
+                    tag: tag.into(),
+                    name: None,
+                    prerelease,
+                    published_at: Utc::now() - Duration::days(age),
+                    assets: vec![AssetData {
+                        forge_asset_id: tag.into(),
+                        name: format!("{name}-{tag}.deb"),
+                        size: 10,
+                        sha256: sha,
+                        download_url: String::new(),
+                        content_type: None,
+                        format: PackageFormat::Deb,
+                    }],
+                }
+            };
+            let releases = vec![release("v2-rc", true, 1), release("v1", false, 5)];
+            for r in &releases {
+                shas.push(r.assets[0].sha256.clone());
+            }
+            repo.sync_releases(source.id, releases).await.unwrap();
+        }
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let content = |channel| {
+            let repo = &repo;
+            let apt = &apt;
+            let versions = &versions;
+            async move {
+                shelf_content(apt, channel, versions, repo, repo, repo, repo)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Nothing indexed yet: the shelf waits (rpm-only is not an apt source).
+        let stable = content(Channel::Stable).await;
+        assert_eq!((stable.packages.len(), stable.pending), (0, 1));
+
+        for sha in &shas[..2] {
+            let key = versions.key(PackageFormat::Deb, sha).unwrap();
+            let meta = ParsedMeta {
+                summary: PackageSummary {
+                    name: "both".into(),
+                    version: sha[..4].into(),
+                    arch: "amd64".into(),
+                },
+                data: "{}".into(),
+            };
+            repo.store_package_meta(&key, meta).await.unwrap();
+        }
+        let stable = content(Channel::Stable).await;
+        assert!(stable.is_complete());
+        assert_eq!(
+            stable
+                .packages
+                .iter()
+                .map(|p| p.tag.as_str())
+                .collect::<Vec<_>>(),
+            ["v1"]
+        );
+        assert_eq!(stable.packages[0].repo, "o/both");
+        let pre = content(Channel::Prerelease).await;
+        assert_eq!(pre.packages.len(), 2);
+    }
+}
+
+mod snapshots {
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{ShelfRepository, SnapshotRepository};
+    use shelf_core::snapshot::NewSnapshot;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn the_last_published_snapshot_is_current_and_blobs_are_shared() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            repo.current_snapshot(apt.id, Channel::Stable)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let snap = |fingerprint: &str, release: &str| NewSnapshot {
+            shelf_id: apt.id,
+            channel: Channel::Stable,
+            fingerprint: fingerprint.into(),
+            packages: 3,
+            files: vec![
+                ("dists/stable/Release".into(), release.as_bytes().to_vec()),
+                (
+                    "dists/stable/main/binary-amd64/Packages".into(),
+                    b"Package: x\n".to_vec(),
+                ),
+                (
+                    "dists/stable/main/binary-amd64/by-hash/SHA256/x".into(),
+                    b"Package: x\n".to_vec(),
+                ),
+            ],
+        };
+        let first = repo
+            .publish_snapshot(snap("f1", "Release one"))
+            .await
+            .unwrap();
+        assert_eq!(first.files.len(), 3);
+        assert_eq!(first.packages, 3);
+        let packages_sha = first.files["dists/stable/main/binary-amd64/Packages"].clone();
+        assert_eq!(
+            first.files["dists/stable/main/binary-amd64/by-hash/SHA256/x"],
+            packages_sha
+        );
+
+        let second = repo
+            .publish_snapshot(snap("f2", "Release two"))
+            .await
+            .unwrap();
+        let current = repo
+            .current_snapshot(apt.id, Channel::Stable)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current, second);
+        assert_eq!(current.fingerprint, "f2");
+        // Unchanged files share their blob; the old Release stays reachable.
+        assert_eq!(
+            second.files["dists/stable/main/binary-amd64/Packages"],
+            packages_sha
+        );
+        let old_release = &first.files["dists/stable/Release"];
+        assert_eq!(
+            repo.blob(old_release).await.unwrap().unwrap(),
+            b"Release one"
+        );
+        assert!(repo.blob(&"0".repeat(64)).await.unwrap().is_none());
+        // Other channels are independent.
+        assert!(
+            repo.current_snapshot(apt.id, Channel::Prerelease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+mod read_tokens {
+    use chrono::Utc;
+    use shelf_core::access::{Object, Subject};
+    use shelf_core::model::{GrantLevel, Role, ShelfFormat, Visibility};
+    use shelf_core::repository::{
+        AccessRepository, PersistenceError, ReadTokenRepository, ShelfRepository, UserRepository,
+    };
+    use shelf_core::token::NewReadToken;
+    use shelf_core::user::NewUser;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn tokens_carry_a_read_grant_until_revoked() {
+        let repo = repo().await;
+        let admin = repo
+            .create_user(NewUser {
+                username: "admin".into(),
+                display_name: "Admin".into(),
+                password_hash: "x".into(),
+                role: Role::Admin,
+            })
+            .await
+            .unwrap();
+        let token = repo
+            .create_read_token(NewReadToken {
+                name: "ci".into(),
+                created_by: admin.id,
+                token_hash: "h1".into(),
+                expires_at: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.find_read_token_by_hash("h1").await.unwrap(),
+            Some(token.clone())
+        );
+        assert!(repo.find_read_token_by_hash("h2").await.unwrap().is_none());
+        let grants = repo.list_grants().await.unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].subject, Subject::Token(token.id));
+        assert_eq!(
+            (grants[0].object, grants[0].level),
+            (Object::Instance, GrantLevel::Read)
+        );
+
+        let at = Utc::now();
+        repo.touch_read_token(token.id, at).await.unwrap();
+        let listed = repo.list_read_tokens().await.unwrap();
+        assert_eq!(listed[0].last_used_at.unwrap().timestamp(), at.timestamp());
+
+        let revoked = repo.revoke_read_token(token.id, at).await.unwrap();
+        assert!(revoked.revoked_at.is_some());
+        assert!(repo.list_grants().await.unwrap().is_empty());
+        assert_eq!(
+            repo.revoke_read_token(uuid::Uuid::now_v7(), at)
+                .await
+                .unwrap_err(),
+            PersistenceError::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn shelf_visibility_changes() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let updated = repo
+            .set_shelf_visibility(apt.id, Visibility::Private)
+            .await
+            .unwrap();
+        assert_eq!(updated.visibility, Visibility::Private);
+        let access = repo.list_shelf_access().await.unwrap();
+        assert!(
+            access
+                .iter()
+                .any(|a| a.id == apt.id && a.visibility == Visibility::Private)
+        );
+        assert_eq!(
+            repo.set_shelf_visibility(uuid::Uuid::now_v7(), Visibility::Public)
+                .await
+                .unwrap_err(),
+            PersistenceError::NotFound
+        );
+    }
+}

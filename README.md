@@ -53,6 +53,8 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 | `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
 | `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
+| `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
+| `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
@@ -61,9 +63,28 @@ Sources: `GET`/`POST /api/v1/sources` and `GET`/`PUT`/`DELETE /api/v1/sources/{i
 
 Each poll stores the published releases (drafts excluded) and their **package assets**: `.deb`, `.rpm` (not `.src.rpm`) and `.apk` files with a SHA-256 published by the forge (GitHub publishes it for assets uploaded since June 2025). A release deleted upstream, or past the number of kept releases, is removed. `GET /api/v1/sources/{id}/releases` lists them.
 
+After each poll, the **headers of new packages are indexed**: read by HTTP `Range` requests through the GitHub download redirect (usually a single request of 64 KiB, never the whole package), parsed in Rust (`.deb` control file, `.rpm` header) and stored once per `{format}/v{parser version}/{sha256}`. A file that is not a valid package is not retried; a network error is retried with a growing delay (up to 6 hours). Each package of `GET /api/v1/sources/{id}/releases` carries its `index` state: `pending`, `indexed` (name, version, architecture), `failed` (error, next retry) or `unsupported` (Android packages, until the F-Droid phase).
+
+Repository metadata is **signed with OpenPGP** in Rust (no `gpg` binary): one key per instance, imported from `FORGESHELF_SIGNING_KEY_FILE` or generated (Ed25519) and kept in the database. Clients import the public key from `/apt/public.key` or `/rpm/public.key`; `GET /api/v1/signing-key` gives its fingerprint, algorithm and creation date.
+
+**Shelves** are the repositories clients see: one `default` shelf per format (APT, RPM, F-Droid) gathers every enabled source that ticked the format, with two channels: `stable` (releases) and `prerelease` (adding the prereleases of the sources that accept them). Each source's rules apply there: kept releases, include/exclude patterns, architectures (matched across Debian and RPM names). After each indexing round, every channel whose content changed is **published as an immutable snapshot**: metadata generated in Rust (`Packages`, `Release`, `InRelease`; `repomd.xml` and its hash-named `primary`, `filelists`, `other`), stored as content-addressed blobs, and switched to in a single transaction. A channel still waiting for package headers keeps serving its previous snapshot: an index is never partial. `GET /api/v1/shelves` lists the shelves with their sources and, per channel, the packages selected, pending or invalid, and the snapshot currently served.
+
+Clients use the **repositories** of the `default` shelves, or of any shelf under `/s/{shelf}/`:
+
+| Format | Address | Client configuration |
+|---|---|---|
+| APT | `/apt` (suites `stable`, `prerelease`; component `main`) | `deb [signed-by=/etc/apt/keyrings/forgeshelf.asc] https://<host>/apt stable main` |
+| RPM | `/rpm/stable`, `/rpm/prerelease` | `baseurl=https://<host>/rpm/stable`, `repo_gpgcheck=1`, `gpgcheck=0`, `gpgkey=https://<host>/rpm/public.key` |
+
+Metadata is served from the current snapshot (`InRelease`, `repomd.xml`: one-minute client cache); content-addressed files (`by-hash`, `repodata/<sha256>-…`) are immutable and stay reachable after a republication. A channel not published yet answers `503` with `Retry-After`. Package files (`pool/…`) redirect to the forge download for now. **Visibility**: a shelf is `public` (anonymous clients) or `private`; administrators switch it with `PUT /api/v1/shelves/{id}/visibility` or from the Repositories page. Private shelves are read with a **read token** as HTTP Basic password (any user name): apt `/etc/apt/auth.conf.d/forgeshelf.conf` (`machine <host> login token password <token>`; apt sends these credentials over plain HTTP only if the line reads `machine http://<host>`), dnf `username=token` and `password=<token>` in the `.repo` file. Tokens are created (`POST /api/v1/read-tokens`, optional expiry; the token is shown once and only its SHA-256 is stored), listed with their last use, and revoked (`DELETE /api/v1/read-tokens/{id}`) from the API or the Read tokens page; a token reads every shelf for now. Without valid credentials, a private shelf answers `401` with a Basic challenge; its `public.key` stays public, since dnf fetches `gpgkey` without credentials.
+
 A new release of an already synchronized source becomes a `release_published` event (the first import of a source emits none): stored for the activity feed, `GET /api/v1/events?limit=50` (counts over a period: `GET /api/v1/events/summary?days=7`), and broadcast in-process for the upcoming notifications. The source rules (formats, patterns, prereleases) apply when repositories are published, so editing them takes effect without a new download.
 
 `GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.
+
+## Checking with real clients
+
+`task test:clients` starts an instance on a throw-away database, watches `cli/cli`, waits for its packages to be indexed and published, then installs `gh` with **apt in Debian 13** and **dnf in Fedora 43** (podman containers): anonymously, then with a read token once the repositories are private. It needs podman and network access to GitHub and the distribution mirrors.
 
 ## Deployment
 

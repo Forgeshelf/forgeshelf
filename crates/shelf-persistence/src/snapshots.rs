@@ -1,0 +1,141 @@
+//! `SnapshotRepository`: snapshots and their content-addressed blobs.
+
+use std::collections::{BTreeMap, HashSet};
+
+use async_trait::async_trait;
+use chrono::Utc;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use shelf_core::model::{Channel, SnapshotStatus};
+use shelf_core::repository::{PersistenceError, Result, SnapshotRepository};
+use shelf_core::snapshot::{NewSnapshot, Snapshot};
+use uuid::Uuid;
+
+use crate::SeaOrmRepository;
+use crate::db::{map_db_err, parse_enum};
+use crate::entity::{blob, snapshot};
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn from_row(row: snapshot::Model) -> Result<Snapshot> {
+    let bad = |what: &str| PersistenceError::Mapping(format!("snapshot manifest: {what}"));
+    let m = &row.manifest;
+    let files = m["files"]
+        .as_object()
+        .ok_or_else(|| bad("files"))?
+        .iter()
+        .map(|(path, sha)| {
+            Ok((
+                path.clone(),
+                sha.as_str().ok_or_else(|| bad("sha"))?.to_owned(),
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    Ok(Snapshot {
+        id: row.id,
+        shelf_id: row.shelf_id,
+        channel: parse_enum(&row.channel)?,
+        fingerprint: m["fingerprint"]
+            .as_str()
+            .ok_or_else(|| bad("fingerprint"))?
+            .to_owned(),
+        files,
+        packages: m["packages"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0),
+        published_at: row.published_at.ok_or_else(|| bad("published_at"))?,
+    })
+}
+
+#[async_trait]
+impl SnapshotRepository for SeaOrmRepository {
+    async fn current_snapshot(&self, shelf_id: Uuid, channel: Channel) -> Result<Option<Snapshot>> {
+        snapshot::Entity::find()
+            .filter(snapshot::Column::ShelfId.eq(shelf_id))
+            .filter(snapshot::Column::Channel.eq(channel.as_str()))
+            .filter(snapshot::Column::Status.eq(SnapshotStatus::Ready.as_str()))
+            .filter(snapshot::Column::PublishedAt.is_not_null())
+            .order_by_desc(snapshot::Column::PublishedAt)
+            .order_by_desc(snapshot::Column::Id)
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .map(from_row)
+            .transpose()
+    }
+
+    async fn publish_snapshot(&self, new: NewSnapshot) -> Result<Snapshot> {
+        let now = Utc::now();
+        let mut files = BTreeMap::new();
+        let mut blobs = Vec::new();
+        let mut seen = HashSet::new();
+        for (path, bytes) in new.files {
+            let sha = sha256_hex(&bytes);
+            if seen.insert(sha.clone()) {
+                blobs.push((sha.clone(), bytes));
+            }
+            files.insert(path, sha);
+        }
+
+        let txn = self.connection().begin().await.map_err(map_db_err)?;
+        // Blobs already stored (by an earlier snapshot) are kept as is.
+        let known: HashSet<String> = blob::Entity::find()
+            .select_only()
+            .column(blob::Column::Sha256)
+            .filter(blob::Column::Sha256.is_in(blobs.iter().map(|(s, _)| s.clone())))
+            .into_tuple::<String>()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .collect();
+        for (sha, bytes) in blobs.into_iter().filter(|(s, _)| !known.contains(s)) {
+            blob::Entity::insert(blob::ActiveModel {
+                sha256: Set(sha),
+                size: Set(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+                data: Set(bytes),
+                created_at: Set(now),
+            })
+            // A concurrent publish may have stored it meanwhile.
+            .on_conflict_do_nothing_on([blob::Column::Sha256])
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        }
+        let manifest: Value = json!({
+            "fingerprint": new.fingerprint,
+            "packages": new.packages,
+            "files": files,
+        });
+        let row = snapshot::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            shelf_id: Set(new.shelf_id),
+            channel: Set(new.channel.as_str().to_owned()),
+            status: Set(SnapshotStatus::Ready.as_str().to_owned()),
+            manifest: Set(manifest),
+            created_at: Set(now),
+            published_at: Set(Some(now)),
+        };
+        let row = sea_orm::ActiveModelTrait::insert(row, &txn)
+            .await
+            .map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        from_row(row)
+    }
+
+    async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        Ok(blob::Entity::find_by_id(sha256.to_owned())
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .map(|b| b.data))
+    }
+}

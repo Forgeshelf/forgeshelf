@@ -1,0 +1,135 @@
+import type { Shelf, SigningKey } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { createVuetify } from 'vuetify';
+
+import { createPinia, setActivePinia } from 'pinia';
+
+import i18n from '@/plugins/i18n';
+import { routes } from '@/router';
+import { client } from '@/services/client';
+import useAuthStore from '@/store/AuthStore';
+import RepositoriesView from '@/views/RepositoriesView.vue';
+
+const Inline = defineComponent({
+  setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
+});
+
+const empty = { packages: 0, pending: 0, invalid: 0, published: null };
+
+function shelf(format: Shelf['format'], overrides: Partial<Shelf> = {}): Shelf {
+  return {
+    id: format,
+    format,
+    packageFormat: format === 'apt' ? 'deb' : format === 'rpm' ? 'rpm' : 'apk',
+    slug: 'default',
+    name: 'Default',
+    visibility: 'public',
+    autoInclude: true,
+    sources: [],
+    channels: { stable: empty, prerelease: empty },
+    ...overrides,
+  };
+}
+
+const key: SigningKey = {
+  fingerprint: '5057532EFF06E9B9D6E19044E46D215F63037D4A',
+  algorithm: 'ed25519',
+  createdAt: '2026-12-09T00:00:00Z',
+  publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----',
+};
+
+async function mountView() {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  await router.push('/repositories');
+  const wrapper = mount(RepositoriesView, {
+    global: { plugins: [createVuetify(), i18n, router], stubs: { VSnackbar: Inline, VDialog: Inline } },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe('RepositoriesView', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setActivePinia(createPinia());
+  });
+
+  it('shows each shelf with its channels and sources, and the signing key', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([
+      shelf('apt', {
+        sources: [{ id: 's1', owner: 'cli', repo: 'cli', enabled: true }],
+        channels: {
+          stable: {
+            packages: 8,
+            pending: 0,
+            invalid: 0,
+            published: { publishedAt: new Date(Date.now() - 120_000).toISOString(), packages: 8 },
+          },
+          prerelease: { packages: 9, pending: 2, invalid: 1, published: null },
+        },
+      }),
+      shelf('fdroid'),
+      shelf('rpm', { visibility: 'private' }),
+    ]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+
+    const apt = wrapper.get('[data-test="shelf-apt"]').text();
+    expect(apt).toContain('APT');
+    expect(apt).toContain('Public');
+    expect(apt).toContain('8 packages');
+    expect(apt).toContain('2 pending');
+    expect(apt).toContain('1 invalid');
+    expect(apt).toContain('cli/cli');
+    expect(wrapper.get('[data-test="published-stable"]').text()).toBe('published 2 minutes ago');
+    expect(wrapper.get('[data-test="published-prerelease"]').text()).toBe('not published yet');
+    const origin = window.location.origin;
+    expect(wrapper.get('[data-test="shelf-apt"] [data-test="url-stable"]').text()).toBe(`${origin}/apt`);
+    expect(wrapper.get('[data-test="shelf-rpm"] [data-test="url-prerelease"]').text()).toBe(
+      `${origin}/rpm/prerelease`
+    );
+
+    const rpm = wrapper.get('[data-test="shelf-rpm"]').text();
+    expect(rpm).toContain('Private');
+    expect(rpm).toContain('No source publishes .rpm files yet.');
+    expect(wrapper.get('[data-test="shelf-fdroid"]').text()).toContain('later version');
+
+    expect(wrapper.get('[data-test="fingerprint"]').text()).toBe(
+      '5057 532E FF06 E9B9 D6E1 9044 E46D 215F 6303 7D4A'
+    );
+    expect(wrapper.get('[data-test="signing-key"]').text()).toContain('ed25519');
+  });
+
+  it('lets administrators switch a repository to private', async () => {
+    const auth = useAuthStore();
+    auth.user = { id: 'u', username: 'admin', displayName: 'Admin', role: 'admin' } as never;
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const set = vi.spyOn(client, 'setShelfVisibility').mockResolvedValue(shelf('apt', { visibility: 'private' }));
+    const wrapper = await mountView();
+
+    await wrapper.get('[data-test="toggle-visibility"]').trigger('click');
+    expect(wrapper.text()).toContain('lose access');
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(set).toHaveBeenCalledWith('apt', 'private');
+    expect(wrapper.get('[data-test="shelf-apt"]').text()).toContain('Private');
+  });
+
+  it('hides the visibility switch from other users', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="toggle-visibility"]').exists()).toBe(false);
+  });
+
+  it('reports a loading error', async () => {
+    vi.spyOn(client, 'listShelves').mockRejectedValue(new Error('boom'));
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="load-error"]').exists()).toBe(true);
+  });
+});
