@@ -75,6 +75,13 @@ export class ForgeshelfClient {
     });
   }
 
+  /** Queue a poll of the source now. 503 when background polling is off. */
+  pollSource(id: string): Promise<{ queued: boolean }> {
+    return this.request<{ queued: boolean }>(`/api/v1/sources/${encodeURIComponent(id)}/poll`, {
+      method: 'POST',
+    });
+  }
+
   protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set('Accept', 'application/json');

@@ -1,11 +1,12 @@
 //! Storage interfaces implemented by `shelf-persistence`.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
 use crate::model::ForgeKind;
-use crate::source::{Source, SourceInput};
+use crate::source::{PollRecord, Source, SourceInput};
 use crate::user::{NewUser, User};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -54,4 +55,21 @@ pub trait SourceRepository: Send + Sync {
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source>;
     /// `NotFound` if the source is gone.
     async fn delete_source(&self, id: Uuid) -> Result<()>;
+    /// Store the outcome of a poll made at `at`. `Unchanged` and `Changed`
+    /// clear the last error; `Failed` keeps the ETag.
+    async fn record_poll(&self, id: Uuid, at: DateTime<Utc>, record: PollRecord) -> Result<()>;
+}
+
+/// A configured forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeInfo {
+    pub id: Uuid,
+    pub kind: ForgeKind,
+    /// API root, e.g. `https://api.github.com`.
+    pub base_url: String,
+}
+
+#[async_trait]
+pub trait ForgeRepository: Send + Sync {
+    async fn find_forge(&self, kind: ForgeKind) -> Result<ForgeInfo>;
 }

@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
 use shelf_core::model::{ForgeKind, PackageFormat};
 use shelf_core::repository::{
-    AccessRepository, PersistenceError, Result, SourceRepository, UserRepository,
+    AccessRepository, ForgeInfo, ForgeRepository, PersistenceError, Result, SourceRepository,
+    UserRepository,
 };
-use shelf_core::source::{SelectionRules, Source, SourceInput};
+use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
 use shelf_core::user::{NewUser, User};
 use uuid::Uuid;
 
@@ -260,5 +261,47 @@ impl SourceRepository for SeaOrmRepository {
             return Err(PersistenceError::NotFound);
         }
         Ok(())
+    }
+
+    async fn record_poll(
+        &self,
+        id: Uuid,
+        at: chrono::DateTime<Utc>,
+        record: PollRecord,
+    ) -> Result<()> {
+        let existing = source::Entity::find_by_id(id)
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let mut row: source::ActiveModel = existing.into();
+        row.last_polled_at = Set(Some(at));
+        match record {
+            PollRecord::Unchanged => row.last_error = Set(None),
+            PollRecord::Changed { etag } => {
+                row.etag = Set(etag);
+                row.last_error = Set(None);
+            }
+            PollRecord::Failed { message } => row.last_error = Set(Some(message)),
+        }
+        row.update(&self.conn).await.map_err(map_db_err)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ForgeRepository for SeaOrmRepository {
+    async fn find_forge(&self, kind: ForgeKind) -> Result<ForgeInfo> {
+        let row = forge::Entity::find()
+            .filter(forge::Column::Kind.eq(kind.as_str()))
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        Ok(ForgeInfo {
+            id: row.id,
+            kind: parse_enum(&row.kind)?,
+            base_url: row.base_url,
+        })
     }
 }

@@ -3528,6 +3528,7 @@ dependencies = [
  "actix-http",
  "actix-web",
  "argon2",
+ "async-trait",
  "casbin",
  "chrono",
  "env_logger",
@@ -3542,6 +3543,7 @@ dependencies = [
  "shelf-persistence",
  "shelf-signing",
  "shelf-storage",
+ "shelf-sync",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
@@ -3571,6 +3573,20 @@ name = "shelf-storage"
 version = "0.1.0"
 dependencies = [
  "shelf-core",
+]
+
+[[package]]
+name = "shelf-sync"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "log",
+ "shelf-core",
+ "shelf-forge",
+ "shelf-persistence",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

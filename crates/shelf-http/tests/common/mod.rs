@@ -9,6 +9,7 @@ use shelf_core::repository::UserRepository;
 use shelf_core::user::{NewUser, User};
 use shelf_http::auth::{AuthSettings, hash_password};
 use shelf_http::rbac::Rbac;
+use shelf_http::worker::PollTrigger;
 use shelf_persistence::{SeaOrmRepository, connect, run_migrations};
 
 pub const JWT_SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -31,9 +32,18 @@ pub async fn create_user(repo: &SeaOrmRepository, username: &str, role: Role) ->
     .unwrap()
 }
 
-/// The full application over `repo`, as `main` wires it.
+/// The full application over `repo`, as `main` wires it, without the
+/// polling worker.
 pub async fn app(
     repo: SeaOrmRepository,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    app_with_trigger(repo, None).await
+}
+
+/// Same, with a poll trigger (the worker side is the test's receiver).
+pub async fn app_with_trigger(
+    repo: SeaOrmRepository,
+    trigger: Option<PollTrigger>,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     test::init_service(
@@ -41,6 +51,11 @@ pub async fn app(
             .app_data(web::Data::new(repo))
             .app_data(web::Data::from(Arc::new(rbac)))
             .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
+            .configure(|cfg| {
+                if let Some(trigger) = trigger {
+                    cfg.app_data(web::Data::new(trigger));
+                }
+            })
             .configure(shelf_http::configure),
     )
     .await

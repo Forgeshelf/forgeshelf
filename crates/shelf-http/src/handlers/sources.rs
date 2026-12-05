@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::handlers::error::ApiError;
 use crate::rbac::Rbac;
+use crate::worker::PollTrigger;
 
 fn default_true() -> bool {
     true
@@ -141,10 +142,12 @@ pub async fn list(
 }
 
 /// `POST /api/v1/sources`: 201, or 409 if the repository is already watched.
+/// The first poll is queued right away.
 pub async fn create(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    trigger: Option<web::Data<PollTrigger>>,
     body: web::Json<SourceRequest>,
 ) -> Result<HttpResponse, ApiError> {
     auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
@@ -158,6 +161,11 @@ pub async fn create(
         source.repo,
         auth.0.username
     );
+    if let Some(trigger) = trigger
+        && source.enabled
+    {
+        trigger.request(source.id);
+    }
     Ok(HttpResponse::Created().json(SourceView::from(source)))
 }
 
@@ -209,4 +217,29 @@ pub async fn delete(
     })?;
     log::info!("source {id} deleted by {}", auth.0.username);
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// `POST /api/v1/sources/{id}/poll`: queue a poll now. 202, or 503 when
+/// background polling is disabled.
+pub async fn poll(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    trigger: Option<web::Data<PollTrigger>>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Maintain)
+        .await?;
+    let source = repo.find_source(id).await?.ok_or_else(not_found)?;
+    if !source.enabled {
+        return Err(ApiError::Conflict("the source is disabled".into()));
+    }
+    let Some(trigger) = trigger else {
+        return Err(ApiError::Unavailable(
+            "background polling is disabled".into(),
+        ));
+    };
+    trigger.request(id);
+    Ok(HttpResponse::Accepted().json(serde_json::json!({ "queued": true })))
 }

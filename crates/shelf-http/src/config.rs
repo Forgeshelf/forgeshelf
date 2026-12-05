@@ -44,6 +44,12 @@ pub struct Config {
     /// `FORGESHELF_ADMIN_PASSWORD`: account created at startup when the
     /// database holds no user yet.
     pub initial_admin: Option<InitialAdmin>,
+    /// `FORGESHELF_GITHUB_TOKEN`: optional GitHub token (5000 requests per
+    /// hour instead of 60, private repositories).
+    pub github_token: Option<String>,
+    /// `FORGESHELF_POLLING`: background polling of the sources, on unless
+    /// set to a false value (`0`, `false`, `no`, `off`).
+    pub polling: bool,
     /// `FORGESHELF_ALLOWED_ORIGINS`: comma-separated origins allowed by CORS
     /// outside dev mode. Empty means same-origin only (the web front is served
     /// behind the same reverse proxy).
@@ -104,6 +110,15 @@ impl Config {
                     .unwrap_or_else(|| "admin".to_owned()),
                 password,
             });
+        let github_token = lookup("FORGESHELF_GITHUB_TOKEN")
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        let polling = lookup("FORGESHELF_POLLING").is_none_or(|raw| {
+            !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        });
         let allowed_origins = lookup("FORGESHELF_ALLOWED_ORIGINS")
             .map(|raw| {
                 raw.split(',')
@@ -121,6 +136,8 @@ impl Config {
             jwt_secret,
             jwt_ttl_hours,
             initial_admin,
+            github_token,
+            polling,
             allowed_origins,
         };
         config.ensure_dev_bind_is_local()?;
@@ -265,6 +282,22 @@ mod tests {
         assert!(
             !format!("{admin:?}").contains("s3cret"),
             "password never logged"
+        );
+    }
+
+    #[test]
+    fn polling_is_on_unless_disabled() {
+        assert!(config(&[DB, JWT]).unwrap().polling);
+        assert!(
+            !config(&[DB, JWT, ("FORGESHELF_POLLING", "off")])
+                .unwrap()
+                .polling
+        );
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_GITHUB_TOKEN", " ")])
+                .unwrap()
+                .github_token,
+            None
         );
     }
 

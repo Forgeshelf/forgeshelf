@@ -12,6 +12,7 @@ pub mod config;
 pub mod handlers;
 pub mod rbac;
 pub mod request_id;
+pub mod worker;
 
 /// Register every route. Shared by `main` and the integration tests.
 pub fn configure(cfg: &mut web::ServiceConfig) {
@@ -51,7 +52,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("", web::post().to(handlers::sources::create))
                         .route("/{id}", web::get().to(handlers::sources::get))
                         .route("/{id}", web::put().to(handlers::sources::update))
-                        .route("/{id}", web::delete().to(handlers::sources::delete)),
+                        .route("/{id}", web::delete().to(handlers::sources::delete))
+                        .route("/{id}/poll", web::post().to(handlers::sources::poll)),
                 )
                 .default_service(web::to(api_not_found)),
         );
