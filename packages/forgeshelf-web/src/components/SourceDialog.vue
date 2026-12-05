@@ -94,7 +94,7 @@ function submit() {
           />
 
           <div class="text-subtitle-2 mb-1">{{ t('sources.formats') }}</div>
-          <v-chip-group v-model="formats" multiple column selected-class="text-accent" class="mb-2">
+          <v-chip-group v-model="formats" multiple column selected-class="text-accent-text" class="mb-2">
             <v-chip
               v-for="f in FORMATS"
               :key="f.value"

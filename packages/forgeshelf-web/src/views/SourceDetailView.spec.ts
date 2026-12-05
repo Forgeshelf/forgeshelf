@@ -129,6 +129,30 @@ describe('SourceDetailView', () => {
     }
   });
 
+  it('stops refreshing when left while a request is in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'getSource').mockResolvedValue(source);
+      let answer: (r: Release[]) => void = () => {};
+      const list = vi
+        .spyOn(client, 'listReleases')
+        .mockResolvedValueOnce([release('v1', 1)])
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        .mockResolvedValue([release('v1', 1)]);
+      const wrapper = await mountDetail();
+
+      // The refresh request is pending when the page is left.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(list).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+      answer([release('v1', 1)]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('explains an empty list before the first check', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue({ ...source, lastPolledAt: null });
     vi.spyOn(client, 'listReleases').mockResolvedValue([]);

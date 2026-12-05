@@ -24,4 +24,15 @@ describe('AppLogo', () => {
     expect(svg.attributes('width')).toBe('56');
     expect(svg.attributes('height')).toBe('56');
   });
+
+  it('outlines the tile with the same rounded corners when asked', () => {
+    expect(mount(AppLogo).find('[data-test="logo-outline"]').exists()).toBe(false);
+    const outline = mount(AppLogo, { props: { outlined: true, size: 32 } }).get('[data-test="logo-outline"]');
+    // 1px at 32px is 2 viewBox units; the path is inset by half of it, so the stroke
+    // fills the tile edge exactly, with the tile's own corner (rx 12).
+    expect(outline.attributes('stroke-width')).toBe('2');
+    expect(outline.attributes('x')).toBe('1');
+    expect(outline.attributes('width')).toBe('62');
+    expect(Number(outline.attributes('rx')) + Number(outline.attributes('x'))).toBe(12);
+  });
 });

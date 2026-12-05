@@ -4,7 +4,7 @@ import './styles/main.css';
 import { createApp } from 'vue';
 
 import App from '@/App.vue';
-import i18n from '@/plugins/i18n';
+import i18n, { applyDocumentLocale } from '@/plugins/i18n';
 import vuetify from '@/plugins/vuetify';
 import router, { authGuard } from '@/router';
 import { bindSession } from '@/services/client';
@@ -16,6 +16,7 @@ app.use(vuetify);
 
 // i18n defaults to `en` because it is created before pinia is installed.
 i18n.global.locale.value = useConfig().locale;
+applyDocumentLocale(useConfig().locale);
 app.use(i18n);
 
 const auth = useAuth();

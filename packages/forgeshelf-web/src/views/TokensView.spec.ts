@@ -74,6 +74,11 @@ describe('TokensView', () => {
     await flushPromises();
     expect(create).toHaveBeenCalledWith('ci', 90);
     expect(wrapper.get('[data-test="token-secret"]').text()).toBe('fsr_secret');
+    // Only the explicit button closes the dialog while the secret is shown.
+    // (the dialog stub receives the prop as an attribute)
+    expect(wrapper.find('[persistent="true"]').exists()).toBe(true);
+    await wrapper.get('[data-test="close-token"]').trigger('click');
+    expect(wrapper.find('[data-test="token-secret"]').exists()).toBe(false);
 
     const revoke = vi.spyOn(client, 'revokeReadToken').mockResolvedValue();
     list.mockResolvedValue([token('ci', { revokedAt: new Date().toISOString(), active: false })]);

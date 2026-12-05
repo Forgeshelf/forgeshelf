@@ -58,19 +58,27 @@ function indexTitle(index: IndexStatus): string {
 /** While headers are pending, refresh the list every few seconds. */
 const REFRESH_MS = 5000;
 let refresh: ReturnType<typeof setTimeout> | undefined;
+// Set once the page is left: a request still in flight must neither update the
+// page nor start a new refresh loop.
+let unmounted = false;
 function scheduleRefresh() {
   clearTimeout(refresh);
-  if (indexCounts.value.pending === 0) return;
+  if (unmounted || indexCounts.value.pending === 0) return;
   refresh = setTimeout(async () => {
     try {
-      releases.value = await client.listReleases(props.id);
+      const fresh = await client.listReleases(props.id);
+      if (unmounted) return;
+      releases.value = fresh;
     } catch {
       // Keep the current list; the next load or refresh tries again.
     }
     scheduleRefresh();
   }, REFRESH_MS);
 }
-onUnmounted(() => clearTimeout(refresh));
+onUnmounted(() => {
+  unmounted = true;
+  clearTimeout(refresh);
+});
 
 function notify(text: string, color = 'success') {
   snackbar.value = { show: true, text, color };
@@ -243,7 +251,7 @@ function rules(s: Source): { label: string; value: string }[] {
             <span class="text-body-2 text-medium-emphasis me-4" :title="new Date(r.publishedAt).toLocaleString(locale)">
               {{ relativeTime(r.publishedAt, locale) }}
             </span>
-            <v-chip size="small" variant="tonal" :color="r.assets.length ? 'accent' : undefined">
+            <v-chip size="small" variant="tonal" :color="r.assets.length ? 'accent-text' : undefined">
               {{ t('detail.packages', r.assets.length) }}
             </v-chip>
           </div>

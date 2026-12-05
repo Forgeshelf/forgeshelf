@@ -204,6 +204,7 @@
     "revoke": "Révoquer",
     "revokeTitle": "Révoquer ce token ?",
     "revokeMessage": "Les clients qui utilisent « {name} » perdent aussitôt l'accès aux dépôts privés.",
-    "revoked": "Token « {name} » révoqué."
+    "revoked": "Token « {name} » révoqué.",
+    "copyFailed": "La copie a échoué : sélectionnez le token et copiez-le à la main."
   }
 }

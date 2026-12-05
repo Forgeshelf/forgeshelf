@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router';
 import { useDisplay } from 'vuetify';
 
 import AppLogo from '@/components/AppLogo.vue';
-import { LOCALES, type Locale } from '@/plugins/i18n';
+import { applyDocumentLocale, LOCALES, type Locale } from '@/plugins/i18n';
 import { useAuth, useConfig } from '@/store';
 import type { ThemePreference } from '@/store/ConfigStore';
 
@@ -34,6 +34,7 @@ const themes: { value: ThemePreference; icon: string; label: string }[] = [
 function setLocale(value: Locale) {
   config.locale = value;
   locale.value = value;
+  applyDocumentLocale(value);
 }
 
 async function logout() {
@@ -47,7 +48,7 @@ async function logout() {
     <v-app-bar-nav-icon :aria-label="t('nav.menu')" @click="drawer = !drawer" />
     <v-app-bar-title>
       <div class="d-flex align-center">
-        <AppLogo :size="30" class="me-3 logo-on-toolbar" />
+        <AppLogo :size="30" outlined class="me-3" />
         {{ t('app.name') }}
       </div>
     </v-app-bar-title>
@@ -108,7 +109,7 @@ async function logout() {
         :to="item.to"
         :prepend-icon="item.icon"
         :title="t(item.label)"
-        color="accent"
+        color="accent-text"
         :exact="item.exact"
       />
     </v-list>
@@ -120,11 +121,3 @@ async function logout() {
     </v-container>
   </v-main>
 </template>
-
-<style scoped>
-/* The tile has the toolbar colour: outline it so it stays visible. */
-.logo-on-toolbar {
-  border-radius: 8px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
-}
-</style>

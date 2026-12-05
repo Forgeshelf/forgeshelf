@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n';
+import { en as vuetifyEn, fr as vuetifyFr } from 'vuetify/locale';
 
 import en from '@/locales/en.json';
 import fr from '@/locales/fr.json';
@@ -11,5 +12,15 @@ export default createI18n({
   legacy: false,
   locale: 'en',
   fallbackLocale: 'en',
-  messages: { en, fr },
+  // Vuetify's own strings (tables, pagination, inputs) follow the app language
+  // through its vue-i18n adapter (plugins/vuetify.ts).
+  messages: {
+    en: { ...en, $vuetify: vuetifyEn },
+    fr: { ...fr, $vuetify: vuetifyFr },
+  },
 });
+
+/** Announce the language to the browser and screen readers. */
+export function applyDocumentLocale(locale: Locale) {
+  document.documentElement.lang = locale;
+}
