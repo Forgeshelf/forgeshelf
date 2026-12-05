@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { useDisplay } from 'vuetify';
 
+import AppLogo from '@/components/AppLogo.vue';
 import { LOCALES, type Locale } from '@/plugins/i18n';
 import { useAuth, useConfig } from '@/store';
 import type { ThemePreference } from '@/store/ConfigStore';
@@ -42,8 +43,10 @@ async function logout() {
   <v-app-bar color="toolbar" density="comfortable" flat>
     <v-app-bar-nav-icon :aria-label="t('nav.menu')" @click="drawer = !drawer" />
     <v-app-bar-title>
-      <v-icon icon="mdi-bookshelf" class="me-2" />
-      {{ t('app.name') }}
+      <div class="d-flex align-center">
+        <AppLogo :size="30" class="me-3 logo-on-toolbar" />
+        {{ t('app.name') }}
+      </div>
     </v-app-bar-title>
 
     <v-menu>
@@ -114,3 +117,11 @@ async function logout() {
     </v-container>
   </v-main>
 </template>
+
+<style scoped>
+/* The tile has the toolbar colour: outline it so it stays visible. */
+.logo-on-toolbar {
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+</style>
