@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::PackageFormat;
 use shelf_core::release::{AssetData, ReleaseData};
-use shelf_core::repository::ReleaseRepository;
+use shelf_core::repository::{EventRepository, ReleaseRepository};
 use shelf_core::source::Source;
 use shelf_forge::{ForgeAsset, ForgeRelease};
 
+use crate::events::EventBus;
 use crate::poller::ReleaseSink;
 
 /// Stores release lists in the database.
@@ -16,13 +18,27 @@ use crate::poller::ReleaseSink;
 /// could not verify the download. The source's own rules (formats,
 /// patterns, prereleases) apply when repositories are published, so
 /// changing them never needs a new fetch.
+///
+/// New releases of an already synchronized source become
+/// `release_published` events, stored then broadcast. The first import of
+/// a source emits nothing: its releases are history, not news.
 pub struct DbReleaseSink {
-    repo: Arc<dyn ReleaseRepository>,
+    releases: Arc<dyn ReleaseRepository>,
+    events: Arc<dyn EventRepository>,
+    bus: EventBus,
 }
 
 impl DbReleaseSink {
-    pub fn new(repo: Arc<dyn ReleaseRepository>) -> Self {
-        Self { repo }
+    pub fn new(
+        releases: Arc<dyn ReleaseRepository>,
+        events: Arc<dyn EventRepository>,
+        bus: EventBus,
+    ) -> Self {
+        Self {
+            releases,
+            events,
+            bus,
+        }
     }
 }
 
@@ -61,8 +77,8 @@ impl ReleaseSink for DbReleaseSink {
         let data: Vec<ReleaseData> = releases.into_iter().map(release_data).collect();
         let packages: usize = data.iter().map(|r| r.assets.len()).sum();
         let report = self
-            .repo
-            .sync_releases(source.id, data)
+            .releases
+            .sync_releases(source.id, data.clone())
             .await
             .map_err(|e| e.to_string())?;
         if report != Default::default() {
@@ -75,6 +91,36 @@ impl ReleaseSink for DbReleaseSink {
                 report.updated,
                 report.removed,
             );
+        }
+        if report.initial || report.added.is_empty() {
+            return Ok(());
+        }
+
+        let news: Vec<NewEvent> = data
+            .iter()
+            .filter(|r| report.added.contains(&r.tag))
+            .map(|r| NewEvent {
+                source_id: Some(source.id),
+                payload: EventPayload::ReleasePublished(ReleasePublished {
+                    owner: source.owner.clone(),
+                    repo: source.repo.clone(),
+                    tag: r.tag.clone(),
+                    name: r.name.clone(),
+                    prerelease: r.prerelease,
+                    published_at: r.published_at,
+                    packages: r.assets.len(),
+                }),
+            })
+            .collect();
+        // The releases are stored: a failure here only loses the news, so it
+        // must not fail the poll (which would refetch and store them again).
+        match self.events.record_events(news).await {
+            Ok(stored) => stored.into_iter().for_each(|e| self.bus.publish(e)),
+            Err(e) => log::error!(
+                "{}/{}: recording release events failed: {e}",
+                source.owner,
+                source.repo
+            ),
         }
         Ok(())
     }

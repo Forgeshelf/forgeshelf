@@ -81,6 +81,26 @@ export interface Release {
   assets: Asset[];
 }
 
+/** A new release on a source that was already synchronized. */
+export interface ReleasePublishedEvent {
+  id: string;
+  kind: 'release_published';
+  /** Null once the source is deleted. */
+  sourceId: string | null;
+  createdAt: string;
+  owner: string;
+  repo: string;
+  tag: string;
+  name: string | null;
+  prerelease: boolean;
+  publishedAt: string;
+  /** Package assets stored for the release. */
+  packages: number;
+}
+
+/** An entry of the activity feed (`/api/v1/events`). */
+export type ActivityEvent = ReleasePublishedEvent;
+
 /** `POST /api/v1/auth/login` response. */
 export interface LoginResponse {
   /** Session token, sent back as `Authorization: Bearer <token>`. */

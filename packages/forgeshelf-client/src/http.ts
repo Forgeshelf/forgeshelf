@@ -1,6 +1,14 @@
 import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
-import type { Health, LoginResponse, Release, Source, SourceInput, User } from './types';
+import type {
+  ActivityEvent,
+  Health,
+  LoginResponse,
+  Release,
+  Source,
+  SourceInput,
+  User,
+} from './types';
 
 export interface HttpClientOptions {
   /** Origin of the backend, e.g. `https://forgeshelf.example`. Empty means
@@ -85,6 +93,12 @@ export class ForgeshelfClient {
   /** Stored releases of a source with their package assets, newest first. */
   listReleases(sourceId: string): Promise<Release[]> {
     return this.request<Release[]>(`/api/v1/sources/${encodeURIComponent(sourceId)}/releases`);
+  }
+
+  /** Activity feed, newest first (default 50, at most 500). */
+  listEvents(limit?: number): Promise<ActivityEvent[]> {
+    const query = limit === undefined ? '' : `?limit=${limit}`;
+    return this.request<ActivityEvent[]>(`/api/v1/events${query}`);
   }
 
   protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {

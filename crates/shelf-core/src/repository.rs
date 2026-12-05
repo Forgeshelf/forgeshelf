@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
+use crate::event::{Event, NewEvent};
 use crate::model::ForgeKind;
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::source::{PollRecord, Source, SourceInput};
@@ -87,4 +88,12 @@ pub trait ReleaseRepository: Send + Sync {
     ) -> Result<SyncReport>;
     /// Stored releases of a source with their assets, newest first.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
+}
+
+#[async_trait]
+pub trait EventRepository: Send + Sync {
+    /// Store events in order and return them with their ids and dates.
+    async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>>;
+    /// The `limit` most recent events, newest first.
+    async fn list_events(&self, limit: u64) -> Result<Vec<Event>>;
 }

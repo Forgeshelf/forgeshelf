@@ -293,7 +293,11 @@ async fn the_database_sink_stores_package_assets() {
         Arc::new(repo.clone()),
         forge.clone(),
         github.id,
-        Arc::new(DbReleaseSink::new(Arc::new(repo.clone()))),
+        Arc::new(DbReleaseSink::new(
+            Arc::new(repo.clone()),
+            Arc::new(repo.clone()),
+            shelf_sync::EventBus::default(),
+        )),
     );
     let f = Fixture {
         repo: repo.clone(),
@@ -335,4 +339,61 @@ async fn the_database_sink_stores_package_assets() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].assets.len(), 1);
     assert_eq!(stored[0].assets[0].name, "bat_0.25.0_amd64.deb");
+}
+
+#[tokio::test]
+async fn only_releases_after_the_first_import_become_events() {
+    use shelf_core::event::EventPayload;
+    use shelf_core::repository::EventRepository;
+    use shelf_sync::{DbReleaseSink, EventBus};
+
+    let conn = connect("sqlite::memory:").await.unwrap();
+    run_migrations(&conn).await.unwrap();
+    let repo = SeaOrmRepository::new(conn);
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let forge = Arc::new(ScriptedForge::default());
+    let bus = EventBus::default();
+    let mut live = bus.subscribe();
+    let poller = Poller::new(
+        Arc::new(repo.clone()),
+        forge.clone(),
+        github.id,
+        Arc::new(DbReleaseSink::new(
+            Arc::new(repo.clone()),
+            Arc::new(repo.clone()),
+            bus,
+        )),
+    );
+    let f = Fixture {
+        repo: repo.clone(),
+        forge: forge.clone(),
+        sink: Arc::default(),
+        poller,
+    };
+    let id = add_source(&f, "bat", true).await;
+    let list = |ids: &[&str]| {
+        Ok(ReleaseList {
+            releases: Changed::Modified {
+                value: ids.iter().map(|i| release(i)).collect(),
+                etag: None,
+            },
+            rate_limit: None,
+        })
+    };
+
+    // First import: two historical releases, no event.
+    forge.push(list(&["2", "1"]));
+    f.poller.poll_now(id, Utc::now()).await.unwrap();
+    assert!(repo.list_events(10).await.unwrap().is_empty());
+    assert!(live.try_recv().is_err());
+
+    // Then v3 appears: one event, stored and broadcast.
+    forge.push(list(&["3", "2", "1"]));
+    f.poller.poll_now(id, Utc::now()).await.unwrap();
+    let events = repo.list_events(10).await.unwrap();
+    assert_eq!(events.len(), 1);
+    let EventPayload::ReleasePublished(news) = &events[0].payload;
+    assert_eq!((news.repo.as_str(), news.tag.as_str()), ("bat", "v3"));
+    assert_eq!(events[0].source_id, Some(id));
+    assert_eq!(live.try_recv().unwrap().id, events[0].id);
 }

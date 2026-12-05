@@ -311,6 +311,7 @@ mod releases {
             .await
             .unwrap();
         assert_eq!(report.added, ["v2", "v1"]);
+        assert!(report.initial, "first import of the source");
         let stored = repo.list_releases(src).await.unwrap();
         assert_eq!(
             stored.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
@@ -337,7 +338,8 @@ mod releases {
             SyncReport {
                 added: vec!["v3".into()],
                 updated: 1,
-                removed: 1
+                removed: 1,
+                initial: false,
             }
         );
 
@@ -361,5 +363,51 @@ mod releases {
 
         repo.delete_source(src).await.unwrap();
         assert!(repo.list_releases(src).await.unwrap().is_empty());
+    }
+}
+
+mod events {
+    use chrono::Utc;
+    use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
+    use shelf_core::repository::EventRepository;
+
+    use super::repo;
+
+    fn published(tag: &str) -> NewEvent {
+        NewEvent {
+            source_id: None,
+            payload: EventPayload::ReleasePublished(ReleasePublished {
+                owner: "sharkdp".into(),
+                repo: "bat".into(),
+                tag: tag.into(),
+                name: Some(format!("bat {tag}")),
+                prerelease: false,
+                published_at: Utc::now(),
+                packages: 8,
+            }),
+        }
+    }
+
+    fn tag(payload: &EventPayload) -> &str {
+        match payload {
+            EventPayload::ReleasePublished(r) => r.tag.as_str(),
+        }
+    }
+
+    #[tokio::test]
+    async fn events_are_stored_and_listed_newest_first() {
+        let repo = repo().await;
+        let stored = repo
+            .record_events(vec![published("v1"), published("v2"), published("v3")])
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 3);
+        let EventPayload::ReleasePublished(first) = &stored[0].payload;
+        assert_eq!((first.repo.as_str(), first.packages), ("bat", 8));
+        assert_eq!(first.name.as_deref(), Some("bat v1"));
+
+        let listed = repo.list_events(2).await.unwrap();
+        let tags: Vec<_> = listed.iter().map(|e| tag(&e.payload)).collect();
+        assert_eq!(tags, ["v3", "v2"]);
     }
 }

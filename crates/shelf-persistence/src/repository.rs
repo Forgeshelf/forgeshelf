@@ -3,22 +3,23 @@ use chrono::Utc;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, TransactionTrait,
+    QueryOrder, QuerySelect, TransactionTrait,
 };
 use serde_json::{Value, json};
 use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
+use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::{ForgeKind, PackageFormat};
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
-    AccessRepository, ForgeInfo, ForgeRepository, PersistenceError, ReleaseRepository, Result,
-    SourceRepository, UserRepository,
+    AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
+    ReleaseRepository, Result, SourceRepository, UserRepository,
 };
 use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
 use shelf_core::user::{NewUser, User};
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{asset, forge, grant, release, shelf, source, user};
+use crate::entity::{asset, event, forge, grant, release, shelf, source, user};
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
 #[derive(Clone)]
@@ -420,7 +421,10 @@ impl ReleaseRepository for SeaOrmRepository {
             .all(&txn)
             .await
             .map_err(map_db_err)?;
-        let mut report = SyncReport::default();
+        let mut report = SyncReport {
+            initial: existing.is_empty(),
+            ..SyncReport::default()
+        };
 
         for data in &releases {
             match existing
@@ -529,6 +533,94 @@ impl ReleaseRepository for SeaOrmRepository {
                         .collect::<Result<_>>()?,
                 })
             })
+            .collect()
+    }
+}
+
+fn payload_to_json(payload: &EventPayload) -> Value {
+    match payload {
+        EventPayload::ReleasePublished(r) => json!({
+            "owner": r.owner,
+            "repo": r.repo,
+            "tag": r.tag,
+            "name": r.name,
+            "prerelease": r.prerelease,
+            "publishedAt": r.published_at,
+            "packages": r.packages,
+        }),
+    }
+}
+
+fn payload_from_json(kind: &str, value: &Value) -> Result<EventPayload> {
+    let bad = |what: &str| PersistenceError::Mapping(format!("event payload: {what}"));
+    let text = |key: &str| {
+        value[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| bad(key))
+    };
+    match kind {
+        "release_published" => Ok(EventPayload::ReleasePublished(ReleasePublished {
+            owner: text("owner")?,
+            repo: text("repo")?,
+            tag: text("tag")?,
+            name: value["name"].as_str().map(str::to_owned),
+            prerelease: value["prerelease"]
+                .as_bool()
+                .ok_or_else(|| bad("prerelease"))?,
+            published_at: text("publishedAt")?
+                .parse()
+                .map_err(|_| bad("publishedAt"))?,
+            packages: value["packages"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| bad("packages"))?,
+        })),
+        other => Err(PersistenceError::Mapping(format!(
+            "unknown event kind {other:?}"
+        ))),
+    }
+}
+
+fn event_from_row(row: event::Model) -> Result<Event> {
+    Ok(Event {
+        id: row.id,
+        source_id: row.source_id,
+        payload: payload_from_json(&row.kind, &row.payload)?,
+        created_at: row.created_at,
+    })
+}
+
+#[async_trait]
+impl EventRepository for SeaOrmRepository {
+    async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>> {
+        let mut stored = Vec::with_capacity(events.len());
+        for new in events {
+            let row = event::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                kind: Set(new.payload.kind().to_owned()),
+                source_id: Set(new.source_id),
+                payload: Set(payload_to_json(&new.payload)),
+                created_at: Set(Utc::now()),
+            }
+            .insert(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+            stored.push(event_from_row(row)?);
+        }
+        Ok(stored)
+    }
+
+    async fn list_events(&self, limit: u64) -> Result<Vec<Event>> {
+        event::Entity::find()
+            .order_by_desc(event::Column::CreatedAt)
+            .order_by_desc(event::Column::Id)
+            .limit(limit)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(event_from_row)
             .collect()
     }
 }

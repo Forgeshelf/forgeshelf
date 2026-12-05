@@ -84,6 +84,8 @@ async fn main() -> std::io::Result<()> {
         .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
     let auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
 
+    // Live events (new releases); later consumed by notifications and SSE.
+    let events = shelf_sync::EventBus::default();
     let trigger = if config.polling {
         let github = repo.find_forge(ForgeKind::Github).await.map_err(fatal)?;
         let forge = shelf_forge::GitHub::new(&github.base_url, config.github_token.clone())
@@ -95,7 +97,11 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             Arc::new(forge),
             github.id,
-            Arc::new(shelf_sync::DbReleaseSink::new(Arc::new(repo.clone()))),
+            Arc::new(shelf_sync::DbReleaseSink::new(
+                Arc::new(repo.clone()),
+                Arc::new(repo.clone()),
+                events.clone(),
+            )),
         );
         let (trigger, requests) = PollTrigger::channel();
         worker::spawn(Arc::new(poller), requests);

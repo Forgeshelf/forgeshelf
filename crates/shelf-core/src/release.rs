@@ -81,6 +81,9 @@ pub struct SyncReport {
     pub updated: usize,
     /// Releases gone from the forge list (deleted, or past the kept count).
     pub removed: usize,
+    /// The source had no stored release before: everything in `added` is
+    /// history being imported, not news.
+    pub initial: bool,
 }
 
 #[cfg(test)]
