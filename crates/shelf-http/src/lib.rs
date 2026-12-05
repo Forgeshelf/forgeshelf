@@ -1,0 +1,61 @@
+//! Forgeshelf HTTP server: routes, middleware and configuration.
+
+use actix_cors::Cors;
+use actix_web::error::JsonPayloadError;
+use actix_web::web;
+
+use crate::config::Config;
+use crate::handlers::error::ApiError;
+
+pub mod config;
+pub mod handlers;
+pub mod request_id;
+
+/// Register every route. Shared by `main` and the integration tests.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.app_data(web::JsonConfig::default().error_handler(|err, _| {
+        log::debug!("invalid request body: {err}");
+        match err {
+            JsonPayloadError::Overflow { .. } | JsonPayloadError::OverflowKnownLength { .. } => {
+                ApiError::PayloadTooLarge("request body too large".into())
+            }
+            JsonPayloadError::ContentType => {
+                ApiError::UnsupportedMediaType("expected a JSON body".into())
+            }
+            _ => ApiError::bad_request("invalid request body"),
+        }
+        .into()
+    }))
+    .app_data(web::QueryConfig::default().error_handler(|err, _| {
+        log::debug!("invalid query: {err}");
+        ApiError::bad_request("invalid query parameters").into()
+    }))
+    .app_data(web::PathConfig::default().error_handler(|err, _| {
+        log::debug!("invalid path: {err}");
+        ApiError::not_found("resource not found").into()
+    }));
+
+    cfg.route("/health", web::get().to(handlers::health::get))
+        .service(web::scope("/api/v1").default_service(web::to(api_not_found)));
+}
+
+/// Unknown `/api/v1/*` routes answer JSON like every other API error.
+async fn api_not_found() -> Result<web::Json<()>, ApiError> {
+    Err(ApiError::not_found("resource not found"))
+}
+
+/// CORS: permissive in dev mode, otherwise only the listed origins
+/// (none by default: the front is served from the same origin).
+pub fn build_cors(config: &Config) -> Cors {
+    if config.dev_mode {
+        return Cors::permissive();
+    }
+    config.allowed_origins.iter().fold(
+        Cors::default()
+            .allowed_methods(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+            .allow_any_header()
+            .expose_headers([request_id::HEADER])
+            .max_age(3600),
+        |cors, origin| cors.allowed_origin(origin),
+    )
+}

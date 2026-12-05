@@ -18,3 +18,13 @@ shelf-formats.workspace = true
 shelf-persistence.workspace = true
 shelf-signing.workspace = true
 shelf-storage.workspace = true
+actix-cors.workspace = true
+actix-web.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
