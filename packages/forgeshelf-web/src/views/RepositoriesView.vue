@@ -44,6 +44,13 @@ async function copy(text: string) {
   snackbar.value = { show: true, text: t('repositories.copied') };
 }
 
+/** Where clients point: the shelf root for APT (the channel is the suite),
+ * the channel directory for RPM. */
+function repositoryUrl(shelf: Shelf, channel: 'stable' | 'prerelease'): string {
+  const root = shelf.slug === 'default' ? `/${shelf.format}` : `/s/${shelf.slug}/${shelf.format}`;
+  return `${window.location.origin}${root}${shelf.format === 'rpm' ? `/${channel}` : ''}`;
+}
+
 function channelLabel(channel: ShelfChannel): string {
   return t('repositories.packages', channel.packages);
 }
@@ -90,7 +97,19 @@ function channelLabel(channel: ShelfChannel): string {
             <v-table density="compact" class="mb-3" data-test="channels">
               <tbody>
                 <tr v-for="name in ['stable', 'prerelease'] as const" :key="name">
-                  <td>{{ t(`repositories.channel.${name}`) }}</td>
+                  <td>
+                    <div>{{ t(`repositories.channel.${name}`) }}</div>
+                    <div class="d-flex align-center">
+                      <code class="text-caption" :data-test="`url-${name}`">{{ repositoryUrl(shelf, name) }}</code>
+                      <v-btn
+                        icon="mdi-content-copy"
+                        size="x-small"
+                        variant="text"
+                        :aria-label="t('repositories.copyUrl')"
+                        @click="copy(repositoryUrl(shelf, name))"
+                      />
+                    </div>
+                  </td>
                   <td class="text-end">{{ channelLabel(shelf.channels[name]) }}</td>
                   <td class="text-caption text-medium-emphasis" :data-test="`published-${name}`">
                     <span

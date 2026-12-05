@@ -24,4 +24,12 @@ test('repositories list one shelf per format and the signing key', async ({ page
   await expect(page.getByTestId('fingerprint')).toHaveText(key.fingerprint.replace(/(.{4})/g, '$1 ').trim());
   const armored = await (await request.get('/apt/public.key')).text();
   expect(armored).toContain('BEGIN PGP PUBLIC KEY BLOCK');
+
+  // The address shown serves a signed, published repository.
+  const url = await page.getByTestId('shelf-apt').getByTestId('url-stable').textContent();
+  const inRelease = await request.get(`${url}/dists/stable/InRelease`);
+  expect(inRelease.status()).toBe(200);
+  expect(await inRelease.text()).toContain('Suite: stable');
+  const rpmUrl = await page.getByTestId('shelf-rpm').getByTestId('url-stable').textContent();
+  expect((await request.get(`${rpmUrl}/repodata/repomd.xml`)).status()).toBe(200);
 });

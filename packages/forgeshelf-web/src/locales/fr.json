@@ -163,6 +163,7 @@
     "copied": "Copié dans le presse-papiers.",
     "downloadKey": "Clé publique",
     "published": "publié {when}",
-    "notPublished": "pas encore publié"
+    "notPublished": "pas encore publié",
+    "copyUrl": "Copier l'adresse"
   }
 }

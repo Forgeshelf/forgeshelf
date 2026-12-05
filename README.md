@@ -69,6 +69,15 @@ Repository metadata is **signed with OpenPGP** in Rust (no `gpg` binary): one ke
 
 **Shelves** are the repositories clients see: one `default` shelf per format (APT, RPM, F-Droid) gathers every enabled source that ticked the format, with two channels: `stable` (releases) and `prerelease` (adding the prereleases of the sources that accept them). Each source's rules apply there: kept releases, include/exclude patterns, architectures (matched across Debian and RPM names). After each indexing round, every channel whose content changed is **published as an immutable snapshot**: metadata generated in Rust (`Packages`, `Release`, `InRelease`; `repomd.xml` and its hash-named `primary`, `filelists`, `other`), stored as content-addressed blobs, and switched to in a single transaction. A channel still waiting for package headers keeps serving its previous snapshot: an index is never partial. `GET /api/v1/shelves` lists the shelves with their sources and, per channel, the packages selected, pending or invalid, and the snapshot currently served.
 
+Clients use the **repositories** of the `default` shelves, or of any shelf under `/s/{shelf}/`:
+
+| Format | Address | Client configuration |
+|---|---|---|
+| APT | `/apt` (suites `stable`, `prerelease`; component `main`) | `deb [signed-by=/etc/apt/keyrings/forgeshelf.asc] https://<host>/apt stable main` |
+| RPM | `/rpm/stable`, `/rpm/prerelease` | `baseurl=https://<host>/rpm/stable`, `repo_gpgcheck=1`, `gpgcheck=0`, `gpgkey=https://<host>/rpm/public.key` |
+
+Metadata is served from the current snapshot (`InRelease`, `repomd.xml`: one-minute client cache); content-addressed files (`by-hash`, `repodata/<sha256>-…`) are immutable and stay reachable after a republication. A channel not published yet answers `503` with `Retry-After`. Package files (`pool/…`) redirect to the forge download for now. A private shelf answers `401` and asks for HTTP Basic credentials.
+
 A new release of an already synchronized source becomes a `release_published` event (the first import of a source emits none): stored for the activity feed, `GET /api/v1/events?limit=50` (counts over a period: `GET /api/v1/events/summary?days=7`), and broadcast in-process for the upcoming notifications. The source rules (formats, patterns, prereleases) apply when repositories are published, so editing them takes effect without a new download.
 
 `GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.

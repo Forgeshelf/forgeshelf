@@ -92,6 +92,12 @@ pub trait ReleaseRepository: Send + Sync {
     ) -> Result<SyncReport>;
     /// Stored releases of a source with their assets, newest first.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
+    /// A stored package asset with these bytes, whichever release holds it.
+    async fn find_asset_by_sha256(
+        &self,
+        format: crate::model::PackageFormat,
+        sha256: &str,
+    ) -> Result<Option<crate::release::Asset>>;
 }
 
 #[async_trait]

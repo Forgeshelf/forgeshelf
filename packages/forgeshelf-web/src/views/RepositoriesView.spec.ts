@@ -80,6 +80,11 @@ describe('RepositoriesView', () => {
     expect(apt).toContain('cli/cli');
     expect(wrapper.get('[data-test="published-stable"]').text()).toBe('published 2 minutes ago');
     expect(wrapper.get('[data-test="published-prerelease"]').text()).toBe('not published yet');
+    const origin = window.location.origin;
+    expect(wrapper.get('[data-test="shelf-apt"] [data-test="url-stable"]').text()).toBe(`${origin}/apt`);
+    expect(wrapper.get('[data-test="shelf-rpm"] [data-test="url-prerelease"]').text()).toBe(
+      `${origin}/rpm/prerelease`
+    );
 
     const rpm = wrapper.get('[data-test="shelf-rpm"]').text();
     expect(rpm).toContain('Private');

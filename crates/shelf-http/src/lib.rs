@@ -40,13 +40,21 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     }));
 
     cfg.route("/health", web::get().to(handlers::health::get))
-        .route(
-            "/apt/public.key",
-            web::get().to(handlers::signing::public_key),
+        // Package repositories: GET and HEAD, as apt and dnf use both.
+        .service(
+            web::resource("/apt/{tail:.*}")
+                .route(web::get().to(handlers::repos::apt))
+                .route(web::head().to(handlers::repos::apt)),
         )
-        .route(
-            "/rpm/public.key",
-            web::get().to(handlers::signing::public_key),
+        .service(
+            web::resource("/rpm/{tail:.*}")
+                .route(web::get().to(handlers::repos::rpm))
+                .route(web::head().to(handlers::repos::rpm)),
+        )
+        .service(
+            web::resource("/s/{shelf}/{format}/{tail:.*}")
+                .route(web::get().to(handlers::repos::shelf))
+                .route(web::head().to(handlers::repos::shelf)),
         )
         .service(
             web::scope("/api/v1")

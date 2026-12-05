@@ -163,6 +163,7 @@
     "copied": "Copied to the clipboard.",
     "downloadKey": "Public key",
     "published": "published {when}",
-    "notPublished": "not published yet"
+    "notPublished": "not published yet",
+    "copyUrl": "Copy the address"
   }
 }

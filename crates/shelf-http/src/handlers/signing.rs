@@ -1,6 +1,6 @@
 //! Public signing key: what clients import to verify the repositories.
 
-use actix_web::{HttpResponse, web};
+use actix_web::web;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -23,11 +23,4 @@ pub async fn get(key: web::Data<InstanceKey>) -> web::Json<SigningKeyView> {
         created_at: key.created_at,
         public_key: key.signer.public_key_armored(),
     })
-}
-
-/// `GET /apt/public.key`, `GET /rpm/public.key`: the armored public key.
-pub async fn public_key(key: web::Data<InstanceKey>) -> HttpResponse {
-    HttpResponse::Ok()
-        .content_type("application/pgp-keys")
-        .body(key.signer.public_key_armored())
 }
