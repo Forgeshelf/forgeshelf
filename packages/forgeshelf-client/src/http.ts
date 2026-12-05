@@ -1,6 +1,6 @@
 import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
-import type { Health } from './types';
+import type { Health, LoginResponse, User } from './types';
 
 export interface HttpClientOptions {
   /** Origin of the backend, e.g. `https://forgeshelf.example`. Empty means
@@ -30,6 +30,19 @@ export class ForgeshelfClient {
   /** Liveness probe; not under `/api/v1`. */
   health(): Promise<Health> {
     return this.request<Health>('/health');
+  }
+
+  /** Exchange credentials for a session token. 401 on bad credentials. */
+  login(username: string, password: string): Promise<LoginResponse> {
+    return this.request<LoginResponse>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  }
+
+  /** The signed-in user. 401 without a valid token. */
+  me(): Promise<User> {
+    return this.request<User>('/api/v1/auth/me');
   }
 
   protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {

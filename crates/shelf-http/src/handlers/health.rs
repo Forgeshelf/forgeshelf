@@ -1,6 +1,6 @@
 use actix_web::{HttpResponse, web};
-use sea_orm::DatabaseConnection;
 use serde::Serialize;
+use shelf_persistence::SeaOrmRepository;
 
 #[derive(Serialize)]
 struct HealthResponse {
@@ -11,8 +11,8 @@ struct HealthResponse {
 
 /// `GET /health`: liveness probe, used by Docker and the web front.
 /// Answers 503 when the database does not respond.
-pub async fn get(db: web::Data<DatabaseConnection>) -> HttpResponse {
-    let db_up = db.ping().await.is_ok();
+pub async fn get(repo: web::Data<SeaOrmRepository>) -> HttpResponse {
+    let db_up = repo.connection().ping().await.is_ok();
     let body = HealthResponse {
         status: if db_up { "ok" } else { "degraded" },
         version: env!("CARGO_PKG_VERSION"),

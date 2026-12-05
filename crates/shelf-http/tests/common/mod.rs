@@ -1,0 +1,47 @@
+#![allow(dead_code)]
+
+use std::sync::Arc;
+
+use actix_web::dev::{Service, ServiceResponse};
+use actix_web::{App, test, web};
+use shelf_core::model::Role;
+use shelf_core::repository::UserRepository;
+use shelf_core::user::{NewUser, User};
+use shelf_http::auth::{AuthSettings, hash_password};
+use shelf_http::rbac::Rbac;
+use shelf_persistence::{SeaOrmRepository, connect, run_migrations};
+
+pub const JWT_SECRET: &str = "0123456789abcdef0123456789abcdef";
+pub const PASSWORD: &str = "correct horse battery staple";
+
+pub async fn repo() -> SeaOrmRepository {
+    let conn = connect("sqlite::memory:").await.unwrap();
+    run_migrations(&conn).await.unwrap();
+    SeaOrmRepository::new(conn)
+}
+
+pub async fn create_user(repo: &SeaOrmRepository, username: &str, role: Role) -> User {
+    repo.create_user(NewUser {
+        username: username.into(),
+        display_name: username.into(),
+        password_hash: hash_password(PASSWORD).unwrap(),
+        role,
+    })
+    .await
+    .unwrap()
+}
+
+/// The full application over `repo`, as `main` wires it.
+pub async fn app(
+    repo: SeaOrmRepository,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    test::init_service(
+        App::new()
+            .app_data(web::Data::new(repo))
+            .app_data(web::Data::from(Arc::new(rbac)))
+            .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
+            .configure(shelf_http::configure),
+    )
+    .await
+}

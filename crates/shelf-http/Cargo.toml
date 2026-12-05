@@ -20,13 +20,19 @@ shelf-signing.workspace = true
 shelf-storage.workspace = true
 actix-cors.workspace = true
 actix-web.workspace = true
-sea-orm.workspace = true
+argon2.workspace = true
+casbin.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
 env_logger.workspace = true
 log.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
+sea-orm.workspace = true
 actix-http = "3"
 serde_json.workspace = true

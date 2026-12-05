@@ -187,6 +187,8 @@ tasks:
       DATABASE_URL: "{{.DATABASE_URL | default \"sqlite://.devdata/forgeshelf-dev.db?mode=rwc\"}}"
       RUST_LOG: "{{.RUST_LOG | default \"info\"}}"
       FORGESHELF_DEV_MODE: "{{.FORGESHELF_DEV_MODE | default \"1\"}}"
+      # Dev only: first administrator admin/admin on an empty database.
+      FORGESHELF_ADMIN_PASSWORD: "{{.FORGESHELF_ADMIN_PASSWORD | default \"admin\"}}"
     cmds:
       - "mkdir -p .devdata"
       - "cargo watch --why --watch crates -x 'run -p shelf-http'"

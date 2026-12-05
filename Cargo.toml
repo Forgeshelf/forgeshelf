@@ -41,6 +41,14 @@ actix-web = { version = "4.22", default-features = false, features = [
 ] }
 actix-cors = "0.7.2"
 env_logger = "0.11.12"
+argon2 = { version = "0.6", features = ["password-hash", "getrandom"] }
+jsonwebtoken = { version = "12", default-features = false, features = [
+  "rust_crypto",
+] }
+casbin = { version = "2.20", default-features = false, features = [
+  "runtime-tokio",
+  "incremental",
+] }
 sea-orm = { version = "2.0.4", default-features = false, features = [
   "macros",
   "with-chrono",
@@ -55,6 +63,13 @@ sea-orm-migration = { version = "2.0.4", default-features = false, features = [
   "sqlx-sqlite",
   "sqlx-postgres",
 ] }
+
+# Password hashing is far too slow unoptimized: keep tests and dev logins fast.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 strip = true
