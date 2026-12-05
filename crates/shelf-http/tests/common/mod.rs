@@ -45,3 +45,12 @@ pub async fn app(
     )
     .await
 }
+
+/// A session token for `user`, as the login endpoint would issue it.
+pub fn token(user: &User) -> String {
+    AuthSettings::new(JWT_SECRET, 1)
+        .unwrap()
+        .issue(user.id)
+        .unwrap()
+        .0
+}

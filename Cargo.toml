@@ -36,6 +36,7 @@ log = "0.4.35"
 anyhow = "1.0.105"
 thiserror = "2.0.21"
 async-trait = "0.1.92"
+regex = "1.13.2"
 actix-web = { version = "4.22", default-features = false, features = [
   "macros",
 ] }

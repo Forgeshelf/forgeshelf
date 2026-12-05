@@ -55,6 +55,8 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 
 Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
 
+Sources: `GET`/`POST /api/v1/sources` and `GET`/`PUT`/`DELETE /api/v1/sources/{id}` manage the watched repositories and their selection rules (formats, architectures, include/exclude regexes, number of releases kept, prereleases, polling interval). Reading needs `read` on the instance or the source, writing needs `maintain`; administrators pass every check.
+
 `GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.
 
 ## Deployment

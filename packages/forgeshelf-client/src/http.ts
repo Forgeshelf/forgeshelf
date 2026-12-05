@@ -1,6 +1,6 @@
 import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
-import type { Health, LoginResponse, User } from './types';
+import type { Health, LoginResponse, Source, SourceInput, User } from './types';
 
 export interface HttpClientOptions {
   /** Origin of the backend, e.g. `https://forgeshelf.example`. Empty means
@@ -43,6 +43,36 @@ export class ForgeshelfClient {
   /** The signed-in user. 401 without a valid token. */
   me(): Promise<User> {
     return this.request<User>('/api/v1/auth/me');
+  }
+
+  listSources(): Promise<Source[]> {
+    return this.request<Source[]>('/api/v1/sources');
+  }
+
+  getSource(id: string): Promise<Source> {
+    return this.request<Source>(`/api/v1/sources/${encodeURIComponent(id)}`);
+  }
+
+  /** 409 when the repository is already watched, 400 on invalid input. */
+  createSource(input: SourceInput): Promise<Source> {
+    return this.request<Source>('/api/v1/sources', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  /** Replace every editable field. */
+  updateSource(id: string, input: SourceInput): Promise<Source> {
+    return this.request<Source>(`/api/v1/sources/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteSource(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/sources/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   }
 
   protected async request<T>(path: string, init: RequestInit = {}): Promise<T> {

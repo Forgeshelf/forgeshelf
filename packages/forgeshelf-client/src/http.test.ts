@@ -70,6 +70,28 @@ describe('ForgeshelfClient', () => {
     expect((fetchImpl.mock.calls[0][1].headers as Headers).get('Authorization')).toBe('Bearer jwt');
   });
 
+  it('manages sources through the REST endpoints', async () => {
+    const source = { id: 'a/b', owner: 'neovim', repo: 'neovim', formats: ['deb'] };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(source, 201))
+      .mockResolvedValueOnce(jsonResponse(source))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = new ForgeshelfClient({ fetchImpl });
+    const input = { owner: 'neovim', repo: 'neovim', formats: ['deb' as const] };
+
+    await expect(client.createSource(input)).resolves.toEqual(source);
+    await client.updateSource('a/b', input);
+    await expect(client.deleteSource('a/b')).resolves.toBeUndefined();
+
+    const calls = fetchImpl.mock.calls.map(([url, init]) => [init.method ?? 'GET', url]);
+    expect(calls).toEqual([
+      ['POST', '/api/v1/sources'],
+      ['PUT', '/api/v1/sources/a%2Fb'],
+      ['DELETE', '/api/v1/sources/a%2Fb'],
+    ]);
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()

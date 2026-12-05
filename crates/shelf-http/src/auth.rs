@@ -12,13 +12,15 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
-use shelf_core::access::Subject;
+use shelf_core::access::{Object, Subject};
+use shelf_core::model::GrantLevel;
 use shelf_core::repository::UserRepository;
 use shelf_core::user::User;
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
 use crate::handlers::error::ApiError;
+use crate::rbac::Rbac;
 
 /// Signing settings for session tokens.
 pub struct AuthSettings {
@@ -95,6 +97,26 @@ pub struct AuthUser(pub User);
 impl AuthUser {
     pub fn subject(&self) -> Subject {
         Subject::User(self.0.id)
+    }
+
+    /// Allow the request when the user is an instance admin, or holds
+    /// `level` on any of `objects` (e.g. the source itself or the whole
+    /// instance). Otherwise 403, whether the object exists or not.
+    pub async fn require(
+        &self,
+        rbac: &Rbac,
+        objects: &[Object],
+        level: GrantLevel,
+    ) -> Result<(), ApiError> {
+        if self.0.is_admin() {
+            return Ok(());
+        }
+        for object in objects {
+            if rbac.allows(self.subject(), *object, level).await {
+                return Ok(());
+            }
+        }
+        Err(ApiError::forbidden())
     }
 }
 

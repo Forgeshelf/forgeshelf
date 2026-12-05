@@ -10,5 +10,6 @@ description = "Forgeshelf domain: models, repository traits and business service
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+regex.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

@@ -1,4 +1,12 @@
-export type { Health, LoginResponse, Role, User } from './types';
+export type {
+  Health,
+  LoginResponse,
+  PackageFormat,
+  Role,
+  Source,
+  SourceInput,
+  User,
+} from './types';
 export type { FetchLike } from './fetch';
 export type { HttpClientOptions } from './http';
 export { ForgeshelfClient } from './http';
