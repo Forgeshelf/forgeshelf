@@ -4,7 +4,8 @@
     "tagline": "Proxy cache de packages piloté par les releases"
   },
   "nav": {
-    "home": "Accueil"
+    "home": "Tableau de bord",
+    "menu": "Menu"
   },
   "home": {
     "title": "Bienvenue sur Forgeshelf",
@@ -20,5 +21,19 @@
     "themeDark": "Sombre",
     "themeSystem": "Système",
     "language": "Langue"
+  },
+  "login": {
+    "subtitle": "Connectez-vous pour gérer vos sources",
+    "username": "Nom d'utilisateur",
+    "password": "Mot de passe",
+    "submit": "Se connecter",
+    "invalid": "Nom d'utilisateur ou mot de passe invalide.",
+    "failed": "La connexion a échoué, réessayez."
+  },
+  "user": {
+    "menu": "Compte",
+    "roleAdmin": "Administrateur",
+    "roleUser": "Utilisateur",
+    "logout": "Se déconnecter"
   }
 }

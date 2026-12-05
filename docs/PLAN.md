@@ -233,7 +233,10 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 4.6 Gérer les dépôts privés : proxy authentifié, sans jamais rediriger vers une URL portant un token
 
 ### Phase 5 — Interface Vue 3 + Vuetify (≈ 6 j)
-- [ ] 5.1 Créer le layout, la page de login et le store d'auth Pinia, et compléter `@forgeshelf/client` au fil de l'API
+
+> **Développement par tranches verticales** : le front d'une fonctionnalité est livré avec son API (dans la même tâche ou juste après), au lieu d'attendre cette phase. Les écrans dont l'API existe déjà (connexion, sources, releases, activité) sont faits en premier. Les autres suivent leur fonctionnalité backend : Dépôts après la phase 3, Tokens après 3.6b, état d'indexation après la phase 2.
+
+- [x] 5.1 Créer le layout, la page de login et le store d'auth Pinia, et compléter `@forgeshelf/client` au fil de l'API
 - [ ] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
 - [ ] 5.2 Écrire la page Sources : ajout `owner/repo` avec autocomplétion GitHub et aperçu des assets détectés par format, puis sélection des formats et filtres
 - [ ] 5.3 Écrire le détail d'une Source : releases, assets, état de parsing, erreurs

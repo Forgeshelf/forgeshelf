@@ -1,8 +1,27 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
+import {
+  createRouter,
+  createWebHistory,
+  type RouteLocationNormalized,
+  type RouteLocationRaw,
+  type RouteRecordRaw,
+} from 'vue-router';
 
 import MainLayout from '@/layouts/MainLayout.vue';
 
+declare module 'vue-router' {
+  interface RouteMeta {
+    /** Reachable without a session (login page). */
+    public?: boolean;
+  }
+}
+
 export const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: { public: true },
+  },
   {
     path: '/',
     component: MainLayout,
@@ -10,6 +29,21 @@ export const routes: RouteRecordRaw[] = [
   },
   { path: '/:pathMatch(.*)*', redirect: { name: 'home' } },
 ];
+
+/** Guard: private pages need a session (back to them after login); the
+ *  login page is skipped when already signed in. */
+export function authGuard(
+  to: RouteLocationNormalized,
+  isAuthenticated: boolean
+): RouteLocationRaw | true {
+  if (!to.meta.public && !isAuthenticated) {
+    return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } };
+  }
+  if (to.name === 'login' && isAuthenticated) {
+    return { name: 'home' };
+  }
+  return true;
+}
 
 export default createRouter({
   history: createWebHistory(),
