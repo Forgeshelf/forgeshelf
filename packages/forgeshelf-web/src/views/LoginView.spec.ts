@@ -1,0 +1,67 @@
+import { HttpError } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { createVuetify } from 'vuetify';
+import { VApp } from 'vuetify/components';
+
+import i18n from '@/plugins/i18n';
+import { routes } from '@/router';
+import { client } from '@/services/client';
+import LoginView from '@/views/LoginView.vue';
+
+async function mountLogin(path = '/login') {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  await router.push(path);
+  // v-main needs the layout provided by v-app.
+  const Page = defineComponent({ render: () => h(VApp, () => h(LoginView)) });
+  const wrapper = mount(Page, { global: { plugins: [createVuetify(), i18n, router] } });
+  return { wrapper, router };
+}
+
+async function fill(wrapper: Awaited<ReturnType<typeof mountLogin>>['wrapper']) {
+  const inputs = wrapper.findAll('input');
+  await inputs[0].setValue('alice');
+  await inputs[1].setValue('pw');
+  await wrapper.find('form').trigger('submit');
+  await flushPromises();
+}
+
+describe('LoginView', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.restoreAllMocks();
+  });
+
+  it('shows a clear message on bad credentials', async () => {
+    vi.spyOn(client, 'login').mockRejectedValue(new HttpError(401, 'invalid username or password'));
+    const { wrapper } = await mountLogin();
+    await fill(wrapper);
+    expect(wrapper.get('[data-test="login-error"]').text()).toContain('Invalid username or password');
+  });
+
+  it('goes back to the requested page after login', async () => {
+    vi.spyOn(client, 'login').mockResolvedValue({
+      token: 'jwt',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' },
+    });
+    const { wrapper, router } = await mountLogin('/login?redirect=%2F%3Ftab%3Dreleases');
+    await fill(wrapper);
+    // The target page is lazy-loaded: wait for the navigation to finish.
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/?tab=releases'));
+  });
+
+  it('never redirects to another site', async () => {
+    vi.spyOn(client, 'login').mockResolvedValue({
+      token: 'jwt',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' },
+    });
+    const { wrapper, router } = await mountLogin('/login?redirect=//evil.example');
+    await fill(wrapper);
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('home'));
+  });
+});

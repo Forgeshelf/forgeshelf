@@ -4,7 +4,8 @@
     "tagline": "Release-driven package proxy cache"
   },
   "nav": {
-    "home": "Home"
+    "home": "Dashboard",
+    "menu": "Menu"
   },
   "home": {
     "title": "Welcome to Forgeshelf",
@@ -20,5 +21,19 @@
     "themeDark": "Dark",
     "themeSystem": "System",
     "language": "Language"
+  },
+  "login": {
+    "subtitle": "Sign in to manage your sources",
+    "username": "Username",
+    "password": "Password",
+    "submit": "Sign in",
+    "invalid": "Invalid username or password.",
+    "failed": "Sign-in failed, try again."
+  },
+  "user": {
+    "menu": "Account",
+    "roleAdmin": "Administrator",
+    "roleUser": "User",
+    "logout": "Sign out"
   }
 }

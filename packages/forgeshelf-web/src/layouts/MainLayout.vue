@@ -1,12 +1,22 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
+import { useDisplay } from 'vuetify';
 
 import { LOCALES, type Locale } from '@/plugins/i18n';
-import { useConfig } from '@/store';
+import { useAuth, useConfig } from '@/store';
 import type { ThemePreference } from '@/store/ConfigStore';
 
 const { t, locale } = useI18n();
+const auth = useAuth();
 const config = useConfig();
+const router = useRouter();
+const { mdAndUp } = useDisplay();
+const drawer = ref(mdAndUp.value);
+
+/** Navigation. Each feature adds its entry with its page. */
+const nav = [{ to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home' }];
 
 const themes: { value: ThemePreference; icon: string; label: string }[] = [
   { value: 'light', icon: 'mdi-white-balance-sunny', label: 'settings.themeLight' },
@@ -18,10 +28,16 @@ function setLocale(value: Locale) {
   config.locale = value;
   locale.value = value;
 }
+
+async function logout() {
+  auth.logout();
+  await router.push({ name: 'login' });
+}
 </script>
 
 <template>
   <v-app-bar color="toolbar" density="comfortable" flat>
+    <v-app-bar-nav-icon :aria-label="t('nav.menu')" @click="drawer = !drawer" />
     <v-app-bar-title>
       <v-icon icon="mdi-bookshelf" class="me-2" />
       {{ t('app.name') }}
@@ -57,10 +73,40 @@ function setLocale(value: Locale) {
         />
       </v-list>
     </v-menu>
+
+    <v-menu>
+      <template #activator="{ props }">
+        <v-btn v-bind="props" icon="mdi-account-circle" :aria-label="t('user.menu')" data-test="user-menu" />
+      </template>
+      <v-list density="compact" min-width="220">
+        <v-list-item
+          :title="auth.user?.displayName"
+          :subtitle="auth.isAdmin ? t('user.roleAdmin') : t('user.roleUser')"
+          prepend-icon="mdi-account"
+          data-test="user-name"
+        />
+        <v-divider />
+        <v-list-item prepend-icon="mdi-logout" :title="t('user.logout')" @click="logout" />
+      </v-list>
+    </v-menu>
   </v-app-bar>
 
+  <v-navigation-drawer v-model="drawer">
+    <v-list nav density="comfortable">
+      <v-list-item
+        v-for="item in nav"
+        :key="item.label"
+        :to="item.to"
+        :prepend-icon="item.icon"
+        :title="t(item.label)"
+        color="accent"
+        exact
+      />
+    </v-list>
+  </v-navigation-drawer>
+
   <v-main>
-    <v-container class="py-8" max-width="1100">
+    <v-container class="py-8" max-width="1200">
       <router-view />
     </v-container>
   </v-main>

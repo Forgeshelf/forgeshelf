@@ -16,12 +16,8 @@ test('the initial administrator can log in through the API', async ({ request })
   expect(await me.json()).toMatchObject({ username: ADMIN_USERNAME, role: 'admin' });
 });
 
-test('home page renders and switches language', async ({ page }) => {
+test('the app opens on the login page when signed out', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Welcome to Forgeshelf' })).toBeVisible();
-  await expect(page.getByTestId('api-status')).toContainText(/Online \(v\d+\.\d+\.\d+\)/);
-
-  await page.getByRole('button', { name: 'Language' }).click();
-  await page.getByText('FR', { exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Bienvenue sur Forgeshelf' })).toBeVisible();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
 });
