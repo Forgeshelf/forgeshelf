@@ -19,15 +19,22 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 | `packages/forgeshelf-client` | TypeScript HTTP client for the API |
 | `packages/forgeshelf-e2e` | Playwright end-to-end tests |
 
-## Frontend commands
+## Development
+
+Tooling is pinned with [devbox](https://www.jetify.com/devbox) (Rust, Node, bun, taplo, prek, go-task, Playwright Chromium) and driven by [Task](https://taskfile.dev).
 
 ```bash
-bun install
-bun run --filter @forgeshelf/web dev   # http://localhost:5173, proxies the backend on :8080
-bun run type-check
-bun run test:unit
-bun run build
+devbox shell          # or `direnv allow` (.envrc runs `use devbox`); installs the git hooks
+task install          # git hooks + bun install + cargo build
+task dev              # backend (cargo-watch) + frontend (Vite, http://localhost:5173)
+task lint             # cargo fmt --check, clippy, type-check, taplo
+task test             # cargo test + vitest
+task test:e2e         # Playwright
+task audit            # cargo audit + bun audit
+task                  # list every task
 ```
+
+Git hooks are managed by [prek](https://github.com/j178/prek) (`prek.toml`).
 
 ## License
 

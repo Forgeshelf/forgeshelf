@@ -1,0 +1,77 @@
+#:schema https://www.schemastore.org/prek.json
+
+[[repos]]
+repo = "https://github.com/pre-commit/pre-commit-hooks"
+rev = "v5.0.0"
+
+[[repos.hooks]]
+id = "trailing-whitespace"
+# Keep the upstream MPL-2.0 text byte for byte.
+exclude = "^LICENSE$"
+
+[[repos.hooks]]
+id = "end-of-file-fixer"
+
+[[repos.hooks]]
+id = "check-yaml"
+
+[[repos.hooks]]
+id = "check-json"
+
+[[repos.hooks]]
+id = "check-toml"
+
+[[repos.hooks]]
+id = "check-added-large-files"
+args = ["--maxkb=1024"]
+
+[[repos.hooks]]
+id = "check-merge-conflict"
+
+[[repos.hooks]]
+id = "mixed-line-ending"
+args = ["--fix=lf"]
+
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "cargo-fmt"
+name = "cargo fmt"
+entry = "cargo fmt --all -- --check"
+language = "system"
+types = ["rust"]
+pass_filenames = false
+
+[[repos.hooks]]
+id = "cargo-clippy"
+name = "cargo clippy"
+entry = "cargo clippy --workspace --all-targets -- -D warnings"
+language = "system"
+types = ["rust"]
+pass_filenames = false
+
+[[repos.hooks]]
+id = "taplo-fmt"
+name = "taplo fmt"
+entry = "taplo fmt --check"
+language = "system"
+types = ["toml"]
+pass_filenames = false
+
+[[repos.hooks]]
+id = "web-lint"
+name = "type-check (front)"
+entry = "bun run lint"
+language = "system"
+files = '^packages/.*\.(ts|vue|js|json|scss|css)$'
+pass_filenames = false
+
+[[repos.hooks]]
+id = "web-type-check"
+name = "vue-tsc"
+entry = "bun run --filter '*' type-check"
+language = "system"
+files = '^packages/.*\.(ts|vue)$'
+pass_filenames = false

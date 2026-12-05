@@ -1,0 +1,34 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.16.0/.schema/devbox.schema.json",
+  "packages": {
+    "rustc":         "1.99.1",
+    "cargo":         "1.99.1",
+    "clippy":        "1.99.1",
+    "rustfmt":       "1.99.1",
+    "rust-analyzer": "2026-11-23",
+    "gcc":           "16.2.0",
+    "pkg-config":    "0.29.2",
+    "cargo-watch":   "8.5.3",
+    "cargo-audit":   "0.22.2",
+    "taplo":         "0.10.0",
+    "prek":          "0.5.11",
+    "nodejs":        "26.14.0",
+    "bun":           "1.4.4",
+    "go-task":       "3.53.1",
+    "github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980#playwright-driver.browsers-chromium": ""
+  },
+  "shell": {
+    "init_hook": [
+      "echo 'Forgeshelf devenv : Rust + Actix + Vue/Vuetify'",
+      "echo 'Utilisez `task` pour la liste des taches.'",
+      "echo ''",
+      "unset __vsc_prompt_cmd_original 2>/dev/null || true",
+      "unset PROMPT_COMMAND 2>/dev/null || true",
+      "export PS1='\\[\\033[01;32m\\]devbox\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '",
+      "git rev-parse --git-common-dir >/dev/null 2>&1 && task --silent precommit:install"
+    ],
+    "scripts": {
+      "help": ["task help"]
+    }
+  }
+}
