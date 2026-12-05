@@ -205,7 +205,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 1.2 Écrire le CRUD des Sources (API) avec les règles de sélection : formats, regex, architectures, N dernières releases, prerelease
 - [x] 1.3 Écrire le worker de polling (intervalle par source, backoff, compteur de rate limit)
 - [x] 1.4 Synchroniser `releases` et `assets` en base, en excluant les drafts et les assets sans digest
-- [ ] 1.5 Émettre un événement « nouvelle release » (base des notifications, voir phase 7)
+- [x] 1.5 Émettre un événement « nouvelle release » (base des notifications, voir phase 7)
 
 ### Phase 2 — Parsing des en-têtes (≈ 5 j)
 - [ ] 2.1 Écrire un `RangeReader` (HTTP Range qui suit les redirections GitHub, avec une échelle de tailles)

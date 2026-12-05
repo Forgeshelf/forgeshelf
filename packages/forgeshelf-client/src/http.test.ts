@@ -98,6 +98,18 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('reads the activity feed with an optional limit', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse([])));
+    const client = new ForgeshelfClient({ fetchImpl });
+
+    await client.listEvents();
+    await client.listEvents(10);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/events',
+      '/api/v1/events?limit=10',
+    ]);
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()

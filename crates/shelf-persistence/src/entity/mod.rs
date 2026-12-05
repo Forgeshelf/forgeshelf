@@ -2,6 +2,7 @@
 
 pub mod asset;
 pub mod cache_entry;
+pub mod event;
 pub mod forge;
 pub mod grant;
 pub mod package_meta;

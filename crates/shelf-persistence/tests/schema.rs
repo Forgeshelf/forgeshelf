@@ -290,6 +290,7 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
 
 /// The migration can be rolled back and applied again.
 async fn migrations_are_reversible(conn: &DatabaseConnection) {
+    // Every migration rolls back, then applies again.
     Migrator::down(conn, None).await.unwrap();
     Migrator::up(conn, None).await.unwrap();
     seeds_default_forge_and_shelves(conn).await;

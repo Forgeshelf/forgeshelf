@@ -1,9 +1,11 @@
 export type {
+  ActivityEvent,
   Asset,
   Health,
   LoginResponse,
   PackageFormat,
   Release,
+  ReleasePublishedEvent,
   Role,
   Source,
   SourceInput,
