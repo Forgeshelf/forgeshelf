@@ -34,6 +34,8 @@ export default defineConfig({
         DATABASE_URL: `sqlite://${database}?mode=rwc`,
         FORGESHELF_ADMIN_USERNAME: ADMIN_USERNAME,
         FORGESHELF_ADMIN_PASSWORD: ADMIN_PASSWORD,
+        // Never reach the real GitHub from the e2e suite.
+        FORGESHELF_POLLING: '0',
         RUST_LOG: 'warn',
       },
       // The first run compiles the backend.

@@ -8,6 +8,7 @@ members = [
   "crates/shelf-persistence",
   "crates/shelf-signing",
   "crates/shelf-storage",
+  "crates/shelf-sync",
 ]
 
 [workspace.package]
@@ -25,6 +26,7 @@ shelf-formats = { path = "crates/shelf-formats" }
 shelf-persistence = { path = "crates/shelf-persistence" }
 shelf-signing = { path = "crates/shelf-signing" }
 shelf-storage = { path = "crates/shelf-storage" }
+shelf-sync = { path = "crates/shelf-sync" }
 
 # Shared third-party crates
 serde = { version = "1.0.229", features = ["derive"] }

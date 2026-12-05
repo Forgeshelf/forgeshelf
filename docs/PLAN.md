@@ -142,6 +142,7 @@ forgeshelf/
 │  ├─ shelf-formats/          parsers deb/rpm/apk + générateurs apt/rpm/fdroid
 │  ├─ shelf-signing/          OpenPGP + signature JAR
 │  ├─ shelf-storage/          OpenDAL, cache LRU, single-flight
+│  ├─ shelf-sync/             poller des sources et synchronisation des releases
 │  └─ shelf-http/             main Actix, handlers, auth.rs, rbac.rs, casbin/model.conf,
 │                             workers ; tests/ d'intégration (SQLite en mémoire)
 ├─ packages/
@@ -202,7 +203,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 ### Phase 1 — Surveillance GitHub (≈ 4 j)
 - [x] 1.1 Définir le trait `Forge` et l'implémenter pour GitHub (releases paginées, token, ETag)
 - [x] 1.2 Écrire le CRUD des Sources (API) avec les règles de sélection : formats, regex, architectures, N dernières releases, prerelease
-- [ ] 1.3 Écrire le worker de polling (intervalle par source, backoff, compteur de rate limit)
+- [x] 1.3 Écrire le worker de polling (intervalle par source, backoff, compteur de rate limit)
 - [ ] 1.4 Synchroniser `releases` et `assets` en base, en excluant les drafts et les assets sans digest
 - [ ] 1.5 Émettre un événement « nouvelle release » (base des notifications, voir phase 7)
 

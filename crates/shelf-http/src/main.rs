@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use actix_web::middleware::{Logger, from_fn};
 use actix_web::{App, HttpServer, web};
-use shelf_core::model::Role;
-use shelf_core::repository::UserRepository;
+use shelf_core::model::{ForgeKind, Role};
+use shelf_core::repository::{ForgeRepository, UserRepository};
 use shelf_core::user::NewUser;
 use shelf_http::auth::{AuthSettings, hash_password};
 use shelf_http::config::{Config, DEV_JWT_SECRET, IN_MEMORY_DATABASE_URL, InitialAdmin};
 use shelf_http::rbac::Rbac;
+use shelf_http::worker::{self, LoggingSink, PollTrigger};
 use shelf_http::{build_cors, configure, request_id};
 use shelf_persistence::SeaOrmRepository;
 
@@ -83,6 +84,31 @@ async fn main() -> std::io::Result<()> {
         .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
     let auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
 
+    let trigger = if config.polling {
+        let github = repo.find_forge(ForgeKind::Github).await.map_err(fatal)?;
+        let forge = shelf_forge::GitHub::new(&github.base_url, config.github_token.clone())
+            .map_err(fatal)?;
+        if config.github_token.is_none() {
+            log::warn!("FORGESHELF_GITHUB_TOKEN not set: GitHub allows 60 requests per hour");
+        }
+        let poller = shelf_sync::Poller::new(
+            Arc::new(repo.clone()),
+            Arc::new(forge),
+            github.id,
+            Arc::new(LoggingSink),
+        );
+        let (trigger, requests) = PollTrigger::channel();
+        worker::spawn(Arc::new(poller), requests);
+        log::info!(
+            "background polling started (every {}s)",
+            worker::TICK.as_secs()
+        );
+        Some(web::Data::new(trigger))
+    } else {
+        log::warn!("FORGESHELF_POLLING is off: sources are not polled");
+        None
+    };
+
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
     let auth = web::Data::new(auth);
@@ -101,6 +127,13 @@ async fn main() -> std::io::Result<()> {
             .app_data(repo.clone())
             .app_data(rbac.clone())
             .app_data(auth.clone())
+            .configure(|cfg| {
+                // Registered only when polling is on: handlers take an
+                // `Option<Data<PollTrigger>>`.
+                if let Some(trigger) = &trigger {
+                    cfg.app_data(trigger.clone());
+                }
+            })
             .configure(configure)
     })
     .bind(&bind_addr)?

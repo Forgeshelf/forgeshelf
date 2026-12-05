@@ -157,3 +157,78 @@ mod sources {
         assert_eq!(names, ["alpha", "mid", "zed"]);
     }
 }
+
+mod polls {
+    use chrono::Utc;
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::repository::{ForgeRepository, SourceRepository};
+    use shelf_core::source::{PollRecord, SelectionRules, SourceInput};
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn poll_outcomes_update_etag_and_error() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        assert_eq!(github.base_url, "https://api.github.com");
+        let input = SourceInput {
+            owner: "o".into(),
+            repo: "r".into(),
+            enabled: true,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let id = repo.create_source(github.id, input).await.unwrap().id;
+        let at = Utc::now();
+
+        repo.record_poll(
+            id,
+            at,
+            PollRecord::Changed {
+                etag: Some("e1".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!(
+            (s.etag.as_deref(), s.last_error.as_deref()),
+            (Some("e1"), None)
+        );
+        assert_eq!(
+            s.last_polled_at.map(|t| t.timestamp()),
+            Some(at.timestamp())
+        );
+
+        repo.record_poll(
+            id,
+            at,
+            PollRecord::Failed {
+                message: "boom".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!(
+            (s.etag.as_deref(), s.last_error.as_deref()),
+            (Some("e1"), Some("boom"))
+        );
+
+        repo.record_poll(id, at, PollRecord::Unchanged)
+            .await
+            .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!(
+            (s.etag.as_deref(), s.last_error.as_deref()),
+            (Some("e1"), None)
+        );
+    }
+}

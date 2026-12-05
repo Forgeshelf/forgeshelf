@@ -1,0 +1,20 @@
+[package]
+name = "shelf-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Forgeshelf synchronization: polls the forges and stores their releases"
+
+[dependencies]
+shelf-core.workspace = true
+shelf-forge.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+log.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+shelf-persistence.workspace = true

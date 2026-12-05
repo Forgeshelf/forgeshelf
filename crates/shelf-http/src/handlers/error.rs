@@ -15,6 +15,8 @@ pub enum ApiError {
     Conflict(String),
     PayloadTooLarge(String),
     UnsupportedMediaType(String),
+    /// A required background service is off.
+    Unavailable(String),
     /// Logged with the request id; the client only sees a generic message.
     Internal(String),
 }
@@ -44,6 +46,7 @@ impl ApiError {
             | Self::Conflict(m)
             | Self::PayloadTooLarge(m)
             | Self::UnsupportedMediaType(m)
+            | Self::Unavailable(m)
             | Self::Internal(m) => m,
             Self::Forbidden => "forbidden",
         }
@@ -71,6 +74,7 @@ impl ResponseError for ApiError {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

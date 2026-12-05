@@ -28,6 +28,33 @@ pub struct Source {
     pub updated_at: DateTime<Utc>,
 }
 
+impl Source {
+    /// Whether a poll is due at `now`: enabled, and never polled or polled
+    /// at least `poll_interval_secs` ago.
+    pub fn is_due(&self, now: DateTime<Utc>) -> bool {
+        self.enabled
+            && self.last_polled_at.is_none_or(|last| {
+                now - last >= chrono::Duration::seconds(i64::from(self.poll_interval_secs))
+            })
+    }
+
+    /// Releases to fetch from the forge.
+    pub fn release_limit(&self) -> usize {
+        self.rules.keep_releases.unwrap_or(MAX_KEPT_RELEASES) as usize
+    }
+}
+
+/// Outcome of a poll, stored on the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollRecord {
+    /// The forge reported no change (HTTP 304).
+    Unchanged,
+    /// New release list, synchronized; keep `etag` for the next poll.
+    Changed { etag: Option<String> },
+    /// The poll failed; the message is shown to the user.
+    Failed { message: String },
+}
+
 /// Which assets of which releases a source publishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionRules {
@@ -170,6 +197,34 @@ mod tests {
         assert_eq!(v.rules.formats, [PackageFormat::Deb, PackageFormat::Rpm]);
         assert_eq!(v.rules.architectures, ["amd64", "arm64"]);
         assert_eq!(v.rules.include_pattern.as_deref(), Some("linux"));
+    }
+
+    #[test]
+    fn a_source_is_due_once_its_interval_elapsed() {
+        let now = Utc::now();
+        let v = input().validated().unwrap();
+        let mut source = Source {
+            id: Uuid::nil(),
+            forge_id: Uuid::nil(),
+            owner: v.owner,
+            repo: v.repo,
+            enabled: true,
+            rules: v.rules,
+            poll_interval_secs: 3600,
+            etag: None,
+            last_polled_at: None,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        assert!(source.is_due(now), "never polled");
+        source.last_polled_at = Some(now - chrono::Duration::minutes(59));
+        assert!(!source.is_due(now));
+        source.last_polled_at = Some(now - chrono::Duration::minutes(60));
+        assert!(source.is_due(now));
+        source.enabled = false;
+        assert!(!source.is_due(now), "disabled");
+        assert_eq!(source.release_limit(), 5);
     }
 
     #[test]

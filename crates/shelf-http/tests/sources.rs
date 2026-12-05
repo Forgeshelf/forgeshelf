@@ -224,3 +224,74 @@ async fn permissions_follow_grants() {
     let resp = test::call_service(&app, req(Method::GET, "/api/v1/sources", None, None)).await;
     assert_eq!(resp.status(), 401);
 }
+
+#[actix_web::test]
+async fn polls_are_queued_on_creation_and_on_demand() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let (trigger, mut requests) = shelf_http::worker::PollTrigger::channel();
+    let app = common::app_with_trigger(repo, Some(trigger)).await;
+    let t = Some(token.as_str());
+
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(neovim())),
+    )
+    .await;
+    let id: Uuid = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        id,
+        "first poll queued on creation"
+    );
+
+    let uri = format!("/api/v1/sources/{id}/poll");
+    let resp = test::call_service(&app, req(Method::POST, &uri, t, None)).await;
+    assert_eq!(resp.status(), 202);
+    assert_eq!(requests.try_recv().unwrap(), id);
+
+    let mut disabled = neovim();
+    disabled["enabled"] = json!(false);
+    test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &format!("/api/v1/sources/{id}"),
+            t,
+            Some(disabled),
+        ),
+    )
+    .await;
+    let resp = test::call_service(&app, req(Method::POST, &uri, t, None)).await;
+    assert_eq!(resp.status(), 409, "disabled sources are not polled");
+}
+
+#[actix_web::test]
+async fn polling_on_demand_needs_the_worker() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+    let t = Some(token.as_str());
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(neovim())),
+    )
+    .await;
+    let id = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, &format!("/api/v1/sources/{id}/poll"), t, None),
+    )
+    .await;
+    assert_eq!(resp.status(), 503);
+}
