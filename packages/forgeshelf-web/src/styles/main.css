@@ -1,0 +1,9 @@
+/* Vuetify 4 no longer ships a default font: use Inter everywhere. */
+:root {
+  --forgeshelf-font: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+body,
+.v-application {
+  font-family: var(--forgeshelf-font);
+}

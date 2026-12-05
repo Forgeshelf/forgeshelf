@@ -22,7 +22,7 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
 onBeforeUnmount(() => mediaQuery?.removeEventListener('change', syncPrefersDark));
 
 watchEffect(() => {
-  theme.global.name.value = resolveTheme(config.theme, prefersDark.value);
+  theme.change(resolveTheme(config.theme, prefersDark.value));
 });
 </script>
 
