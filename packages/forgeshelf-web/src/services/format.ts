@@ -26,3 +26,32 @@ export function parseRepository(input: string): { owner: string; repo: string } 
   const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(text);
   return match ? { owner: match[1], repo: match[2] } : null;
 }
+
+/** File size with binary units ("1.5 MiB"), in the UI locale. */
+export function formatBytes(bytes: number, locale: string): string {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const digits = unit === 0 || value >= 100 ? 0 : 1;
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(value)} ${units[unit]}`;
+}
+
+const INTERVAL_LABELS: Record<number, string> = {
+  900: 'sources.every15m',
+  3600: 'sources.everyHour',
+  21600: 'sources.every6h',
+  86400: 'sources.everyDay',
+};
+
+/** "Every hour", or "Every 45 minutes" for a custom interval. */
+export function intervalLabel(
+  secs: number,
+  t: (key: string, values?: Record<string, unknown>) => string
+): string {
+  const key = INTERVAL_LABELS[secs];
+  return key ? t(key) : t('sources.everyMinutes', { n: Math.round(secs / 60) });
+}

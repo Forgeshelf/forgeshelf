@@ -1,0 +1,122 @@
+import { HttpError, type Release, type Source } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { createVuetify } from 'vuetify';
+
+import i18n from '@/plugins/i18n';
+import { routes } from '@/router';
+import { client } from '@/services/client';
+import SourceDetailView from '@/views/SourceDetailView.vue';
+
+const Inline = defineComponent({
+  setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
+});
+
+const source: Source = {
+  id: 's1',
+  forgeId: 'f',
+  owner: 'sharkdp',
+  repo: 'bat',
+  enabled: true,
+  formats: ['deb'],
+  architectures: ['amd64'],
+  includePattern: null,
+  excludePattern: 'musl',
+  keepReleases: 5,
+  includePrereleases: true,
+  pollIntervalSecs: 3600,
+  lastPolledAt: new Date(Date.now() - 60_000).toISOString(),
+  lastError: null,
+  createdAt: '',
+  updatedAt: '',
+};
+
+function release(tag: string, assets: number, prerelease = false): Release {
+  return {
+    id: tag,
+    tag,
+    name: `bat ${tag}`,
+    prerelease,
+    publishedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    assets: Array.from({ length: assets }, (_, i) => ({
+      id: `${tag}-${i}`,
+      name: `bat_${tag}_${i}_amd64.deb`,
+      format: 'deb' as const,
+      size: 1536 * 1024,
+      sha256: 'ab'.repeat(32),
+      downloadUrl: `https://github.com/sharkdp/bat/releases/download/${tag}/bat_${i}.deb`,
+    })),
+  };
+}
+
+async function mountDetail() {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  await router.push('/sources/s1');
+  const wrapper = mount(SourceDetailView, {
+    props: { id: 's1' },
+    global: {
+      plugins: [createVuetify(), i18n, router],
+      stubs: { VDialog: Inline, VSnackbar: Inline, VTooltip: Inline },
+    },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe('SourceDetailView', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('shows the source, its rules and its releases with packages', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue(source);
+    vi.spyOn(client, 'listReleases').mockResolvedValue([
+      release('v0.27.0-rc1', 2, true),
+      release('v0.26.1', 1),
+      release('v0.24.0', 0),
+    ]);
+    const wrapper = await mountDetail();
+    const text = wrapper.text();
+
+    expect(wrapper.get('[data-test="source-title"]').text()).toBe('sharkdp/bat');
+    expect(text).toContain('3 releases, 3 packages stored');
+    expect(text).toContain('amd64');
+    expect(text).toContain('musl');
+    expect(text).toContain('prerelease');
+    expect(text).toContain('2 packages');
+    expect(text).toContain('no package');
+
+    // Panels render their content when opened.
+    for (const title of wrapper.findAll('.v-expansion-panel-title')) await title.trigger('click');
+    await flushPromises();
+    const opened = wrapper.text();
+    expect(opened).toContain('bat_v0.26.1_0_amd64.deb');
+    expect(opened).toContain('1.5 MiB');
+    expect(opened).toContain('abababababab…');
+    expect(opened).toContain('No verifiable package');
+  });
+
+  it('explains an empty list before the first check', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue({ ...source, lastPolledAt: null });
+    vi.spyOn(client, 'listReleases').mockResolvedValue([]);
+    const wrapper = await mountDetail();
+    expect(wrapper.get('[data-test="no-releases"]').text()).toContain('Not checked yet');
+  });
+
+  it('shows the last error of the source', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue({
+      ...source,
+      lastError: 'repository not found or not accessible',
+    });
+    vi.spyOn(client, 'listReleases').mockResolvedValue([]);
+    const wrapper = await mountDetail();
+    expect(wrapper.get('[data-test="last-error"]').text()).toContain('repository not found');
+  });
+
+  it('reports a missing source', async () => {
+    vi.spyOn(client, 'getSource').mockRejectedValue(new HttpError(404, 'source not found'));
+    vi.spyOn(client, 'listReleases').mockRejectedValue(new HttpError(404, 'source not found'));
+    const wrapper = await mountDetail();
+    expect(wrapper.text()).toContain('source not found');
+  });
+});

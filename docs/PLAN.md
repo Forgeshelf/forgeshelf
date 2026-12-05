@@ -240,7 +240,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
 - [x] 5.2 Écrire la page Sources : liste (formats, dernière vérification, état), ajout depuis `owner/repo` ou une URL GitHub, choix des formats et filtres, édition, suppression avec confirmation, « Vérifier maintenant »
 - [ ] 5.2b Ajouter l'autocomplétion GitHub et l'aperçu des assets détectés par format, avec la route backend correspondante (recherche de dépôts, liste des assets de la dernière release)
-- [ ] 5.3 Écrire le détail d'une Source : releases, assets, état de parsing, erreurs
+- [x] 5.3 Écrire le détail d'une Source : règles, dernière vérification et erreur, releases et paquets (taille, SHA-256, téléchargement), édition et « Vérifier maintenant ». L'état de parsing s'y ajoutera avec la phase 2.
 - [ ] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code)
 - [ ] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation
 - [ ] 5.5 Écrire la page Tâches avec les logs en direct (SSE)

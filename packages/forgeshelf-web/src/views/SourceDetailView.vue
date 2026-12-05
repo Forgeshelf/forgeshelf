@@ -1,0 +1,247 @@
+<script setup lang="ts">
+import type { Release, Source, SourceInput } from '@forgeshelf/client';
+import { computed, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
+
+import SourceDialog from '@/components/SourceDialog.vue';
+import { client } from '@/services/client';
+import { errorMessage } from '@/services/errors';
+import { formatBytes, intervalLabel, relativeTime } from '@/services/format';
+
+const props = defineProps<{ id: string }>();
+const { t, locale } = useI18n();
+
+const source = ref<Source | null>(null);
+const releases = ref<Release[]>([]);
+const loading = ref(true);
+const loadError = ref<string | null>(null);
+
+const dialog = ref(false);
+const saving = ref(false);
+const saveError = ref<string | null>(null);
+const snackbar = ref({ show: false, text: '', color: 'success' });
+
+const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 'success' };
+
+const packageCount = computed(() => releases.value.reduce((n, r) => n + r.assets.length, 0));
+
+function notify(text: string, color = 'success') {
+  snackbar.value = { show: true, text, color };
+}
+
+async function load() {
+  loading.value = true;
+  loadError.value = null;
+  try {
+    [source.value, releases.value] = await Promise.all([
+      client.getSource(props.id),
+      client.listReleases(props.id),
+    ]);
+  } catch (e) {
+    loadError.value = errorMessage(e, t);
+  } finally {
+    loading.value = false;
+  }
+}
+onMounted(load);
+
+async function poll() {
+  if (!source.value) return;
+  try {
+    await client.pollSource(source.value.id);
+    notify(t('sources.pollQueued', { name: `${source.value.owner}/${source.value.repo}` }));
+  } catch (e) {
+    notify(errorMessage(e, t), 'error');
+  }
+}
+
+async function save(input: SourceInput) {
+  if (!source.value) return;
+  saving.value = true;
+  saveError.value = null;
+  try {
+    source.value = await client.updateSource(source.value.id, input);
+    dialog.value = false;
+    notify(t('sources.saved', { name: `${input.owner}/${input.repo}` }));
+  } catch (e) {
+    saveError.value = errorMessage(e, t);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function copy(text: string) {
+  await navigator.clipboard.writeText(text);
+  notify(t('detail.copied'));
+}
+
+function rules(s: Source): { label: string; value: string }[] {
+  return [
+    { label: t('sources.architectures'), value: s.architectures.join(', ') || t('detail.all') },
+    { label: t('sources.includePattern'), value: s.includePattern ?? '—' },
+    { label: t('sources.excludePattern'), value: s.excludePattern ?? '—' },
+    {
+      label: t('sources.keepReleases'),
+      value: s.keepReleases === null ? t('detail.upTo1000') : String(s.keepReleases),
+    },
+    {
+      label: t('sources.includePrereleases'),
+      value: s.includePrereleases ? t('detail.yes') : t('detail.no'),
+    },
+    { label: t('sources.pollInterval'), value: intervalLabel(s.pollIntervalSecs, t) },
+  ];
+}
+</script>
+
+<template>
+  <v-btn variant="text" prepend-icon="mdi-arrow-left" :to="{ name: 'sources' }" class="mb-4 ms-n3">
+    {{ t('detail.back') }}
+  </v-btn>
+
+  <v-alert v-if="loadError" type="error" variant="tonal" class="mb-4">{{ loadError }}</v-alert>
+  <v-skeleton-loader v-if="loading && !source" type="heading, paragraph" />
+
+  <template v-if="source">
+    <div class="d-flex align-center flex-wrap ga-2 mb-6">
+      <h1 class="text-h4 me-2" data-test="source-title">{{ source.owner }}/{{ source.repo }}</h1>
+      <v-btn
+        icon="mdi-github"
+        variant="text"
+        size="small"
+        :href="`https://github.com/${source.owner}/${source.repo}`"
+        target="_blank"
+        rel="noopener noreferrer"
+        :aria-label="t('detail.openOnGitHub')"
+      />
+      <v-chip v-for="f in source.formats" :key="f" size="small" variant="tonal" :color="FORMAT_COLORS[f]">
+        {{ f }}
+      </v-chip>
+      <v-chip v-if="!source.enabled" size="small">{{ t('sources.disabled') }}</v-chip>
+      <v-spacer />
+      <v-btn variant="outlined" prepend-icon="mdi-sync" :disabled="!source.enabled" data-test="poll-source" @click="poll">
+        {{ t('sources.pollNow') }}
+      </v-btn>
+      <v-btn color="accent" variant="flat" prepend-icon="mdi-pencil" data-test="edit-source" @click="dialog = true">
+        {{ t('sources.edit') }}
+      </v-btn>
+    </div>
+
+    <v-alert
+      v-if="source.lastError"
+      type="error"
+      variant="tonal"
+      class="mb-4"
+      :title="t('detail.lastError')"
+      :text="source.lastError"
+      data-test="last-error"
+    />
+
+    <v-row class="mb-2">
+      <v-col cols="12" md="4">
+        <v-card variant="outlined" height="100%">
+          <v-card-item :title="t('detail.status')" />
+          <v-card-text>
+            <div class="text-body-2 mb-2">
+              {{ t('detail.lastCheck') }}
+              <strong v-if="source.lastPolledAt" :title="new Date(source.lastPolledAt).toLocaleString(locale)">
+                {{ relativeTime(source.lastPolledAt, locale) }}
+              </strong>
+              <strong v-else>{{ t('sources.never') }}</strong>
+            </div>
+            <div class="text-body-2">
+              {{ t('detail.stored', { releases: releases.length, packages: packageCount }) }}
+            </div>
+          </v-card-text>
+        </v-card>
+      </v-col>
+      <v-col cols="12" md="8">
+        <v-card variant="outlined" height="100%">
+          <v-card-item :title="t('detail.rules')" />
+          <v-card-text>
+            <v-row dense>
+              <v-col v-for="r in rules(source)" :key="r.label" cols="12" sm="6" class="text-body-2">
+                <span class="text-medium-emphasis">{{ r.label }}</span>
+                <div class="font-weight-medium text-truncate">{{ r.value }}</div>
+              </v-col>
+            </v-row>
+          </v-card-text>
+        </v-card>
+      </v-col>
+    </v-row>
+
+    <h2 class="text-h6 mt-6 mb-3">{{ t('detail.releases') }}</h2>
+    <v-card v-if="releases.length === 0" variant="outlined" class="pa-6 text-center text-medium-emphasis" data-test="no-releases">
+      {{ source.lastPolledAt ? t('detail.noReleases') : t('detail.notPolledYet') }}
+    </v-card>
+    <v-expansion-panels v-else variant="accordion" multiple data-test="releases">
+      <v-expansion-panel v-for="r in releases" :key="r.id">
+        <v-expansion-panel-title>
+          <div class="d-flex align-center flex-wrap ga-2 w-100">
+            <strong>{{ r.tag }}</strong>
+            <span v-if="r.name && r.name !== r.tag" class="text-medium-emphasis">{{ r.name }}</span>
+            <v-chip v-if="r.prerelease" size="x-small" color="warning">{{ t('detail.prerelease') }}</v-chip>
+            <v-spacer />
+            <span class="text-body-2 text-medium-emphasis me-4" :title="new Date(r.publishedAt).toLocaleString(locale)">
+              {{ relativeTime(r.publishedAt, locale) }}
+            </span>
+            <v-chip size="small" variant="tonal" :color="r.assets.length ? 'accent' : undefined">
+              {{ t('detail.packages', r.assets.length) }}
+            </v-chip>
+          </div>
+        </v-expansion-panel-title>
+        <v-expansion-panel-text>
+          <div v-if="r.assets.length === 0" class="text-body-2 text-medium-emphasis">
+            {{ t('detail.noPackages') }}
+          </div>
+          <v-table v-else density="compact">
+            <thead>
+              <tr>
+                <th>{{ t('detail.file') }}</th>
+                <th>{{ t('detail.format') }}</th>
+                <th class="text-end">{{ t('detail.size') }}</th>
+                <th>SHA-256</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="a in r.assets" :key="a.id">
+                <td class="text-body-2">{{ a.name }}</td>
+                <td>
+                  <v-chip size="x-small" variant="tonal" :color="FORMAT_COLORS[a.format]">{{ a.format }}</v-chip>
+                </td>
+                <td class="text-end text-body-2">{{ formatBytes(a.size, locale) }}</td>
+                <td>
+                  <code class="text-caption">{{ a.sha256.slice(0, 12) }}…</code>
+                  <v-btn
+                    icon="mdi-content-copy"
+                    size="x-small"
+                    variant="text"
+                    :aria-label="t('detail.copySha')"
+                    @click="copy(a.sha256)"
+                  />
+                </td>
+                <td class="text-end">
+                  <v-btn
+                    icon="mdi-download"
+                    size="small"
+                    variant="text"
+                    :href="a.downloadUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    :aria-label="t('detail.download')"
+                  />
+                </td>
+              </tr>
+            </tbody>
+          </v-table>
+        </v-expansion-panel-text>
+      </v-expansion-panel>
+    </v-expansion-panels>
+
+    <SourceDialog v-model="dialog" :source="source" :error="saveError" :saving="saving" @submit="save" />
+  </template>
+
+  <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="4000" data-test="snackbar">
+    {{ snackbar.text }}
+  </v-snackbar>
+</template>
