@@ -3,6 +3,14 @@ version: "3"
 dotenv: [".env"]
 
 vars:
+  DOCKER_HTTP_IMAGE: "{{.DOCKER_HTTP_IMAGE | default \"git.plopoyop.me/clement/forgeshelf/forgeshelf-http\"}}"
+  DOCKER_WEB_IMAGE: "{{.DOCKER_WEB_IMAGE | default \"git.plopoyop.me/clement/forgeshelf/forgeshelf-web\"}}"
+  DOCKER_TAG: "{{.DOCKER_TAG | default \"local\"}}"
+  # docker if installed, otherwise podman (built in docker format so that
+  # HEALTHCHECK is kept).
+  CONTAINER_CLI:
+    sh: "command -v docker >/dev/null 2>&1 && echo docker || echo podman"
+  BUILD_FLAGS: "{{if eq .CONTAINER_CLI \"podman\"}}--format docker{{end}}"
   PLAYWRIGHT_NIX_REF: "github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980#playwright-driver.browsers-chromium"
 
 tasks:
@@ -137,13 +145,13 @@ tasks:
       - task: "test:web"
 
   test:rust:pg:
-    desc: "Scenarios de schema sur un PostgreSQL 18 jetable (podman)"
+    desc: "Scenarios de schema sur un PostgreSQL 19 jetable (podman)"
     vars:
       PG_CONTAINER: "forgeshelf-pg-test"
       PG_PORT: "{{.PG_PORT | default \"55432\"}}"
     cmds:
       - "podman rm -f {{.PG_CONTAINER}} >/dev/null 2>&1 || true"
-      - "podman run -d --rm --name {{.PG_CONTAINER}} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=forgeshelf_test -p 127.0.0.1:{{.PG_PORT}}:5432 docker.io/library/postgres:18-alpine"
+      - "podman run -d --rm --name {{.PG_CONTAINER}} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=forgeshelf_test -p 127.0.0.1:{{.PG_PORT}}:5432 docker.io/library/postgres:19-alpine"
       - defer: "podman stop {{.PG_CONTAINER}} >/dev/null 2>&1 || true"
       - "until podman exec {{.PG_CONTAINER}} pg_isready -U postgres -d forgeshelf_test >/dev/null 2>&1; do sleep 1; done"
       - "FORGESHELF_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:{{.PG_PORT}}/forgeshelf_test cargo test -p shelf-persistence postgres_scenarios -- --nocapture"
@@ -202,6 +210,52 @@ tasks:
   dev:
     desc: "Lancer backend + frontend en parallele"
     deps: ["dev:backend", "dev:web"]
+
+  # ---------------------------------------------------------------------------
+  # Docker (stack self-hosted : db + http + web)
+  # ---------------------------------------------------------------------------
+  docker:build:http:
+    desc: "Build l'image {{.DOCKER_HTTP_IMAGE}}:{{.DOCKER_TAG}}"
+    cmds:
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} -f docker/http.Dockerfile -t {{.DOCKER_HTTP_IMAGE}}:{{.DOCKER_TAG}} ."
+
+  docker:build:web:
+    desc: "Build l'image {{.DOCKER_WEB_IMAGE}}:{{.DOCKER_TAG}}"
+    cmds:
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} -f docker/web.Dockerfile -t {{.DOCKER_WEB_IMAGE}}:{{.DOCKER_TAG}} ."
+
+  docker:build:
+    desc: "Build les deux images"
+    cmds:
+      - task: "docker:build:http"
+      - task: "docker:build:web"
+
+  docker:push:
+    desc: "Pousser les deux images vers le registry (build au prealable)"
+    cmds:
+      - "{{.CONTAINER_CLI}} push {{.DOCKER_HTTP_IMAGE}}:{{.DOCKER_TAG}}"
+      - "{{.CONTAINER_CLI}} push {{.DOCKER_WEB_IMAGE}}:{{.DOCKER_TAG}}"
+
+  docker:release:
+    desc: "Build + push (DOCKER_TAG=vX.Y.Z pour une release)"
+    cmds:
+      - task: "docker:build"
+      - task: "docker:push"
+
+  docker:up:
+    desc: "Lancer la stack compose (rebuild si besoin)"
+    cmds:
+      - "{{.CONTAINER_CLI}} compose up --build -d"
+
+  docker:down:
+    desc: "Arreter la stack (garde les volumes)"
+    cmds:
+      - "{{.CONTAINER_CLI}} compose down"
+
+  docker:logs:
+    desc: "Suivre les logs de la stack"
+    cmds:
+      - "{{.CONTAINER_CLI}} compose logs -f --tail=100"
 
   # ---------------------------------------------------------------------------
   # Setup

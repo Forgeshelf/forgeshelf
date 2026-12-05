@@ -29,7 +29,7 @@ task install          # git hooks + bun install + cargo build
 task dev              # backend (cargo-watch) + frontend (Vite, http://localhost:5173)
 task lint             # cargo fmt --check, clippy, type-check, taplo
 task test             # cargo test (SQLite) + vitest
-task test:rust:pg     # schema scenarios on a disposable PostgreSQL 18 (podman)
+task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
 task audit            # cargo audit + bun audit
 task                  # list every task
@@ -56,6 +56,22 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 Authentication: `POST /api/v1/auth/login` with `{"username","password"}` returns a session token (JWT) to send as `Authorization: Bearer <token>`; `GET /api/v1/auth/me` returns the signed-in user. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
 
 `GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.
+
+## Deployment
+
+Two images, built from [`docker/`](docker):
+
+- **`forgeshelf-http`**: the `forgeshelf` binary (Debian trixie slim, non-root, data in `/app/data`, SQLite by default).
+- **`forgeshelf-web`**: the built front served by Caddy, which also proxies `/api/*`, `/health`, `/apt/*`, `/rpm/*`, `/fdroid/*` and `/s/*` to the backend.
+
+[`docker-compose.yml`](docker-compose.yml) runs them with PostgreSQL 19:
+
+```bash
+export POSTGRES_PASSWORD=… JWT_SECRET="$(openssl rand -base64 48)" FORGESHELF_ADMIN_PASSWORD=…
+task docker:up        # http://localhost:8081
+```
+
+`task docker:build`, `task docker:push` and `task docker:release` use Docker when available, Podman otherwise.
 
 ## License
 
