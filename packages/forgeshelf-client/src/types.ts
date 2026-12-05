@@ -130,3 +130,37 @@ export interface EventsSummary {
   /** New releases detected over the period. */
   releasesPublished: number;
 }
+
+/** Packages of a shelf channel, and what keeps it from being published. */
+export interface ShelfChannel {
+  packages: number;
+  /** Headers not indexed yet: the channel is published once they are. */
+  pending: number;
+  /** Selected files that are not valid packages, left out. */
+  invalid: number;
+}
+
+export type ShelfFormat = 'apt' | 'rpm' | 'fdroid';
+
+/** A published repository (`/api/v1/shelves`). */
+export interface Shelf {
+  id: string;
+  format: ShelfFormat;
+  packageFormat: PackageFormat;
+  slug: string;
+  name: string;
+  visibility: 'public' | 'private';
+  /** Aggregates every source that ticked the package format. */
+  autoInclude: boolean;
+  sources: { id: string; owner: string; repo: string; enabled: boolean }[];
+  channels: { stable: ShelfChannel; prerelease: ShelfChannel };
+}
+
+/** The OpenPGP key signing the repositories (`/api/v1/signing-key`). */
+export interface SigningKey {
+  fingerprint: string;
+  algorithm: string;
+  createdAt: string;
+  /** ASCII-armored public key. */
+  publicKey: string;
+}

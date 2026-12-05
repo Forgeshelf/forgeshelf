@@ -218,7 +218,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 3.1 Gérer les clés OpenPGP : générer ou importer une clé par instance, exposer `public.key` (la clé par shelf, prévue dans le schéma, arrive avec la 8.0e)
 - [x] 3.2 Écrire le générateur APT : `Packages(.gz)`, `Release`, `InRelease`, `Release.gpg`, avec `by-hash`
 - [x] 3.3 Écrire le générateur RPM : primary, filelists et other en `.xml.gz`, `repomd.xml` et `repomd.xml.asc` (noms préfixés par le hash)
-- [ ] 3.4 Créer le modèle Shelf, prévu pour plusieurs shelves. Au MVP, créer automatiquement une shelf `default` par format, qui agrège toutes les sources ayant coché ce format, avec les canaux stable et prerelease.
+- [x] 3.4 Créer le modèle Shelf, prévu pour plusieurs shelves. Au MVP, créer automatiquement une shelf `default` par format, qui agrège toutes les sources ayant coché ce format, avec les canaux stable et prerelease.
 - [ ] 3.5 Écrire le publisher : snapshot immuable, blobs adressés par contenu, bascule atomique vers le snapshot courant. Un nouveau snapshot est créé à chaque changement de source.
 - [ ] 3.6 Router `/apt/...` et `/rpm/...` vers la shelf `default` (le routeur est prêt pour `/s/{shelf}/…`)
 - [ ] 3.6b Définir la visibilité d'une shelf (`public` ou `private`, qui ajoute ou retire la policy casbin `anonymous`). Écrire un extracteur Actix HTTP Basic qui transforme un token de lecture en sujet `token:<id>`, et permettre de créer et révoquer ces tokens.

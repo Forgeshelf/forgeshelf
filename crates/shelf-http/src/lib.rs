@@ -58,6 +58,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))
                 .route("/signing-key", web::get().to(handlers::signing::get))
+                .route("/shelves", web::get().to(handlers::shelves::list))
                 .service(
                     web::scope("/sources")
                         .route("", web::get().to(handlers::sources::list))

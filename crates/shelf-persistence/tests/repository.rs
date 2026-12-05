@@ -725,3 +725,153 @@ mod signing_keys {
         assert_eq!(current.secret_key, "secret BBBB");
     }
 }
+
+mod shelves {
+    use chrono::{Duration, Utc};
+    use shelf_core::model::{Channel, ForgeKind, PackageFormat, ShelfFormat, Visibility};
+    use shelf_core::package::{PackageSummary, ParsedMeta, ParserVersions};
+    use shelf_core::release::{AssetData, ReleaseData};
+    use shelf_core::repository::{
+        ForgeRepository, PackageMetaRepository, ReleaseRepository, ShelfRepository,
+        SourceRepository,
+    };
+    use shelf_core::shelf::shelf_content;
+    use shelf_core::source::{SelectionRules, SourceInput};
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn one_public_default_shelf_per_format_is_seeded() {
+        let repo = repo().await;
+        let shelves = repo.list_shelves().await.unwrap();
+        let formats: Vec<_> = shelves.iter().map(|s| s.format).collect();
+        assert_eq!(
+            formats,
+            [ShelfFormat::Apt, ShelfFormat::Fdroid, ShelfFormat::Rpm]
+        );
+        assert!(
+            shelves
+                .iter()
+                .all(|s| s.slug == "default" && s.auto_include)
+        );
+        assert!(shelves.iter().all(|s| s.visibility == Visibility::Public));
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(apt.id, shelves[0].id);
+        assert!(
+            repo.find_shelf(ShelfFormat::Apt, "nope")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn content_aggregates_sources_by_format_and_channel() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let versions = ParserVersions(vec![(PackageFormat::Deb, 1), (PackageFormat::Rpm, 1)]);
+        let mut shas = Vec::new();
+        for (name, formats) in [
+            ("both", vec![PackageFormat::Deb, PackageFormat::Rpm]),
+            ("rpm-only", vec![PackageFormat::Rpm]),
+        ] {
+            let source = repo
+                .create_source(
+                    github.id,
+                    SourceInput {
+                        owner: "o".into(),
+                        repo: name.into(),
+                        enabled: true,
+                        rules: SelectionRules {
+                            formats,
+                            architectures: vec![],
+                            include_pattern: None,
+                            exclude_pattern: None,
+                            keep_releases: None,
+                            include_prereleases: true,
+                        },
+                        poll_interval_secs: 3600,
+                    },
+                )
+                .await
+                .unwrap();
+            let release = |tag: &str, prerelease: bool, age: i64| {
+                let sha = format!("{name}-{tag}")
+                    .bytes()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                let sha = format!("{sha:0<64}");
+                ReleaseData {
+                    forge_release_id: tag.into(),
+                    tag: tag.into(),
+                    name: None,
+                    prerelease,
+                    published_at: Utc::now() - Duration::days(age),
+                    assets: vec![AssetData {
+                        forge_asset_id: tag.into(),
+                        name: format!("{name}-{tag}.deb"),
+                        size: 10,
+                        sha256: sha,
+                        download_url: String::new(),
+                        content_type: None,
+                        format: PackageFormat::Deb,
+                    }],
+                }
+            };
+            let releases = vec![release("v2-rc", true, 1), release("v1", false, 5)];
+            for r in &releases {
+                shas.push(r.assets[0].sha256.clone());
+            }
+            repo.sync_releases(source.id, releases).await.unwrap();
+        }
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let content = |channel| {
+            let repo = &repo;
+            let apt = &apt;
+            let versions = &versions;
+            async move {
+                shelf_content(apt, channel, versions, repo, repo, repo, repo)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Nothing indexed yet: the shelf waits (rpm-only is not an apt source).
+        let stable = content(Channel::Stable).await;
+        assert_eq!((stable.packages.len(), stable.pending), (0, 1));
+
+        for sha in &shas[..2] {
+            let key = versions.key(PackageFormat::Deb, sha).unwrap();
+            let meta = ParsedMeta {
+                summary: PackageSummary {
+                    name: "both".into(),
+                    version: sha[..4].into(),
+                    arch: "amd64".into(),
+                },
+                data: "{}".into(),
+            };
+            repo.store_package_meta(&key, meta).await.unwrap();
+        }
+        let stable = content(Channel::Stable).await;
+        assert!(stable.is_complete());
+        assert_eq!(
+            stable
+                .packages
+                .iter()
+                .map(|p| p.tag.as_str())
+                .collect::<Vec<_>>(),
+            ["v1"]
+        );
+        assert_eq!(stable.packages[0].repo, "o/both");
+        let pre = content(Channel::Prerelease).await;
+        assert_eq!(pre.packages.len(), 2);
+    }
+}

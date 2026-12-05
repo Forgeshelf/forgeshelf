@@ -6,7 +6,8 @@
   "nav": {
     "home": "Tableau de bord",
     "menu": "Menu",
-    "sources": "Sources"
+    "sources": "Sources",
+    "repositories": "Dépôts"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -133,5 +134,33 @@
     "attention": "À surveiller",
     "noFailing": "Toutes les sources sont vérifiées sans erreur.",
     "noSources": "Aucune source : ajoutez un dépôt GitHub pour commencer."
+  },
+  "repositories": {
+    "title": "Dépôts",
+    "intro": "Un dépôt par format regroupe les paquets de toutes les sources qui l'ont coché. Stable ne contient que des releases ; prerelease y ajoute les prereleases des sources qui les acceptent.",
+    "visibility": {
+      "public": "Public",
+      "private": "Privé"
+    },
+    "channels": "Canaux",
+    "channel": {
+      "stable": "stable",
+      "prerelease": "prerelease"
+    },
+    "packages": "aucun paquet | 1 paquet | {n} paquets",
+    "pending": "{n} en attente",
+    "pendingHint": "En-têtes pas encore indexés : le canal est publié dès qu'ils le sont.",
+    "invalid": "0 invalide | 1 invalide | {n} invalides",
+    "invalidHint": "Fichiers qui ne sont pas des paquets valides, écartés.",
+    "sources": "Sources",
+    "noSources": "Aucune source ne publie encore de fichiers {ext}.",
+    "addSource": "Ajouter une source",
+    "fdroidLater": "Les paquets Android seront publiés dans une version ultérieure.",
+    "signingKey": "Clé de signature",
+    "createdOn": "créée le {date}",
+    "signingKeyHint": "Les métadonnées des dépôts sont signées avec cette clé OpenPGP. Les clients importent la clé publique ; vérifiez son empreinte.",
+    "copyFingerprint": "Copier l'empreinte",
+    "copied": "Copié dans le presse-papiers.",
+    "downloadKey": "Clé publique"
   }
 }

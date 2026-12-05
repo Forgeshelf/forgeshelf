@@ -21,6 +21,7 @@ const nav = [
   { to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home', exact: true },
   // Not exact: stays highlighted on the detail pages below /sources.
   { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources', exact: false },
+  { to: { name: 'repositories' }, icon: 'mdi-bookshelf', label: 'nav.repositories', exact: true },
 ];
 
 const themes: { value: ThemePreference; icon: string; label: string }[] = [

@@ -28,6 +28,7 @@ export const routes: RouteRecordRaw[] = [
     children: [
       { path: '', name: 'home', component: () => import('@/views/DashboardView.vue') },
       { path: 'sources', name: 'sources', component: () => import('@/views/SourcesView.vue') },
+      { path: 'repositories', name: 'repositories', component: () => import('@/views/RepositoriesView.vue') },
       {
         path: 'sources/:id',
         name: 'source',

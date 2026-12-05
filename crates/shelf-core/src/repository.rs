@@ -6,9 +6,10 @@ use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
 use crate::event::{Event, NewEvent};
-use crate::model::ForgeKind;
+use crate::model::{ForgeKind, ShelfFormat};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
+use crate::shelf::Shelf;
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::user::{NewUser, User};
@@ -136,4 +137,13 @@ pub trait SigningKeyRepository: Send + Sync {
     async fn instance_signing_key(&self) -> Result<Option<SigningKey>>;
     /// Replace the instance key.
     async fn save_instance_signing_key(&self, key: NewSigningKey) -> Result<SigningKey>;
+}
+
+#[async_trait]
+pub trait ShelfRepository: Send + Sync {
+    /// Every shelf, by format then slug.
+    async fn list_shelves(&self) -> Result<Vec<Shelf>>;
+    async fn find_shelf(&self, format: ShelfFormat, slug: &str) -> Result<Option<Shelf>>;
+    /// Sources listed explicitly for a shelf without `auto_include`.
+    async fn shelf_source_ids(&self, shelf_id: Uuid) -> Result<Vec<Uuid>>;
 }

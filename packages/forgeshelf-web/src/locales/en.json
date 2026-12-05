@@ -6,7 +6,8 @@
   "nav": {
     "home": "Dashboard",
     "menu": "Menu",
-    "sources": "Sources"
+    "sources": "Sources",
+    "repositories": "Repositories"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -133,5 +134,33 @@
     "attention": "Needs attention",
     "noFailing": "Every source is checked without error.",
     "noSources": "No source yet: add a GitHub repository to start."
+  },
+  "repositories": {
+    "title": "Repositories",
+    "intro": "One repository per format gathers the packages of every source that ticked it. Stable holds releases only; prerelease adds the prereleases of the sources that accept them.",
+    "visibility": {
+      "public": "Public",
+      "private": "Private"
+    },
+    "channels": "Channels",
+    "channel": {
+      "stable": "stable",
+      "prerelease": "prerelease"
+    },
+    "packages": "no package | 1 package | {n} packages",
+    "pending": "{n} pending",
+    "pendingHint": "Headers not indexed yet: the channel is published once they are.",
+    "invalid": "{n} invalid",
+    "invalidHint": "Files that are not valid packages, left out.",
+    "sources": "Sources",
+    "noSources": "No source publishes {ext} files yet.",
+    "addSource": "Add a source",
+    "fdroidLater": "Android packages are published in a later version.",
+    "signingKey": "Signing key",
+    "createdOn": "created on {date}",
+    "signingKeyHint": "Repository metadata is signed with this OpenPGP key. Clients import the public key; check its fingerprint.",
+    "copyFingerprint": "Copy the fingerprint",
+    "copied": "Copied to the clipboard.",
+    "downloadKey": "Public key"
   }
 }

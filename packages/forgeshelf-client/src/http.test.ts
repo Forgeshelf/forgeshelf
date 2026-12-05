@@ -117,6 +117,14 @@ describe('ForgeshelfClient', () => {
     expect(fetchImpl.mock.calls[0][0]).toBe('/api/v1/events/summary?days=7');
   });
 
+  it('lists the shelves and reads the signing key', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse([])));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listShelves();
+    await client.getSigningKey();
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/shelves', '/api/v1/signing-key']);
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()
