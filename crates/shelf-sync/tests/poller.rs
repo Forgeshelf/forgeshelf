@@ -277,3 +277,62 @@ async fn a_rate_limit_error_leaves_the_source_due() {
         .unwrap();
     assert_eq!(summary.unchanged, 1);
 }
+
+#[tokio::test]
+async fn the_database_sink_stores_package_assets() {
+    use shelf_core::repository::ReleaseRepository;
+    use shelf_forge::ForgeAsset;
+    use shelf_sync::DbReleaseSink;
+
+    let conn = connect("sqlite::memory:").await.unwrap();
+    run_migrations(&conn).await.unwrap();
+    let repo = SeaOrmRepository::new(conn);
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let forge = Arc::new(ScriptedForge::default());
+    let poller = Poller::new(
+        Arc::new(repo.clone()),
+        forge.clone(),
+        github.id,
+        Arc::new(DbReleaseSink::new(Arc::new(repo.clone()))),
+    );
+    let f = Fixture {
+        repo: repo.clone(),
+        forge: forge.clone(),
+        sink: Arc::default(),
+        poller,
+    };
+    let id = add_source(&f, "bat", true).await;
+
+    let mut r = release("1");
+    r.assets = vec![
+        ForgeAsset {
+            id: "10".into(),
+            name: "bat_0.25.0_amd64.deb".into(),
+            size: 42,
+            sha256: Some("f".repeat(64)),
+            download_url: "https://github.com/sharkdp/bat/releases/download/v0.25.0/bat.deb".into(),
+            content_type: None,
+        },
+        ForgeAsset {
+            id: "11".into(),
+            name: "bat-v0.25.0-x86_64.tar.gz".into(),
+            size: 42,
+            sha256: Some("e".repeat(64)),
+            download_url: "https://x/bat.tar.gz".into(),
+            content_type: None,
+        },
+    ];
+    forge.push(Ok(ReleaseList {
+        releases: Changed::Modified {
+            value: vec![r],
+            etag: Some("e".into()),
+        },
+        rate_limit: None,
+    }));
+
+    f.poller.poll_now(id, Utc::now()).await.unwrap();
+    let stored = repo.list_releases(id).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].assets.len(), 1);
+    assert_eq!(stored[0].assets[0].name, "bat_0.25.0_amd64.deb");
+}

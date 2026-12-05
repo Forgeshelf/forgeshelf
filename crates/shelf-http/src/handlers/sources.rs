@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat};
-use shelf_core::repository::SourceRepository;
+use shelf_core::release::{Asset, Release};
+use shelf_core::repository::{ReleaseRepository, SourceRepository};
 use shelf_core::source::{DEFAULT_POLL_INTERVAL_SECS, SelectionRules, Source, SourceInput};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
@@ -242,4 +243,69 @@ pub async fn poll(
     };
     trigger.request(id);
     Ok(HttpResponse::Accepted().json(serde_json::json!({ "queued": true })))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetView {
+    id: Uuid,
+    name: String,
+    format: &'static str,
+    size: u64,
+    sha256: String,
+    download_url: String,
+}
+
+impl From<Asset> for AssetView {
+    fn from(a: Asset) -> Self {
+        Self {
+            id: a.id,
+            name: a.name,
+            format: a.format.as_str(),
+            size: a.size,
+            sha256: a.sha256,
+            download_url: a.download_url,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseView {
+    id: Uuid,
+    tag: String,
+    name: Option<String>,
+    prerelease: bool,
+    published_at: DateTime<Utc>,
+    assets: Vec<AssetView>,
+}
+
+impl From<Release> for ReleaseView {
+    fn from(r: Release) -> Self {
+        Self {
+            id: r.id,
+            tag: r.tag,
+            name: r.name,
+            prerelease: r.prerelease,
+            published_at: r.published_at,
+            assets: r.assets.into_iter().map(AssetView::from).collect(),
+        }
+    }
+}
+
+/// `GET /api/v1/sources/{id}/releases`: stored releases and their package
+/// assets, newest first.
+pub async fn releases(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<Vec<ReleaseView>>, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
+    repo.find_source(id).await?.ok_or_else(not_found)?;
+    let releases = repo.list_releases(id).await?;
+    Ok(web::Json(
+        releases.into_iter().map(ReleaseView::from).collect(),
+    ))
 }

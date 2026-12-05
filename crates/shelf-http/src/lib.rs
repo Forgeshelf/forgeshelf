@@ -53,7 +53,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}", web::get().to(handlers::sources::get))
                         .route("/{id}", web::put().to(handlers::sources::update))
                         .route("/{id}", web::delete().to(handlers::sources::delete))
-                        .route("/{id}/poll", web::post().to(handlers::sources::poll)),
+                        .route("/{id}/poll", web::post().to(handlers::sources::poll))
+                        .route("/{id}/releases", web::get().to(handlers::sources::releases)),
                 )
                 .default_service(web::to(api_not_found)),
         );

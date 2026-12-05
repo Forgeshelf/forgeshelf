@@ -1,0 +1,108 @@
+//! Releases and assets synchronized from a forge.
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::model::PackageFormat;
+
+impl PackageFormat {
+    /// Format of an asset from its file name. Source RPMs are not
+    /// installable packages: None.
+    pub fn from_file_name(name: &str) -> Option<Self> {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".src.rpm") {
+            None
+        } else if lower.ends_with(".deb") {
+            Some(Self::Deb)
+        } else if lower.ends_with(".rpm") {
+            Some(Self::Rpm)
+        } else if lower.ends_with(".apk") {
+            Some(Self::Apk)
+        } else {
+            None
+        }
+    }
+}
+
+/// A release as fetched from the forge, ready to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseData {
+    pub forge_release_id: String,
+    pub tag: String,
+    pub name: Option<String>,
+    pub prerelease: bool,
+    pub published_at: DateTime<Utc>,
+    pub assets: Vec<AssetData>,
+}
+
+/// A package asset: recognized format and a known SHA-256 only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetData {
+    pub forge_asset_id: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub download_url: String,
+    pub content_type: Option<String>,
+    pub format: PackageFormat,
+}
+
+/// A stored release with its package assets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub id: Uuid,
+    pub source_id: Uuid,
+    pub forge_release_id: String,
+    pub tag: String,
+    pub name: Option<String>,
+    pub prerelease: bool,
+    pub published_at: DateTime<Utc>,
+    pub assets: Vec<Asset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub id: Uuid,
+    pub forge_asset_id: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub download_url: String,
+    pub content_type: Option<String>,
+    pub format: PackageFormat,
+}
+
+/// What a synchronization changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Tags of the releases seen for the first time, newest first.
+    pub added: Vec<String>,
+    /// Releases already known whose fields or assets changed.
+    pub updated: usize,
+    /// Releases gone from the forge list (deleted, or past the kept count).
+    pub removed: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_come_from_the_extension() {
+        assert_eq!(
+            PackageFormat::from_file_name("bat_0.25_amd64.deb"),
+            Some(PackageFormat::Deb)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("tool-1.0.x86_64.RPM"),
+            Some(PackageFormat::Rpm)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("app-release.apk"),
+            Some(PackageFormat::Apk)
+        );
+        assert_eq!(PackageFormat::from_file_name("tool-1.0.src.rpm"), None);
+        assert_eq!(PackageFormat::from_file_name("checksums.txt"), None);
+        assert_eq!(PackageFormat::from_file_name("tool.deb.sig"), None);
+    }
+}

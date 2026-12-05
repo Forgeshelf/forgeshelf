@@ -4,7 +4,16 @@ use shelf_core::repository::{AccessRepository, PersistenceError, UserRepository}
 use shelf_core::user::NewUser;
 use shelf_persistence::{SeaOrmRepository, connect, run_migrations};
 
+/// In-memory SQLite, or the PostgreSQL database of
+/// `FORGESHELF_TEST_POSTGRES_URL` (wiped) when `FORGESHELF_TEST_REPO_PG` is set.
 async fn repo() -> SeaOrmRepository {
+    if std::env::var("FORGESHELF_TEST_REPO_PG").is_ok() {
+        use sea_orm_migration::MigratorTrait;
+        let url = std::env::var("FORGESHELF_TEST_POSTGRES_URL").unwrap();
+        let conn = connect(&url).await.unwrap();
+        shelf_persistence::Migrator::fresh(&conn).await.unwrap();
+        return SeaOrmRepository::new(conn);
+    }
     let conn = connect("sqlite::memory:").await.unwrap();
     run_migrations(&conn).await.unwrap();
     SeaOrmRepository::new(conn)
@@ -230,5 +239,127 @@ mod polls {
             (s.etag.as_deref(), s.last_error.as_deref()),
             (Some("e1"), None)
         );
+    }
+}
+
+mod releases {
+    use chrono::{Duration, Utc};
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::release::{AssetData, ReleaseData, SyncReport};
+    use shelf_core::repository::{ForgeRepository, ReleaseRepository, SourceRepository};
+    use shelf_core::source::{SelectionRules, SourceInput};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn asset(id: &str, sha: char) -> AssetData {
+        AssetData {
+            forge_asset_id: id.into(),
+            name: format!("tool-{id}_amd64.deb"),
+            size: 5_000_000_000,
+            sha256: sha.to_string().repeat(64),
+            download_url: format!("https://example.test/{id}.deb"),
+            content_type: None,
+            format: PackageFormat::Deb,
+        }
+    }
+
+    fn release(id: &str, age_days: i64, assets: Vec<AssetData>) -> ReleaseData {
+        ReleaseData {
+            forge_release_id: id.into(),
+            tag: format!("v{id}"),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now() - Duration::days(age_days),
+            assets,
+        }
+    }
+
+    async fn source(repo: &shelf_persistence::SeaOrmRepository) -> Uuid {
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        repo.create_source(
+            github.id,
+            SourceInput {
+                owner: "o".into(),
+                repo: "r".into(),
+                enabled: true,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn sync_inserts_updates_and_removes() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let v1 = release("1", 10, vec![asset("a1", 'a')]);
+        let v2 = release("2", 5, vec![asset("a2", 'b'), asset("a3", 'c')]);
+
+        let report = repo
+            .sync_releases(src, vec![v2.clone(), v1.clone()])
+            .await
+            .unwrap();
+        assert_eq!(report.added, ["v2", "v1"]);
+        let stored = repo.list_releases(src).await.unwrap();
+        assert_eq!(
+            stored.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+            ["v2", "v1"]
+        );
+        assert_eq!(stored[0].assets.len(), 2);
+        assert_eq!(stored[0].assets[0].size, 5_000_000_000);
+
+        // Same list again: nothing to do.
+        let report = repo
+            .sync_releases(src, vec![v2.clone(), v1.clone()])
+            .await
+            .unwrap();
+        assert_eq!(report, SyncReport::default());
+
+        // v3 published, v1 deleted upstream, an asset of v2 re-uploaded and
+        // another removed.
+        let mut v2b = v2.clone();
+        v2b.assets = vec![asset("a2", 'd')];
+        let v3 = release("3", 1, vec![]);
+        let report = repo.sync_releases(src, vec![v3, v2b]).await.unwrap();
+        assert_eq!(
+            report,
+            SyncReport {
+                added: vec!["v3".into()],
+                updated: 1,
+                removed: 1
+            }
+        );
+
+        let stored = repo.list_releases(src).await.unwrap();
+        assert_eq!(
+            stored.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+            ["v3", "v2"]
+        );
+        assert_eq!(stored[1].assets.len(), 1);
+        assert_eq!(stored[1].assets[0].sha256, "d".repeat(64));
+    }
+
+    #[tokio::test]
+    async fn releases_belong_to_their_source() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.sync_releases(src, vec![release("1", 1, vec![asset("a", 'a')])])
+            .await
+            .unwrap();
+        assert!(repo.list_releases(Uuid::now_v7()).await.unwrap().is_empty());
+
+        repo.delete_source(src).await.unwrap();
+        assert!(repo.list_releases(src).await.unwrap().is_empty());
     }
 }

@@ -295,3 +295,76 @@ async fn polling_on_demand_needs_the_worker() {
     .await;
     assert_eq!(resp.status(), 503);
 }
+
+#[actix_web::test]
+async fn stored_releases_are_listed_newest_first() {
+    use shelf_core::model::PackageFormat;
+    use shelf_core::release::{AssetData, ReleaseData};
+    use shelf_core::repository::ReleaseRepository;
+
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo.clone()).await;
+    let t = Some(token.as_str());
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(neovim())),
+    )
+    .await;
+    let id: Uuid = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let release = |n: i64| ReleaseData {
+        forge_release_id: n.to_string(),
+        tag: format!("v0.{n}"),
+        name: None,
+        prerelease: false,
+        published_at: Utc::now() - chrono::Duration::days(10 - n),
+        assets: vec![AssetData {
+            forge_asset_id: format!("a{n}"),
+            name: format!("nvim-0.{n}.deb"),
+            size: 10,
+            sha256: "c".repeat(64),
+            download_url: format!("https://example.test/{n}.deb"),
+            content_type: None,
+            format: PackageFormat::Deb,
+        }],
+    };
+    repo.sync_releases(id, vec![release(1), release(2)])
+        .await
+        .unwrap();
+
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::GET,
+            &format!("/api/v1/sources/{id}/releases"),
+            t,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    let tags: Vec<_> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["tag"].as_str().unwrap())
+        .collect();
+    assert_eq!(tags, ["v0.2", "v0.1"]);
+    assert_eq!(body[0]["assets"][0]["format"], "deb");
+    assert_eq!(body[0]["assets"][0]["sha256"], "c".repeat(64));
+
+    let missing = format!("/api/v1/sources/{}/releases", Uuid::now_v7());
+    assert_eq!(
+        test::call_service(&app, req(Method::GET, &missing, t, None))
+            .await
+            .status(),
+        404
+    );
+}

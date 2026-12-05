@@ -77,7 +77,8 @@ describe('ForgeshelfClient', () => {
       .mockResolvedValueOnce(jsonResponse(source, 201))
       .mockResolvedValueOnce(jsonResponse(source))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(jsonResponse({ queued: true }, 202));
+      .mockResolvedValueOnce(jsonResponse({ queued: true }, 202))
+      .mockResolvedValueOnce(jsonResponse([]));
     const client = new ForgeshelfClient({ fetchImpl });
     const input = { owner: 'neovim', repo: 'neovim', formats: ['deb' as const] };
 
@@ -85,6 +86,7 @@ describe('ForgeshelfClient', () => {
     await client.updateSource('a/b', input);
     await expect(client.deleteSource('a/b')).resolves.toBeUndefined();
     await expect(client.pollSource('a/b')).resolves.toEqual({ queued: true });
+    await expect(client.listReleases('a/b')).resolves.toEqual([]);
 
     const calls = fetchImpl.mock.calls.map(([url, init]) => [init.method ?? 'GET', url]);
     expect(calls).toEqual([
@@ -92,6 +94,7 @@ describe('ForgeshelfClient', () => {
       ['PUT', '/api/v1/sources/a%2Fb'],
       ['DELETE', '/api/v1/sources/a%2Fb'],
       ['POST', '/api/v1/sources/a%2Fb/poll'],
+      ['GET', '/api/v1/sources/a%2Fb/releases'],
     ]);
   });
 

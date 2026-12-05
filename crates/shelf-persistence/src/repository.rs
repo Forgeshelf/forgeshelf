@@ -3,21 +3,22 @@ use chrono::Utc;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder,
+    QueryOrder, TransactionTrait,
 };
 use serde_json::{Value, json};
 use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
 use shelf_core::model::{ForgeKind, PackageFormat};
+use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
-    AccessRepository, ForgeInfo, ForgeRepository, PersistenceError, Result, SourceRepository,
-    UserRepository,
+    AccessRepository, ForgeInfo, ForgeRepository, PersistenceError, ReleaseRepository, Result,
+    SourceRepository, UserRepository,
 };
 use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
 use shelf_core::user::{NewUser, User};
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{forge, grant, shelf, source, user};
+use crate::entity::{asset, forge, grant, release, shelf, source, user};
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
 #[derive(Clone)]
@@ -241,14 +242,11 @@ impl SourceRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
-        let repo_changed = existing.owner != input.owner || existing.repo != input.repo;
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
-        if repo_changed {
-            // Another repository: its releases have nothing to do with the
-            // cached ETag.
-            row.etag = Set(None);
-        }
+        // New rules may need releases the last list did not include (more
+        // kept releases, another repository): fetch the full list again.
+        row.etag = Set(None);
         source_from_row(row.update(&self.conn).await.map_err(map_db_err)?)
     }
 
@@ -303,5 +301,234 @@ impl ForgeRepository for SeaOrmRepository {
             kind: parse_enum(&row.kind)?,
             base_url: row.base_url,
         })
+    }
+}
+
+fn to_i64(size: u64) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
+}
+
+fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::ActiveModel {
+    asset::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        release_id: Set(release_id),
+        forge_asset_id: Set(data.forge_asset_id.clone()),
+        name: Set(data.name.clone()),
+        size: Set(to_i64(data.size)),
+        sha256: Set(Some(data.sha256.clone())),
+        download_url: Set(data.download_url.clone()),
+        content_type: Set(data.content_type.clone()),
+        format: Set(Some(data.format.as_str().to_owned())),
+        created_at: Set(Utc::now()),
+    }
+}
+
+fn asset_matches(row: &asset::Model, data: &AssetData) -> bool {
+    row.name == data.name
+        && row.size == to_i64(data.size)
+        && row.sha256.as_deref() == Some(data.sha256.as_str())
+        && row.download_url == data.download_url
+        && row.content_type == data.content_type
+        && row.format.as_deref() == Some(data.format.as_str())
+}
+
+/// Make the assets of a stored release match `wanted`. Returns whether
+/// anything changed.
+async fn sync_assets<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    release_id: Uuid,
+    wanted: &[AssetData],
+) -> Result<bool> {
+    let existing = asset::Entity::find()
+        .filter(asset::Column::ReleaseId.eq(release_id))
+        .all(db)
+        .await
+        .map_err(map_db_err)?;
+    let mut changed = false;
+    for row in &existing {
+        match wanted
+            .iter()
+            .find(|a| a.forge_asset_id == row.forge_asset_id)
+        {
+            Some(data) if asset_matches(row, data) => {}
+            Some(data) => {
+                // Re-uploaded under the same id: replace it.
+                let mut active: asset::ActiveModel = row.clone().into();
+                active.name = Set(data.name.clone());
+                active.size = Set(to_i64(data.size));
+                active.sha256 = Set(Some(data.sha256.clone()));
+                active.download_url = Set(data.download_url.clone());
+                active.content_type = Set(data.content_type.clone());
+                active.format = Set(Some(data.format.as_str().to_owned()));
+                active.update(db).await.map_err(map_db_err)?;
+                changed = true;
+            }
+            None => {
+                asset::Entity::delete_by_id(row.id)
+                    .exec(db)
+                    .await
+                    .map_err(map_db_err)?;
+                changed = true;
+            }
+        }
+    }
+    for data in wanted {
+        if !existing
+            .iter()
+            .any(|r| r.forge_asset_id == data.forge_asset_id)
+        {
+            new_asset_row(release_id, data)
+                .insert(db)
+                .await
+                .map_err(map_db_err)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+fn asset_from_row(row: asset::Model) -> Result<Asset> {
+    Ok(Asset {
+        id: row.id,
+        forge_asset_id: row.forge_asset_id,
+        name: row.name,
+        size: u64::try_from(row.size)
+            .map_err(|_| PersistenceError::Mapping("negative size".into()))?,
+        sha256: row
+            .sha256
+            .ok_or_else(|| PersistenceError::Mapping("asset without sha256".into()))?,
+        download_url: row.download_url,
+        content_type: row.content_type,
+        format: parse_enum(
+            row.format
+                .as_deref()
+                .ok_or_else(|| PersistenceError::Mapping("asset without format".into()))?,
+        )?,
+    })
+}
+
+#[async_trait]
+impl ReleaseRepository for SeaOrmRepository {
+    async fn sync_releases(
+        &self,
+        source_id: Uuid,
+        releases: Vec<ReleaseData>,
+    ) -> Result<SyncReport> {
+        let txn = self.conn.begin().await.map_err(map_db_err)?;
+        let existing = release::Entity::find()
+            .filter(release::Column::SourceId.eq(source_id))
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let mut report = SyncReport::default();
+
+        for data in &releases {
+            match existing
+                .iter()
+                .find(|r| r.forge_release_id == data.forge_release_id)
+            {
+                Some(row) => {
+                    let fields_changed = row.tag != data.tag
+                        || row.name != data.name
+                        || row.prerelease != data.prerelease
+                        // PostgreSQL keeps microseconds: compare at that precision.
+                        || row.published_at.timestamp_micros() != data.published_at.timestamp_micros();
+                    if fields_changed {
+                        let mut active: release::ActiveModel = row.clone().into();
+                        active.tag = Set(data.tag.clone());
+                        active.name = Set(data.name.clone());
+                        active.prerelease = Set(data.prerelease);
+                        active.published_at = Set(data.published_at);
+                        active.update(&txn).await.map_err(map_db_err)?;
+                    }
+                    let assets_changed = sync_assets(&txn, row.id, &data.assets).await?;
+                    if fields_changed || assets_changed {
+                        report.updated += 1;
+                    }
+                }
+                None => {
+                    let id = Uuid::now_v7();
+                    release::ActiveModel {
+                        id: Set(id),
+                        source_id: Set(source_id),
+                        forge_release_id: Set(data.forge_release_id.clone()),
+                        tag: Set(data.tag.clone()),
+                        name: Set(data.name.clone()),
+                        prerelease: Set(data.prerelease),
+                        published_at: Set(data.published_at),
+                        created_at: Set(Utc::now()),
+                    }
+                    .insert(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+                    for asset in &data.assets {
+                        new_asset_row(id, asset)
+                            .insert(&txn)
+                            .await
+                            .map_err(map_db_err)?;
+                    }
+                    report.added.push(data.tag.clone());
+                }
+            }
+        }
+
+        let gone: Vec<Uuid> = existing
+            .iter()
+            .filter(|r| {
+                !releases
+                    .iter()
+                    .any(|d| d.forge_release_id == r.forge_release_id)
+            })
+            .map(|r| r.id)
+            .collect();
+        if !gone.is_empty() {
+            // Assets go with their release (ON DELETE CASCADE).
+            release::Entity::delete_many()
+                .filter(release::Column::Id.is_in(gone.clone()))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+            report.removed = gone.len();
+        }
+
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(report)
+    }
+
+    async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
+        let rows = release::Entity::find()
+            .filter(release::Column::SourceId.eq(source_id))
+            .order_by_desc(release::Column::PublishedAt)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+        let mut assets = asset::Entity::find()
+            .filter(asset::Column::ReleaseId.is_in(ids))
+            .order_by_asc(asset::Column::Name)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+
+        rows.into_iter()
+            .map(|row| {
+                let (mine, rest): (Vec<_>, Vec<_>) =
+                    assets.drain(..).partition(|a| a.release_id == row.id);
+                assets = rest;
+                Ok(Release {
+                    id: row.id,
+                    source_id: row.source_id,
+                    forge_release_id: row.forge_release_id,
+                    tag: row.tag,
+                    name: row.name,
+                    prerelease: row.prerelease,
+                    published_at: row.published_at,
+                    assets: mine
+                        .into_iter()
+                        .map(asset_from_row)
+                        .collect::<Result<_>>()?,
+                })
+            })
+            .collect()
     }
 }

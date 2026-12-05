@@ -5,6 +5,7 @@
 
 pub mod access;
 pub mod model;
+pub mod release;
 pub mod repository;
 pub mod source;
 pub mod user;
