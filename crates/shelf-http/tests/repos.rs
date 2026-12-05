@@ -328,6 +328,7 @@ async fn rpm_metadata_and_packages() {
         format!("/rpm/stable/pool/aa/{deb}/gh_1_amd64.deb"),
         format!("/apt/pool/bb/{deb}/x.deb"),
         "/apt/pool/aa/aaaa/x.deb".to_owned(),
+        format!("/apt/pool//{deb}/gh_1_amd64.deb"),
     ] {
         assert_eq!(
             test::call_service(&app, get(&bad)).await.status(),

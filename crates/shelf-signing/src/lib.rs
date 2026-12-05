@@ -68,6 +68,13 @@ impl Signer {
         Ok(Self::from_secret(secret))
     }
 
+    /// Whether an ASCII-armored secret key is protected by a passphrase.
+    pub fn is_protected(armored: &str) -> Result<bool, SigningError> {
+        let (secret, _) = SignedSecretKey::from_string(armored)
+            .map_err(|e| SigningError::InvalidKey(e.to_string()))?;
+        Ok(secret.primary_key.secret_params().is_encrypted())
+    }
+
     fn from_secret(secret: SignedSecretKey) -> Self {
         let public = secret.to_public_key();
         Self { secret, public }
@@ -197,6 +204,8 @@ mod tests {
     fn exported_keys_import_with_their_passphrase() {
         let s = signer();
         let protected = s.export_secret(Some("hunter2")).unwrap();
+        assert!(Signer::is_protected(&protected).unwrap());
+        assert!(!Signer::is_protected(&s.export_secret(None).unwrap()).unwrap());
         assert_eq!(
             Signer::import(&protected, None).unwrap_err(),
             SigningError::Passphrase

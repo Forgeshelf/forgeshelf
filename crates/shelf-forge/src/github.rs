@@ -108,7 +108,14 @@ impl Forge for GitHub {
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned);
             }
-            let next = next_link(resp.headers());
+            // The token goes with each page: follow `next` only on the API host.
+            let next = next_link(resp.headers()).filter(|next| {
+                let same_host = next.starts_with(&format!("{}/", self.base_url));
+                if !same_host {
+                    log::warn!("ignoring a pagination link outside {}", self.base_url);
+                }
+                same_host
+            });
             let page: Vec<ApiRelease> = resp
                 .json()
                 .await

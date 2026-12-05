@@ -49,7 +49,7 @@ impl SigningKeyRepository for SeaOrmRepository {
             algorithm: Set(key.algorithm),
             public_key: Set(key.public_key),
             secret_key: Set(key.secret_key),
-            created_at: Set(Utc::now()),
+            created_at: Set(key.created_at.unwrap_or_else(Utc::now)),
         }
         .insert(&txn)
         .await

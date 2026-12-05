@@ -749,6 +749,7 @@ mod signing_keys {
             algorithm: "ed25519".into(),
             public_key: format!("public {fingerprint}"),
             secret_key: format!("secret {fingerprint}"),
+            created_at: None,
         }
     }
 

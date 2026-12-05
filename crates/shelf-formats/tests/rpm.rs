@@ -264,6 +264,14 @@ async fn invalid_packages_are_rejected() {
         Err(FormatError::MissingField("Arch"))
     );
 
+    let mut spaced = hello();
+    spaced.retain(|(t, _)| *t != 1022);
+    spaced.push((1022, Value::Str("x86_64 aarch64")));
+    assert!(matches!(
+        read_header(&mut LadderReader::new(rpm(&spaced).0)).await,
+        Err(FormatError::Invalid(_))
+    ));
+
     let mut bad_kind = hello();
     bad_kind.push((1020, Value::Int32(vec![1])));
     bad_kind.retain(|(t, v)| *t != 1020 || matches!(v, Value::Int32(_)));

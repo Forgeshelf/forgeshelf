@@ -246,3 +246,31 @@ async fn no_authorization_header_without_token() {
     );
     assert!(releases.is_empty());
 }
+
+#[tokio::test]
+async fn pagination_never_leaves_the_api_host_with_the_token() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/o/r/releases"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "link",
+                    format!("<{}/steal?page=2>; rel=\"next\"", elsewhere.uri()).as_str(),
+                )
+                .set_body_json(json!([release(1, "v1", false, true)])),
+        )
+        .mount(&server)
+        .await;
+
+    let (releases, _) = modified(
+        github(&server, Some("secret"))
+            .await
+            .list_releases(&RepoRef::new("o", "r"), None, 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(releases.len(), 1);
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}

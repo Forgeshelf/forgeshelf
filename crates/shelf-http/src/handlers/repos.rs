@@ -186,7 +186,7 @@ async fn pool(
     let (Some(prefix), Some(sha), Some(_name)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(not_found());
     };
-    if !is_sha256(sha) || !sha.starts_with(prefix) {
+    if !is_sha256(sha) || prefix.len() != 2 || !sha.starts_with(prefix) {
         return Err(not_found());
     }
     let asset = ctx
