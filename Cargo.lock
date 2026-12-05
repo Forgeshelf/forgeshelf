@@ -4542,13 +4542,17 @@ dependencies = [
 name = "shelf-formats"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "flate2",
  "lzma-rust2",
+ "pgp",
  "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "shelf-core",
  "shelf-forge",
+ "shelf-signing",
  "tar",
  "thiserror 2.0.21",
  "tokio",

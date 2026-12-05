@@ -5,6 +5,7 @@
 //! only the bytes holding the package metadata are fetched, never the
 //! package payload.
 
+pub mod apt;
 pub mod deb;
 mod error;
 mod meta;
