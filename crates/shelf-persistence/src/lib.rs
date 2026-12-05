@@ -5,6 +5,7 @@ pub mod db;
 pub mod entity;
 pub mod migration;
 mod package_index;
+mod read_tokens;
 mod repository;
 mod shelves;
 mod signing_keys;

@@ -6,3 +6,4 @@ pub mod repos;
 pub mod shelves;
 pub mod signing;
 pub mod sources;
+pub mod tokens;

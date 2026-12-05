@@ -958,3 +958,93 @@ mod snapshots {
         );
     }
 }
+
+mod read_tokens {
+    use chrono::Utc;
+    use shelf_core::access::{Object, Subject};
+    use shelf_core::model::{GrantLevel, Role, ShelfFormat, Visibility};
+    use shelf_core::repository::{
+        AccessRepository, PersistenceError, ReadTokenRepository, ShelfRepository, UserRepository,
+    };
+    use shelf_core::token::NewReadToken;
+    use shelf_core::user::NewUser;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn tokens_carry_a_read_grant_until_revoked() {
+        let repo = repo().await;
+        let admin = repo
+            .create_user(NewUser {
+                username: "admin".into(),
+                display_name: "Admin".into(),
+                password_hash: "x".into(),
+                role: Role::Admin,
+            })
+            .await
+            .unwrap();
+        let token = repo
+            .create_read_token(NewReadToken {
+                name: "ci".into(),
+                created_by: admin.id,
+                token_hash: "h1".into(),
+                expires_at: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.find_read_token_by_hash("h1").await.unwrap(),
+            Some(token.clone())
+        );
+        assert!(repo.find_read_token_by_hash("h2").await.unwrap().is_none());
+        let grants = repo.list_grants().await.unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].subject, Subject::Token(token.id));
+        assert_eq!(
+            (grants[0].object, grants[0].level),
+            (Object::Instance, GrantLevel::Read)
+        );
+
+        let at = Utc::now();
+        repo.touch_read_token(token.id, at).await.unwrap();
+        let listed = repo.list_read_tokens().await.unwrap();
+        assert_eq!(listed[0].last_used_at.unwrap().timestamp(), at.timestamp());
+
+        let revoked = repo.revoke_read_token(token.id, at).await.unwrap();
+        assert!(revoked.revoked_at.is_some());
+        assert!(repo.list_grants().await.unwrap().is_empty());
+        assert_eq!(
+            repo.revoke_read_token(uuid::Uuid::now_v7(), at)
+                .await
+                .unwrap_err(),
+            PersistenceError::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn shelf_visibility_changes() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let updated = repo
+            .set_shelf_visibility(apt.id, Visibility::Private)
+            .await
+            .unwrap();
+        assert_eq!(updated.visibility, Visibility::Private);
+        let access = repo.list_shelf_access().await.unwrap();
+        assert!(
+            access
+                .iter()
+                .any(|a| a.id == apt.id && a.visibility == Visibility::Private)
+        );
+        assert_eq!(
+            repo.set_shelf_visibility(uuid::Uuid::now_v7(), Visibility::Public)
+                .await
+                .unwrap_err(),
+            PersistenceError::NotFound
+        );
+    }
+}

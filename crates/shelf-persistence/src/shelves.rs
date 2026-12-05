@@ -1,9 +1,13 @@
 //! `ShelfRepository`.
 
 use async_trait::async_trait;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
-use shelf_core::model::ShelfFormat;
-use shelf_core::repository::{Result, ShelfRepository};
+use chrono::Utc;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
+};
+use shelf_core::model::{ShelfFormat, Visibility};
+use shelf_core::repository::{PersistenceError, Result, ShelfRepository};
 use shelf_core::shelf::Shelf;
 use uuid::Uuid;
 
@@ -58,5 +62,17 @@ impl ShelfRepository for SeaOrmRepository {
             .into_iter()
             .map(|r| r.source_id)
             .collect())
+    }
+
+    async fn set_shelf_visibility(&self, shelf_id: Uuid, visibility: Visibility) -> Result<Shelf> {
+        let row = shelf::Entity::find_by_id(shelf_id)
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let mut active = row.into_active_model();
+        active.visibility = Set(visibility.as_str().to_owned());
+        active.updated_at = Set(Utc::now());
+        from_row(active.update(self.connection()).await.map_err(map_db_err)?)
     }
 }

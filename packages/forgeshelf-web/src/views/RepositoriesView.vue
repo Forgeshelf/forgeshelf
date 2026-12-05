@@ -3,9 +3,11 @@ import type { Shelf, ShelfChannel, SigningKey } from '@forgeshelf/client';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
+import useAuthStore from '@/store/AuthStore';
 
 const { t, locale } = useI18n();
 
@@ -13,7 +15,34 @@ const shelves = ref<Shelf[]>([]);
 const signingKey = ref<SigningKey | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
-const snackbar = ref({ show: false, text: '' });
+const snackbar = ref({ show: false, text: '', color: 'success' });
+const auth = useAuthStore();
+
+const toToggle = ref<Shelf | null>(null);
+const confirmOpen = ref(false);
+const toggling = ref(false);
+
+function askToggle(shelf: Shelf) {
+  toToggle.value = shelf;
+  confirmOpen.value = true;
+}
+
+async function toggleVisibility() {
+  const shelf = toToggle.value;
+  if (!shelf) return;
+  toggling.value = true;
+  const visibility = shelf.visibility === 'public' ? 'private' : 'public';
+  try {
+    const updated = await client.setShelfVisibility(shelf.id, visibility);
+    shelves.value = shelves.value.map((s) => (s.id === updated.id ? updated : s));
+    snackbar.value = { show: true, text: t(`repositories.nowVisibility.${visibility}`), color: 'success' };
+    confirmOpen.value = false;
+  } catch (e) {
+    snackbar.value = { show: true, text: errorMessage(e, t), color: 'error' };
+  } finally {
+    toggling.value = false;
+  }
+}
 
 const FORMATS: Record<Shelf['format'], { title: string; icon: string; color: string; ext: string }> = {
   apt: { title: 'APT', icon: 'mdi-debian', color: 'error', ext: '.deb' },
@@ -41,7 +70,7 @@ function groupFingerprint(fingerprint: string): string {
 
 async function copy(text: string) {
   await navigator.clipboard.writeText(text);
-  snackbar.value = { show: true, text: t('repositories.copied') };
+  snackbar.value = { show: true, text: t('repositories.copied'), color: 'success' };
 }
 
 /** Where clients point: the shelf root for APT (the channel is the suite),
@@ -165,6 +194,17 @@ function channelLabel(channel: ShelfChannel): string {
             <router-link :to="{ name: 'sources' }">{{ t('repositories.addSource') }}</router-link>
           </div>
         </v-card-text>
+        <v-card-actions v-if="auth.isAdmin && shelf.format !== 'fdroid'">
+          <v-btn
+            variant="text"
+            size="small"
+            :prepend-icon="shelf.visibility === 'public' ? 'mdi-lock' : 'mdi-earth'"
+            data-test="toggle-visibility"
+            @click="askToggle(shelf)"
+          >
+            {{ t(shelf.visibility === 'public' ? 'repositories.makePrivate' : 'repositories.makePublic') }}
+          </v-btn>
+        </v-card-actions>
       </v-card>
     </v-col>
 
@@ -198,5 +238,14 @@ function channelLabel(channel: ShelfChannel): string {
     </v-col>
   </v-row>
 
-  <v-snackbar v-model="snackbar.show" color="success" timeout="3000">{{ snackbar.text }}</v-snackbar>
+  <ConfirmDialog
+    v-model="confirmOpen"
+    :title="t(toToggle?.visibility === 'public' ? 'repositories.makePrivate' : 'repositories.makePublic')"
+    :message="t(toToggle?.visibility === 'public' ? 'repositories.privateWarning' : 'repositories.publicWarning')"
+    :confirm-label="t('repositories.confirmVisibility')"
+    :loading="toggling"
+    @confirm="toggleVisibility"
+  />
+
+  <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="3000" data-test="snackbar">{{ snackbar.text }}</v-snackbar>
 </template>

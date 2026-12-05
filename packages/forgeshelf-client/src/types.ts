@@ -166,3 +166,20 @@ export interface SigningKey {
   /** ASCII-armored public key. */
   publicKey: string;
 }
+
+/** A read token for private repositories (`/api/v1/read-tokens`). */
+export interface ReadToken {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  /** Null: never expires. */
+  expiresAt: string | null;
+  revokedAt: string | null;
+  active: boolean;
+}
+
+/** A new token, with its secret: shown this once. */
+export interface CreatedReadToken extends ReadToken {
+  secret: string;
+}

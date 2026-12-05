@@ -2,9 +2,9 @@
 
 use actix_web::web;
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
-use shelf_core::model::{Channel, GrantLevel};
+use shelf_core::model::{Channel, GrantLevel, Visibility};
 use shelf_core::repository::{ShelfRepository, SnapshotRepository};
 use shelf_core::shelf::{Shelf, ShelfContent, shelf_content, shelf_sources};
 use shelf_core::snapshot::Snapshot;
@@ -126,4 +126,35 @@ pub async fn list(
         views.push(view(&repo, shelf).await?);
     }
     Ok(web::Json(views))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisibilityRequest {
+    visibility: String,
+}
+
+/// `PUT /api/v1/shelves/{id}/visibility`: `public` (anonymous clients) or
+/// `private` (read tokens only). Needs `admin` on the shelf or instance.
+pub async fn set_visibility(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+    body: web::Json<VisibilityRequest>,
+) -> Result<web::Json<ShelfView>, ApiError> {
+    let id = id.into_inner();
+    auth.require(
+        &rbac,
+        &[Object::Shelf(id), Object::Instance],
+        GrantLevel::Admin,
+    )
+    .await?;
+    let visibility: Visibility = body
+        .visibility
+        .parse()
+        .map_err(|_| ApiError::bad_request("visibility must be public or private"))?;
+    let shelf = repo.set_shelf_visibility(id, visibility).await?;
+    crate::handlers::tokens::reload(&rbac, &repo).await?;
+    Ok(web::Json(view(&repo, shelf).await?))
 }

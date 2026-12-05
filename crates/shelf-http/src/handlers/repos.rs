@@ -9,7 +9,7 @@
 
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpRequest, HttpResponse, web};
-use shelf_core::access::{Object, Subject};
+use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, ShelfFormat};
 use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotRepository};
 use shelf_core::shelf::Shelf;
@@ -88,7 +88,7 @@ async fn serve(
         .find_shelf(format, slug)
         .await?
         .ok_or_else(not_found)?;
-    authorize(ctx, &shelf).await?;
+    authorize(req, ctx, &shelf).await?;
 
     if tail == "public.key" {
         return Ok(HttpResponse::Ok()
@@ -134,19 +134,14 @@ async fn serve(
     Ok(file_response(req, path, &sha, immutable, bytes))
 }
 
-/// Public shelves are open to anyone; private ones need a read token
-/// (HTTP Basic, task 3.6b).
-async fn authorize(ctx: &RepoContext, shelf: &Shelf) -> Result<(), ApiError> {
-    if ctx
-        .rbac
-        .allows(
-            Subject::Anonymous,
-            Object::Shelf(shelf.id),
-            GrantLevel::Read,
-        )
-        .await
-    {
-        return Ok(());
+/// Public shelves are open to anyone; private ones need a read token as
+/// the HTTP Basic password.
+async fn authorize(req: &HttpRequest, ctx: &RepoContext, shelf: &Shelf) -> Result<(), ApiError> {
+    let subject = crate::tokens::repository_subject(req, &**ctx.repo).await?;
+    for object in [Object::Shelf(shelf.id), Object::Instance] {
+        if ctx.rbac.allows(subject, object, GrantLevel::Read).await {
+            return Ok(());
+        }
     }
     Err(ApiError::unauthorized_basic("authentication required"))
 }

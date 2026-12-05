@@ -7,7 +7,8 @@
     "home": "Dashboard",
     "menu": "Menu",
     "sources": "Sources",
-    "repositories": "Repositories"
+    "repositories": "Repositories",
+    "tokens": "Read tokens"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -164,6 +165,45 @@
     "downloadKey": "Public key",
     "published": "published {when}",
     "notPublished": "not published yet",
-    "copyUrl": "Copy the address"
+    "copyUrl": "Copy the address",
+    "makePrivate": "Make private",
+    "makePublic": "Make public",
+    "confirmVisibility": "Confirm",
+    "privateWarning": "Clients without a read token lose access to this repository. Give them a token from the Read tokens page.",
+    "publicWarning": "Anyone who knows the address can then read this repository, without a token.",
+    "nowVisibility": {
+      "private": "The repository is now private.",
+      "public": "The repository is now public."
+    }
+  },
+  "tokens": {
+    "title": "Read tokens",
+    "intro": "Package clients read private repositories with a token as HTTP Basic password (any user name). A token reads every repository.",
+    "create": "New token",
+    "empty": "No token yet: private repositories cannot be read.",
+    "name": "Name",
+    "nameHint": "Who or what uses it, e.g. a server or a CI job.",
+    "status": {
+      "label": "Status",
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "createdAt": "Created",
+    "lastUsedAt": "Last used",
+    "expiresAt": "Expires",
+    "never": "never",
+    "noExpiry": "Never",
+    "days": "In {n} days",
+    "createdTitle": "Token created",
+    "secretOnce": "Copy this token now: it is not shown again.",
+    "copy": "Copy the token",
+    "copied": "Copied to the clipboard.",
+    "usage": "apt: put it in /etc/apt/auth.conf.d/forgeshelf.conf (machine HOST login token password TOKEN). dnf: username=token and password=TOKEN in the .repo file.",
+    "done": "Done",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke this token?",
+    "revokeMessage": "Clients using “{name}” lose access to private repositories at once.",
+    "revoked": "Token “{name}” revoked."
   }
 }

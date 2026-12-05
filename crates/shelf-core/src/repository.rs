@@ -6,13 +6,14 @@ use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
 use crate::event::{Event, NewEvent};
-use crate::model::{Channel, ForgeKind, ShelfFormat};
+use crate::model::{Channel, ForgeKind, ShelfFormat, Visibility};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::shelf::Shelf;
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
+use crate::token::{NewReadToken, ReadToken};
 use crate::user::{NewUser, User};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -153,6 +154,8 @@ pub trait ShelfRepository: Send + Sync {
     async fn find_shelf(&self, format: ShelfFormat, slug: &str) -> Result<Option<Shelf>>;
     /// Sources listed explicitly for a shelf without `auto_include`.
     async fn shelf_source_ids(&self, shelf_id: Uuid) -> Result<Vec<Uuid>>;
+    /// `NotFound` if the shelf is gone. Reload the permissions afterwards.
+    async fn set_shelf_visibility(&self, shelf_id: Uuid, visibility: Visibility) -> Result<Shelf>;
 }
 
 #[async_trait]
@@ -165,4 +168,18 @@ pub trait SnapshotRepository: Send + Sync {
     /// A blob by SHA-256, whichever snapshot holds it (old `by-hash`
     /// paths keep working after a switch).
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>>;
+}
+
+#[async_trait]
+pub trait ReadTokenRepository: Send + Sync {
+    /// Store a token with its read grant (the whole instance until
+    /// per-shelf tokens). Reload the permissions afterwards.
+    async fn create_read_token(&self, token: NewReadToken) -> Result<ReadToken>;
+    /// Every token, newest first, revoked ones included.
+    async fn list_read_tokens(&self) -> Result<Vec<ReadToken>>;
+    /// Mark revoked and drop its grants; `NotFound` if unknown. Reload the
+    /// permissions afterwards.
+    async fn revoke_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<ReadToken>;
+    async fn find_read_token_by_hash(&self, token_hash: &str) -> Result<Option<ReadToken>>;
+    async fn touch_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<()>;
 }

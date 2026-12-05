@@ -1,11 +1,13 @@
 export type {
   ActivityEvent,
+  CreatedReadToken,
   EventsSummary,
   Asset,
   Health,
   IndexStatus,
   LoginResponse,
   PackageFormat,
+  ReadToken,
   Release,
   ReleasePublishedEvent,
   Role,

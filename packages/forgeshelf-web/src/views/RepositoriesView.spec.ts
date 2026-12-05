@@ -5,9 +5,12 @@ import { defineComponent, h } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { createVuetify } from 'vuetify';
 
+import { createPinia, setActivePinia } from 'pinia';
+
 import i18n from '@/plugins/i18n';
 import { routes } from '@/router';
 import { client } from '@/services/client';
+import useAuthStore from '@/store/AuthStore';
 import RepositoriesView from '@/views/RepositoriesView.vue';
 
 const Inline = defineComponent({
@@ -42,14 +45,17 @@ async function mountView() {
   const router = createRouter({ history: createMemoryHistory(), routes });
   await router.push('/repositories');
   const wrapper = mount(RepositoriesView, {
-    global: { plugins: [createVuetify(), i18n, router], stubs: { VSnackbar: Inline } },
+    global: { plugins: [createVuetify(), i18n, router], stubs: { VSnackbar: Inline, VDialog: Inline } },
   });
   await flushPromises();
   return wrapper;
 }
 
 describe('RepositoriesView', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setActivePinia(createPinia());
+  });
 
   it('shows each shelf with its channels and sources, and the signing key', async () => {
     vi.spyOn(client, 'listShelves').mockResolvedValue([
@@ -95,6 +101,29 @@ describe('RepositoriesView', () => {
       '5057 532E FF06 E9B9 D6E1 9044 E46D 215F 6303 7D4A'
     );
     expect(wrapper.get('[data-test="signing-key"]').text()).toContain('ed25519');
+  });
+
+  it('lets administrators switch a repository to private', async () => {
+    const auth = useAuthStore();
+    auth.user = { id: 'u', username: 'admin', displayName: 'Admin', role: 'admin' } as never;
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const set = vi.spyOn(client, 'setShelfVisibility').mockResolvedValue(shelf('apt', { visibility: 'private' }));
+    const wrapper = await mountView();
+
+    await wrapper.get('[data-test="toggle-visibility"]').trigger('click');
+    expect(wrapper.text()).toContain('lose access');
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(set).toHaveBeenCalledWith('apt', 'private');
+    expect(wrapper.get('[data-test="shelf-apt"]').text()).toContain('Private');
+  });
+
+  it('hides the visibility switch from other users', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="toggle-visibility"]').exists()).toBe(false);
   });
 
   it('reports a loading error', async () => {

@@ -2,9 +2,11 @@ import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
 import type {
   ActivityEvent,
+  CreatedReadToken,
   EventsSummary,
   Health,
   LoginResponse,
+  ReadToken,
   Release,
   Shelf,
   SigningKey,
@@ -112,6 +114,30 @@ export class ForgeshelfClient {
   /** Published repositories, their sources and channel contents. */
   listShelves(): Promise<Shelf[]> {
     return this.request<Shelf[]>('/api/v1/shelves');
+  }
+
+  /** `public` (anonymous clients) or `private` (read tokens only). */
+  setShelfVisibility(id: string, visibility: Shelf['visibility']): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}/visibility`, {
+      method: 'PUT',
+      body: JSON.stringify({ visibility }),
+    });
+  }
+
+  listReadTokens(): Promise<ReadToken[]> {
+    return this.request<ReadToken[]>('/api/v1/read-tokens');
+  }
+
+  /** The secret of the new token is in the answer, and nowhere else. */
+  createReadToken(name: string, expiresInDays: number | null): Promise<CreatedReadToken> {
+    return this.request<CreatedReadToken>('/api/v1/read-tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, expiresInDays }),
+    });
+  }
+
+  revokeReadToken(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/read-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   /** The key signing the repositories (public, no session needed). */

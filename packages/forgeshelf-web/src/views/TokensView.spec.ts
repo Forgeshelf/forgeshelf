@@ -1,0 +1,86 @@
+import type { ReadToken } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { createVuetify } from 'vuetify';
+
+import i18n from '@/plugins/i18n';
+import { routes } from '@/router';
+import { client } from '@/services/client';
+import TokensView from '@/views/TokensView.vue';
+
+const Inline = defineComponent({
+  setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
+});
+
+function token(name: string, overrides: Partial<ReadToken> = {}): ReadToken {
+  return {
+    id: name,
+    name,
+    createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+    lastUsedAt: null,
+    expiresAt: null,
+    revokedAt: null,
+    active: true,
+    ...overrides,
+  };
+}
+
+async function mountView() {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  await router.push('/tokens');
+  const wrapper = mount(TokensView, {
+    global: {
+      plugins: [createVuetify(), i18n, router],
+      stubs: { VDialog: Inline, VSnackbar: Inline, VSelect: Inline },
+    },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe('TokensView', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('lists tokens with their status', async () => {
+    vi.spyOn(client, 'listReadTokens').mockResolvedValue([
+      token('ci', { lastUsedAt: new Date(Date.now() - 60_000).toISOString() }),
+      token('old', { revokedAt: new Date().toISOString(), active: false }),
+      token('past', { expiresAt: new Date(Date.now() - 1000).toISOString(), active: false }),
+    ]);
+    const wrapper = await mountView();
+    const ci = wrapper.get('[data-test="token-ci"]').text();
+    expect(ci).toContain('Active');
+    expect(ci).toContain('1 minute ago');
+    expect(ci).toContain('Never');
+    expect(wrapper.get('[data-test="token-old"]').text()).toContain('Revoked');
+    expect(wrapper.get('[data-test="token-old"]').find('[data-test="revoke-token"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="token-past"]').text()).toContain('Expired');
+  });
+
+  it('shows a new token once, then revokes it after confirmation', async () => {
+    const list = vi.spyOn(client, 'listReadTokens').mockResolvedValue([]);
+    const create = vi
+      .spyOn(client, 'createReadToken')
+      .mockResolvedValue({ ...token('ci'), secret: 'fsr_secret' });
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="no-tokens"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="create-token"]').trigger('click');
+    await wrapper.get('[data-test="token-name"] input').setValue(' ci ');
+    list.mockResolvedValue([token('ci')]);
+    await wrapper.get('[data-test="save-token"]').trigger('click');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith('ci', 90);
+    expect(wrapper.get('[data-test="token-secret"]').text()).toBe('fsr_secret');
+
+    const revoke = vi.spyOn(client, 'revokeReadToken').mockResolvedValue();
+    list.mockResolvedValue([token('ci', { revokedAt: new Date().toISOString(), active: false })]);
+    await wrapper.get('[data-test="token-ci"] [data-test="revoke-token"]').trigger('click');
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(revoke).toHaveBeenCalledWith('ci');
+    expect(wrapper.text()).toContain('Token “ci” revoked.');
+  });
+});
