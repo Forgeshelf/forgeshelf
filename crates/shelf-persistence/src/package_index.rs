@@ -6,10 +6,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect};
 use shelf_core::model::PackageFormat;
 use shelf_core::package::{
-    IndexJob, IndexState, MetaKey, PackageSummary, ParsedMeta, ParserVersions, retry_delay,
+    IndexJob, IndexState, MAX_INDEX_ATTEMPTS, MetaKey, PackageSummary, ParsedMeta, ParserVersions,
+    retry_delay,
 };
 use shelf_core::repository::{PackageMetaRepository, PersistenceError, Result};
 
@@ -26,11 +27,26 @@ fn version_i32(version: u32) -> i32 {
     i32::try_from(version).unwrap_or(i32::MAX)
 }
 
-/// Stored rows for these SHA-256s, by key.
+/// What listings need from a row: everything but the parsed header itself
+/// (`data`, up to megabytes per RPM).
+#[derive(Debug, FromQueryResult)]
+struct StateRow {
+    format: String,
+    parser_version: i32,
+    sha256: String,
+    status: String,
+    package_name: Option<String>,
+    package_version: Option<String>,
+    package_arch: Option<String>,
+    error: Option<String>,
+    retry_at: Option<DateTime<Utc>>,
+}
+
+/// Stored states for these SHA-256s, by key (`ix_package_meta_sha256`).
 async fn rows_for(
     repo: &SeaOrmRepository,
     shas: impl IntoIterator<Item = String>,
-) -> Result<HashMap<(String, i32, String), package_meta::Model>> {
+) -> Result<HashMap<(String, i32, String), StateRow>> {
     let shas: Vec<String> = shas
         .into_iter()
         .collect::<HashSet<_>>()
@@ -39,7 +55,20 @@ async fn rows_for(
     let mut rows = HashMap::new();
     for chunk in shas.chunks(CHUNK) {
         for row in package_meta::Entity::find()
+            .select_only()
+            .columns([
+                package_meta::Column::Format,
+                package_meta::Column::ParserVersion,
+                package_meta::Column::Sha256,
+                package_meta::Column::Status,
+                package_meta::Column::PackageName,
+                package_meta::Column::PackageVersion,
+                package_meta::Column::PackageArch,
+                package_meta::Column::Error,
+                package_meta::Column::RetryAt,
+            ])
             .filter(package_meta::Column::Sha256.is_in(chunk.iter().cloned()))
+            .into_model::<StateRow>()
             .all(repo.connection())
             .await
             .map_err(map_db_err)?
@@ -201,8 +230,9 @@ impl PackageMetaRepository for SeaOrmRepository {
             .filter(|row| row.status == FAILED)
             .map_or(0, |row| row.attempts);
         let attempts = previous.saturating_add(1);
-        let retry_at =
-            transient.then(|| now + retry_delay(u32::try_from(attempts).unwrap_or(u32::MAX)));
+        let attempts_u32 = u32::try_from(attempts).unwrap_or(u32::MAX);
+        let retry_at = (transient && attempts_u32 < MAX_INDEX_ATTEMPTS)
+            .then(|| now + retry_delay(attempts_u32));
         package_meta::Entity::insert(package_meta::ActiveModel {
             format: Set(format),
             parser_version: Set(version),

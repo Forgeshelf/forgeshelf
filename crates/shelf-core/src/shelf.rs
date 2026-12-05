@@ -66,10 +66,20 @@ pub fn select<'a>(
         .keep_releases
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
+    // The N newest stable releases, and in the prerelease channel the
+    // prereleases published since the oldest of them: prereleases never push
+    // stable releases out.
+    let mut stable_seen = 0;
     releases
         .iter()
+        .take_while(|r| {
+            let more = stable_seen < keep;
+            if !r.prerelease {
+                stable_seen += 1;
+            }
+            more
+        })
         .filter(|r| with_prereleases || !r.prerelease)
-        .take(keep)
         .flat_map(|release| {
             release
                 .assets
@@ -342,7 +352,7 @@ mod tests {
         );
         assert_eq!(
             names(&select(&src, &rel, PackageFormat::Deb, Channel::Prerelease)),
-            ["tool_v3-rc1_amd64.deb"]
+            ["tool_v3-rc1_amd64.deb", "tool_v2_amd64.deb"]
         );
         // The source did not tick rpm.
         assert!(select(&src, &rel, PackageFormat::Rpm, Channel::Stable).is_empty());
@@ -354,6 +364,33 @@ mod tests {
         assert_eq!(
             names(&select(&src, &rel, PackageFormat::Deb, Channel::Stable)),
             ["tool-musl_v2_amd64.deb", "tool-musl_v1_amd64.deb"]
+        );
+    }
+
+    #[test]
+    fn nightly_prereleases_never_push_stable_releases_out() {
+        let src = source(SelectionRules {
+            keep_releases: Some(1),
+            exclude_pattern: Some("musl".into()),
+            ..rules()
+        });
+        let rel = vec![
+            release("nightly-2", true),
+            release("nightly-1", true),
+            release("v2", false),
+            release("v1", false),
+        ];
+        assert_eq!(
+            names(&select(&src, &rel, PackageFormat::Deb, Channel::Stable)),
+            ["tool_v2_amd64.deb"]
+        );
+        assert_eq!(
+            names(&select(&src, &rel, PackageFormat::Deb, Channel::Prerelease)),
+            [
+                "tool_nightly-2_amd64.deb",
+                "tool_nightly-1_amd64.deb",
+                "tool_v2_amd64.deb"
+            ]
         );
     }
 

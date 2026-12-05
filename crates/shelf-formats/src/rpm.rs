@@ -20,6 +20,9 @@ const INTRO_LEN: u64 = 16;
 const ENTRY_LEN: u64 = 16;
 /// Index entries allowed in one header; real ones have a few hundred.
 const MAX_ENTRIES: u64 = 100_000;
+/// Total size of the file paths of a package once directories and base
+/// names are joined. The largest real packages list a few megabytes.
+pub const MAX_FILE_LIST_BYTES: u64 = 64 * 1024 * 1024;
 
 mod tag {
     pub const NAME: u32 = 1000;
@@ -392,6 +395,21 @@ impl<'a> Header<'a> {
                 let indexes = self.ints(tag::DIRINDEXES)?;
                 if indexes.len() != basenames.len() {
                     return Err(FormatError::invalid("file arrays of different lengths"));
+                }
+                // Each path repeats its directory: a long DIRNAMES entry shared
+                // by many BASENAMES would expand far beyond the header size.
+                // Add up the expanded size before building anything.
+                let mut total: u64 = 0;
+                for (base, &dir) in basenames.iter().zip(&indexes) {
+                    let dir = dirs
+                        .get(dir as usize)
+                        .ok_or_else(|| FormatError::invalid("file directory index out of range"))?;
+                    total += (dir.len() + base.len()) as u64;
+                    if total > MAX_FILE_LIST_BYTES {
+                        return Err(FormatError::TooLarge {
+                            limit: MAX_FILE_LIST_BYTES,
+                        });
+                    }
                 }
                 basenames
                     .into_iter()

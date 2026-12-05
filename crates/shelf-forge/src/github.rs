@@ -15,6 +15,9 @@ use crate::types::{
 
 const API_VERSION: &str = "2022-11-28";
 const PER_PAGE: usize = 100;
+/// Releases fetched at most, prereleases included (a project publishing only
+/// prereleases never reaches its stable count).
+const MAX_RELEASES: usize = 1000;
 
 pub struct GitHub {
     client: Client,
@@ -112,8 +115,20 @@ impl Forge for GitHub {
                 .map_err(|e| ForgeError::Decode(e.without_url().to_string()))?;
 
             releases.extend(page.into_iter().filter_map(ApiRelease::into_release));
-            if releases.len() >= max_releases {
-                releases.truncate(max_releases);
+            // Stop at the `max_releases`-th stable release: prereleases do not
+            // count, so nightly builds never push stable releases out.
+            if let Some(cut) = releases
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.prerelease)
+                .nth(max_releases.max(1) - 1)
+                .map(|(i, _)| i + 1)
+            {
+                releases.truncate(cut);
+                break;
+            }
+            if releases.len() >= MAX_RELEASES {
+                releases.truncate(MAX_RELEASES);
                 break;
             }
             url = next;

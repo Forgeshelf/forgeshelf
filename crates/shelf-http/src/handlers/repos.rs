@@ -3,8 +3,9 @@
 //! `default` shelf).
 //!
 //! Metadata comes from the current snapshot of the channel. Content-addressed
-//! paths (`by-hash`, `repodata/<sha256>-…`) are served from any snapshot, so
-//! a client holding an older `InRelease` or `repomd.xml` never fails midway.
+//! paths (`by-hash`, `repodata/<sha256>-…`) are also served from its recent
+//! snapshots, so a client holding an older `InRelease` or `repomd.xml` never
+//! fails midway.
 //! Package files redirect to the forge until the binary cache takes over.
 
 use actix_web::http::header::{self, HeaderValue};
@@ -21,6 +22,9 @@ use crate::signing::InstanceKey;
 
 /// Clients retry after this when a channel is not published yet.
 const RETRY_AFTER_SECS: u32 = 60;
+/// Snapshots of a channel whose content-addressed files stay reachable after
+/// a switch, for clients still holding an older index.
+const RECENT_SNAPSHOTS: u64 = 20;
 /// Mutable entry points (`InRelease`, `repomd.xml`…): short client cache.
 const MUTABLE_MAX_AGE: u32 = 60;
 
@@ -126,10 +130,18 @@ async fn serve(
     };
     let (sha, immutable) = match snapshot.files.get(path) {
         Some(sha) => (sha.clone(), content_addressed(path).is_some()),
-        None => (
-            content_addressed(path).ok_or_else(not_found)?.to_owned(),
-            true,
-        ),
+        None => {
+            // An older index of this very channel may still point there.
+            let sha = content_addressed(path).ok_or_else(not_found)?;
+            if !ctx
+                .repo
+                .recently_published(shelf.id, channel, sha, RECENT_SNAPSHOTS)
+                .await?
+            {
+                return Err(not_found());
+            }
+            (sha.to_owned(), true)
+        }
     };
     let bytes = ctx.repo.blob(&sha).await?.ok_or_else(not_found)?;
     Ok(file_response(req, path, &sha, immutable, bytes))

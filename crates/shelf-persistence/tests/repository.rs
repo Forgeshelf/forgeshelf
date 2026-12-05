@@ -606,6 +606,51 @@ mod package_index {
     }
 
     #[tokio::test]
+    async fn transient_failures_give_up_after_the_last_attempt() {
+        let repo = repo().await;
+        source_with(
+            &repo,
+            "a",
+            true,
+            vec![asset("net", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = repo
+            .pending_index_jobs(&versions(), Utc::now(), 10)
+            .await
+            .unwrap()[0]
+            .key
+            .clone();
+        let mut now = Utc::now();
+        for attempt in 1..=shelf_core::package::MAX_INDEX_ATTEMPTS {
+            repo.record_index_failure(&key, "timeout", true, now)
+                .await
+                .unwrap();
+            let state = repo
+                .index_states(std::slice::from_ref(&key))
+                .await
+                .unwrap()
+                .remove(0);
+            let IndexState::Failed { retry_at, .. } = state else {
+                panic!("{state:?}")
+            };
+            assert_eq!(
+                retry_at.is_some(),
+                attempt < shelf_core::package::MAX_INDEX_ATTEMPTS,
+                "attempt {attempt}"
+            );
+            now += Duration::hours(7);
+        }
+        // Treated as invalid: no longer pending.
+        assert!(
+            repo.pending_index_jobs(&versions(), now, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn failures_are_retried_with_backoff_or_never() {
         let repo = repo().await;
         source_with(

@@ -131,6 +131,32 @@ impl SnapshotRepository for SeaOrmRepository {
         from_row(row)
     }
 
+    async fn recently_published(
+        &self,
+        shelf_id: Uuid,
+        channel: Channel,
+        sha256: &str,
+        recent: u64,
+    ) -> Result<bool> {
+        let manifests: Vec<Value> = snapshot::Entity::find()
+            .select_only()
+            .column(snapshot::Column::Manifest)
+            .filter(snapshot::Column::ShelfId.eq(shelf_id))
+            .filter(snapshot::Column::Channel.eq(channel.as_str()))
+            .filter(snapshot::Column::PublishedAt.is_not_null())
+            .order_by_desc(snapshot::Column::PublishedAt)
+            .limit(recent)
+            .into_tuple::<Value>()
+            .all(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        Ok(manifests.iter().any(|m| {
+            m["files"]
+                .as_object()
+                .is_some_and(|files| files.values().any(|v| v.as_str() == Some(sha256)))
+        }))
+    }
+
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
         Ok(blob::Entity::find_by_id(sha256.to_owned())
             .one(self.connection())

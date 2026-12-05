@@ -52,6 +52,11 @@ impl DebControl {
 
     /// Parses a `control` file (its first paragraph).
     pub fn parse(text: &str) -> Result<Self, FormatError> {
+        // Valid control files are plain text; databases (PostgreSQL) cannot
+        // store NUL characters either.
+        if text.contains('\0') {
+            return Err(FormatError::invalid("control contains a NUL character"));
+        }
         let mut fields: Vec<(String, String)> = Vec::new();
         for line in text.lines() {
             if line.trim().is_empty() {
@@ -239,6 +244,7 @@ mod tests {
 
     #[test]
     fn malformed_controls_are_rejected() {
+        assert!(DebControl::parse("Package: a\0b\nVersion: 1\nArchitecture: all\n").is_err());
         assert!(DebControl::parse(" leading continuation\n").is_err());
         assert!(DebControl::parse("Package bat\n").is_err());
         assert!(DebControl::parse("Bad Name: x\n").is_err());

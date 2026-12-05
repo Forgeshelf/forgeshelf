@@ -125,7 +125,8 @@ pub trait PackageMetaRepository: Send + Sync {
     /// Store a parsed header, replacing a previous failure.
     async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()>;
     /// Record a failed attempt. `transient`: retry later with a growing
-    /// delay; otherwise never retry with this parser version.
+    /// delay, up to `MAX_INDEX_ATTEMPTS`; otherwise (or past that) never
+    /// retry with this parser version.
     async fn record_index_failure(
         &self,
         key: &MetaKey,
@@ -165,9 +166,18 @@ pub trait SnapshotRepository: Send + Sync {
     /// Store the blobs (each once) and the snapshot in one transaction:
     /// clients switch from the previous snapshot to this one atomically.
     async fn publish_snapshot(&self, snapshot: NewSnapshot) -> Result<Snapshot>;
-    /// A blob by SHA-256, whichever snapshot holds it (old `by-hash`
-    /// paths keep working after a switch).
+    /// A blob by SHA-256.
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>>;
+    /// Whether one of the `recent` last snapshots of this shelf channel lists
+    /// the blob: old `by-hash` paths keep working after a switch, without
+    /// exposing another shelf's files.
+    async fn recently_published(
+        &self,
+        shelf_id: Uuid,
+        channel: Channel,
+        sha256: &str,
+        recent: u64,
+    ) -> Result<bool>;
 }
 
 #[async_trait]

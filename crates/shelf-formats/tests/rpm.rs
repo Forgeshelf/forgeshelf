@@ -281,6 +281,28 @@ async fn invalid_packages_are_rejected() {
 }
 
 #[tokio::test]
+async fn directory_names_cannot_amplify_the_file_list() {
+    // One 1 MiB directory shared by 100 000 one-byte base names: 100 GiB once
+    // joined, from a 1.5 MiB header.
+    let mut main: Vec<_> = hello()
+        .into_iter()
+        .filter(|(t, _)| !matches!(t, 1030 | 1037 | 1116..=1118))
+        .collect();
+    let count = 100_000;
+    main.push((1116, Value::Int32(vec![0; count])));
+    main.push((1117, Value::Strings(vec!["a".to_owned(); count])));
+    main.push((
+        1118,
+        Value::Strings(vec![format!("/{}/", "d".repeat(1024 * 1024))]),
+    ));
+    let (file, _, _) = rpm(&main);
+    assert!(matches!(
+        read_header(&mut LadderReader::new(file)).await,
+        Err(FormatError::TooLarge { .. })
+    ));
+}
+
+#[tokio::test]
 async fn out_of_range_offsets_are_rejected() {
     let (file, start, _) = rpm(&hello());
     let mut bytes = file.into_vec();
