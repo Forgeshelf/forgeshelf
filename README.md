@@ -36,6 +36,19 @@ task                  # list every task
 
 Git hooks are managed by [prek](https://github.com/j178/prek) (`prek.toml`).
 
+## Configuration
+
+The `forgeshelf` binary reads its configuration from environment variables (see [`.env.example`](.env.example)).
+
+| Variable | Default | Description |
+|---|---|---|
+| `BIND_ADDR` | `127.0.0.1:8080` | Address the HTTP server listens on |
+| `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
+| `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
+| `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
+
+`GET /health` answers `{"status":"ok","version":"…"}`.
+
 ## License
 
 [MPL-2.0](LICENSE)

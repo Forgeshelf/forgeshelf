@@ -5,8 +5,6 @@ import { API_PORT, WEB_PORT } from './fixtures/env';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
-// The backend web server (cargo run -p shelf-http, /health) joins this list
-// once the Actix server exists (task 0.5).
 export default defineConfig({
   testDir: './tests',
   fullyParallel: true,
@@ -25,6 +23,19 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: [
+    {
+      command: 'cargo run -q -p shelf-http',
+      cwd: root,
+      url: `http://127.0.0.1:${API_PORT}/health`,
+      env: {
+        BIND_ADDR: `127.0.0.1:${API_PORT}`,
+        FORGESHELF_DEV_MODE: '1',
+        RUST_LOG: 'warn',
+      },
+      // The first run compiles the backend.
+      timeout: 600_000,
+      reuseExistingServer: !process.env.CI,
+    },
     {
       command: `bun run --filter @forgeshelf/web dev --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
       cwd: root,
