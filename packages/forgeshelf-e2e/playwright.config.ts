@@ -4,6 +4,7 @@ import { defineConfig } from '@playwright/test';
 import { API_PORT, WEB_PORT } from './fixtures/env';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
+const database = `${root}target/e2e/forgeshelf-e2e.db`;
 
 export default defineConfig({
   testDir: './tests',
@@ -24,12 +25,13 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: 'cargo run -q -p shelf-http',
+      command: `mkdir -p ${root}target/e2e && rm -f ${database}* && cargo run -q -p shelf-http`,
       cwd: root,
       url: `http://127.0.0.1:${API_PORT}/health`,
       env: {
         BIND_ADDR: `127.0.0.1:${API_PORT}`,
         FORGESHELF_DEV_MODE: '1',
+        DATABASE_URL: `sqlite://${database}?mode=rwc`,
         RUST_LOG: 'warn',
       },
       // The first run compiles the backend.

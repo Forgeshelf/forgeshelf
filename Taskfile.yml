@@ -136,6 +136,18 @@ tasks:
       - task: "test:rust"
       - task: "test:web"
 
+  test:rust:pg:
+    desc: "Scenarios de schema sur un PostgreSQL 18 jetable (podman)"
+    vars:
+      PG_CONTAINER: "forgeshelf-pg-test"
+      PG_PORT: "{{.PG_PORT | default \"55432\"}}"
+    cmds:
+      - "podman rm -f {{.PG_CONTAINER}} >/dev/null 2>&1 || true"
+      - "podman run -d --rm --name {{.PG_CONTAINER}} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=forgeshelf_test -p 127.0.0.1:{{.PG_PORT}}:5432 docker.io/library/postgres:18-alpine"
+      - defer: "podman stop {{.PG_CONTAINER}} >/dev/null 2>&1 || true"
+      - "until podman exec {{.PG_CONTAINER}} pg_isready -U postgres -d forgeshelf_test >/dev/null 2>&1; do sleep 1; done"
+      - "FORGESHELF_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:{{.PG_PORT}}/forgeshelf_test cargo test -p shelf-persistence postgres_scenarios -- --nocapture"
+
   test:e2e:
     desc: "Tests end-to-end Playwright (task test:e2e -- <filtre>)"
     deps: ["deps:web"]

@@ -28,7 +28,8 @@ devbox shell          # or `direnv allow` (.envrc runs `use devbox`); installs t
 task install          # git hooks + bun install + cargo build
 task dev              # backend (cargo-watch) + frontend (Vite, http://localhost:5173)
 task lint             # cargo fmt --check, clippy, type-check, taplo
-task test             # cargo test + vitest
+task test             # cargo test (SQLite) + vitest
+task test:rust:pg     # schema scenarios on a disposable PostgreSQL 18 (podman)
 task test:e2e         # Playwright
 task audit            # cargo audit + bun audit
 task                  # list every task
@@ -43,11 +44,12 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 | Variable | Default | Description |
 |---|---|---|
 | `BIND_ADDR` | `127.0.0.1:8080` | Address the HTTP server listens on |
+| `DATABASE_URL` | *(required)* | `sqlite://forgeshelf.db?mode=rwc` or `postgres://…`; migrations run at startup. In dev mode, defaults to an in-memory SQLite database |
 | `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
-`GET /health` answers `{"status":"ok","version":"…"}`.
+`GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.
 
 ## License
 

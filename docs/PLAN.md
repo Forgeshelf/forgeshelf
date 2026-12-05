@@ -195,7 +195,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 0.3 Ajouter `devbox.json` (copie de GearTrack, sans les libs GTK/webkit/gstreamer ni `cargo-tauri`), `Taskfile.yml` (mêmes noms de tâches : `lint`, `fmt`, `test`, `test:e2e`, `dev`, `audit`, `precommit:*`, sans `tauri:*`), `prek.toml`, `.taplo.toml` et `.cargo/audit.toml` (le `CLAUDE.md` reste hors du dépôt, dans le répertoire parent)
 - [ ] 0.4 *(reportée : le runner Forgejo est trop limité, à revoir en cas de passage sur GitHub)* Mettre en place la CI : `task lint` et `task test`, avec les tests Rust sur SQLite et sur PostgreSQL
 - [x] 0.5 Créer `shelf-http` : Actix, `/health`, config par variables d'env (`DATABASE_URL`, `JWT_SECRET`, `BIND_ADDR`…), request-id, CORS
-- [ ] 0.6 Écrire les entités sea-orm et les migrations : `users`, `grants`, `read_tokens`, `forges`, `sources`, `releases`, `assets`, `package_meta`, `shelves`, `shelf_sources`, `snapshots`, `cache_entries`, `tasks`
+- [x] 0.6 Écrire les entités sea-orm et les migrations : `users`, `grants`, `read_tokens`, `forges`, `sources`, `releases`, `assets`, `package_meta`, `shelves`, `shelf_sources`, `snapshots`, `cache_entries`, `tasks`
 - [ ] 0.7 Ajouter l'authentification (login, JWT, argon2, admin initial) et casbin (`model.conf`, `Rbac::bootstrap/reload`, `require_access`, policy `anonymous`)
 - [ ] 0.8 Ajouter `docker/` (http et web avec Caddy, qui proxifie aussi `/apt/*`, `/rpm/*`, `/fdroid/*` et `/s/*`, avec le slash final pour que `/s` ne capture pas d'autres chemins) et `docker-compose.yml` (postgres:18)
 
