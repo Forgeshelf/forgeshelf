@@ -102,7 +102,21 @@
     "copySha": "Copier le SHA-256",
     "copied": "Copié dans le presse-papiers.",
     "download": "Télécharger depuis GitHub",
-    "lastCheck": "Dernière vérification :"
+    "lastCheck": "Dernière vérification :",
+    "header": "En-tête",
+    "index": {
+      "pending": "en attente",
+      "indexed": "indexé",
+      "failed": "échec",
+      "unsupported": "non lu"
+    },
+    "indexedCount": "0 indexé | 1 indexé | {n} indexés",
+    "pendingCount": "{n} en attente",
+    "failedCount": "{n} en échec",
+    "indexRetry": "{error} : nouvel essai {when}",
+    "indexFinal": "{error} : pas de nouvel essai, le fichier n'est pas un paquet valide",
+    "indexPendingHint": "L'en-tête est lu sur GitHub sans télécharger le paquet.",
+    "indexUnsupportedHint": "Les paquets Android seront lus dans une version ultérieure."
   },
   "dashboard": {
     "title": "Tableau de bord",

@@ -3,6 +3,7 @@ export type {
   EventsSummary,
   Asset,
   Health,
+  IndexStatus,
   LoginResponse,
   PackageFormat,
   Release,

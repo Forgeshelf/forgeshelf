@@ -299,8 +299,9 @@ async fn polling_on_demand_needs_the_worker() {
 #[actix_web::test]
 async fn stored_releases_are_listed_newest_first() {
     use shelf_core::model::PackageFormat;
+    use shelf_core::package::{PackageSummary, ParsedMeta};
     use shelf_core::release::{AssetData, ReleaseData};
-    use shelf_core::repository::ReleaseRepository;
+    use shelf_core::repository::{PackageMetaRepository, ReleaseRepository};
 
     let repo = common::repo().await;
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
@@ -324,17 +325,50 @@ async fn stored_releases_are_listed_newest_first() {
         name: None,
         prerelease: false,
         published_at: Utc::now() - chrono::Duration::days(10 - n),
-        assets: vec![AssetData {
-            forge_asset_id: format!("a{n}"),
-            name: format!("nvim-0.{n}.deb"),
-            size: 10,
-            sha256: "c".repeat(64),
-            download_url: format!("https://example.test/{n}.deb"),
-            content_type: None,
-            format: PackageFormat::Deb,
-        }],
+        assets: vec![
+            AssetData {
+                forge_asset_id: format!("a{n}"),
+                name: format!("nvim-0.{n}.deb"),
+                size: 10,
+                sha256: n.to_string().repeat(64),
+                download_url: format!("https://example.test/{n}.deb"),
+                content_type: None,
+                format: PackageFormat::Deb,
+            },
+            AssetData {
+                forge_asset_id: format!("apk{n}"),
+                name: format!("nvim-0.{n}.apk"),
+                size: 10,
+                sha256: "f".repeat(64),
+                download_url: format!("https://example.test/{n}.apk"),
+                content_type: None,
+                format: PackageFormat::Apk,
+            },
+        ],
     };
     repo.sync_releases(id, vec![release(1), release(2)])
+        .await
+        .unwrap();
+    let versions = shelf_formats::parser_versions();
+    let key = |n: i64| {
+        versions
+            .key(PackageFormat::Deb, &n.to_string().repeat(64))
+            .unwrap()
+    };
+    repo.store_package_meta(
+        &key(2),
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "neovim".into(),
+                version: "0.2".into(),
+                arch: "amd64".into(),
+            },
+            data: "{}".into(),
+        },
+    )
+    .await
+    .unwrap();
+    repo.record_index_failure(&key(1), "not an ar archive", false, Utc::now())
         .await
         .unwrap();
 
@@ -357,8 +391,19 @@ async fn stored_releases_are_listed_newest_first() {
         .map(|r| r["tag"].as_str().unwrap())
         .collect();
     assert_eq!(tags, ["v0.2", "v0.1"]);
-    assert_eq!(body[0]["assets"][0]["format"], "deb");
-    assert_eq!(body[0]["assets"][0]["sha256"], "c".repeat(64));
+    // Assets by name: the .apk first, then the .deb.
+    let deb = &body[0]["assets"][1];
+    assert_eq!(deb["format"], "deb");
+    assert_eq!(deb["sha256"], "2".repeat(64));
+    assert_eq!(
+        deb["index"],
+        serde_json::json!({"status": "indexed", "package": "neovim", "version": "0.2", "arch": "amd64"})
+    );
+    assert_eq!(body[0]["assets"][0]["index"]["status"], "unsupported");
+    assert_eq!(
+        body[1]["assets"][1]["index"],
+        serde_json::json!({"status": "failed", "error": "not an ar archive", "retryAt": null})
+    );
 
     let missing = format!("/api/v1/sources/{}/releases", Uuid::now_v7());
     assert_eq!(

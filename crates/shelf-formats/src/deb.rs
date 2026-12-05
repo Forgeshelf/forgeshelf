@@ -7,6 +7,7 @@
 
 use std::io::Read;
 
+use serde::{Deserialize, Serialize};
 use shelf_core::range::{LadderReader, RangeReader};
 
 use crate::FormatError;
@@ -21,7 +22,7 @@ const MAX_MEMBERS_BEFORE_CONTROL: usize = 8;
 pub const MAX_CONTROL_TAR: u64 = 32 * 1024 * 1024;
 
 /// The fields of a package's `control` file, in their original order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebControl {
     /// `(name, value)`. Multi-line values keep their continuation lines
     /// as written (each starting with a space), joined with `\n`.

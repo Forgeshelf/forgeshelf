@@ -11,6 +11,8 @@ shelf-core.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
 ruzstd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tar.workspace = true
 thiserror.workspace = true
 

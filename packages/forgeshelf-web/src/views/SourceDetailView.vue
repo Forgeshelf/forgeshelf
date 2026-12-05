@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Release, Source, SourceInput } from '@forgeshelf/client';
-import { computed, onMounted, ref } from 'vue';
+import type { IndexStatus, Release, Source, SourceInput } from '@forgeshelf/client';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import SourceDialog from '@/components/SourceDialog.vue';
@@ -25,6 +25,53 @@ const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 
 
 const packageCount = computed(() => releases.value.reduce((n, r) => n + r.assets.length, 0));
 
+/** Packages per indexing status. */
+const indexCounts = computed(() => {
+  const counts = { indexed: 0, pending: 0, failed: 0, unsupported: 0 };
+  for (const r of releases.value) for (const a of r.assets) counts[a.index.status] += 1;
+  return counts;
+});
+
+const INDEX_COLORS: Record<IndexStatus['status'], string | undefined> = {
+  indexed: 'success',
+  pending: undefined,
+  failed: 'error',
+  unsupported: undefined,
+};
+
+/** What the chip of a package says on hover. */
+function indexTitle(index: IndexStatus): string {
+  switch (index.status) {
+    case 'indexed':
+      return `${index.package} ${index.version} (${index.arch})`;
+    case 'failed':
+      return index.retryAt
+        ? t('detail.indexRetry', { error: index.error, when: relativeTime(index.retryAt, locale.value) })
+        : t('detail.indexFinal', { error: index.error });
+    case 'pending':
+      return t('detail.indexPendingHint');
+    case 'unsupported':
+      return t('detail.indexUnsupportedHint');
+  }
+}
+
+/** While headers are pending, refresh the list every few seconds. */
+const REFRESH_MS = 5000;
+let refresh: ReturnType<typeof setTimeout> | undefined;
+function scheduleRefresh() {
+  clearTimeout(refresh);
+  if (indexCounts.value.pending === 0) return;
+  refresh = setTimeout(async () => {
+    try {
+      releases.value = await client.listReleases(props.id);
+    } catch {
+      // Keep the current list; the next load or refresh tries again.
+    }
+    scheduleRefresh();
+  }, REFRESH_MS);
+}
+onUnmounted(() => clearTimeout(refresh));
+
 function notify(text: string, color = 'success') {
   snackbar.value = { show: true, text, color };
 }
@@ -42,6 +89,7 @@ async function load() {
   } finally {
     loading.value = false;
   }
+  scheduleRefresh();
 }
 onMounted(load);
 
@@ -151,6 +199,17 @@ function rules(s: Source): { label: string; value: string }[] {
             <div class="text-body-2">
               {{ t('detail.stored', { releases: releases.length, packages: packageCount }) }}
             </div>
+            <div v-if="packageCount" class="d-flex flex-wrap ga-1 mt-2" data-test="index-summary">
+              <v-chip size="x-small" variant="tonal" color="success">
+                {{ t('detail.indexedCount', indexCounts.indexed) }}
+              </v-chip>
+              <v-chip v-if="indexCounts.pending" size="x-small" variant="tonal">
+                {{ t('detail.pendingCount', indexCounts.pending) }}
+              </v-chip>
+              <v-chip v-if="indexCounts.failed" size="x-small" variant="tonal" color="error">
+                {{ t('detail.failedCount', indexCounts.failed) }}
+              </v-chip>
+            </div>
           </v-card-text>
         </v-card>
       </v-col>
@@ -199,6 +258,7 @@ function rules(s: Source): { label: string; value: string }[] {
                 <th>{{ t('detail.file') }}</th>
                 <th>{{ t('detail.format') }}</th>
                 <th class="text-end">{{ t('detail.size') }}</th>
+                <th>{{ t('detail.header') }}</th>
                 <th>SHA-256</th>
                 <th />
               </tr>
@@ -210,6 +270,23 @@ function rules(s: Source): { label: string; value: string }[] {
                   <v-chip size="x-small" variant="tonal" :color="FORMAT_COLORS[a.format]">{{ a.format }}</v-chip>
                 </td>
                 <td class="text-end text-body-2">{{ formatBytes(a.size, locale) }}</td>
+                <td data-test="index-status">
+                  <v-chip
+                    size="x-small"
+                    variant="tonal"
+                    :color="INDEX_COLORS[a.index.status]"
+                    :prepend-icon="a.index.status === 'pending' ? 'mdi-timer-sand' : undefined"
+                    :title="indexTitle(a.index)"
+                  >
+                    {{ t(`detail.index.${a.index.status}`) }}
+                  </v-chip>
+                  <span v-if="a.index.status === 'indexed'" class="text-caption text-medium-emphasis ms-1">
+                    {{ a.index.version }} · {{ a.index.arch }}
+                  </span>
+                  <div v-else-if="a.index.status === 'failed'" class="text-caption text-error">
+                    {{ a.index.error }}
+                  </div>
+                </td>
                 <td>
                   <code class="text-caption">{{ a.sha256.slice(0, 12) }}…</code>
                   <v-btn

@@ -8,6 +8,7 @@
 //! `other` metadata need is in the main header, so the payload is never
 //! read.
 
+use serde::{Deserialize, Serialize};
 use shelf_core::range::{LadderReader, RangeReader};
 
 use crate::FormatError;
@@ -92,7 +93,7 @@ const MODE_TYPE: u16 = 0o170000;
 const MODE_DIR: u16 = 0o040000;
 
 /// What a repository needs from an RPM header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpmHeader {
     pub name: String,
     pub epoch: Option<u32>,
@@ -129,7 +130,7 @@ pub struct RpmHeader {
     pub changelog: Vec<ChangelogEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dependency {
     pub name: String,
     /// `RPMSENSE_*` bits, see [`sense`].
@@ -164,7 +165,8 @@ impl Dependency {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileKind {
     File,
     Dir,
@@ -172,13 +174,13 @@ pub enum FileKind {
     Ghost,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpmFile {
     pub path: String,
     pub kind: FileKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangelogEntry {
     pub author: String,
     pub time: u64,

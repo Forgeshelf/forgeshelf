@@ -428,3 +428,266 @@ mod events {
         assert_eq!(repo.count_events_since("other", hour_ago).await.unwrap(), 0);
     }
 }
+
+mod package_index {
+    use chrono::{Duration, Utc};
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::package::{IndexState, PackageSummary, ParsedMeta, ParserVersions};
+    use shelf_core::release::{AssetData, ReleaseData};
+    use shelf_core::repository::{
+        ForgeRepository, PackageMetaRepository, ReleaseRepository, SourceRepository,
+    };
+    use shelf_core::source::{SelectionRules, SourceInput};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn versions() -> ParserVersions {
+        ParserVersions(vec![(PackageFormat::Deb, 1), (PackageFormat::Rpm, 1)])
+    }
+
+    fn asset(id: &str, sha: char, format: PackageFormat) -> AssetData {
+        AssetData {
+            forge_asset_id: id.into(),
+            name: format!("{id}.{}", format.as_str()),
+            size: 1000,
+            sha256: sha.to_string().repeat(64),
+            download_url: format!("https://example.test/{id}"),
+            content_type: None,
+            format,
+        }
+    }
+
+    async fn source_with(
+        repo: &shelf_persistence::SeaOrmRepository,
+        name: &str,
+        enabled: bool,
+        assets: Vec<AssetData>,
+    ) -> Uuid {
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let id = repo
+            .create_source(
+                github.id,
+                SourceInput {
+                    owner: "o".into(),
+                    repo: name.into(),
+                    enabled,
+                    rules: SelectionRules {
+                        formats: vec![PackageFormat::Deb, PackageFormat::Rpm, PackageFormat::Apk],
+                        architectures: vec![],
+                        include_pattern: None,
+                        exclude_pattern: None,
+                        keep_releases: None,
+                        include_prereleases: false,
+                    },
+                    poll_interval_secs: 3600,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let release = ReleaseData {
+            forge_release_id: format!("{name}-1"),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets,
+        };
+        repo.sync_releases(id, vec![release]).await.unwrap();
+        id
+    }
+
+    fn parsed(name: &str) -> ParsedMeta {
+        ParsedMeta {
+            summary: PackageSummary {
+                name: name.into(),
+                version: "1.0".into(),
+                arch: "amd64".into(),
+            },
+            data: format!(r#"{{"Package":"{name}"}}"#),
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_jobs_skip_disabled_sources_unparsed_formats_and_duplicates() {
+        let repo = repo().await;
+        source_with(
+            &repo,
+            "a",
+            true,
+            vec![
+                asset("a-deb", 'a', PackageFormat::Deb),
+                asset("a-rpm", 'b', PackageFormat::Rpm),
+                asset("a-apk", 'c', PackageFormat::Apk),
+            ],
+        )
+        .await;
+        // Same bytes as a-deb in another source: one job only.
+        source_with(
+            &repo,
+            "b",
+            true,
+            vec![asset("b-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        source_with(
+            &repo,
+            "off",
+            false,
+            vec![asset("off", 'd', PackageFormat::Deb)],
+        )
+        .await;
+
+        let jobs = repo
+            .pending_index_jobs(&versions(), Utc::now(), 10)
+            .await
+            .unwrap();
+        let mut keys: Vec<String> = jobs.iter().map(|j| j.key.to_string()).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                format!("deb/v1/{}", "a".repeat(64)),
+                format!("rpm/v1/{}", "b".repeat(64))
+            ]
+        );
+        assert_eq!(
+            repo.pending_index_jobs(&versions(), Utc::now(), 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_headers_are_no_longer_pending_until_the_parser_changes() {
+        let repo = repo().await;
+        source_with(
+            &repo,
+            "a",
+            true,
+            vec![asset("a-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let job = repo
+            .pending_index_jobs(&versions(), Utc::now(), 10)
+            .await
+            .unwrap()
+            .remove(0);
+
+        repo.store_package_meta(&job.key, parsed("tool"))
+            .await
+            .unwrap();
+        assert!(
+            repo.pending_index_jobs(&versions(), Utc::now(), 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            repo.package_meta(&job.key).await.unwrap().as_deref(),
+            Some(r#"{"Package":"tool"}"#)
+        );
+        assert_eq!(
+            repo.index_states(std::slice::from_ref(&job.key))
+                .await
+                .unwrap(),
+            [IndexState::Indexed(parsed("tool").summary)]
+        );
+
+        let bumped = ParserVersions(vec![(PackageFormat::Deb, 2)]);
+        let jobs = repo
+            .pending_index_jobs(&bumped, Utc::now(), 10)
+            .await
+            .unwrap();
+        assert_eq!(jobs[0].key.parser_version, 2);
+    }
+
+    #[tokio::test]
+    async fn failures_are_retried_with_backoff_or_never() {
+        let repo = repo().await;
+        source_with(
+            &repo,
+            "a",
+            true,
+            vec![
+                asset("net", 'a', PackageFormat::Deb),
+                asset("bad", 'b', PackageFormat::Deb),
+            ],
+        )
+        .await;
+        let now = Utc::now();
+        let jobs = repo.pending_index_jobs(&versions(), now, 10).await.unwrap();
+        let net = jobs
+            .iter()
+            .find(|j| j.download_url.ends_with("net"))
+            .unwrap()
+            .key
+            .clone();
+        let bad = jobs
+            .iter()
+            .find(|j| j.download_url.ends_with("bad"))
+            .unwrap()
+            .key
+            .clone();
+
+        repo.record_index_failure(&net, "network error", true, now)
+            .await
+            .unwrap();
+        repo.record_index_failure(&bad, "not an ar archive", false, now)
+            .await
+            .unwrap();
+        assert!(
+            repo.pending_index_jobs(&versions(), now, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // First retry after one minute, the next one after two more.
+        let later = now + Duration::seconds(61);
+        let due = repo
+            .pending_index_jobs(&versions(), later, 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].key, net);
+        repo.record_index_failure(&net, "network error", true, later)
+            .await
+            .unwrap();
+        let states = repo
+            .index_states(&[net.clone(), bad.clone()])
+            .await
+            .unwrap();
+        match &states[0] {
+            IndexState::Failed {
+                retry_at: Some(at), ..
+            } => {
+                assert_eq!(at.timestamp(), (later + Duration::minutes(2)).timestamp());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            states[1],
+            IndexState::Failed {
+                error: "not an ar archive".into(),
+                retry_at: None
+            }
+        );
+
+        // A success replaces the failure.
+        repo.store_package_meta(&net, parsed("tool")).await.unwrap();
+        assert!(matches!(
+            repo.index_states(std::slice::from_ref(&net)).await.unwrap()[0],
+            IndexState::Indexed(_)
+        ));
+        assert_eq!(
+            repo.index_states(&[versions().key(PackageFormat::Rpm, "x").unwrap()])
+                .await
+                .unwrap(),
+            [IndexState::Pending]
+        );
+    }
+}

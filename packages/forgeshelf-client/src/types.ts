@@ -69,7 +69,20 @@ export interface Asset {
   /** Lowercase hex SHA-256 published by the forge. */
   sha256: string;
   downloadUrl: string;
+  /** Where the package header stands in indexing. */
+  index: IndexStatus;
 }
+
+/**
+ * Indexing state of a package header: `pending` until parsed, `indexed`
+ * with what the package declares, `failed` with the error (`retryAt` null
+ * when retrying cannot help), `unsupported` while the format has no parser.
+ */
+export type IndexStatus =
+  | { status: 'pending' }
+  | { status: 'indexed'; package: string; version: string; arch: string }
+  | { status: 'failed'; error: string; retryAt: string | null }
+  | { status: 'unsupported' };
 
 /** A release stored for a source (`/api/v1/sources/{id}/releases`). */
 export interface Release {

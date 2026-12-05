@@ -3585,6 +3585,8 @@ dependencies = [
  "flate2",
  "lzma-rust2",
  "ruzstd",
+ "serde",
+ "serde_json",
  "shelf-core",
  "shelf-forge",
  "tar",
@@ -3656,7 +3658,9 @@ dependencies = [
  "log",
  "shelf-core",
  "shelf-forge",
+ "shelf-formats",
  "shelf-persistence",
+ "tar",
  "tokio",
  "uuid",
 ]

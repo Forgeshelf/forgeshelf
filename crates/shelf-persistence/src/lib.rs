@@ -4,6 +4,7 @@
 pub mod db;
 pub mod entity;
 pub mod migration;
+mod package_index;
 mod repository;
 
 pub use db::{connect, run_migrations};

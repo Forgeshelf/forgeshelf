@@ -102,7 +102,21 @@
     "copySha": "Copy the SHA-256",
     "copied": "Copied to the clipboard.",
     "download": "Download from GitHub",
-    "lastCheck": "Last check:"
+    "lastCheck": "Last check:",
+    "header": "Header",
+    "index": {
+      "pending": "pending",
+      "indexed": "indexed",
+      "failed": "failed",
+      "unsupported": "not parsed"
+    },
+    "indexedCount": "{n} indexed",
+    "pendingCount": "{n} pending",
+    "failedCount": "{n} failed",
+    "indexRetry": "{error}: retried {when}",
+    "indexFinal": "{error}: not retried, the file is not a valid package",
+    "indexPendingHint": "The header is read from GitHub without downloading the package.",
+    "indexUnsupportedHint": "Android packages are parsed in a later version."
   },
   "dashboard": {
     "title": "Dashboard",

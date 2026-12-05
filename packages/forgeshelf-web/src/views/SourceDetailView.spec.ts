@@ -1,4 +1,4 @@
-import { HttpError, type Release, type Source } from '@forgeshelf/client';
+import { HttpError, type IndexStatus, type Release, type Source } from '@forgeshelf/client';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
@@ -33,7 +33,7 @@ const source: Source = {
   updatedAt: '',
 };
 
-function release(tag: string, assets: number, prerelease = false): Release {
+function release(tag: string, assets: number, prerelease = false, index: IndexStatus = { status: 'pending' }): Release {
   return {
     id: tag,
     tag,
@@ -47,6 +47,7 @@ function release(tag: string, assets: number, prerelease = false): Release {
       size: 1536 * 1024,
       sha256: 'ab'.repeat(32),
       downloadUrl: `https://github.com/sharkdp/bat/releases/download/${tag}/bat_${i}.deb`,
+      index,
     })),
   };
 }
@@ -71,8 +72,8 @@ describe('SourceDetailView', () => {
   it('shows the source, its rules and its releases with packages', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue(source);
     vi.spyOn(client, 'listReleases').mockResolvedValue([
-      release('v0.27.0-rc1', 2, true),
-      release('v0.26.1', 1),
+      release('v0.27.0-rc1', 2, true, { status: 'indexed', package: 'bat', version: '0.27.0~rc1', arch: 'amd64' }),
+      release('v0.26.1', 1, false, { status: 'failed', error: 'not an ar archive', retryAt: null }),
       release('v0.24.0', 0),
     ]);
     const wrapper = await mountDetail();
@@ -94,6 +95,38 @@ describe('SourceDetailView', () => {
     expect(opened).toContain('1.5 MiB');
     expect(opened).toContain('abababababab…');
     expect(opened).toContain('No verifiable package');
+
+    // Header indexing: per package, and summed up in the status card.
+    expect(wrapper.get('[data-test="index-summary"]').text()).toMatch(/2 indexed\s*1 failed/);
+    const states = wrapper.findAll('[data-test="index-status"]').map((c) => c.text());
+    expect(states[0]).toContain('indexed');
+    expect(states[0]).toContain('0.27.0~rc1 · amd64');
+    expect(states[2]).toContain('failed');
+    expect(states[2]).toContain('not an ar archive');
+  });
+
+  it('refreshes the list while headers are pending', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'getSource').mockResolvedValue(source);
+      const list = vi
+        .spyOn(client, 'listReleases')
+        .mockResolvedValueOnce([release('v1', 1)])
+        .mockResolvedValue([release('v1', 1, false, { status: 'indexed', package: 'bat', version: '1', arch: 'amd64' })]);
+      const wrapper = await mountDetail();
+      expect(wrapper.get('[data-test="index-summary"]').text()).toContain('1 pending');
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(wrapper.get('[data-test="index-summary"]').text()).not.toContain('pending');
+
+      // Nothing pending any more: no further refresh.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(list).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('explains an empty list before the first check', async () => {
