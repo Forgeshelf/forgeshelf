@@ -68,6 +68,9 @@ impl<T> PublishRepository for T where
 {
 }
 
+/// What publishing one shelf channel did.
+pub type ChannelOutcome = (Shelf, Channel, Result<PublishOutcome, PublishError>);
+
 pub struct Publisher<R> {
     repo: Arc<R>,
     signer: Signer,
@@ -83,15 +86,16 @@ impl<R: PublishRepository> Publisher<R> {
         }
     }
 
-    /// Every channel of every shelf.
+    /// Every channel of every shelf. One channel failing (unreadable header,
+    /// database error) does not keep the others from being published.
     pub async fn publish_all(
         &self,
         now: DateTime<Utc>,
-    ) -> Result<Vec<(Shelf, Channel, PublishOutcome)>, PublishError> {
+    ) -> Result<Vec<ChannelOutcome>, PublishError> {
         let mut outcomes = Vec::new();
         for shelf in self.repo.list_shelves().await? {
             for channel in Channel::ALL.iter().copied() {
-                let outcome = self.publish(&shelf, channel, now).await?;
+                let outcome = self.publish(&shelf, channel, now).await;
                 outcomes.push((shelf.clone(), channel, outcome));
             }
         }

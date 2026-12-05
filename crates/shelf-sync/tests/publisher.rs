@@ -210,7 +210,7 @@ async fn every_shelf_and_channel_is_published() {
     let outcomes = publisher.publish_all(Utc::now()).await.unwrap();
     let summary: Vec<_> = outcomes
         .iter()
-        .map(|(s, c, o)| (s.format.as_str(), c.as_str(), o.clone()))
+        .map(|(s, c, o)| (s.format.as_str(), c.as_str(), o.as_ref().unwrap().clone()))
         .collect();
     assert_eq!(
         summary,
@@ -243,4 +243,49 @@ async fn every_shelf_and_channel_is_published() {
         .unwrap();
     assert!(snap.files.contains_key("repodata/repomd.xml"));
     assert!(snap.files.contains_key("repodata/repomd.xml.asc"));
+}
+
+#[tokio::test]
+async fn a_failing_channel_does_not_stop_the_others() {
+    let repo = Arc::new(repo().await);
+    let src = source(&repo).await;
+    repo.sync_releases(src, vec![release("v1", 'a')])
+        .await
+        .unwrap();
+    // An indexed header the publisher cannot read.
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Deb, &"a".repeat(64))
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "gh".into(),
+                version: "1".into(),
+                arch: "amd64".into(),
+            },
+            data: "{}".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let publisher = Publisher::new(
+        repo.clone(),
+        Signer::generate("t <t@example.test>").unwrap(),
+    );
+    let outcomes = publisher.publish_all(Utc::now()).await.unwrap();
+    let apt_stable = &outcomes[0];
+    assert_eq!(
+        (apt_stable.0.format, apt_stable.1),
+        (ShelfFormat::Apt, Channel::Stable)
+    );
+    assert!(apt_stable.2.is_err());
+    let rpm_stable = outcomes
+        .iter()
+        .find(|(s, c, _)| s.format == ShelfFormat::Rpm && *c == Channel::Stable)
+        .unwrap();
+    assert_eq!(
+        rpm_stable.2.as_ref().unwrap(),
+        &PublishOutcome::Published { packages: 0 }
+    );
 }

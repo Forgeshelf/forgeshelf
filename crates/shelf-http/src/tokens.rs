@@ -68,7 +68,10 @@ pub async fn repository_subject(
         .last_used_at
         .is_none_or(|at| now - at >= Duration::seconds(TOUCH_EVERY_SECS))
     {
-        repo.touch_read_token(token.id, now).await?;
+        // Best effort: a busy database must not fail the download.
+        if let Err(e) = repo.touch_read_token(token.id, now).await {
+            log::warn!("recording the use of read token {} failed: {e}", token.id);
+        }
     }
     Ok(Subject::Token(token.id))
 }
