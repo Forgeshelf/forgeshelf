@@ -875,3 +875,86 @@ mod shelves {
         assert_eq!(pre.packages.len(), 2);
     }
 }
+
+mod snapshots {
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{ShelfRepository, SnapshotRepository};
+    use shelf_core::snapshot::NewSnapshot;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn the_last_published_snapshot_is_current_and_blobs_are_shared() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            repo.current_snapshot(apt.id, Channel::Stable)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let snap = |fingerprint: &str, release: &str| NewSnapshot {
+            shelf_id: apt.id,
+            channel: Channel::Stable,
+            fingerprint: fingerprint.into(),
+            packages: 3,
+            files: vec![
+                ("dists/stable/Release".into(), release.as_bytes().to_vec()),
+                (
+                    "dists/stable/main/binary-amd64/Packages".into(),
+                    b"Package: x\n".to_vec(),
+                ),
+                (
+                    "dists/stable/main/binary-amd64/by-hash/SHA256/x".into(),
+                    b"Package: x\n".to_vec(),
+                ),
+            ],
+        };
+        let first = repo
+            .publish_snapshot(snap("f1", "Release one"))
+            .await
+            .unwrap();
+        assert_eq!(first.files.len(), 3);
+        assert_eq!(first.packages, 3);
+        let packages_sha = first.files["dists/stable/main/binary-amd64/Packages"].clone();
+        assert_eq!(
+            first.files["dists/stable/main/binary-amd64/by-hash/SHA256/x"],
+            packages_sha
+        );
+
+        let second = repo
+            .publish_snapshot(snap("f2", "Release two"))
+            .await
+            .unwrap();
+        let current = repo
+            .current_snapshot(apt.id, Channel::Stable)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current, second);
+        assert_eq!(current.fingerprint, "f2");
+        // Unchanged files share their blob; the old Release stays reachable.
+        assert_eq!(
+            second.files["dists/stable/main/binary-amd64/Packages"],
+            packages_sha
+        );
+        let old_release = &first.files["dists/stable/Release"];
+        assert_eq!(
+            repo.blob(old_release).await.unwrap().unwrap(),
+            b"Release one"
+        );
+        assert!(repo.blob(&"0".repeat(64)).await.unwrap().is_none());
+        // Other channels are independent.
+        assert!(
+            repo.current_snapshot(apt.id, Channel::Prerelease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

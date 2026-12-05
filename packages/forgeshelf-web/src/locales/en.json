@@ -161,6 +161,8 @@
     "signingKeyHint": "Repository metadata is signed with this OpenPGP key. Clients import the public key; check its fingerprint.",
     "copyFingerprint": "Copy the fingerprint",
     "copied": "Copied to the clipboard.",
-    "downloadKey": "Public key"
+    "downloadKey": "Public key",
+    "published": "published {when}",
+    "notPublished": "not published yet"
   }
 }

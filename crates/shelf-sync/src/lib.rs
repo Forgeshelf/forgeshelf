@@ -5,9 +5,13 @@
 mod events;
 mod indexer;
 mod poller;
+mod publisher;
 mod sink;
 
 pub use events::EventBus;
 pub use indexer::{DEFAULT_BATCH, DEFAULT_CONCURRENCY, IndexSummary, Indexer};
 pub use poller::{PollOutcome, PollSummary, Poller, ReleaseSink};
+pub use publisher::{
+    GENERATOR_VERSION, PublishError, PublishOutcome, PublishRepository, Publisher,
+};
 pub use sink::{DbReleaseSink, release_data};

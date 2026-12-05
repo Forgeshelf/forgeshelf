@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
+import { relativeTime } from '@/services/format';
 
 const { t, locale } = useI18n();
 
@@ -91,6 +92,15 @@ function channelLabel(channel: ShelfChannel): string {
                 <tr v-for="name in ['stable', 'prerelease'] as const" :key="name">
                   <td>{{ t(`repositories.channel.${name}`) }}</td>
                   <td class="text-end">{{ channelLabel(shelf.channels[name]) }}</td>
+                  <td class="text-caption text-medium-emphasis" :data-test="`published-${name}`">
+                    <span
+                      v-if="shelf.channels[name].published"
+                      :title="new Date(shelf.channels[name].published!.publishedAt).toLocaleString(locale)"
+                    >
+                      {{ t('repositories.published', { when: relativeTime(shelf.channels[name].published!.publishedAt, locale) }) }}
+                    </span>
+                    <span v-else>{{ t('repositories.notPublished') }}</span>
+                  </td>
                   <td class="text-end">
                     <v-chip
                       v-if="shelf.channels[name].pending"

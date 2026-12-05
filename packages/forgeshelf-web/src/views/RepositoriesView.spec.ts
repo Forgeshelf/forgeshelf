@@ -14,7 +14,7 @@ const Inline = defineComponent({
   setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
 });
 
-const empty = { packages: 0, pending: 0, invalid: 0 };
+const empty = { packages: 0, pending: 0, invalid: 0, published: null };
 
 function shelf(format: Shelf['format'], overrides: Partial<Shelf> = {}): Shelf {
   return {
@@ -56,8 +56,13 @@ describe('RepositoriesView', () => {
       shelf('apt', {
         sources: [{ id: 's1', owner: 'cli', repo: 'cli', enabled: true }],
         channels: {
-          stable: { packages: 8, pending: 0, invalid: 0 },
-          prerelease: { packages: 9, pending: 2, invalid: 1 },
+          stable: {
+            packages: 8,
+            pending: 0,
+            invalid: 0,
+            published: { publishedAt: new Date(Date.now() - 120_000).toISOString(), packages: 8 },
+          },
+          prerelease: { packages: 9, pending: 2, invalid: 1, published: null },
         },
       }),
       shelf('fdroid'),
@@ -73,6 +78,8 @@ describe('RepositoriesView', () => {
     expect(apt).toContain('2 pending');
     expect(apt).toContain('1 invalid');
     expect(apt).toContain('cli/cli');
+    expect(wrapper.get('[data-test="published-stable"]').text()).toBe('published 2 minutes ago');
+    expect(wrapper.get('[data-test="published-prerelease"]').text()).toBe('not published yet');
 
     const rpm = wrapper.get('[data-test="shelf-rpm"]').text();
     expect(rpm).toContain('Private');

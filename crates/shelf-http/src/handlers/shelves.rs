@@ -1,11 +1,13 @@
 //! Shelves: the published repositories, their sources and contents.
 
 use actix_web::web;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel};
-use shelf_core::repository::ShelfRepository;
+use shelf_core::repository::{ShelfRepository, SnapshotRepository};
 use shelf_core::shelf::{Shelf, ShelfContent, shelf_content, shelf_sources};
+use shelf_core::snapshot::Snapshot;
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
@@ -22,7 +24,16 @@ pub struct ShelfSourceView {
     enabled: bool,
 }
 
-/// Packages of a channel, and what keeps it from being published.
+/// What clients are served now.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedView {
+    published_at: DateTime<Utc>,
+    packages: usize,
+}
+
+/// Packages of a channel, what keeps it from being published, and the
+/// snapshot clients currently get.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelView {
@@ -31,14 +42,19 @@ pub struct ChannelView {
     pending: usize,
     /// Selected files that are not valid packages, left out.
     invalid: usize,
+    published: Option<PublishedView>,
 }
 
-impl From<&ShelfContent> for ChannelView {
-    fn from(c: &ShelfContent) -> Self {
+impl ChannelView {
+    fn new(c: &ShelfContent, snapshot: Option<Snapshot>) -> Self {
         Self {
             packages: c.packages.len(),
             pending: c.pending,
             invalid: c.invalid,
+            published: snapshot.map(|s| PublishedView {
+                published_at: s.published_at,
+                packages: s.packages,
+            }),
         }
     }
 }
@@ -70,6 +86,8 @@ async fn view(repo: &SeaOrmRepository, shelf: Shelf) -> Result<ShelfView, ApiErr
     let content = |channel| shelf_content(&shelf, channel, &versions, repo, repo, repo, repo);
     let stable = content(Channel::Stable).await?;
     let prerelease = content(Channel::Prerelease).await?;
+    let current_stable = repo.current_snapshot(shelf.id, Channel::Stable).await?;
+    let current_prerelease = repo.current_snapshot(shelf.id, Channel::Prerelease).await?;
     Ok(ShelfView {
         id: shelf.id,
         format: shelf.format.as_str(),
@@ -88,8 +106,8 @@ async fn view(repo: &SeaOrmRepository, shelf: Shelf) -> Result<ShelfView, ApiErr
             })
             .collect(),
         channels: ChannelsView {
-            stable: (&stable).into(),
-            prerelease: (&prerelease).into(),
+            stable: ChannelView::new(&stable, current_stable),
+            prerelease: ChannelView::new(&prerelease, current_prerelease),
         },
     })
 }

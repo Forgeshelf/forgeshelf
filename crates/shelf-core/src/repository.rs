@@ -6,11 +6,12 @@ use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
 use crate::event::{Event, NewEvent};
-use crate::model::{ForgeKind, ShelfFormat};
+use crate::model::{Channel, ForgeKind, ShelfFormat};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::shelf::Shelf;
 use crate::signing::{NewSigningKey, SigningKey};
+use crate::snapshot::{NewSnapshot, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::user::{NewUser, User};
 
@@ -146,4 +147,16 @@ pub trait ShelfRepository: Send + Sync {
     async fn find_shelf(&self, format: ShelfFormat, slug: &str) -> Result<Option<Shelf>>;
     /// Sources listed explicitly for a shelf without `auto_include`.
     async fn shelf_source_ids(&self, shelf_id: Uuid) -> Result<Vec<Uuid>>;
+}
+
+#[async_trait]
+pub trait SnapshotRepository: Send + Sync {
+    /// The last published snapshot of a shelf channel.
+    async fn current_snapshot(&self, shelf_id: Uuid, channel: Channel) -> Result<Option<Snapshot>>;
+    /// Store the blobs (each once) and the snapshot in one transaction:
+    /// clients switch from the previous snapshot to this one atomically.
+    async fn publish_snapshot(&self, snapshot: NewSnapshot) -> Result<Snapshot>;
+    /// A blob by SHA-256, whichever snapshot holds it (old `by-hash`
+    /// paths keep working after a switch).
+    async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>>;
 }

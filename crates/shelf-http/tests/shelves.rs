@@ -91,7 +91,8 @@ async fn shelves_list_their_sources_and_channel_contents() {
                 version: "1".into(),
                 arch: "amd64".into(),
             },
-            data: "{}".into(),
+            data: r#"{"fields":[["Package","gh"],["Version","1"],["Architecture","amd64"]]}"#
+                .into(),
         },
     )
     .await
@@ -118,12 +119,24 @@ async fn shelves_list_their_sources_and_channel_contents() {
     assert_eq!(apt["sources"][0]["repo"], "cli");
     assert_eq!(
         apt["channels"]["stable"],
-        serde_json::json!({"packages": 1, "pending": 0, "invalid": 0})
+        serde_json::json!({"packages": 1, "pending": 0, "invalid": 0, "published": null})
     );
     assert_eq!(
         apt["channels"]["prerelease"],
-        serde_json::json!({"packages": 1, "pending": 1, "invalid": 0})
+        serde_json::json!({"packages": 1, "pending": 1, "invalid": 0, "published": null})
     );
+    // Once published, the channel reports what clients get.
+    let publisher =
+        shelf_sync::Publisher::new(std::sync::Arc::new(repo.clone()), common::test_key().signer);
+    publisher.publish_all(Utc::now()).await.unwrap();
+    let resp = test::call_service(&app, get("/api/v1/shelves", Some(&token))).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body[0]["channels"]["stable"]["published"]["packages"], 1);
+    assert!(body[0]["channels"]["stable"]["published"]["publishedAt"].is_string());
+    // Waiting for a header: the prerelease channel is not published yet.
+    assert!(body[0]["channels"]["prerelease"]["published"].is_null());
+    let shelves = body.as_array().unwrap();
+
     // The rpm shelf has no source: cli only ticked deb.
     assert_eq!(shelves[2]["format"], "rpm");
     assert!(shelves[2]["sources"].as_array().unwrap().is_empty());

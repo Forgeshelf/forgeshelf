@@ -36,6 +36,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 shelf-signing.workspace = true
+shelf-sync.workspace = true
 chrono.workspace = true
 sea-orm.workspace = true
 actix-http = "3"

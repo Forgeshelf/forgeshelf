@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use shelf_sync::{Indexer, Poller};
+use shelf_persistence::SeaOrmRepository;
+use shelf_sync::{Indexer, Poller, PublishOutcome, Publisher};
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
@@ -70,9 +71,15 @@ pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>, index: Ind
     });
 }
 
-/// Run the indexing loop until the process exits: every `TICK` (failed
-/// headers come due for a retry) and whenever `trigger` fires.
-pub fn spawn_indexer(indexer: Arc<Indexer>, trigger: IndexTrigger) {
+/// Run the indexing and publication loop until the process exits: every
+/// `TICK` (failed headers come due for a retry, sources may have changed)
+/// and whenever `trigger` fires. Each round indexes what is pending, then
+/// republishes the shelf channels whose content changed.
+pub fn spawn_indexer(
+    indexer: Arc<Indexer>,
+    publisher: Arc<Publisher<SeaOrmRepository>>,
+    trigger: IndexTrigger,
+) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -85,6 +92,28 @@ pub fn spawn_indexer(indexer: Arc<Indexer>, trigger: IndexTrigger) {
                 Ok(summary) if summary.total() > 0 => log::info!("indexing: {summary:?}"),
                 Ok(_) => {}
                 Err(e) => log::error!("indexing failed: {e}"),
+            }
+            match publisher.publish_all(Utc::now()).await {
+                Ok(outcomes) => {
+                    for (shelf, channel, outcome) in outcomes {
+                        match outcome {
+                            PublishOutcome::Published { packages } => log::info!(
+                                "published {}/{} {}: {packages} packages",
+                                shelf.format.as_str(),
+                                shelf.slug,
+                                channel.as_str()
+                            ),
+                            PublishOutcome::Waiting { pending } => log::debug!(
+                                "{}/{} {} waits for {pending} headers",
+                                shelf.format.as_str(),
+                                shelf.slug,
+                                channel.as_str()
+                            ),
+                            PublishOutcome::Unchanged | PublishOutcome::Unsupported => {}
+                        }
+                    }
+                }
+                Err(e) => log::error!("publication failed: {e}"),
             }
         }
     });

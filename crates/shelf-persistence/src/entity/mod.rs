@@ -1,6 +1,7 @@
 //! One sea-orm entity per table, as created by the migrations.
 
 pub mod asset;
+pub mod blob;
 pub mod cache_entry;
 pub mod event;
 pub mod forge;

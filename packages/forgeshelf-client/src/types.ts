@@ -138,6 +138,8 @@ export interface ShelfChannel {
   pending: number;
   /** Selected files that are not valid packages, left out. */
   invalid: number;
+  /** The snapshot clients get now; null until the first publication. */
+  published: { publishedAt: string; packages: number } | null;
 }
 
 export type ShelfFormat = 'apt' | 'rpm' | 'fdroid';

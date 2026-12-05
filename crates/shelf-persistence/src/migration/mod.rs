@@ -4,6 +4,7 @@ mod m0001_init;
 mod m0002_events;
 mod m0003_package_index;
 mod m0004_signing_keys;
+mod m0005_blobs;
 
 pub struct Migrator;
 
@@ -15,6 +16,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0002_events::Migration),
             Box::new(m0003_package_index::Migration),
             Box::new(m0004_signing_keys::Migration),
+            Box::new(m0005_blobs::Migration),
         ]
     }
 }

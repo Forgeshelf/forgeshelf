@@ -161,6 +161,8 @@
     "signingKeyHint": "Les métadonnées des dépôts sont signées avec cette clé OpenPGP. Les clients importent la clé publique ; vérifiez son empreinte.",
     "copyFingerprint": "Copier l'empreinte",
     "copied": "Copié dans le presse-papiers.",
-    "downloadKey": "Clé publique"
+    "downloadKey": "Clé publique",
+    "published": "publié {when}",
+    "notPublished": "pas encore publié"
   }
 }

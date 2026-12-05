@@ -11,6 +11,13 @@ test('repositories list one shelf per format and the signing key', async ({ page
     await expect(page.getByTestId(`shelf-${format}`)).toBeVisible();
   }
   await expect(page.getByTestId('shelf-apt')).toContainText('Public');
+  // Published at startup, even empty: clients get a valid repository.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('shelf-apt').getByTestId('published-stable')).toContainText('published', {
+      timeout: 1000,
+    });
+  }).toPass({ timeout: 15_000 });
 
   // The fingerprint shown is the one of the public key served to clients.
   const key = await (await request.get('/api/v1/signing-key')).json();

@@ -12,5 +12,6 @@ pub mod release;
 pub mod repository;
 pub mod shelf;
 pub mod signing;
+pub mod snapshot;
 pub mod source;
 pub mod user;
