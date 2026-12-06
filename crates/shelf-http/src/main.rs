@@ -102,6 +102,12 @@ async fn main() -> std::io::Result<()> {
     let forge = Arc::new(
         shelf_forge::GitHub::new(&github.base_url, config.github_token.clone()).map_err(fatal)?,
     );
+    if config.public_url.is_none() {
+        log::warn!(
+            "FORGESHELF_PUBLIC_URL not set: F-Droid indexes announce a relative address, \
+             from which F-Droid clients cannot download"
+        );
+    }
     if config.github_token.is_none() {
         log::warn!("FORGESHELF_GITHUB_TOKEN not set: GitHub allows 60 requests per hour");
     }

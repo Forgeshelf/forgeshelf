@@ -180,6 +180,15 @@ async fn serve(
             if let Some(name) = rest.strip_prefix("icons/") {
                 return icon(ctx, name).await;
             }
+            // <sha256>_<file name>.apk at the repository root.
+            if let Some((sha, name)) = rest.split_once('_')
+                && is_sha256(sha)
+                && !name.contains('/')
+                && name.ends_with(".apk")
+            {
+                let pooled = format!("{}/{sha}/{name}", &sha[..2]);
+                return pool(req, ctx, format, &pooled).await;
+            }
             (channel, rest)
         }
     };

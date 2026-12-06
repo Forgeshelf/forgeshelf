@@ -99,7 +99,13 @@ A new release of an already synchronized source becomes a `release_published` ev
 
 ## Checking with real clients
 
-`task test:clients` starts an instance on a throw-away database, watches `cli/cli`, waits for its packages to be indexed and published, then installs `gh` with **apt in Debian 13** and **dnf in Fedora 43** (podman containers): anonymously, then with a read token once the repositories are private. It needs podman and network access to GitHub and the distribution mirrors.
+`task test:clients` starts an instance on a throw-away database and watches `cli/cli` (deb and rpm) and LibChecker (APK). It waits for the packages to be indexed and published, then runs these checks in podman containers:
+
+- it installs `gh` with **apt in Debian 13** and **dnf in Fedora 43**;
+- it reads the F-Droid repository with **fdroidcl**: index, application details, and the APK, checked against its SHA-256;
+- it checks the **JAR signatures** of `entry.jar` and `index-v1.jar` with the JVM, against the published F-Droid fingerprint.
+
+Each check runs anonymously, then with a read token once the repositories are private. fdroidcl downloads from the address the index announces, without the repository credentials, so with a token the APK is fetched and checked by `curl`. The test needs podman and network access to GitHub, the distribution mirrors and the Go module proxy.
 
 ## Deployment
 

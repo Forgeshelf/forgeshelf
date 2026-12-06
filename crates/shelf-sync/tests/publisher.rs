@@ -406,10 +406,7 @@ async fn android_packages_make_an_fdroid_index() {
         format!("/icons/{}.png", "b".repeat(64))
     );
     let v = &app["versions"][&"b".repeat(64)];
-    assert_eq!(
-        v["file"]["name"],
-        format!("/pool/bb/{}/app-v2.apk", "b".repeat(64))
-    );
+    assert_eq!(v["file"]["name"], format!("/{}_app-v2.apk", "b".repeat(64)));
     assert_eq!(v["manifest"]["versionCode"], 2);
     assert_eq!(v["manifest"]["signer"]["sha256"][0], "c".repeat(64));
     assert_eq!(

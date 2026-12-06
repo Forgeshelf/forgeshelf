@@ -253,7 +253,8 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
 - [x] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
 - [x] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
-- [ ] 6.6 Tester avec le client F-Droid ou Droid-ify sur un émulateur, en anonyme puis avec authentification
+- [x] 6.6 Tester avec un vrai client F-Droid, en anonyme puis avec authentification : fdroidcl (index, fiche, téléchargement de l'APK vérifié) et vérification JAR de la JVM contre l'empreinte publiée, en podman (`task test:clients`)
+- [ ] 6.6b Tester le client F-Droid officiel ou Droid-ify sur un émulateur Android (ajout du dépôt par URL avec empreinte, installation), en anonyme puis avec authentification
 - [ ] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
 
 ### Phase 7 — Exploitation (≈ 4 j)

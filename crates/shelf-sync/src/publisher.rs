@@ -249,7 +249,7 @@ impl<R: PublishRepository> Publisher<R> {
             .zip(manifests)
             .map(|(p, manifest)| FdroidPackage {
                 manifest,
-                path: apt::pool_path(&p.asset.sha256, &p.asset.name),
+                path: fdroid::apk_path(&p.asset.sha256, &p.asset.name),
                 size: p.asset.size,
                 sha256: p.asset.sha256.clone(),
                 repo: p.repo.clone(),

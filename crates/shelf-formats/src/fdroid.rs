@@ -57,6 +57,13 @@ impl FdroidPackage {
     }
 }
 
+/// Where an APK is served, at the repository root: F-Droid clients store
+/// downloads under that name, so it holds no directory. Prefixed with the
+/// SHA-256, it stays unique and content-addressed.
+pub fn apk_path(sha256: &str, file_name: &str) -> String {
+    format!("{sha256}_{file_name}")
+}
+
 /// Where clients fetch the icon of an APK: extracted on its first request.
 pub fn icon_path(apk_sha256: &str) -> String {
     format!("icons/{apk_sha256}.png")
