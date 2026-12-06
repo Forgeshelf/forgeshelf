@@ -7,7 +7,8 @@
     "menu": "Menu",
     "sources": "Sources",
     "repositories": "Dépôts",
-    "tokens": "Tokens de lecture"
+    "tokens": "Tokens de lecture",
+    "settings": "Paramètres"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -20,7 +21,10 @@
     "themeLight": "Clair",
     "themeDark": "Sombre",
     "themeSystem": "Système",
-    "language": "Langue"
+    "language": "Langue",
+    "title": "Paramètres",
+    "intro": "Préférences de ce navigateur : langue et thème.",
+    "languageAuto": "Langue du navigateur ({language})"
   },
   "login": {
     "subtitle": "Connectez-vous pour gérer vos sources",

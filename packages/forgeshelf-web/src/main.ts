@@ -5,6 +5,7 @@ import { createApp, watch } from 'vue';
 
 import App from '@/App.vue';
 import i18n, { applyDocumentLocale } from '@/plugins/i18n';
+import { resolveLocale } from '@/store/ConfigStore';
 import vuetify from '@/plugins/vuetify';
 import router, { authGuard } from '@/router';
 import { bindSession } from '@/services/client';
@@ -15,8 +16,10 @@ app.use(pinia);
 app.use(vuetify);
 
 // i18n defaults to `en` because it is created before pinia is installed.
-i18n.global.locale.value = useConfig().locale;
-applyDocumentLocale(useConfig().locale);
+// The first render in the right language (App.vue keeps it in sync).
+const startLocale = resolveLocale(useConfig().locale, navigator.languages ?? [navigator.language]);
+i18n.global.locale.value = startLocale;
+applyDocumentLocale(startLocale);
 app.use(i18n);
 
 const auth = useAuth();

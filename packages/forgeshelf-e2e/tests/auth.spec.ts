@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { loginForm } from '../fixtures/ui';
+import { loginForm, signIn } from '../fixtures/ui';
 
 import { ADMIN_PASSWORD, ADMIN_USERNAME } from '../fixtures/env';
 
@@ -48,4 +48,32 @@ test('the interface switches to French', async ({ page }) => {
   });
   await page.reload();
   await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+});
+
+test.describe('with a French browser', () => {
+  test.use({ locale: 'fr-FR' });
+
+  test('the interface speaks French by default', async ({ page }) => {
+    await page.goto('/login');
+    await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
+  });
+});
+
+test('language and theme are chosen on the settings page', async ({ page }) => {
+  await signIn(page);
+  await page.getByTestId('user-menu').click();
+  await page.getByTestId('settings-link').click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
+  await page.getByTestId('language-fr').getByRole('radio').check();
+  await expect(page.getByRole('heading', { name: 'Paramètres' })).toBeVisible();
+  await page.getByTestId('theme-dark').getByRole('radio').check();
+  await expect(page.locator('.v-application')).toHaveClass(/v-theme--forgeshelfDark/);
+
+  // Kept across reloads.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Paramètres' })).toBeVisible();
+  await page.getByTestId('language-auto').getByRole('radio').check();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 });

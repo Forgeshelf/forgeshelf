@@ -5,13 +5,10 @@ import { useRouter } from 'vue-router';
 import { useDisplay } from 'vuetify';
 
 import AppLogo from '@/components/AppLogo.vue';
-import { applyDocumentLocale, LOCALES, type Locale } from '@/plugins/i18n';
-import { useAuth, useConfig } from '@/store';
-import type { ThemePreference } from '@/store/ConfigStore';
+import { useAuth } from '@/store';
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const auth = useAuth();
-const config = useConfig();
 const router = useRouter();
 const { mdAndUp } = useDisplay();
 const drawer = ref(mdAndUp.value);
@@ -30,20 +27,9 @@ const allNav = [
     exact: true,
     visible: () => auth.canMaintainInstance,
   },
+  { to: { name: 'settings' }, icon: 'mdi-cog', label: 'nav.settings', exact: true },
 ];
 const nav = computed(() => allNav.filter((item) => !('visible' in item) || item.visible?.()));
-
-const themes: { value: ThemePreference; icon: string; label: string }[] = [
-  { value: 'light', icon: 'mdi-white-balance-sunny', label: 'settings.themeLight' },
-  { value: 'dark', icon: 'mdi-weather-night', label: 'settings.themeDark' },
-  { value: 'system', icon: 'mdi-theme-light-dark', label: 'settings.themeSystem' },
-];
-
-function setLocale(value: Locale) {
-  config.locale = value;
-  locale.value = value;
-  applyDocumentLocale(value);
-}
 
 async function logout() {
   await auth.logout();
@@ -63,37 +49,6 @@ async function logout() {
 
     <v-menu>
       <template #activator="{ props }">
-        <v-btn v-bind="props" icon="mdi-translate" :aria-label="t('settings.language')" />
-      </template>
-      <v-list density="compact">
-        <v-list-item
-          v-for="code in LOCALES"
-          :key="code"
-          :active="config.locale === code"
-          :title="code.toUpperCase()"
-          @click="setLocale(code)"
-        />
-      </v-list>
-    </v-menu>
-
-    <v-menu>
-      <template #activator="{ props }">
-        <v-btn v-bind="props" icon="mdi-palette" :aria-label="t('settings.theme')" />
-      </template>
-      <v-list density="compact">
-        <v-list-item
-          v-for="item in themes"
-          :key="item.value"
-          :active="config.theme === item.value"
-          :prepend-icon="item.icon"
-          :title="t(item.label)"
-          @click="config.theme = item.value"
-        />
-      </v-list>
-    </v-menu>
-
-    <v-menu>
-      <template #activator="{ props }">
         <v-btn v-bind="props" icon="mdi-account-circle" :aria-label="t('user.menu')" data-test="user-menu" />
       </template>
       <v-list density="compact" min-width="220">
@@ -104,6 +59,7 @@ async function logout() {
           data-test="user-name"
         />
         <v-divider />
+        <v-list-item prepend-icon="mdi-cog" :title="t('nav.settings')" :to="{ name: 'settings' }" data-test="settings-link" />
         <v-list-item prepend-icon="mdi-logout" :title="t('user.logout')" @click="logout" />
       </v-list>
     </v-menu>
