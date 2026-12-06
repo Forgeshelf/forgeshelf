@@ -114,7 +114,13 @@ async fn the_first_request_downloads_and_caches_then_the_cache_serves() {
         resp.headers().get("content-type").unwrap(),
         "application/vnd.debian.binary-package"
     );
-    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    let got = test::read_body(resp).await.to_vec();
+    let first_diff = got.iter().zip(package()).position(|(a, b)| *a != b);
+    assert!(
+        got == package(),
+        "got {} bytes, first difference at {first_diff:?}",
+        got.len()
+    );
     let entry = wait_for_entry(&repo, &digest).await;
     assert_eq!(entry.size, 25_000);
 
@@ -184,6 +190,71 @@ async fn the_cache_fills_even_when_the_client_leaves() {
     let _ = served.body.next().await;
     drop(served); // the client hangs up after one chunk
     assert_eq!(wait_for_entry(&repo, &digest).await.size, 25_000);
+}
+
+#[actix_web::test]
+async fn concurrent_requests_share_one_download() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = repo
+        .find_asset_by_sha256(PackageFormat::Deb, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Ten clients, some arriving while the download is under way.
+    let mut clients = Vec::new();
+    for i in 0..10 {
+        let (cache, asset) = (cache.clone(), asset.clone());
+        clients.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(i * 7)).await;
+            let served = cache.serve(&asset).await.unwrap();
+            let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+            body.concat()
+        }));
+    }
+    for client in clients {
+        assert_eq!(client.await.unwrap(), package());
+    }
+    assert_eq!(forge.downloads(), 1, "one download for every client");
+    assert_eq!(cache.downloads_in_flight(), 0);
+    wait_for_entry(&repo, &digest).await;
+}
+
+#[actix_web::test]
+async fn followers_of_a_corrupt_download_all_fail() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let mut corrupt = package();
+    corrupt[20_000] ^= 0xff;
+    forge.serve(URL, corrupt);
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(3));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = repo
+        .find_asset_by_sha256(PackageFormat::Deb, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut clients = Vec::new();
+    for _ in 0..3 {
+        let (cache, asset) = (cache.clone(), asset.clone());
+        clients.push(tokio::spawn(async move {
+            let served = cache.serve(&asset).await.unwrap();
+            let items: Vec<_> = served.body.collect().await;
+            items.iter().any(Result::is_err)
+        }));
+    }
+    for client in clients {
+        assert!(client.await.unwrap(), "every client sees the failure");
+    }
+    assert_eq!(forge.downloads(), 1);
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
 
 #[actix_web::test]

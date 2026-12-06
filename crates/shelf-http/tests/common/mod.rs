@@ -111,6 +111,8 @@ pub fn test_cache(
 pub struct FileForge {
     pub files: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
     pub downloads: std::sync::atomic::AtomicUsize,
+    /// Pause between chunks: a slow download, for concurrent requests.
+    pub chunk_delay: std::sync::Mutex<Option<std::time::Duration>>,
 }
 
 impl FileForge {
@@ -122,6 +124,8 @@ impl FileForge {
         self.downloads.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
+
+use futures_util::StreamExt as _;
 
 #[async_trait::async_trait]
 impl shelf_forge::Forge for FileForge {
@@ -157,9 +161,16 @@ impl shelf_forge::Forge for FileForge {
             .chunks(1000)
             .map(|c| Ok(bytes::Bytes::copy_from_slice(c)))
             .collect();
+        let delay = *self.chunk_delay.lock().unwrap();
+        let body = futures_util::stream::iter(chunks).then(move |chunk| async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            chunk
+        });
         Ok(shelf_forge::Download {
             content_length: Some(bytes.len() as u64),
-            body: Box::pin(futures_util::stream::iter(chunks)),
+            body: Box::pin(body),
         })
     }
 }
