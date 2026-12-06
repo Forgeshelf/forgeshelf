@@ -178,6 +178,6 @@ describe('SourceDetailView', () => {
     vi.spyOn(client, 'getSource').mockRejectedValue(new HttpError(404, 'source not found'));
     vi.spyOn(client, 'listReleases').mockRejectedValue(new HttpError(404, 'source not found'));
     const wrapper = await mountDetail();
-    expect(wrapper.text()).toContain('source not found');
+    expect(wrapper.text()).toContain('This source no longer exists.');
   });
 });

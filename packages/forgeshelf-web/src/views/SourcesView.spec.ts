@@ -77,7 +77,7 @@ describe('SourcesView', () => {
     const wrapper = await mountView();
     await wrapper.get('[data-test="poll-source"]').trigger('click');
     await flushPromises();
-    expect(wrapper.get('[data-test="snackbar"]').text()).toContain('background polling is disabled');
+    expect(wrapper.get('[data-test="snackbar"]').text()).toContain('Background polling is disabled on this server.');
   });
 
   it('deletes a source after confirmation', async () => {

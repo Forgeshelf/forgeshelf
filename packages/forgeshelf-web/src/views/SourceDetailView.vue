@@ -209,7 +209,7 @@ function rules(s: Source): { label: string; value: string }[] {
               <strong v-else>{{ t('sources.never') }}</strong>
             </div>
             <div class="text-body-2">
-              {{ t('detail.stored', { releases: releases.length, packages: packageCount }) }}
+              {{ t('detail.storedReleases', releases.length) }}, {{ t('detail.storedPackages', packageCount) }}
             </div>
             <div v-if="packageCount" class="d-flex flex-wrap ga-1 mt-2" data-test="index-summary">
               <v-chip size="x-small" variant="tonal" color="success">

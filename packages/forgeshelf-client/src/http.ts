@@ -37,8 +37,17 @@ export class ForgeshelfClient {
   }
 
   /** Liveness probe; not under `/api/v1`. */
-  health(): Promise<Health> {
-    return this.request<Health>('/health');
+  /** A degraded backend (database down) answers 503 with a body: it is
+   *  returned too, so the UI can tell it from an unreachable backend. */
+  async health(): Promise<Health> {
+    try {
+      return await this.request<Health>('/health');
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 503 && e.body?.status === 'degraded') {
+        return e.body as unknown as Health;
+      }
+      throw e;
+    }
   }
 
   /** Open a session (an httpOnly cookie). 401 on bad credentials, 429 after
@@ -165,20 +174,24 @@ export class ForgeshelfClient {
     });
     if (!response.ok) {
       if (response.status === 401) this.onUnauthorized?.();
-      throw new HttpError(response.status, await errorMessage(response));
+      const body = await errorBody(response);
+      throw new HttpError(response.status, errorText(body, response), body);
     }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
   }
 }
 
-/** The backend answers `{ "error": "..." }`; fall back to the status text. */
-async function errorMessage(response: Response): Promise<string> {
+async function errorBody(response: Response): Promise<Record<string, unknown> | undefined> {
   try {
-    const body = (await response.json()) as { error?: unknown };
-    if (typeof body.error === 'string') return body.error;
+    const body: unknown = await response.json();
+    return body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined;
   } catch {
-    // not JSON
+    return undefined; // not JSON
   }
-  return response.statusText || 'request failed';
+}
+
+/** The backend answers `{ "error": "..." }`; fall back to the status text. */
+function errorText(body: Record<string, unknown> | undefined, response: Response): string {
+  return typeof body?.error === 'string' ? body.error : response.statusText || 'request failed';
 }

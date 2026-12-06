@@ -150,6 +150,15 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('returns the health of a degraded backend instead of failing', async () => {
+    const degraded = { status: 'degraded', version: '0.1.0', database: 'down' };
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(degraded, 503));
+    await expect(new ForgeshelfClient({ fetchImpl }).health()).resolves.toEqual(degraded);
+
+    const down = vi.fn().mockResolvedValue(new Response('bad gateway', { status: 502 }));
+    await expect(new ForgeshelfClient({ fetchImpl: down }).health()).rejects.toBeInstanceOf(HttpError);
+  });
+
   it('falls back to the status text when the body is not JSON', async () => {
     const fetchImpl = vi
       .fn()

@@ -100,6 +100,14 @@ describe('DashboardView', () => {
     expect(wrapper.get('[data-test="no-failing"]').text()).toContain('No source yet');
   });
 
+  it('tells a degraded backend from an unreachable one', async () => {
+    vi.spyOn(client, 'health').mockResolvedValue({ status: 'degraded', version: '1.2.3', database: 'down' });
+    vi.spyOn(client, 'listSources').mockResolvedValue([]);
+    vi.spyOn(client, 'listEvents').mockResolvedValue([]);
+    const wrapper = await mountDashboard();
+    expect(wrapper.get('[data-test="api-status"]').text()).toContain('Degraded: database unavailable (v1.2.3)');
+  });
+
   it('reports an unreachable backend and a refused feed', async () => {
     vi.spyOn(client, 'health').mockRejectedValue(new Error('network'));
     vi.spyOn(client, 'listSources').mockResolvedValue([]);
