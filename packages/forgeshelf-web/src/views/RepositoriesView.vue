@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Shelf, ShelfChannel, SigningKey } from '@forgeshelf/client';
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
@@ -10,6 +10,7 @@ import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
 import { relativeTime } from '@/services/format';
+import { aptSnippet, type Channel, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
 import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
@@ -90,6 +91,35 @@ async function copy(text: string) {
 function repositoryUrl(shelf: Shelf, channel: 'stable' | 'prerelease'): string {
   const root = shelf.slug === 'default' ? `/${shelf.format}` : `/s/${shelf.slug}/${shelf.format}`;
   return `${apiOrigin}${root}${shelf.format === 'rpm' ? `/${channel}` : ''}`;
+}
+
+function shelfRoot(shelf: Shelf): string {
+  return `${apiOrigin}${shelf.slug === 'default' ? `/${shelf.format}` : `/s/${shelf.slug}/${shelf.format}`}`;
+}
+
+/** Per shelf: channel and access chosen for its snippet. A private shelf
+ *  needs a token. */
+const install = ref<Record<string, { channel: Channel; withToken: boolean }>>({});
+watch(shelves, (list) => {
+  for (const shelf of list) {
+    const choice = (install.value[shelf.id] ??= { channel: 'stable', withToken: false });
+    // Switching to private makes the token necessary.
+    if (shelf.visibility === 'private') choice.withToken = true;
+  }
+});
+function installOf(shelf: Shelf) {
+  return install.value[shelf.id] ?? { channel: 'stable', withToken: shelf.visibility === 'private' };
+}
+
+function snippet(shelf: Shelf): string {
+  const choice = installOf(shelf);
+  const target = {
+    root: shelfRoot(shelf),
+    channel: choice.channel,
+    name: shelf.slug === 'default' ? 'forgeshelf' : `forgeshelf-${shelf.slug}`,
+    token: choice.withToken ? TOKEN_PLACEHOLDER : null,
+  };
+  return shelf.format === 'apt' ? aptSnippet(target) : rpmSnippet(target);
 }
 
 function channelLabel(channel: ShelfChannel): string {
@@ -180,6 +210,59 @@ function channelLabel(channel: ShelfChannel): string {
                 </tr>
               </tbody>
             </v-table>
+
+            <v-expansion-panels variant="accordion" class="mb-3">
+              <v-expansion-panel :data-test="`install-${shelf.format}`">
+                <v-expansion-panel-title>
+                  <v-icon icon="mdi-console" size="small" class="me-2" />
+                  {{ t('repositories.install.title') }}
+                </v-expansion-panel-title>
+                <v-expansion-panel-text>
+                  <div class="d-flex flex-wrap ga-4 mb-2">
+                    <v-btn-toggle
+                      v-model="installOf(shelf).channel"
+                      mandatory
+                      density="compact"
+                      variant="outlined"
+                      divided
+                      :aria-label="t('repositories.channels')"
+                    >
+                      <v-btn value="stable" data-test="install-stable">{{ t('repositories.channel.stable') }}</v-btn>
+                      <v-btn value="prerelease" data-test="install-prerelease">{{ t('repositories.channel.prerelease') }}</v-btn>
+                    </v-btn-toggle>
+                    <v-btn-toggle
+                      v-model="installOf(shelf).withToken"
+                      mandatory
+                      density="compact"
+                      variant="outlined"
+                      divided
+                      :aria-label="t('repositories.install.access')"
+                    >
+                      <v-btn :value="false" :disabled="shelf.visibility === 'private'" data-test="install-anonymous">
+                        {{ t('repositories.install.anonymous') }}
+                      </v-btn>
+                      <v-btn :value="true" data-test="install-token">{{ t('repositories.install.withToken') }}</v-btn>
+                    </v-btn-toggle>
+                  </div>
+                  <p v-if="installOf(shelf).withToken" class="text-body-2 text-medium-emphasis mb-2">
+                    {{ t('repositories.install.tokenHint', { placeholder: TOKEN_PLACEHOLDER }) }}
+                    <router-link v-if="auth.canMaintainInstance" :to="{ name: 'tokens' }">{{ t('repositories.install.createToken') }}</router-link>
+                  </p>
+                  <div class="snippet-wrapper">
+                    <pre class="snippet text-body-2 pa-3 rounded" :data-test="`snippet-${shelf.format}`">{{ snippet(shelf) }}</pre>
+                    <v-btn
+                      class="snippet-copy"
+                      icon="mdi-content-copy"
+                      size="small"
+                      variant="text"
+                      :aria-label="t('repositories.install.copy')"
+                      :data-test="`copy-snippet-${shelf.format}`"
+                      @click="copy(snippet(shelf))"
+                    />
+                  </div>
+                </v-expansion-panel-text>
+              </v-expansion-panel>
+            </v-expansion-panels>
           </template>
 
           <div class="text-overline">{{ t('repositories.sources') }}</div>
@@ -260,3 +343,21 @@ function channelLabel(channel: ShelfChannel): string {
 
   <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="3000" data-test="snackbar">{{ snackbar.text }}</v-snackbar>
 </template>
+
+<style scoped>
+.snippet-wrapper {
+  position: relative;
+}
+.snippet {
+  background: rgba(var(--v-theme-on-surface), 0.06);
+  overflow-x: auto;
+  white-space: pre;
+  /* Room for the copy button. */
+  padding-inline-end: 3rem !important;
+}
+.snippet-copy {
+  position: absolute;
+  top: 0.25rem;
+  inset-inline-end: 0.25rem;
+}
+</style>

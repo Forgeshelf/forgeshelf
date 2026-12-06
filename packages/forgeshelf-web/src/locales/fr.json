@@ -194,7 +194,16 @@
       "public": "Le dépôt est maintenant public."
     },
     "sourceDisabled": "désactivée",
-    "keyUnavailable": "La clé de signature n'a pas pu être lue : {error}"
+    "keyUnavailable": "La clé de signature n'a pas pu être lue : {error}",
+    "install": {
+      "title": "Installer",
+      "access": "Accès",
+      "anonymous": "Anonyme",
+      "withToken": "Avec un token de lecture",
+      "tokenHint": "Remplacez {placeholder} par un token de lecture : un token n’est affiché qu’à sa création.",
+      "createToken": "Créer un token",
+      "copy": "Copier les commandes"
+    }
   },
   "tokens": {
     "title": "Tokens de lecture",

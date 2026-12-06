@@ -194,7 +194,16 @@
       "public": "The repository is now public."
     },
     "sourceDisabled": "disabled",
-    "keyUnavailable": "The signing key could not be read: {error}"
+    "keyUnavailable": "The signing key could not be read: {error}",
+    "install": {
+      "title": "Install",
+      "access": "Access",
+      "anonymous": "Anonymous",
+      "withToken": "With a read token",
+      "tokenHint": "Replace {placeholder} with a read token: tokens are shown only when created.",
+      "createToken": "Create a token",
+      "copy": "Copy the commands"
+    }
   },
   "tokens": {
     "title": "Read tokens",

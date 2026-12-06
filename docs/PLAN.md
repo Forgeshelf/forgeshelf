@@ -242,7 +242,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 5.2 Écrire la page Sources : liste (formats, dernière vérification, état), ajout depuis `owner/repo` ou une URL GitHub, choix des formats et filtres, édition, suppression avec confirmation, « Vérifier maintenant »
 - [x] 5.2b Ajouter l'autocomplétion GitHub et l'aperçu des assets détectés par format, avec la route backend correspondante (recherche de dépôts, liste des assets de la dernière release)
 - [x] 5.3 Écrire le détail d'une Source : règles, dernière vérification et erreur, releases et paquets (taille, SHA-256, téléchargement), édition et « Vérifier maintenant ». L'état d'indexation des en-têtes y est affiché depuis la 2.4.
-- [ ] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code)
+- [x] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code) — F-Droid (URL et QR code) reporté en 6.7, le dépôt F-Droid n'étant pas encore servi
 - [x] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation
 - [ ] 5.5 Écrire la page Tâches avec les logs en direct (SSE)
 - [ ] 5.6 Écrire la page Cache et Stats : taille, taux de hit, téléchargements par package
@@ -254,6 +254,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
 - [ ] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
 - [ ] 6.6 Tester avec le client F-Droid ou Droid-ify sur un émulateur, en anonyme puis avec authentification
+- [ ] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
 
 ### Phase 7 — Exploitation (≈ 4 j)
 - [ ] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL

@@ -156,4 +156,28 @@ describe('RepositoriesView', () => {
     const wrapper = await mountView();
     expect(wrapper.find('[data-test="load-error"]').exists()).toBe(true);
   });
+
+  it('gives installation commands per channel, with a token for a private shelf', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt'), shelf('rpm', { visibility: 'private' })]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+
+    await wrapper.get('[data-test="install-apt"] button').trigger('click');
+    await flushPromises();
+    const apt = () => wrapper.get('[data-test="snippet-apt"]').text();
+    expect(apt()).toContain(`URIs: ${window.location.origin}/apt`);
+    expect(apt()).toContain('Suites: stable');
+    expect(apt()).not.toContain('auth.conf');
+    await wrapper.get('[data-test="install-apt"] [data-test="install-prerelease"]').trigger('click');
+    await wrapper.get('[data-test="install-apt"] [data-test="install-token"]').trigger('click');
+    expect(apt()).toContain('Suites: prerelease');
+    expect(apt()).toContain('password <TOKEN>');
+
+    await wrapper.get('[data-test="install-rpm"] button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-test="snippet-rpm"]').text()).toContain('password=<TOKEN>');
+    expect(
+      wrapper.get('[data-test="install-rpm"] [data-test="install-anonymous"]').attributes('disabled')
+    ).toBeDefined();
+  });
 });
