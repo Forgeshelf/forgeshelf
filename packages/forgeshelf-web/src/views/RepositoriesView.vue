@@ -107,7 +107,8 @@ function channelLabel(channel: ShelfChannel): string {
   <v-progress-linear v-if="loading" indeterminate color="accent" class="mb-4" />
 
   <v-row v-if="!loading && !loadError">
-    <v-col v-for="shelf in shelves" :key="shelf.id" cols="12" md="4">
+    <!-- One repository per row: addresses and channels need the width. -->
+    <v-col v-for="shelf in shelves" :key="shelf.id" cols="12">
       <v-card variant="outlined" height="100%" :data-test="`shelf-${shelf.format}`">
         <v-card-item>
           <template #prepend>
@@ -141,7 +142,7 @@ function channelLabel(channel: ShelfChannel): string {
                   <td>
                     <div>{{ t(`repositories.channel.${name}`) }}</div>
                     <div class="d-flex align-center">
-                      <code class="text-caption" :data-test="`url-${name}`">{{ repositoryUrl(shelf, name) }}</code>
+                      <code class="text-caption text-no-wrap" :data-test="`url-${name}`">{{ repositoryUrl(shelf, name) }}</code>
                       <v-btn
                         icon="mdi-content-copy"
                         size="x-small"
