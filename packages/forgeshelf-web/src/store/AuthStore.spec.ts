@@ -17,7 +17,7 @@ describe('AuthStore', () => {
   });
 
   it('stores the session on login', async () => {
-    vi.spyOn(client, 'login').mockResolvedValue({ token: 'jwt', expiresAt: inHours(1), user });
+    vi.spyOn(client, 'login').mockResolvedValue({ expiresAt: inHours(1), user });
     const auth = useAuth();
     await auth.login('alice', 'pw');
     expect(client.login).toHaveBeenCalledWith('alice', 'pw');
@@ -27,16 +27,25 @@ describe('AuthStore', () => {
 
   it('treats an expired token as signed out', () => {
     const auth = useAuth();
-    auth.$patch({ token: 'jwt', expiresAt: inHours(-1), user });
+    auth.$patch({ expiresAt: inHours(-1), user });
     expect(auth.isAuthenticated).toBe(false);
   });
 
-  it('logs out', () => {
+  it('logs out on the server, and locally even if the server is unreachable', async () => {
+    const logout = vi.spyOn(client, 'logout').mockRejectedValue(new Error('offline'));
     const auth = useAuth();
-    auth.$patch({ token: 'jwt', expiresAt: inHours(1), user });
-    auth.logout();
+    auth.$patch({ expiresAt: inHours(1), user });
+    await auth.logout();
+    expect(logout).toHaveBeenCalled();
     expect(auth.isAuthenticated).toBe(false);
     expect(auth.user).toBeNull();
+  });
+
+  it('keeps no session secret in the persisted state', async () => {
+    vi.spyOn(client, 'login').mockResolvedValue({ expiresAt: inHours(1), user });
+    const auth = useAuth();
+    await auth.login('alice', 'pw');
+    expect(Object.keys(auth.$state).sort()).toEqual(['expiresAt', 'user']);
   });
 
   it('refreshes the user only when signed in', async () => {
@@ -45,7 +54,7 @@ describe('AuthStore', () => {
     await auth.refresh();
     expect(me).not.toHaveBeenCalled();
 
-    auth.$patch({ token: 'jwt', expiresAt: inHours(1), user });
+    auth.$patch({ expiresAt: inHours(1), user });
     await auth.refresh();
     expect(auth.user?.displayName).toBe('Alice B.');
   });

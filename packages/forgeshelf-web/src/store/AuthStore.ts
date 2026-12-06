@@ -4,19 +4,19 @@ import { defineStore } from 'pinia';
 import { client } from '@/services/client';
 
 interface AuthState {
-  token: string | null;
-  /** RFC 3339 expiry of the token. */
+  /** RFC 3339 expiry of the session (the session itself is an httpOnly
+   *  cookie, out of reach of scripts). */
   expiresAt: string | null;
   user: User | null;
 }
 
-/** Signed-in session, persisted in localStorage. */
+/** Who is signed in, and until when; persisted in localStorage. */
 export default defineStore('auth', {
-  state: (): AuthState => ({ token: null, expiresAt: null, user: null }),
+  state: (): AuthState => ({ expiresAt: null, user: null }),
   getters: {
     isAuthenticated(state): boolean {
       return (
-        state.token !== null &&
+        state.user !== null &&
         state.expiresAt !== null &&
         new Date(state.expiresAt).getTime() > Date.now()
       );
@@ -28,7 +28,6 @@ export default defineStore('auth', {
   actions: {
     async login(username: string, password: string): Promise<void> {
       const session = await client.login(username, password);
-      this.token = session.token;
       this.expiresAt = session.expiresAt;
       this.user = session.user;
     },
@@ -38,10 +37,19 @@ export default defineStore('auth', {
       if (!this.isAuthenticated) return;
       this.user = await client.me();
     },
-    logout(): void {
-      this.token = null;
+    /** Forget the session locally (expired, or the server said 401). */
+    clear(): void {
       this.expiresAt = null;
       this.user = null;
+    },
+    /** Sign out: the server clears the cookie, then the session is forgotten. */
+    async logout(): Promise<void> {
+      try {
+        await client.logout();
+      } catch {
+        // Signed out locally anyway; the cookie expires on its own.
+      }
+      this.clear();
     },
   },
   persist: true,

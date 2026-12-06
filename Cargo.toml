@@ -41,6 +41,7 @@ async-trait = "0.1.92"
 regex = "1.13.2"
 actix-web = { version = "4.22", default-features = false, features = [
   "macros",
+  "cookies",
 ] }
 actix-cors = "0.7.2"
 env_logger = "0.11.12"

@@ -44,7 +44,6 @@ describe('LoginView', () => {
 
   it('goes back to the requested page after login', async () => {
     vi.spyOn(client, 'login').mockResolvedValue({
-      token: 'jwt',
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' },
     });
@@ -56,7 +55,6 @@ describe('LoginView', () => {
 
   it('never redirects to another site', async () => {
     vi.spyOn(client, 'login').mockResolvedValue({
-      token: 'jwt',
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' },
     });

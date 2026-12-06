@@ -38,7 +38,7 @@ function setLocale(value: Locale) {
 }
 
 async function logout() {
-  auth.logout();
+  await auth.logout();
   await router.push({ name: 'login' });
 }
 </script>

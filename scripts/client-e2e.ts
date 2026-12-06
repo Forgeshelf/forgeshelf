@@ -25,9 +25,13 @@ function log(message: string) {
   console.log(`\n=== ${message}`);
 }
 
+/** `init.token`: the session cookie value, sent like the web front does. */
 async function api<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.token) headers.set('Authorization', `Bearer ${init.token}`);
+  if (init.token) {
+    headers.set('Cookie', `forgeshelf_session=${init.token}`);
+    headers.set('X-Forgeshelf-Csrf', '1');
+  }
   if (init.body) headers.set('Content-Type', 'application/json');
   const resp = await fetch(`${API}${path}`, { ...init, headers });
   if (!resp.ok) throw new Error(`${init.method ?? 'GET'} ${path}: ${resp.status} ${await resp.text()}`);
@@ -125,10 +129,13 @@ try {
       await Bun.sleep(500);
     }
   }
-  const { token: session } = await api<{ token: string }>('/api/v1/auth/login', {
+  const login = await fetch(`${API}/api/v1/auth/login`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: 'admin', password: 'admin' }),
   });
+  const session = /forgeshelf_session=([^;]+)/.exec(login.headers.get('set-cookie') ?? '')?.[1];
+  if (!login.ok || !session) throw new Error(`login failed: ${login.status}`);
 
   log(`watching ${REPO.owner}/${REPO.repo}, waiting for publication`);
   await api('/api/v1/sources', {

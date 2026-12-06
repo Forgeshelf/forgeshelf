@@ -1,4 +1,5 @@
-use actix_web::{HttpRequest, web};
+use actix_web::cookie::{Cookie, SameSite};
+use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::repository::UserRepository;
@@ -6,7 +7,7 @@ use shelf_core::user::User;
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
-use crate::auth::{AuthSettings, AuthUser, DUMMY_HASH, verify_password};
+use crate::auth::{AuthSettings, AuthUser, DUMMY_HASH, SESSION_COOKIE, verify_password};
 use crate::handlers::error::ApiError;
 use crate::throttle::LoginThrottle;
 
@@ -36,12 +37,28 @@ impl From<&User> for UserView {
     }
 }
 
+/// The session itself is in the httpOnly cookie: scripts never see it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginResponse {
-    token: String,
     expires_at: DateTime<Utc>,
     user: UserView,
+}
+
+/// The session cookie: httpOnly, same-site only, scoped to the API, and
+/// `Secure` when the request came over HTTPS (directly or through the
+/// trusted proxy).
+fn session_cookie(req: &HttpRequest, value: String, max_age: chrono::Duration) -> Cookie<'static> {
+    let secure = req.connection_info().scheme() == "https";
+    Cookie::build(SESSION_COOKIE, value)
+        .path("/api")
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .secure(secure)
+        .max_age(actix_web::cookie::time::Duration::seconds(
+            max_age.num_seconds(),
+        ))
+        .finish()
 }
 
 const BAD_CREDENTIALS: &str = "invalid username or password";
@@ -66,7 +83,7 @@ pub async fn login(
     settings: web::Data<AuthSettings>,
     throttle: web::Data<LoginThrottle>,
     body: web::Json<LoginRequest>,
-) -> Result<web::Json<LoginResponse>, ApiError> {
+) -> Result<HttpResponse, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
     let address = client_address(&req, settings.trust_proxy);
     if let Err(wait) = throttle.check(&username, &address) {
@@ -94,11 +111,23 @@ pub async fn login(
     };
     throttle.record_success(&username);
     let (token, expires_at) = settings.issue(user.id)?;
-    Ok(web::Json(LoginResponse {
-        token,
-        expires_at,
-        user: UserView::from(&user),
-    }))
+    Ok(HttpResponse::Ok()
+        .cookie(session_cookie(&req, token, settings.ttl()))
+        .json(LoginResponse {
+            expires_at,
+            user: UserView::from(&user),
+        }))
+}
+
+/// `POST /api/v1/auth/logout`: 204, the session cookie is cleared.
+pub async fn logout(req: HttpRequest) -> HttpResponse {
+    HttpResponse::NoContent()
+        .cookie(session_cookie(
+            &req,
+            String::new(),
+            chrono::Duration::zero(),
+        ))
+        .finish()
 }
 
 /// `GET /api/v1/auth/me`

@@ -114,11 +114,10 @@ export interface ReleasePublishedEvent {
 /** An entry of the activity feed (`/api/v1/events`). */
 export type ActivityEvent = ReleasePublishedEvent;
 
-/** `POST /api/v1/auth/login` response. */
+/** `POST /api/v1/auth/login` response. The session itself is an httpOnly
+ *  cookie: scripts never see it. */
 export interface LoginResponse {
-  /** Session token, sent back as `Authorization: Bearer <token>`. */
-  token: string;
-  /** RFC 3339 expiry of the token. */
+  /** RFC 3339 expiry of the session. */
   expiresAt: string;
   user: User;
 }

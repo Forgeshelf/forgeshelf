@@ -19,8 +19,6 @@ export interface HttpClientOptions {
   /** Origin of the backend, e.g. `https://forgeshelf.example`. Empty means
    *  same origin (the web front is served behind the same reverse proxy). */
   baseUrl?: string;
-  /** Returns the current JWT, or null when signed out. */
-  tokenGetter?: () => string | null;
   /** Called on any 401, so the app can drop the session and redirect. */
   onUnauthorized?: () => void;
   /** Transport; defaults to the global `fetch`. */
@@ -29,13 +27,11 @@ export interface HttpClientOptions {
 
 export class ForgeshelfClient {
   private readonly baseUrl: string;
-  private readonly tokenGetter: () => string | null;
   private readonly onUnauthorized?: () => void;
   private readonly fetchImpl: FetchLike;
 
   constructor(options: HttpClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/$/, '');
-    this.tokenGetter = options.tokenGetter ?? (() => null);
     this.onUnauthorized = options.onUnauthorized;
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
   }
@@ -45,7 +41,8 @@ export class ForgeshelfClient {
     return this.request<Health>('/health');
   }
 
-  /** Exchange credentials for a session token. 401 on bad credentials. */
+  /** Open a session (an httpOnly cookie). 401 on bad credentials, 429 after
+   *  too many failures. */
   login(username: string, password: string): Promise<LoginResponse> {
     return this.request<LoginResponse>('/api/v1/auth/login', {
       method: 'POST',
@@ -53,9 +50,14 @@ export class ForgeshelfClient {
     });
   }
 
-  /** The signed-in user. 401 without a valid token. */
+  /** The signed-in user. 401 without a valid session. */
   me(): Promise<User> {
     return this.request<User>('/api/v1/auth/me');
+  }
+
+  /** Close the session: the server clears its cookie. */
+  logout(): Promise<void> {
+    return this.request<void>('/api/v1/auth/logout', { method: 'POST' });
   }
 
   listSources(): Promise<Source[]> {
@@ -151,10 +153,16 @@ export class ForgeshelfClient {
     if (init.body !== undefined && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    const token = this.tokenGetter();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
+    // Required with the session cookie on any change: a cross-site page
+    // cannot add it (CSRF).
+    headers.set('X-Forgeshelf-Csrf', '1');
 
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+      // The session cookie, also when the API is on another allowed origin.
+      credentials: this.baseUrl ? 'include' : 'same-origin',
+    });
     if (!response.ok) {
       if (response.status === 401) this.onUnauthorized?.();
       throw new HttpError(response.status, await errorMessage(response));

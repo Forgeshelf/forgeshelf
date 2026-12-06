@@ -8,11 +8,11 @@ test('the initial administrator can log in through the API', async ({ request })
     data: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD },
   });
   expect(login.status()).toBe(200);
-  const { token } = await login.json();
+  // The session is an httpOnly cookie, kept by the request context.
+  expect(login.headers()['set-cookie']).toMatch(/forgeshelf_session=.*HttpOnly/i);
+  expect(await login.json()).not.toHaveProperty('token');
 
-  const me = await request.get(`${api}/auth/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const me = await request.get(`${api}/auth/me`);
   expect(await me.json()).toMatchObject({ username: ADMIN_USERNAME, role: 'admin' });
 });
 
