@@ -32,6 +32,7 @@ Then sign in as `admin`, add a source such as `cli/cli`, and copy the install co
 | [docs/clients.md](docs/clients.md) | apt, dnf and F-Droid configuration, anonymous or with a read token; channels and environments |
 | [docs/configuration.md](docs/configuration.md) | Every setting, secrets and signing keys |
 | [docs/reference.md](docs/reference.md) | How it works, and the HTTP API |
+| [docs/external-auth.md](docs/external-auth.md) | Exploration: LDAP, OIDC and OAuth2 sign-in |
 | [docs/PLAN.md](docs/PLAN.md) | Design plan and task list (French) |
 
 ## Repository layout
