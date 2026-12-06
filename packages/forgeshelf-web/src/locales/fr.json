@@ -130,7 +130,7 @@
   "dashboard": {
     "title": "Tableau de bord",
     "sources": "Sources",
-    "enabled": "{n} activées",
+    "enabled": "aucune activée | 1 activée | {n} activées",
     "failing": "Sources en erreur",
     "seeBelow": "Voir la liste ci-dessous",
     "allGood": "Toutes les vérifications ont réussi",

@@ -92,6 +92,19 @@ describe('DashboardView', () => {
     expect(wrapper.get('[data-test="api-status"]').text()).toContain('Online (v1.2.3)');
   });
 
+  it('counts enabled sources with French plural forms', async () => {
+    i18n.global.locale.value = 'fr';
+    try {
+      vi.spyOn(client, 'listSources').mockResolvedValue([source({}), source({ id: 's2', enabled: false })]);
+      vi.spyOn(client, 'listEvents').mockResolvedValue([]);
+      const wrapper = await mountDashboard();
+      expect(wrapper.get('[data-test="kpi-sources"]').text()).toContain('1 activée');
+      expect(wrapper.get('[data-test="kpi-sources"]').text()).not.toContain('activées');
+    } finally {
+      i18n.global.locale.value = 'en';
+    }
+  });
+
   it('explains the empty states', async () => {
     vi.spyOn(client, 'listSources').mockResolvedValue([]);
     vi.spyOn(client, 'listEvents').mockResolvedValue([]);

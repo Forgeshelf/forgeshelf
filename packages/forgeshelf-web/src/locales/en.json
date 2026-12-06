@@ -130,7 +130,7 @@
   "dashboard": {
     "title": "Dashboard",
     "sources": "Sources",
-    "enabled": "{n} enabled",
+    "enabled": "none enabled | 1 enabled | {n} enabled",
     "failing": "Sources in error",
     "seeBelow": "See the list below",
     "allGood": "Every check succeeded",

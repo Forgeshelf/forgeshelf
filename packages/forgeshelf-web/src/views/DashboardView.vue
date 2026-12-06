@@ -31,7 +31,7 @@ const kpis = computed(() => [
     color: 'primary',
     label: t('dashboard.sources'),
     value: String(sources.value.length),
-    hint: t('dashboard.enabled', { n: sources.value.filter((s) => s.enabled).length }),
+    hint: t('dashboard.enabled', sources.value.filter((s) => s.enabled).length),
   },
   {
     key: 'failing',
