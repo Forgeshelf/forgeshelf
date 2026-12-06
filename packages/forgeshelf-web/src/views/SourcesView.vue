@@ -8,8 +8,10 @@ import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
+import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
+const auth = useAuth();
 
 const sources = ref<Source[]>([]);
 const loading = ref(true);
@@ -123,7 +125,14 @@ const headers = [
   <div class="d-flex align-center mb-6">
     <h1 class="text-h4">{{ t('sources.title') }}</h1>
     <v-spacer />
-    <v-btn color="accent" variant="flat" prepend-icon="mdi-plus" data-test="add-source" @click="openCreate">
+    <v-btn
+      v-if="auth.canMaintainInstance"
+      color="accent"
+      variant="flat"
+      prepend-icon="mdi-plus"
+      data-test="add-source"
+      @click="openCreate"
+    >
       {{ t('sources.add') }}
     </v-btn>
   </div>
@@ -185,6 +194,7 @@ const headers = [
         <v-chip v-else size="small" prepend-icon="mdi-timer-sand">{{ t('sources.statusPending') }}</v-chip>
       </template>
       <template #[`item.actions`]="{ item }">
+        <template v-if="auth.canMaintainSource(item.id)">
         <v-btn
           icon="mdi-sync"
           size="small"
@@ -211,6 +221,7 @@ const headers = [
           data-test="delete-source"
           @click="askDelete(item)"
         />
+        </template>
       </template>
     </v-data-table>
   </v-card>

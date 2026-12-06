@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { useDisplay } from 'vuetify';
@@ -16,14 +16,22 @@ const router = useRouter();
 const { mdAndUp } = useDisplay();
 const drawer = ref(mdAndUp.value);
 
-/** Navigation. Each feature adds its entry with its page. */
-const nav = [
+/** Navigation. Each feature adds its entry with its page; `visible` hides
+ *  pages the user has no use for. */
+const allNav = [
   { to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home', exact: true },
   // Not exact: stays highlighted on the detail pages below /sources.
   { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources', exact: false },
   { to: { name: 'repositories' }, icon: 'mdi-bookshelf', label: 'nav.repositories', exact: true },
-  { to: { name: 'tokens' }, icon: 'mdi-key-chain-variant', label: 'nav.tokens', exact: true },
+  {
+    to: { name: 'tokens' },
+    icon: 'mdi-key-chain-variant',
+    label: 'nav.tokens',
+    exact: true,
+    visible: () => auth.canMaintainInstance,
+  },
 ];
+const nav = computed(() => allNav.filter((item) => !('visible' in item) || item.visible?.()));
 
 const themes: { value: ThemePreference; icon: string; label: string }[] = [
   { value: 'light', icon: 'mdi-white-balance-sunny', label: 'settings.themeLight' },

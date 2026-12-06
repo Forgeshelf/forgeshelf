@@ -9,11 +9,23 @@ export interface Health {
 export type Role = 'admin' | 'user';
 
 /** A user account, as returned by `/api/v1/auth/me`. */
+export type GrantLevel = 'read' | 'maintain' | 'admin';
+
+/** What a user may do; the UI shows only these actions (the server still
+ *  checks every request). */
+export interface Permissions {
+  /** Highest level on the whole instance (`admin` for administrators). */
+  instance: GrantLevel | null;
+  shelves: Record<string, GrantLevel>;
+  sources: Record<string, GrantLevel>;
+}
+
 export interface User {
   id: string;
   username: string;
   displayName: string;
   role: Role;
+  permissions: Permissions;
 }
 
 export type PackageFormat = 'deb' | 'rpm' | 'apk';

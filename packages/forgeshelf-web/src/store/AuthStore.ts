@@ -1,7 +1,13 @@
-import type { User } from '@forgeshelf/client';
+import type { GrantLevel, User } from '@forgeshelf/client';
 import { defineStore } from 'pinia';
 
 import { client } from '@/services/client';
+
+const RANK: Record<GrantLevel, number> = { read: 1, maintain: 2, admin: 3 };
+
+function atLeast(level: GrantLevel | null | undefined, wanted: GrantLevel): boolean {
+  return level !== null && level !== undefined && RANK[level] >= RANK[wanted];
+}
 
 interface AuthState {
   /** RFC 3339 expiry of the session (the session itself is an httpOnly
@@ -23,6 +29,22 @@ export default defineStore('auth', {
     },
     isAdmin(state): boolean {
       return state.user?.role === 'admin';
+    },
+    /** Add sources, manage read tokens. */
+    canMaintainInstance(state): boolean {
+      return atLeast(state.user?.permissions?.instance, 'maintain');
+    },
+    /** Edit, check or delete this source. */
+    canMaintainSource(state): (id: string) => boolean {
+      return (id) =>
+        atLeast(state.user?.permissions?.instance, 'maintain') ||
+        atLeast(state.user?.permissions?.sources[id], 'maintain');
+    },
+    /** Change this shelf's visibility. */
+    canAdminShelf(state): (id: string) => boolean {
+      return (id) =>
+        atLeast(state.user?.permissions?.instance, 'admin') ||
+        atLeast(state.user?.permissions?.shelves[id], 'admin');
     },
   },
   actions: {

@@ -7,7 +7,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
-import useAuthStore from '@/store/AuthStore';
+import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
 
@@ -16,7 +16,7 @@ const signingKey = ref<SigningKey | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 const snackbar = ref({ show: false, text: '', color: 'success' });
-const auth = useAuthStore();
+const auth = useAuth();
 
 const toToggle = ref<Shelf | null>(null);
 const confirmOpen = ref(false);
@@ -194,7 +194,7 @@ function channelLabel(channel: ShelfChannel): string {
             <router-link :to="{ name: 'sources' }">{{ t('repositories.addSource') }}</router-link>
           </div>
         </v-card-text>
-        <v-card-actions v-if="auth.isAdmin && shelf.format !== 'fdroid'">
+        <v-card-actions v-if="auth.canAdminShelf(shelf.id) && shelf.format !== 'fdroid'">
           <v-btn
             variant="text"
             size="small"

@@ -7,9 +7,11 @@ import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { formatBytes, intervalLabel, relativeTime } from '@/services/format';
+import { useAuth } from '@/store';
 
 const props = defineProps<{ id: string }>();
 const { t, locale } = useI18n();
+const auth = useAuth();
 
 const source = ref<Source | null>(null);
 const releases = ref<Release[]>([]);
@@ -174,12 +176,14 @@ function rules(s: Source): { label: string; value: string }[] {
       </v-chip>
       <v-chip v-if="!source.enabled" size="small">{{ t('sources.disabled') }}</v-chip>
       <v-spacer />
+      <template v-if="auth.canMaintainSource(source.id)">
       <v-btn variant="outlined" prepend-icon="mdi-sync" :disabled="!source.enabled" data-test="poll-source" @click="poll">
         {{ t('sources.pollNow') }}
       </v-btn>
       <v-btn color="accent" variant="flat" prepend-icon="mdi-pencil" data-test="edit-source" @click="dialog = true">
         {{ t('sources.edit') }}
       </v-btn>
+      </template>
     </div>
 
     <v-alert

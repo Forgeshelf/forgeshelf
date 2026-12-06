@@ -53,6 +53,7 @@ async fn login_sets_an_http_only_session_cookie_that_opens_me() {
     assert_eq!(body["user"]["role"], "admin");
     assert!(body["user"].get("passwordHash").is_none());
     assert!(body.get("token").is_none(), "scripts never see the session");
+    assert_eq!(body["user"]["permissions"]["instance"], "admin");
 
     let resp = test::call_service(
         &app,
@@ -181,4 +182,36 @@ async fn repeated_failures_lock_the_account_for_a_while() {
         .parse()
         .unwrap();
     assert!(retry > 0 && retry <= 15 * 60, "{retry}");
+}
+
+#[actix_web::test]
+async fn me_lists_the_permissions_of_the_user() {
+    use shelf_core::access::{Object, Subject};
+    use shelf_core::model::GrantLevel;
+
+    let repo = common::repo().await;
+    let bob = common::create_user(&repo, "bob", Role::User).await;
+    let source = uuid::Uuid::now_v7();
+    shelf_persistence::entity::grant::ActiveModel {
+        id: Set(uuid::Uuid::now_v7()),
+        subject_kind: Set(Subject::User(bob.id).kind().as_str().into()),
+        subject_id: Set(bob.id),
+        object_kind: Set(Object::Source(source).kind().as_str().into()),
+        object_id: Set(source),
+        level: Set(GrantLevel::Maintain.as_str().into()),
+        created_by: Set(None),
+        created_at: Set(Utc::now()),
+    }
+    .insert(repo.connection())
+    .await
+    .unwrap();
+    let app = common::app(repo).await;
+    let token = common::token(&bob);
+    let body: Value = test::read_body_json(test::call_service(&app, me(Some(&token))).await).await;
+    assert_eq!(body["permissions"]["instance"], Value::Null);
+    assert_eq!(
+        body["permissions"]["sources"][source.to_string()],
+        "maintain"
+    );
+    assert_eq!(body["permissions"]["shelves"], json!({}));
 }

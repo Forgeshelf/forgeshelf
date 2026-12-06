@@ -45,7 +45,13 @@ describe('LoginView', () => {
   it('goes back to the requested page after login', async () => {
     vi.spyOn(client, 'login').mockResolvedValue({
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' },
+      user: {
+        id: 'u1',
+        username: 'alice',
+        displayName: 'Alice',
+        role: 'user',
+        permissions: { instance: 'read', shelves: {}, sources: {} },
+      },
     });
     const { wrapper, router } = await mountLogin('/login?redirect=%2F%3Ftab%3Dreleases');
     await fill(wrapper);
@@ -56,7 +62,13 @@ describe('LoginView', () => {
   it('never redirects to another site', async () => {
     vi.spyOn(client, 'login').mockResolvedValue({
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' },
+      user: {
+        id: 'u1',
+        username: 'alice',
+        displayName: 'Alice',
+        role: 'user',
+        permissions: { instance: 'read', shelves: {}, sources: {} },
+      },
     });
     const { wrapper, router } = await mountLogin('/login?redirect=//evil.example');
     await fill(wrapper);

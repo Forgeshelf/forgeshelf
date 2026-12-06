@@ -105,6 +105,44 @@ impl GrantLevel {
     }
 }
 
+/// What a user may do, summed up from their grants, for a client to show
+/// only the actions it may take. The server still checks every request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Permissions {
+    /// Highest level on the whole instance (`admin` for instance admins).
+    pub instance: Option<GrantLevel>,
+    pub shelves: std::collections::BTreeMap<Uuid, GrantLevel>,
+    pub sources: std::collections::BTreeMap<Uuid, GrantLevel>,
+}
+
+impl Permissions {
+    /// `is_admin`: an instance administrator, who passes every check.
+    pub fn of(subject: Subject, is_admin: bool, grants: &[Grant]) -> Self {
+        let mut perms = Self {
+            instance: is_admin.then_some(GrantLevel::Admin),
+            ..Self::default()
+        };
+        let higher = |current: Option<GrantLevel>, level: GrantLevel| match current {
+            Some(c) if c.implied().len() >= level.implied().len() => c,
+            _ => level,
+        };
+        for grant in grants.iter().filter(|g| g.subject == subject) {
+            match grant.object {
+                Object::Instance => perms.instance = Some(higher(perms.instance, grant.level)),
+                Object::Shelf(id) => {
+                    let level = higher(perms.shelves.get(&id).copied(), grant.level);
+                    perms.shelves.insert(id, level);
+                }
+                Object::Source(id) => {
+                    let level = higher(perms.sources.get(&id).copied(), grant.level);
+                    perms.sources.insert(id, level);
+                }
+            }
+        }
+        perms
+    }
+}
+
 /// A stored permission grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
@@ -183,5 +221,35 @@ mod tests {
             })
         );
         assert_eq!(private.implicit_grant(), None);
+    }
+
+    #[test]
+    fn permissions_keep_the_highest_level_per_object() {
+        let user = Subject::User(Uuid::now_v7());
+        let shelf = Uuid::now_v7();
+        let grant = |object, level| Grant {
+            subject: user,
+            object,
+            level,
+        };
+        let grants = [
+            grant(Object::Instance, GrantLevel::Read),
+            grant(Object::Instance, GrantLevel::Maintain),
+            grant(Object::Shelf(shelf), GrantLevel::Admin),
+            grant(Object::Shelf(shelf), GrantLevel::Read),
+            Grant {
+                subject: Subject::Anonymous,
+                object: Object::Instance,
+                level: GrantLevel::Admin,
+            },
+        ];
+        let perms = Permissions::of(user, false, &grants);
+        assert_eq!(perms.instance, Some(GrantLevel::Maintain));
+        assert_eq!(perms.shelves[&shelf], GrantLevel::Admin);
+        assert!(perms.sources.is_empty());
+        assert_eq!(
+            Permissions::of(user, true, &[]).instance,
+            Some(GrantLevel::Admin)
+        );
     }
 }

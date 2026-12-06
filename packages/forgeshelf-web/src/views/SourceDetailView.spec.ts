@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { createVuetify } from 'vuetify';
 
 import i18n from '@/plugins/i18n';
+import { signInAs } from '@/test/session';
 import { routes } from '@/router';
 import { client } from '@/services/client';
 import SourceDetailView from '@/views/SourceDetailView.vue';
@@ -67,7 +68,10 @@ async function mountDetail() {
 }
 
 describe('SourceDetailView', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    signInAs();
+  });
 
   it('shows the source, its rules and its releases with packages', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue(source);

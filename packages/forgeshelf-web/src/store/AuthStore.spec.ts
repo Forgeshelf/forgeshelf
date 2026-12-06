@@ -4,7 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { client } from '@/services/client';
 import useAuth from '@/store/AuthStore';
 
-const user = { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin' as const };
+const user = {
+  id: 'u1',
+  username: 'alice',
+  displayName: 'Alice',
+  role: 'admin' as const,
+  permissions: { instance: 'admin' as const, shelves: {}, sources: {} },
+};
 
 function inHours(h: number): string {
   return new Date(Date.now() + h * 3600_000).toISOString();
@@ -46,6 +52,23 @@ describe('AuthStore', () => {
     const auth = useAuth();
     await auth.login('alice', 'pw');
     expect(Object.keys(auth.$state).sort()).toEqual(['expiresAt', 'user']);
+  });
+
+  it('derives what the user may do from their permissions', () => {
+    const auth = useAuth();
+    auth.$patch({
+      expiresAt: inHours(1),
+      user: {
+        ...user,
+        role: 'user',
+        permissions: { instance: 'read', shelves: { sh1: 'admin' }, sources: { s1: 'maintain' } },
+      },
+    });
+    expect(auth.canMaintainInstance).toBe(false);
+    expect(auth.canMaintainSource('s1')).toBe(true);
+    expect(auth.canMaintainSource('s2')).toBe(false);
+    expect(auth.canAdminShelf('sh1')).toBe(true);
+    expect(auth.canAdminShelf('sh2')).toBe(false);
   });
 
   it('refreshes the user only when signed in', async () => {

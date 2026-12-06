@@ -2,7 +2,10 @@ use actix_web::cookie::{Cookie, SameSite};
 use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use shelf_core::repository::UserRepository;
+use std::collections::BTreeMap;
+
+use shelf_core::access::{Permissions, Subject};
+use shelf_core::repository::{AccessRepository, UserRepository};
 use shelf_core::user::User;
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
@@ -17,6 +20,35 @@ pub struct LoginRequest {
     password: String,
 }
 
+/// What the user may do, for the UI to show only the actions they can take
+/// (the server still checks every request).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionsView {
+    /// Highest level on the whole instance: `read`, `maintain`, `admin`.
+    instance: Option<&'static str>,
+    shelves: BTreeMap<Uuid, &'static str>,
+    sources: BTreeMap<Uuid, &'static str>,
+}
+
+impl From<Permissions> for PermissionsView {
+    fn from(p: Permissions) -> Self {
+        Self {
+            instance: p.instance.map(|l| l.as_str()),
+            shelves: p
+                .shelves
+                .into_iter()
+                .map(|(id, l)| (id, l.as_str()))
+                .collect(),
+            sources: p
+                .sources
+                .into_iter()
+                .map(|(id, l)| (id, l.as_str()))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserView {
@@ -24,17 +56,18 @@ pub struct UserView {
     username: String,
     display_name: String,
     role: &'static str,
+    permissions: PermissionsView,
 }
 
-impl From<&User> for UserView {
-    fn from(user: &User) -> Self {
-        Self {
-            id: user.id,
-            username: user.username.clone(),
-            display_name: user.display_name.clone(),
-            role: user.role.as_str(),
-        }
-    }
+async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, ApiError> {
+    let grants = repo.list_grants().await?;
+    Ok(UserView {
+        id: user.id,
+        username: user.username.clone(),
+        display_name: user.display_name.clone(),
+        role: user.role.as_str(),
+        permissions: Permissions::of(Subject::User(user.id), user.is_admin(), &grants).into(),
+    })
 }
 
 /// The session itself is in the httpOnly cookie: scripts never see it.
@@ -115,7 +148,7 @@ pub async fn login(
         .cookie(session_cookie(&req, token, settings.ttl()))
         .json(LoginResponse {
             expires_at,
-            user: UserView::from(&user),
+            user: user_view(&repo, &user).await?,
         }))
 }
 
@@ -130,7 +163,10 @@ pub async fn logout(req: HttpRequest) -> HttpResponse {
         .finish()
 }
 
-/// `GET /api/v1/auth/me`
-pub async fn me(auth: AuthUser) -> web::Json<UserView> {
-    web::Json(UserView::from(&auth.0))
+/// `GET /api/v1/auth/me`: the user and their permissions.
+pub async fn me(
+    auth: AuthUser,
+    repo: web::Data<SeaOrmRepository>,
+) -> Result<web::Json<UserView>, ApiError> {
+    Ok(web::Json(user_view(&repo, &auth.0).await?))
 }
