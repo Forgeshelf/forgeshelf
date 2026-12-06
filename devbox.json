@@ -15,6 +15,7 @@
     "nodejs":        "26.14.0",
     "bun":           "1.4.4",
     "go-task":       "3.53.1",
+    "podman-compose": "1.6.0",
     "github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980#playwright-driver.browsers-chromium": ""
   },
   "shell": {

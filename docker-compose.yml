@@ -1,6 +1,7 @@
 name: "forgeshelf"
 
-# Self-hosted stack: PostgreSQL + backend + web front (Caddy).
+# Development stack, built from this checkout: PostgreSQL + backend + web
+# front (Caddy). To deploy published images, see deploy/.
 # Required: POSTGRES_PASSWORD, JWT_SECRET. First run: FORGESHELF_ADMIN_PASSWORD.
 # For SQLite instead of PostgreSQL, drop the db service and set
 # DATABASE_URL="sqlite:///app/data/forgeshelf.db?mode=rwc" (the image default).
@@ -41,6 +42,9 @@ services:
       FORGESHELF_GITHUB_TOKEN: "${FORGESHELF_GITHUB_TOKEN:-}"
       FORGESHELF_ALLOWED_ORIGINS: "${FORGESHELF_ALLOWED_ORIGINS:-}"
       FORGESHELF_SIGNING_KEY_PASSPHRASE: "${FORGESHELF_SIGNING_KEY_PASSPHRASE:-}"
+      FORGESHELF_PUBLIC_URL: "${FORGESHELF_PUBLIC_URL:-}"
+      FORGESHELF_CACHE_MAX_SIZE: "${FORGESHELF_CACHE_MAX_SIZE:-}"
+      FORGESHELF_CACHE_MAX_IDLE_DAYS: "${FORGESHELF_CACHE_MAX_IDLE_DAYS:-}"
       # Only Caddy reaches this service: trust its X-Forwarded-For.
       FORGESHELF_TRUSTED_PROXY: "1"
       RUST_LOG: "${RUST_LOG:-info}"

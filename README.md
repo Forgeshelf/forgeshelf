@@ -114,14 +114,26 @@ Two images, built from [`docker/`](docker):
 - **`forgeshelf-http`**: the `forgeshelf` binary (Debian trixie slim, non-root, data in `/app/data`, SQLite by default).
 - **`forgeshelf-web`**: the built front served by Caddy, which also proxies `/api/*`, `/health`, `/apt/*`, `/rpm/*`, `/fdroid/*` and `/s/*` to the backend.
 
-[`docker-compose.yml`](docker-compose.yml) runs them with PostgreSQL 19:
+The images are published to `git.plopoyop.me/clement/forgeshelf/forgeshelf-http` and `…/forgeshelf-web`, tagged with the version (`v0.1.0`) and `latest`. [`deploy/`](deploy) runs them:
+
+- [`compose.sqlite.yml`](deploy/compose.sqlite.yml): the backend with SQLite, and the front.
+- [`compose.postgres.yml`](deploy/compose.postgres.yml): the same with PostgreSQL 19.
 
 ```bash
-export POSTGRES_PASSWORD=… JWT_SECRET="$(openssl rand -base64 48)" FORGESHELF_ADMIN_PASSWORD=…
-task docker:up        # http://localhost:8081
+cp deploy/compose.sqlite.yml deploy/.env.example /srv/forgeshelf/ && cd /srv/forgeshelf
+mv .env.example .env   # JWT_SECRET, FORGESHELF_PUBLIC_URL, FORGESHELF_ADMIN_PASSWORD…
+docker compose -f compose.sqlite.yml up -d   # http://localhost:8081
 ```
 
-`task docker:build`, `task docker:push` and `task docker:release` use Docker when available, Podman otherwise.
+Put a TLS reverse proxy in front: Caddy answers on `WEB_HTTP_PORT`, plain HTTP. Behind it, `FORGESHELF_PUBLIC_URL` is the public HTTPS address.
+
+To build from this checkout, [`docker-compose.yml`](docker-compose.yml) runs the stack with PostgreSQL 19 (`task docker:up`, with `POSTGRES_PASSWORD`, `JWT_SECRET` and `FORGESHELF_ADMIN_PASSWORD` set).
+
+The image tasks use Docker when available, Podman otherwise:
+
+- `task docker:build` builds both images. `CARGO_BUILD_JOBS` limits the parallel jobs of the release build.
+- `task docker:release` builds them, tags them with the version from `Cargo.toml` and `latest`, and pushes them.
+- `task docker:smoke` builds them, starts `deploy/compose.sqlite.yml` with `podman-compose`, and checks the front, sign-in and the apt, rpm and F-Droid repositories through Caddy.
 
 ## License
 

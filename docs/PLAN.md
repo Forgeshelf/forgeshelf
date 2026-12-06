@@ -258,7 +258,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
 
 ### Phase 7 — Exploitation (≈ 4 j)
-- [ ] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
+- [x] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
 - [ ] 7.2 Envoyer les notifications de nouvelle release : webhook, ntfy, email
 - [ ] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
 - [ ] 7.4 Ajouter les environnements (`prod` → snapshot X) avec promotion et rollback, en rafraîchissant `Date:`

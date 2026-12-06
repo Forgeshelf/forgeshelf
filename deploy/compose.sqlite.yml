@@ -1,0 +1,53 @@
+name: "forgeshelf"
+
+# Forgeshelf with SQLite: one backend container and the web front (Caddy).
+# Copy this file and .env.example next to each other, fill .env, then:
+#   docker compose -f compose.sqlite.yml up -d
+# Required: JWT_SECRET, FORGESHELF_PUBLIC_URL. First run:
+# FORGESHELF_ADMIN_PASSWORD.
+
+services:
+  http:
+    image: "${FORGESHELF_HTTP_IMAGE:-git.plopoyop.me/clement/forgeshelf/forgeshelf-http}:${FORGESHELF_VERSION:-latest}"
+    restart: "unless-stopped"
+    environment:
+      # The image default: the database file sits in the data volume.
+      DATABASE_URL: "sqlite:///app/data/forgeshelf.db?mode=rwc"
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required}"
+      JWT_TTL_HOURS: "${JWT_TTL_HOURS:-168}"
+      FORGESHELF_PUBLIC_URL: "${FORGESHELF_PUBLIC_URL:?FORGESHELF_PUBLIC_URL is required}"
+      FORGESHELF_ADMIN_USERNAME: "${FORGESHELF_ADMIN_USERNAME:-admin}"
+      FORGESHELF_ADMIN_PASSWORD: "${FORGESHELF_ADMIN_PASSWORD:-}"
+      FORGESHELF_GITHUB_TOKEN: "${FORGESHELF_GITHUB_TOKEN:-}"
+      FORGESHELF_SIGNING_KEY_PASSPHRASE: "${FORGESHELF_SIGNING_KEY_PASSPHRASE:-}"
+      FORGESHELF_CACHE_MAX_SIZE: "${FORGESHELF_CACHE_MAX_SIZE:-}"
+      FORGESHELF_CACHE_MAX_IDLE_DAYS: "${FORGESHELF_CACHE_MAX_IDLE_DAYS:-}"
+      # Only Caddy reaches this service: trust its X-Forwarded-For.
+      FORGESHELF_TRUSTED_PROXY: "1"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - "forgeshelf-data:/app/data"
+    networks:
+      - "internal"
+
+  web:
+    image: "${FORGESHELF_WEB_IMAGE:-git.plopoyop.me/clement/forgeshelf/forgeshelf-web}:${FORGESHELF_VERSION:-latest}"
+    restart: "unless-stopped"
+    depends_on:
+      - "http"
+    environment:
+      WEB_HTTP_PORT: "${WEB_HTTP_PORT:-8081}"
+      API_HOST: "http"
+      API_PORT: "8080"
+    ports:
+      - "${WEB_HTTP_PORT:-8081}:${WEB_HTTP_PORT:-8081}"
+    networks:
+      - "internal"
+
+networks:
+  internal:
+    driver: "bridge"
+
+volumes:
+  forgeshelf-data:
+    driver: "local"
