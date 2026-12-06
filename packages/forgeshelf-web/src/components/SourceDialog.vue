@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { PackageFormat, Source, SourceInput } from '@forgeshelf/client';
-import { computed, ref, watch } from 'vue';
+import type { PackageFormat, ReleasePreview, RepoSearchResult, Source, SourceInput } from '@forgeshelf/client';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import { client } from '@/services/client';
 import { intervalLabel, parseRepository } from '@/services/format';
 
 const props = defineProps<{
@@ -15,6 +16,9 @@ const props = defineProps<{
 const open = defineModel<boolean>({ required: true });
 const emit = defineEmits<{ submit: [input: SourceInput] }>();
 const { t } = useI18n();
+
+/** Pause after the last keystroke before asking the forge. */
+const DEBOUNCE_MS = 350;
 
 const FORMATS: { value: PackageFormat; label: string }[] = [
   { value: 'deb', label: '.deb (apt)' },
@@ -64,6 +68,90 @@ const valid = computed(
   () => parsed.value !== null && formats.value.length > 0 && keepRule(keepReleases.value) === true
 );
 
+// --- repository search and release preview ---------------------------
+
+const suggestions = ref<RepoSearchResult[]>([]);
+const picked = ref<string | null>(null);
+const preview = ref<ReleasePreview | null>(null);
+const previewState = ref<'idle' | 'loading' | 'none' | 'error'>('idle');
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
+let previewFor = '';
+
+watch(repository, (text) => {
+  clearTimeout(searchTimer);
+  suggestions.value = [];
+  // Only while creating, and not once a suggestion was picked.
+  if (props.source || text === picked.value || text.trim().length < 2) return;
+  searchTimer = setTimeout(async () => {
+    try {
+      const found = await client.searchRepositories(text.trim());
+      if (repository.value === text) suggestions.value = found.slice(0, 5);
+    } catch {
+      // No suggestions: typing owner/repo still works.
+    }
+  }, DEBOUNCE_MS);
+});
+
+function pick(found: RepoSearchResult) {
+  picked.value = `${found.owner}/${found.repo}`;
+  repository.value = picked.value;
+  suggestions.value = [];
+}
+
+watch(
+  parsed,
+  (target) => {
+    clearTimeout(previewTimer);
+    const key = target ? `${target.owner}/${target.repo}` : '';
+    if (key === previewFor) return;
+    previewFor = key;
+    preview.value = null;
+    previewState.value = 'idle';
+    if (!target) return;
+    previewTimer = setTimeout(async () => {
+      previewState.value = 'loading';
+      try {
+        const found = await client.previewRelease(target.owner, target.repo);
+        if (previewFor !== key) return;
+        preview.value = found;
+        previewState.value = 'idle';
+      } catch (e) {
+        if (previewFor !== key) return;
+        const status = (e as { status?: number }).status;
+        previewState.value = status === 404 ? 'none' : 'error';
+      }
+    }, DEBOUNCE_MS);
+  },
+  { immediate: true }
+);
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer);
+  clearTimeout(previewTimer);
+});
+
+/** Package assets of the previewed release, by format. */
+const detected = computed(() => {
+  const counts = new Map<PackageFormat, { served: number; ignored: number }>();
+  for (const asset of preview.value?.assets ?? []) {
+    if (!asset.format) continue;
+    const c = counts.get(asset.format) ?? { served: 0, ignored: 0 };
+    if (asset.verifiable) c.served++;
+    else c.ignored++;
+    counts.set(asset.format, c);
+  }
+  return FORMATS.filter((f) => counts.has(f.value)).map((f) => ({ ...f, ...counts.get(f.value)! }));
+});
+function detectedLabel(d: { label: string; served: number; ignored: number }): string {
+  const parts = [d.label, t('sources.previewServed', { n: d.served })];
+  if (d.ignored) parts.push(t('sources.previewIgnored', { n: d.ignored }));
+  return parts.join(' · ');
+}
+const servedFormats = computed(() => detected.value.filter((d) => d.served > 0).map((d) => d.value));
+const formatsMatch = computed(
+  () => servedFormats.value.length > 0 && [...formats.value].sort().join() === [...servedFormats.value].sort().join()
+);
+
 function submit() {
   if (!parsed.value) return;
   emit('submit', {
@@ -98,9 +186,64 @@ function submit() {
             density="comfortable"
             :error-messages="repository && !parsed ? [t('sources.repositoryInvalid')] : []"
             autofocus
-            class="mb-4"
+            class="mb-2"
             data-test="repository"
           />
+          <v-list
+            v-if="suggestions.length"
+            density="compact"
+            border
+            rounded
+            class="mb-4 py-0"
+            :aria-label="t('sources.suggestions')"
+            data-test="suggestions"
+          >
+            <v-list-item
+              v-for="found in suggestions"
+              :key="`${found.owner}/${found.repo}`"
+              :title="`${found.owner}/${found.repo}`"
+              :subtitle="found.description ?? undefined"
+              :data-test="`suggestion-${found.owner}-${found.repo}`"
+              @click="pick(found)"
+            >
+              <template #append>
+                <v-icon v-if="found.private" icon="mdi-lock" size="small" class="me-2" :aria-label="t('sources.private')" />
+                <span class="text-caption text-medium-emphasis text-no-wrap">★ {{ found.stars }}</span>
+              </template>
+            </v-list-item>
+          </v-list>
+
+          <div class="mb-4 text-body-2" aria-live="polite" data-test="preview">
+            <span v-if="previewState === 'loading'" class="text-medium-emphasis">{{ t('sources.previewLoading') }}</span>
+            <span v-else-if="previewState === 'none'" class="text-medium-emphasis">{{ t('sources.previewNone') }}</span>
+            <span v-else-if="previewState === 'error'" class="text-medium-emphasis">{{ t('sources.previewError') }}</span>
+            <template v-else-if="preview">
+              <div class="mb-1">{{ t('sources.previewRelease', { tag: preview.tag }) }}</div>
+              <div v-if="detected.length === 0" class="text-medium-emphasis">{{ t('sources.previewNoPackage') }}</div>
+              <div class="d-flex flex-wrap align-center ga-2">
+                <v-chip
+                  v-for="d in detected"
+                  :key="d.value"
+                  size="small"
+                  variant="tonal"
+                  :color="d.served ? 'success' : 'warning'"
+                  :data-test="`detected-${d.value}`"
+                >
+                  {{ detectedLabel(d) }}
+                </v-chip>
+                <v-btn
+                  v-if="servedFormats.length && !formatsMatch"
+                  size="small"
+                  variant="text"
+                  color="accent-text"
+                  data-test="use-detected"
+                  @click="formats = [...servedFormats]"
+                >
+                  {{ t('sources.useDetected') }}
+                </v-btn>
+              </div>
+            </template>
+          </div>
 
           <div id="source-formats-label" class="text-subtitle-2 mb-1">{{ t('sources.formats') }}</div>
           <v-chip-group

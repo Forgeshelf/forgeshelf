@@ -371,7 +371,12 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
         max_bytes: Some(1 << 20),
         max_idle: None,
     };
-    let janitor = shelf_http::janitor::Janitor::new(cache.clone(), Arc::new(repo.clone()), roomy);
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        roomy,
+    );
     assert_eq!(janitor.run(Utc::now()).await.unwrap().evicted_files, 0);
 
     // Over the size limit: evicted, then downloaded again on request.
@@ -379,7 +384,12 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
         max_bytes: Some(10_000),
         max_idle: None,
     };
-    let janitor = shelf_http::janitor::Janitor::new(cache.clone(), Arc::new(repo.clone()), tight);
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        tight,
+    );
     let summary = janitor.run(Utc::now()).await.unwrap();
     assert_eq!((summary.evicted_files, summary.evicted_bytes), (1, 25_000));
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
@@ -387,4 +397,63 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     assert!(!served.hit);
     let _: Vec<_> = served.body.collect().await;
     assert_eq!(forge.downloads(), 2);
+}
+
+#[actix_web::test]
+async fn statistics_show_usage_hit_rate_and_packages() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let admin =
+        common::token(&common::create_user(&repo, "admin", shelf_core::model::Role::Admin).await);
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge)).await;
+    let stats = || {
+        test::TestRequest::get()
+            .uri("/api/v1/cache")
+            .insert_header(("Authorization", format!("Bearer {admin}")))
+            .to_request()
+    };
+
+    let empty: serde_json::Value =
+        test::read_body_json(test::call_service(&app, stats()).await).await;
+    assert_eq!(empty["files"], 0);
+    assert!(empty["sinceStart"]["hitRate"].is_null());
+    assert_eq!(empty["maxBytes"], 1 << 30);
+    assert_eq!(empty["maxIdleDays"], 90);
+
+    // One download, then three hits.
+    let body = test::read_body(
+        test::call_service(
+            &app,
+            test::TestRequest::get().uri(&pool(&digest)).to_request(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(body.len(), 25_000);
+    wait_for_entry(&repo, &digest).await;
+    for _ in 0..3 {
+        test::read_body(
+            test::call_service(
+                &app,
+                test::TestRequest::get().uri(&pool(&digest)).to_request(),
+            )
+            .await,
+        )
+        .await;
+    }
+    let stats: serde_json::Value =
+        test::read_body_json(test::call_service(&app, stats()).await).await;
+    assert_eq!(
+        (stats["files"].as_u64(), stats["bytes"].as_u64()),
+        (Some(1), Some(25_000))
+    );
+    assert_eq!(stats["sinceStart"]["hits"], 3);
+    assert_eq!(stats["sinceStart"]["downloads"], 1);
+    assert_eq!(stats["sinceStart"]["hitRate"], 0.75);
+    let pkg = &stats["packages"][0];
+    assert_eq!(pkg["name"], "tool_1_amd64.deb");
+    assert_eq!(pkg["source"]["owner"], "o");
+    assert_eq!(pkg["hits"], 3);
 }

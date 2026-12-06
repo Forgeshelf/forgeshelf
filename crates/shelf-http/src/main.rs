@@ -113,9 +113,15 @@ async fn main() -> std::io::Result<()> {
     let janitor = Arc::new(shelf_http::janitor::Janitor::new(
         cache.clone(),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         config.cache_policy,
     ));
+    let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
+    let hub_data = web::Data::new(hub.clone());
+    let policy_data = web::Data::new(config.cache_policy);
+    let forge_data: web::Data<dyn shelf_forge::Forge> =
+        web::Data::from(forge.clone() as Arc<dyn shelf_forge::Forge>);
 
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
@@ -131,6 +137,7 @@ async fn main() -> std::io::Result<()> {
         )),
         janitor,
         index.clone(),
+        hub.clone(),
     );
 
     // Live events (new releases); later consumed by notifications and SSE.
@@ -147,7 +154,7 @@ async fn main() -> std::io::Result<()> {
             )),
         );
         let (trigger, requests) = PollTrigger::channel();
-        worker::spawn(Arc::new(poller), requests, index);
+        worker::spawn(Arc::new(poller), requests, index, hub.clone());
         log::info!(
             "background polling started (every {}s)",
             worker::TICK.as_secs()
@@ -181,6 +188,9 @@ async fn main() -> std::io::Result<()> {
             .app_data(signing.clone())
             .app_data(throttle.clone())
             .app_data(cache.clone())
+            .app_data(forge_data.clone())
+            .app_data(hub_data.clone())
+            .app_data(policy_data.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

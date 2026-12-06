@@ -11,6 +11,7 @@ mod repository;
 mod shelves;
 mod signing_keys;
 mod snapshots;
+mod tasks;
 
 pub use db::{connect, run_migrations};
 pub use migration::Migrator;

@@ -15,5 +15,6 @@ pub mod shelf;
 pub mod signing;
 pub mod snapshot;
 pub mod source;
+pub mod task;
 pub mod token;
 pub mod user;

@@ -37,6 +37,24 @@ test('repositories list one shelf per format and the signing key', async ({ page
   expect((await request.get(`${rpmUrl}/repodata/repomd.xml`)).status()).toBe(200);
 });
 
+test('installation commands point at the served repository and its key', async ({ page, request }) => {
+  await signIn(page);
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  const apt = page.getByTestId('install-apt');
+  await apt.getByRole('button', { name: 'Install' }).click();
+  const snippet = page.getByTestId('snippet-apt');
+  await expect(snippet).toContainText('Suites: stable');
+  const text = (await snippet.textContent()) ?? '';
+  const keyUrl = /curl -fsSL (\S+)/.exec(text)?.[1];
+  expect(keyUrl).toBeTruthy();
+  expect(await (await request.get(keyUrl!)).text()).toContain('BEGIN PGP PUBLIC KEY BLOCK');
+  const uri = /URIs: (\S+)/.exec(text)?.[1];
+  expect((await request.get(`${uri}/dists/stable/InRelease`)).status()).toBe(200);
+
+  await apt.getByTestId('install-prerelease').click();
+  await expect(snippet).toContainText('Suites: prerelease');
+});
+
 const REPOMD = '/rpm/stable/repodata/repomd.xml';
 
 function basic(token: string) {

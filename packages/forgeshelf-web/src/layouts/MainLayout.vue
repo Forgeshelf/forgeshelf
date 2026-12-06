@@ -21,11 +21,32 @@ const allNav = [
   { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources', exact: false },
   { to: { name: 'repositories' }, icon: 'mdi-bookshelf', label: 'nav.repositories', exact: true },
   {
+    to: { name: 'cache' },
+    icon: 'mdi-database',
+    label: 'nav.cache',
+    exact: true,
+    visible: () => auth.canReadInstance,
+  },
+  {
+    to: { name: 'tasks' },
+    icon: 'mdi-progress-clock',
+    label: 'nav.tasks',
+    exact: true,
+    visible: () => auth.canReadInstance,
+  },
+  {
     to: { name: 'tokens' },
     icon: 'mdi-key-chain-variant',
     label: 'nav.tokens',
     exact: true,
     visible: () => auth.canMaintainInstance,
+  },
+  {
+    to: { name: 'users' },
+    icon: 'mdi-account-multiple',
+    label: 'nav.users',
+    exact: true,
+    visible: () => auth.isAdmin,
   },
   { to: { name: 'settings' }, icon: 'mdi-cog', label: 'nav.settings', exact: true },
 ];

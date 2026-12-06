@@ -1251,3 +1251,57 @@ mod cache_entries {
         assert_eq!(order, ["a", "c", "b"]);
     }
 }
+
+mod tasks {
+    use chrono::{Duration, Utc};
+    use shelf_core::model::TaskStatus;
+    use shelf_core::repository::TaskRepository;
+    use shelf_core::task::{Task, TaskLogLine};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn task(kind: &str, started: chrono::DateTime<Utc>) -> Task {
+        Task {
+            id: Uuid::now_v7(),
+            kind: kind.into(),
+            status: TaskStatus::Failed,
+            source_id: None,
+            started_at: started,
+            finished_at: Some(started + Duration::seconds(2)),
+            summary: Some("did things".into()),
+            error: Some("boom".into()),
+            logs: vec![TaskLogLine {
+                at: started,
+                level: "warn",
+                message: "careful".into(),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn tasks_are_stored_listed_newest_first_and_pruned() {
+        let repo = repo().await;
+        let now = Utc::now();
+        let old = task("poll", now - Duration::days(10));
+        let new = task("publish", now);
+        repo.save_task(&old).await.unwrap();
+        repo.save_task(&new).await.unwrap();
+
+        let listed = repo.list_tasks(10).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(),
+            ["publish", "poll"]
+        );
+        let found = repo.find_task(new.id).await.unwrap().unwrap();
+        assert_eq!(found.logs, new.logs);
+        assert_eq!(
+            (found.summary.as_deref(), found.error.as_deref()),
+            (Some("did things"), Some("boom"))
+        );
+        assert_eq!(found.status, TaskStatus::Failed);
+
+        assert_eq!(repo.prune_tasks(now - Duration::days(7)).await.unwrap(), 1);
+        assert!(repo.find_task(old.id).await.unwrap().is_none());
+    }
+}

@@ -194,3 +194,130 @@ export interface ReadToken {
 export interface CreatedReadToken extends ReadToken {
   secret: string;
 }
+
+export type GrantObject = 'instance' | 'shelf' | 'source';
+
+/** A permission grant: a level on the whole instance, a shelf or a source. */
+export interface Grant {
+  object: GrantObject;
+  /** The shelf or source; absent for `instance`. */
+  id?: string;
+  level: GrantLevel;
+}
+
+/** An account, as administrators see it (`/api/v1/users`). */
+export interface ManagedUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: Role;
+  disabledAt: string | null;
+  createdAt: string;
+  grants: Grant[];
+}
+
+export interface NewUserInput {
+  username: string;
+  /** Defaults to the user name. */
+  displayName?: string;
+  password: string;
+  role: Role;
+}
+
+export interface UserUpdate {
+  displayName: string;
+  role: Role;
+  disabled: boolean;
+  /** A new password; absent keeps the current one. */
+  password?: string;
+}
+
+/** A repository found by `/api/v1/forge/repositories`. */
+export interface RepoSearchResult {
+  owner: string;
+  repo: string;
+  description: string | null;
+  stars: number;
+  private: boolean;
+}
+
+/** The latest release of a repository and what its assets would give
+ *  (`/api/v1/forge/preview`). */
+export interface ReleasePreview {
+  tag: string;
+  name: string | null;
+  prerelease: boolean;
+  publishedAt: string;
+  assets: {
+    name: string;
+    size: number;
+    /** Null for files that are not packages. */
+    format: PackageFormat | null;
+    /** Only packages with a SHA-256 published by the forge are served. */
+    verifiable: boolean;
+  }[];
+}
+
+export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor';
+export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export interface TaskLog {
+  at: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+/** A background task (`/api/v1/tasks`). */
+export interface Task {
+  id: string;
+  kind: TaskKind;
+  status: TaskStatus;
+  /** The source of a poll on demand. */
+  sourceId: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  summary: string | null;
+  error: string | null;
+  /** Only in `getTask`. */
+  logs?: TaskLog[];
+}
+
+export interface TaskList {
+  running: Task[];
+  /** Finished tasks that did something or failed, newest first. */
+  recent: Task[];
+}
+
+/** `log` event of the task stream. */
+export interface TaskLogEvent extends TaskLog {
+  taskId: string;
+}
+
+/** Binary cache statistics (`/api/v1/cache`). */
+export interface CacheStats {
+  files: number;
+  bytes: number;
+  /** Null: no size limit. */
+  maxBytes: number | null;
+  /** Null: files are never evicted for being unused. */
+  maxIdleDays: number | null;
+  downloadsInFlight: number;
+  /** Since the server started. */
+  sinceStart: {
+    hits: number;
+    downloads: number;
+    joined: number;
+    /** Share served from the cache; null before any request. */
+    hitRate: number | null;
+  };
+  /** Most requested first. */
+  packages: {
+    sha256: string;
+    name: string | null;
+    source: { id: string; owner: string; repo: string } | null;
+    size: number;
+    hits: number;
+    cachedAt: string;
+    lastAccessAt: string;
+  }[];
+}

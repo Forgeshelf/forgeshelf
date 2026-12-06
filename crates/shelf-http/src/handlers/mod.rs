@@ -1,9 +1,13 @@
 pub mod auth;
+pub mod cache_stats;
 pub mod error;
 pub mod events;
+pub mod forge;
 pub mod health;
 pub mod repos;
 pub mod shelves;
 pub mod signing;
 pub mod sources;
+pub mod tasks;
 pub mod tokens;
+pub mod users;

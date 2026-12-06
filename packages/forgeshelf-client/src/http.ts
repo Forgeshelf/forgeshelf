@@ -2,11 +2,20 @@ import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
 import type {
   ActivityEvent,
+  CacheStats,
   CreatedReadToken,
+  Grant,
+  ManagedUser,
+  NewUserInput,
+  UserUpdate,
   EventsSummary,
   Health,
   LoginResponse,
   ReadToken,
+  Task,
+  TaskList,
+  ReleasePreview,
+  RepoSearchResult,
   Release,
   Shelf,
   SigningKey,
@@ -149,6 +158,61 @@ export class ForgeshelfClient {
 
   revokeReadToken(id: string): Promise<void> {
     return this.request<void>(`/api/v1/read-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Repositories matching `query` (`name` or `owner/name`). */
+  searchRepositories(query: string): Promise<RepoSearchResult[]> {
+    return this.request<RepoSearchResult[]>(`/api/v1/forge/repositories?q=${encodeURIComponent(query)}`);
+  }
+
+  /** The latest release of a repository and its package assets. */
+  previewRelease(owner: string, repo: string): Promise<ReleasePreview> {
+    const query = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`;
+    return this.request<ReleasePreview>(`/api/v1/forge/preview?${query}`);
+  }
+
+  /** Binary cache usage and the most requested packages. */
+  getCacheStats(): Promise<CacheStats> {
+    return this.request<CacheStats>('/api/v1/cache');
+  }
+
+  /** Running tasks and the recent history. */
+  listTasks(): Promise<TaskList> {
+    return this.request<TaskList>('/api/v1/tasks');
+  }
+
+  /** A task with its logs. */
+  getTask(id: string): Promise<Task> {
+    return this.request<Task>(`/api/v1/tasks/${encodeURIComponent(id)}`);
+  }
+
+  /** Live task events (`task`, `log`, `lagged`), over the session cookie. */
+  taskEvents(): EventSource {
+    return new EventSource(`${this.baseUrl}/api/v1/tasks/events`, { withCredentials: !!this.baseUrl });
+  }
+
+  /** Accounts and their grants (administrators). */
+  listUsers(): Promise<ManagedUser[]> {
+    return this.request<ManagedUser[]>('/api/v1/users');
+  }
+
+  createUser(input: NewUserInput): Promise<ManagedUser> {
+    return this.request<ManagedUser>('/api/v1/users', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  updateUser(id: string, update: UserUpdate): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(update),
+    });
+  }
+
+  /** Replaces every grant of the user. */
+  setUserGrants(id: string, grants: Grant[]): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/grants`, {
+      method: 'PUT',
+      body: JSON.stringify(grants),
+    });
   }
 
   /** The key signing the repositories (public, no session needed). */

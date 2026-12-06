@@ -46,8 +46,9 @@ pub async fn app_with_trigger(
     repo: SeaOrmRepository,
     trigger: Option<PollTrigger>,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
-    let cache = test_cache(&repo, Arc::new(FileForge::default()));
-    app_with(repo, trigger, cache).await
+    let forge = Arc::new(FileForge::default());
+    let cache = test_cache(&repo, forge.clone());
+    app_full(repo, trigger, cache, forge).await
 }
 
 /// The application with a given binary cache.
@@ -55,6 +56,37 @@ pub async fn app_with(
     repo: SeaOrmRepository,
     trigger: Option<PollTrigger>,
     cache: shelf_http::cache::PackageCache,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    app_full(repo, trigger, cache, Arc::new(FileForge::default())).await
+}
+
+/// The application with a given binary cache and forge.
+pub async fn app_full(
+    repo: SeaOrmRepository,
+    trigger: Option<PollTrigger>,
+    cache: shelf_http::cache::PackageCache,
+    forge: Arc<FileForge>,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
+    build(repo, trigger, cache, forge, hub).await
+}
+
+/// The application with a task hub the test drives.
+pub async fn app_with_hub(
+    repo: SeaOrmRepository,
+    hub: shelf_http::task_hub::TaskHub,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let forge = Arc::new(FileForge::default());
+    let cache = test_cache(&repo, forge.clone());
+    build(repo, None, cache, forge, hub).await
+}
+
+async fn build(
+    repo: SeaOrmRepository,
+    trigger: Option<PollTrigger>,
+    cache: shelf_http::cache::PackageCache,
+    forge: Arc<FileForge>,
+    hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     test::init_service(
@@ -64,6 +96,12 @@ pub async fn app_with(
             .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
+            .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(shelf_core::cache::CachePolicy {
+                max_bytes: Some(1 << 30),
+                max_idle: Some(chrono::Duration::days(90)),
+            }))
+            .app_data(web::Data::from(forge as Arc<dyn shelf_forge::Forge>))
             .app_data(web::Data::new(
                 shelf_http::throttle::LoginThrottle::default(),
             ))
@@ -113,6 +151,10 @@ pub struct FileForge {
     pub downloads: std::sync::atomic::AtomicUsize,
     /// Pause between chunks: a slow download, for concurrent requests.
     pub chunk_delay: std::sync::Mutex<Option<std::time::Duration>>,
+    /// Releases of every repository, newest first; None: not found.
+    pub releases: std::sync::Mutex<Option<Vec<shelf_forge::ForgeRelease>>>,
+    /// Search results.
+    pub repos: std::sync::Mutex<Vec<shelf_forge::RepoSummary>>,
 }
 
 impl FileForge {
@@ -139,7 +181,35 @@ impl shelf_forge::Forge for FileForge {
         _: Option<&str>,
         _: usize,
     ) -> Result<shelf_forge::ReleaseList, shelf_forge::ForgeError> {
-        unimplemented!("not polled in these tests")
+        let releases = self
+            .releases
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(shelf_forge::ForgeError::NotFound)?;
+        Ok(shelf_forge::ReleaseList {
+            releases: shelf_forge::Changed::Modified {
+                value: releases,
+                etag: None,
+            },
+            rate_limit: None,
+        })
+    }
+
+    async fn search_repositories(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<shelf_forge::RepoSummary>, shelf_forge::ForgeError> {
+        Ok(self
+            .repos
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| format!("{}/{}", r.owner, r.repo).contains(query))
+            .take(limit)
+            .cloned()
+            .collect())
     }
 
     fn range_reader(&self, _: &str) -> Box<dyn shelf_core::range::RangeReader> {

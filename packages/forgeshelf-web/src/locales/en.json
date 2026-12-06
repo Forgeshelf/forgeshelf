@@ -8,7 +8,10 @@
     "sources": "Sources",
     "repositories": "Repositories",
     "tokens": "Read tokens",
-    "settings": "Settings"
+    "settings": "Settings",
+    "users": "Users",
+    "tasks": "Tasks",
+    "cache": "Cache"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -85,7 +88,17 @@
     "every6h": "Every 6 hours",
     "everyDay": "Every day",
     "everyMinutes": "Every {n} minutes",
-    "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000."
+    "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000.",
+    "suggestions": "Matching repositories",
+    "private": "Private repository",
+    "previewLoading": "Looking at the latest release…",
+    "previewNone": "No published release yet.",
+    "previewError": "The release could not be read: check the repository name, or the GitHub token for a private repository.",
+    "previewRelease": "Latest release {tag}:",
+    "previewNoPackage": "No .deb, .rpm or .apk file in it.",
+    "previewServed": "{n} served",
+    "previewIgnored": "{n} without SHA-256, ignored",
+    "useDetected": "Use these formats"
   },
   "detail": {
     "back": "Sources",
@@ -183,7 +196,16 @@
       "public": "The repository is now public."
     },
     "sourceDisabled": "disabled",
-    "keyUnavailable": "The signing key could not be read: {error}"
+    "keyUnavailable": "The signing key could not be read: {error}",
+    "install": {
+      "title": "Install",
+      "access": "Access",
+      "anonymous": "Anonymous",
+      "withToken": "With a read token",
+      "tokenHint": "Replace {placeholder} with a read token: tokens are shown only when created.",
+      "createToken": "Create a token",
+      "copy": "Copy the commands"
+    }
   },
   "tokens": {
     "title": "Read tokens",
@@ -246,5 +268,102 @@
       "429": "Too many requests: wait a moment.",
       "503": "The server is temporarily unavailable."
     }
+  },
+  "users": {
+    "title": "Users",
+    "intro": "Accounts of this interface. Administrators can do everything; other users only what their permissions allow.",
+    "create": "New user",
+    "user": "User",
+    "role": "Role",
+    "permissions": "Permissions",
+    "createdAt": "Created",
+    "disabled": "Disabled",
+    "everything": "Everything (administrator)",
+    "noGrant": "Nothing yet: can only sign in",
+    "instance": "Whole instance",
+    "unknownTarget": "Deleted item",
+    "shelfTarget": "Repository {name}",
+    "sourceTarget": "Source {name}",
+    "edit": "Edit account",
+    "editGrants": "Edit permissions",
+    "editTitle": "Account {name}",
+    "username": "Username",
+    "usernameHint": "Letters, digits, dots, dashes and underscores; it cannot change later.",
+    "displayName": "Display name",
+    "password": "Password",
+    "newPassword": "New password (leave empty to keep it)",
+    "passwordHint": "At least {n} characters.",
+    "roleHint": "Administrators manage users and pass every check.",
+    "disable": "Disabled",
+    "disableHint": "A disabled user can no longer sign in, and the read tokens they created stop working.",
+    "notYourself": "You cannot disable your own account.",
+    "saved": "Account “{name}” saved.",
+    "created": "User “{name}” created.",
+    "grantsSaved": "Permissions of “{name}” saved.",
+    "grantsTitle": "Permissions of {name}",
+    "grantsIntro": "A level includes the ones below it: admin includes maintain, which includes read.",
+    "instanceLevel": "On the whole instance",
+    "instanceHint": "Maintain: manage every source and read token. Admin: also repository visibility.",
+    "target": "Repository or source",
+    "levelLabel": "Level",
+    "addGrant": "Add a permission",
+    "level": {
+      "none": "None",
+      "read": "Read",
+      "maintain": "Maintain",
+      "admin": "Admin"
+    }
+  },
+  "tasks": {
+    "title": "Tasks",
+    "intro": "Background work: polls, header indexing, publications and the janitor. Rounds that found nothing to do are not kept; the history covers 7 days.",
+    "live": "Live",
+    "offline": "Reconnecting…",
+    "empty": "No task yet.",
+    "kind": "Task",
+    "status": "Status",
+    "result": "Result",
+    "started": "Started",
+    "duration": "Duration",
+    "seconds": "{n} s",
+    "minutes": "{n} min",
+    "noLogs": "No log line.",
+    "close": "Close",
+    "kinds": {
+      "poll": "Poll",
+      "index": "Header indexing",
+      "publish": "Publication",
+      "janitor": "Janitor"
+    },
+    "statuses": {
+      "queued": "Queued",
+      "running": "Running",
+      "succeeded": "Done",
+      "failed": "Failed"
+    }
+  },
+  "cache": {
+    "title": "Cache",
+    "intro": "Package files downloaded from the forges on their first request, then served from here.",
+    "refresh": "Refresh",
+    "size": "Size",
+    "files": "no file | one file | {n} files",
+    "limit": "limit {size}",
+    "noLimit": "no size limit",
+    "idle": "Files unused for {n} days are evicted.",
+    "noIdle": "Unused files are kept.",
+    "hitRate": "Hit rate",
+    "requests": "no request | one request | {n} requests",
+    "sinceStart": "Since the server started.",
+    "fromForge": "Downloads from the forge",
+    "joined": "no shared download | one request joined a download | {n} requests joined a download",
+    "inFlight": "{n} in progress",
+    "empty": "Nothing cached yet: package files arrive with their first download.",
+    "package": "Package",
+    "hits": "Hits",
+    "fileSize": "Size",
+    "lastAccess": "Last request",
+    "cachedAt": "Cached",
+    "unknown": "No longer listed"
   }
 }

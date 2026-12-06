@@ -150,6 +150,42 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('searches repositories and previews a release', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse([])));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.searchRepositories('cli/g h');
+    await client.previewRelease('cli', 'cli');
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual([
+      '/api/v1/forge/repositories?q=cli%2Fg%20h',
+      '/api/v1/forge/preview?owner=cli&repo=cli',
+    ]);
+  });
+
+  it('lists tasks and reads one with its logs', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listTasks();
+    await client.getTask('t1');
+    await client.getCacheStats();
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/tasks', '/api/v1/tasks/t1', '/api/v1/cache']);
+  });
+
+  it('manages users and their grants', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listUsers();
+    await client.createUser({ username: 'bob', password: 'long enough', role: 'user' });
+    await client.updateUser('u1', { displayName: 'Bob', role: 'user', disabled: true });
+    await client.setUserGrants('u1', [{ object: 'instance', level: 'read' }]);
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/users', 'GET', undefined],
+      ['/api/v1/users', 'POST', JSON.stringify({ username: 'bob', password: 'long enough', role: 'user' })],
+      ['/api/v1/users/u1', 'PUT', JSON.stringify({ displayName: 'Bob', role: 'user', disabled: true })],
+      ['/api/v1/users/u1/grants', 'PUT', JSON.stringify([{ object: 'instance', level: 'read' }])],
+    ]);
+  });
+
   it('returns the health of a degraded backend instead of failing', async () => {
     const degraded = { status: 'degraded', version: '0.1.0', database: 'down' };
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(degraded, 503));

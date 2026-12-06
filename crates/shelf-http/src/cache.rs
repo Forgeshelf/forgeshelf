@@ -87,12 +87,31 @@ impl Drop for Inflight {
 
 type InflightMap = Arc<Mutex<HashMap<String, Arc<Inflight>>>>;
 
+/// Requests served since the process started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheCounters {
+    /// Served from the cache.
+    pub hits: u64,
+    /// Started a download from the forge.
+    pub downloads: u64,
+    /// Joined a download already in flight.
+    pub joined: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    hits: std::sync::atomic::AtomicU64,
+    downloads: std::sync::atomic::AtomicU64,
+    joined: std::sync::atomic::AtomicU64,
+}
+
 pub struct PackageCache {
     store: BlobStore,
     forge: Arc<dyn Forge>,
     index: Arc<dyn CacheRepository>,
     spool_dir: PathBuf,
     inflight: InflightMap,
+    counters: Counters,
 }
 
 impl PackageCache {
@@ -111,6 +130,7 @@ impl PackageCache {
             index,
             spool_dir,
             inflight: Arc::default(),
+            counters: Counters::default(),
         }
     }
 
@@ -140,6 +160,16 @@ impl PackageCache {
             bytes += entry.size;
         }
         Ok((files, bytes))
+    }
+
+    /// Requests served since the process started.
+    pub fn counters(&self) -> CacheCounters {
+        use std::sync::atomic::Ordering::Relaxed;
+        CacheCounters {
+            hits: self.counters.hits.load(Relaxed),
+            downloads: self.counters.downloads.load(Relaxed),
+            joined: self.counters.joined.load(Relaxed),
+        }
     }
 
     /// Downloads in flight right now.
@@ -172,7 +202,9 @@ impl PackageCache {
         asset: &Asset,
         range: std::ops::Range<u64>,
     ) -> Result<Served, CacheError> {
+        use std::sync::atomic::Ordering::Relaxed;
         if let Some(served) = self.cached(asset, range.clone()).await? {
+            self.counters.hits.fetch_add(1, Relaxed);
             return Ok(served);
         }
         let joined = self
@@ -182,8 +214,15 @@ impl PackageCache {
             .get(&asset.sha256)
             .cloned();
         let inflight = match joined {
-            Some(inflight) => inflight,
-            None => self.start(asset).await?,
+            Some(inflight) => {
+                self.counters.joined.fetch_add(1, Relaxed);
+                inflight
+            }
+            None => {
+                let inflight = self.start(asset).await?;
+                self.counters.downloads.fetch_add(1, Relaxed);
+                inflight
+            }
         };
         Ok(Served {
             size: asset.size,

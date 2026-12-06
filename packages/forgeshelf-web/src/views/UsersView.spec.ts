@@ -1,0 +1,110 @@
+import type { ManagedUser, Shelf, Source } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { createVuetify } from 'vuetify';
+
+import i18n from '@/plugins/i18n';
+import { routes } from '@/router';
+import { client } from '@/services/client';
+import { signInAs } from '@/test/session';
+import UsersView from '@/views/UsersView.vue';
+
+const Inline = defineComponent({
+  setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
+});
+
+function user(username: string, overrides: Partial<ManagedUser> = {}): ManagedUser {
+  return {
+    id: username,
+    username,
+    displayName: username.toUpperCase(),
+    role: 'user',
+    disabledAt: null,
+    createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+    grants: [],
+    ...overrides,
+  };
+}
+
+const shelf = { id: 'sh1', format: 'apt', slug: 'default' } as Shelf;
+const source = { id: 'so1', owner: 'cli', repo: 'cli' } as Source;
+
+async function mountView(users: ManagedUser[]) {
+  signInAs();
+  vi.spyOn(client, 'listUsers').mockResolvedValue(users);
+  vi.spyOn(client, 'listSources').mockResolvedValue([source]);
+  vi.spyOn(client, 'listShelves').mockResolvedValue([shelf]);
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  await router.push('/users');
+  const wrapper = mount(UsersView, {
+    global: {
+      plugins: [createVuetify(), i18n, router],
+      stubs: { VDialog: Inline, VSnackbar: Inline },
+    },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe('UsersView', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('lists accounts with their role, state and permissions', async () => {
+    const wrapper = await mountView([
+      user('alice', { role: 'admin' }),
+      user('bob', {
+        disabledAt: new Date().toISOString(),
+        grants: [
+          { object: 'instance', level: 'read' },
+          { object: 'source', id: 'so1', level: 'maintain' },
+        ],
+      }),
+      user('carol'),
+    ]);
+    expect(wrapper.get('[data-test="user-alice"]').text()).toContain('Everything (administrator)');
+    expect(wrapper.get('[data-test="user-alice"]').find('[data-test="edit-grants"]').exists()).toBe(false);
+    const bob = wrapper.get('[data-test="user-bob"]');
+    expect(bob.find('[data-test="disabled"]').exists()).toBe(true);
+    expect(bob.get('[data-test="grants-summary"]').text()).toBe('Whole instance · Read, Source cli/cli · Maintain');
+    expect(wrapper.get('[data-test="user-carol"]').text()).toContain('Nothing yet');
+  });
+
+  it('creates a user once the form is valid', async () => {
+    const create = vi.spyOn(client, 'createUser').mockResolvedValue(user('dave'));
+    const wrapper = await mountView([]);
+    await wrapper.get('[data-test="create-user"]').trigger('click');
+    await wrapper.get('[data-test="user-username"] input').setValue('dave');
+    await wrapper.get('[data-test="user-password"] input').setValue('short');
+    expect(wrapper.get('[data-test="save-user"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="user-password"] input').setValue('long enough');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith({ username: 'dave', password: 'long enough', role: 'user' });
+    expect(wrapper.text()).toContain('User “dave” created.');
+  });
+
+  it('edits an account without changing the password when left empty', async () => {
+    const update = vi.spyOn(client, 'updateUser').mockResolvedValue(user('bob'));
+    const wrapper = await mountView([user('bob')]);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="user-display-name"] input').setValue('Bobby');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(update).toHaveBeenCalledWith('bob', { displayName: 'Bobby', role: 'user', disabled: false });
+  });
+
+  it('replaces the grants of a user', async () => {
+    const set = vi.spyOn(client, 'setUserGrants').mockResolvedValue(user('bob'));
+    const wrapper = await mountView([user('bob', { grants: [{ object: 'shelf', id: 'sh1', level: 'read' }] })]);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-grants"]').trigger('click');
+    expect(wrapper.find('[data-test="grant-row-0"]').exists()).toBe(true);
+    await wrapper.get('[data-test="add-grant"]').trigger('click');
+    // A row left without a target is ignored.
+    await wrapper.get('[data-test="save-grants"]').trigger('click');
+    await flushPromises();
+    expect(set).toHaveBeenCalledWith('bob', [{ object: 'shelf', id: 'sh1', level: 'read' }]);
+    expect(wrapper.text()).toContain('Permissions of “bob” saved.');
+  });
+});

@@ -72,6 +72,14 @@ pub struct Asset {
     pub format: PackageFormat,
 }
 
+/// Where a package file comes from: its name and source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetOrigin {
+    pub sha256: String,
+    pub name: String,
+    pub source_id: Uuid,
+}
+
 /// What a synchronization changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
