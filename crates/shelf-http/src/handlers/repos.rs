@@ -6,7 +6,7 @@
 //! paths (`by-hash`, `repodata/<sha256>-…`) are also served from its recent
 //! snapshots, so a client holding an older `InRelease` or `repomd.xml` never
 //! fails midway.
-//! Package files redirect to the forge until the binary cache takes over.
+//! Package files come from the lazy binary cache.
 
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
@@ -16,6 +16,7 @@ use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotReposit
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
 
+use crate::cache::{CacheError, PackageCache};
 use crate::handlers::error::ApiError;
 use crate::rbac::Rbac;
 use crate::signing::InstanceKey;
@@ -32,6 +33,7 @@ pub struct RepoContext {
     pub repo: web::Data<SeaOrmRepository>,
     pub rbac: web::Data<Rbac>,
     pub key: web::Data<InstanceKey>,
+    pub cache: web::Data<PackageCache>,
 }
 
 /// `GET|HEAD /apt/{tail}`
@@ -41,8 +43,14 @@ pub async fn apt(
     repo: web::Data<SeaOrmRepository>,
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
 ) -> Result<HttpResponse, ApiError> {
-    let ctx = RepoContext { repo, rbac, key };
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+    };
     serve(&req, &ctx, ShelfFormat::Apt, "default", &tail).await
 }
 
@@ -53,8 +61,14 @@ pub async fn rpm(
     repo: web::Data<SeaOrmRepository>,
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
 ) -> Result<HttpResponse, ApiError> {
-    let ctx = RepoContext { repo, rbac, key };
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+    };
     serve(&req, &ctx, ShelfFormat::Rpm, "default", &tail).await
 }
 
@@ -65,6 +79,7 @@ pub async fn shelf(
     repo: web::Data<SeaOrmRepository>,
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
 ) -> Result<HttpResponse, ApiError> {
     let (slug, format, tail) = path.into_inner();
     let format = match format.as_str() {
@@ -72,7 +87,12 @@ pub async fn shelf(
         "rpm" => ShelfFormat::Rpm,
         _ => return Err(not_found()),
     };
-    let ctx = RepoContext { repo, rbac, key };
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+    };
     serve(&req, &ctx, format, &slug, &tail).await
 }
 
@@ -104,7 +124,7 @@ async fn serve(
         // dists/<channel>/… and pool/… share the shelf root.
         ShelfFormat::Apt => {
             if let Some(rest) = tail.strip_prefix("pool/") {
-                return pool(ctx, format, rest).await;
+                return pool(req, ctx, format, rest).await;
             }
             let rest = tail.strip_prefix("dists/").ok_or_else(not_found)?;
             let (channel, _) = rest.split_once('/').ok_or_else(not_found)?;
@@ -114,7 +134,7 @@ async fn serve(
         ShelfFormat::Rpm => {
             let (channel, rest) = tail.split_once('/').ok_or_else(not_found)?;
             if let Some(rest) = rest.strip_prefix("pool/") {
-                return pool(ctx, format, rest).await;
+                return pool(req, ctx, format, rest).await;
             }
             (channel, rest)
         }
@@ -186,9 +206,10 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `pool/<xx>/<sha256>/<file name>`: the package file, from the forge for
-/// now (lazy cache in phase 4).
+/// `pool/<xx>/<sha256>/<file name>`: the package file, from the binary
+/// cache (downloaded from the forge on its first request).
 async fn pool(
+    req: &HttpRequest,
     ctx: &RepoContext,
     format: ShelfFormat,
     rest: &str,
@@ -205,9 +226,33 @@ async fn pool(
         .find_asset_by_sha256(format.package_format(), sha)
         .await?
         .ok_or_else(not_found)?;
-    Ok(HttpResponse::Found()
-        .insert_header((header::LOCATION, asset.download_url))
-        .finish())
+    let mut resp = HttpResponse::Ok();
+    resp.insert_header((header::CONTENT_TYPE, package_content_type(format)))
+        .insert_header((header::ETAG, format!("\"{sha}\"")))
+        .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"));
+    // HEAD tells the size without downloading anything.
+    if req.method() == actix_web::http::Method::HEAD {
+        return Ok(resp.no_chunking(asset.size).finish());
+    }
+    let served = ctx.cache.serve(&asset).await.map_err(|e| match e {
+        CacheError::Forge(shelf_forge::ForgeError::NotFound) => {
+            ApiError::BadGateway("the forge no longer has this file".into())
+        }
+        CacheError::Forge(e) => {
+            ApiError::BadGateway(format!("the forge could not provide the file: {e}"))
+        }
+        other => ApiError::Internal(other.to_string()),
+    })?;
+    resp.insert_header(("X-Cache", if served.hit { "HIT" } else { "MISS" }));
+    Ok(resp.no_chunking(served.size).streaming(served.body))
+}
+
+fn package_content_type(format: ShelfFormat) -> &'static str {
+    match format {
+        ShelfFormat::Apt => "application/vnd.debian.binary-package",
+        ShelfFormat::Rpm => "application/x-rpm",
+        ShelfFormat::Fdroid => "application/vnd.android.package-archive",
+    }
 }
 
 fn content_type(path: &str) -> &'static str {

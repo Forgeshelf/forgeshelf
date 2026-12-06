@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::handlers::error::ApiError;
 
 pub mod auth;
+pub mod cache;
 pub mod config;
 pub mod handlers;
 pub mod rbac;

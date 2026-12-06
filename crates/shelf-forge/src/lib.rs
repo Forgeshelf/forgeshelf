@@ -9,5 +9,5 @@ mod types;
 pub use github::GitHub;
 pub use range::HttpRangeReader;
 pub use types::{
-    Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
+    Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
 };

@@ -20,6 +20,8 @@ pub enum ApiError {
     UnsupportedMediaType(String),
     /// Too many attempts: retry after this many seconds.
     TooManyRequests(String, u64),
+    /// The forge failed to provide a file.
+    BadGateway(String),
     /// A required background service is off.
     Unavailable(String),
     /// Logged with the request id; the client only sees a generic message.
@@ -57,6 +59,7 @@ impl ApiError {
             | Self::PayloadTooLarge(m)
             | Self::UnsupportedMediaType(m)
             | Self::Unavailable(m)
+            | Self::BadGateway(m)
             | Self::TooManyRequests(m, _)
             | Self::Internal(m) => m,
             Self::Forbidden => "forbidden",
@@ -86,6 +89,7 @@ impl ResponseError for ApiError {
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::TooManyRequests(..) => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

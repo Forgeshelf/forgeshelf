@@ -5006,7 +5006,9 @@ name = "shelf-forge"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
+ "futures-util",
  "log",
  "reqwest",
  "serde",
@@ -5048,9 +5050,11 @@ dependencies = [
  "argon2 0.6.0",
  "async-trait",
  "base64 0.23.1",
+ "bytes",
  "casbin",
  "chrono",
  "env_logger",
+ "futures-util",
  "jsonwebtoken",
  "log",
  "rand 0.8.8",

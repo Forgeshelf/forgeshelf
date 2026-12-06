@@ -1,0 +1,221 @@
+//! Lazy binary cache behind the repositories' `pool/` paths.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use actix_web::http::Method;
+use actix_web::test;
+use chrono::Utc;
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
+use shelf_core::model::{ForgeKind, PackageFormat};
+use shelf_core::release::{AssetData, ReleaseData};
+use shelf_core::repository::{
+    CacheRepository, ForgeRepository, ReleaseRepository, SourceRepository,
+};
+use shelf_core::source::{SelectionRules, SourceInput};
+use shelf_persistence::SeaOrmRepository;
+
+const URL: &str = "https://github.com/o/r/releases/download/v1/tool_1_amd64.deb";
+
+fn package() -> Vec<u8> {
+    (0..25_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A repository with one .deb asset of `package()`'s size and the given hash.
+async fn repo_with(sha256: &str) -> SeaOrmRepository {
+    let repo = common::repo().await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "o".into(),
+                repo: "r".into(),
+                enabled: true,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    repo.sync_releases(
+        source.id,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "a".into(),
+                name: "tool_1_amd64.deb".into(),
+                size: package().len() as u64,
+                sha256: sha256.to_owned(),
+                download_url: URL.into(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    repo
+}
+
+fn pool(sha256: &str) -> String {
+    format!("/apt/pool/{}/{sha256}/tool_1_amd64.deb", &sha256[..2])
+}
+
+/// The entry is committed by the background fill: wait for it.
+async fn wait_for_entry(repo: &SeaOrmRepository, sha256: &str) -> shelf_core::cache::CacheEntry {
+    for _ in 0..100 {
+        if let Some(entry) = repo.find_cache_entry(sha256).await.unwrap() {
+            return entry;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{sha256} was never cached");
+}
+
+#[actix_web::test]
+async fn the_first_request_downloads_and_caches_then_the_cache_serves() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("x-cache").unwrap(), "MISS");
+    assert_eq!(resp.headers().get("content-length").unwrap(), "25000");
+    assert_eq!(
+        resp.headers().get("content-type").unwrap(),
+        "application/vnd.debian.binary-package"
+    );
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    let entry = wait_for_entry(&repo, &digest).await;
+    assert_eq!(entry.size, 25_000);
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.headers().get("x-cache").unwrap(), "HIT");
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 1, "served from the cache");
+    assert_eq!(
+        repo.find_cache_entry(&digest)
+            .await
+            .unwrap()
+            .unwrap()
+            .hit_count,
+        1
+    );
+}
+
+#[actix_web::test]
+async fn a_corrupt_download_is_never_cached_and_fails_the_response() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let mut corrupt = package();
+    corrupt[1234] ^= 0xff;
+    forge.serve(URL, corrupt);
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200, "headers left before the hash was known");
+    // The body ends on an error: the client never takes it for a valid file.
+    let mut body = std::pin::pin!(actix_web::body::to_bytes(resp.into_body()));
+    assert!((&mut body).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+
+    // Next request: downloaded again, not served from a bad copy.
+    test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(forge.downloads(), 2);
+}
+
+#[actix_web::test]
+async fn the_cache_fills_even_when_the_client_leaves() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let cache = common::test_cache(&repo, forge);
+    let asset = repo
+        .find_asset_by_sha256(PackageFormat::Deb, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut served = cache.serve(&asset).await.unwrap();
+    let _ = served.body.next().await;
+    drop(served); // the client hangs up after one chunk
+    assert_eq!(wait_for_entry(&repo, &digest).await.size, 25_000);
+}
+
+#[actix_web::test]
+async fn head_requests_never_download() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::default()
+            .method(Method::HEAD)
+            .uri(&pool(&digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("content-length").unwrap(), "25000");
+    assert_eq!(forge.downloads(), 0);
+}
+
+#[actix_web::test]
+async fn a_file_gone_from_the_forge_is_a_bad_gateway() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let app = common::app(repo).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 502);
+}

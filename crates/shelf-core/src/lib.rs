@@ -4,6 +4,7 @@
 //! their own crates and depend on it.
 
 pub mod access;
+pub mod cache;
 pub mod event;
 pub mod model;
 pub mod package;

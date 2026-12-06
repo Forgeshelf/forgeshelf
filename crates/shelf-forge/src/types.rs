@@ -1,5 +1,7 @@
 use async_trait::async_trait;
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use futures_util::stream::BoxStream;
 use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
@@ -123,4 +125,15 @@ pub trait Forge: Send + Sync {
     /// Ranged reads of an asset, from its `download_url`: package headers
     /// are parsed without downloading the package.
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader>;
+
+    /// Downloads a whole asset, as a stream: the binary cache fills itself
+    /// while serving the first client.
+    async fn download(&self, download_url: &str) -> Result<Download, ForgeError>;
+}
+
+/// An asset download in progress.
+pub struct Download {
+    /// Announced by the forge, when it does.
+    pub content_length: Option<u64>,
+    pub body: BoxStream<'static, Result<Bytes, ForgeError>>,
 }

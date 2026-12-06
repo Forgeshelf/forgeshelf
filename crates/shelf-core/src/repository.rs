@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::access::{Grant, ShelfAccess};
+use crate::cache::CacheEntry;
 use crate::event::{Event, NewEvent};
 use crate::model::{Channel, ForgeKind, ShelfFormat, Visibility};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
@@ -192,4 +193,20 @@ pub trait ReadTokenRepository: Send + Sync {
     async fn revoke_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<ReadToken>;
     async fn find_read_token_by_hash(&self, token_hash: &str) -> Result<Option<ReadToken>>;
     async fn touch_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<()>;
+}
+
+#[async_trait]
+pub trait CacheRepository: Send + Sync {
+    async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>>;
+    /// Record a verified file (replaces an entry with the same hash).
+    async fn commit_cache_entry(
+        &self,
+        sha256: &str,
+        size: u64,
+        storage_key: &str,
+        at: DateTime<Utc>,
+    ) -> Result<CacheEntry>;
+    /// A request served from the cache.
+    async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
+    async fn delete_cache_entry(&self, sha256: &str) -> Result<()>;
 }

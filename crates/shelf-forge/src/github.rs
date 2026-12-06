@@ -10,7 +10,7 @@ use shelf_core::range::RangeReader;
 
 use crate::range::HttpRangeReader;
 use crate::types::{
-    Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
+    Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -153,6 +153,37 @@ impl Forge for GitHub {
 
     /// Public assets only: the token is not sent. Private repositories go
     /// through the API asset endpoint (phase 4).
+    /// Public assets: no token sent (private repositories: phase 4.6).
+    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
+        use futures_util::TryStreamExt;
+        let resp = self
+            .client
+            .get(download_url)
+            // The bytes as published: their SHA-256 is checked.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+        match resp.status() {
+            s if s.is_success() => {}
+            StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::FORBIDDEN => {
+                return Err(ForgeError::NotFound);
+            }
+            other => {
+                return Err(ForgeError::Status {
+                    status: other.as_u16(),
+                });
+            }
+        }
+        Ok(Download {
+            content_length: resp.content_length(),
+            body: Box::pin(
+                resp.bytes_stream()
+                    .map_err(|e| ForgeError::Network(e.without_url().to_string())),
+            ),
+        })
+    }
+
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
         Box::new(HttpRangeReader::new(self.client.clone(), download_url))
     }

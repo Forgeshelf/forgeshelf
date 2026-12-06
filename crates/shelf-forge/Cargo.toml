@@ -10,6 +10,8 @@ description = "Forgeshelf forge clients (GitHub first, Forgejo and GitLab later)
 [dependencies]
 shelf-core.workspace = true
 async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
 chrono.workspace = true
 log.workspace = true
 reqwest.workspace = true

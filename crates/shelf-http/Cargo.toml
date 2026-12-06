@@ -21,6 +21,8 @@ shelf-storage.workspace = true
 shelf-sync.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
 rand.workspace = true
 sha2.workspace = true
 actix-cors.workspace = true
@@ -38,6 +40,10 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+shelf-storage.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 shelf-signing.workspace = true
 shelf-sync.workspace = true

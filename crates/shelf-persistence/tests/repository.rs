@@ -1147,3 +1147,34 @@ mod concurrency {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+mod cache_entries {
+    use chrono::{Duration, Utc};
+    use shelf_core::repository::CacheRepository;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn entries_are_committed_hit_and_deleted() {
+        let repo = repo().await;
+        let sha = "a".repeat(64);
+        assert!(repo.find_cache_entry(&sha).await.unwrap().is_none());
+
+        let t0 = Utc::now();
+        let entry = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/x", t0)
+            .await
+            .unwrap();
+        assert_eq!((entry.size, entry.hit_count), (1234, 0));
+
+        let t1 = t0 + Duration::minutes(5);
+        repo.record_cache_hit(&sha, t1).await.unwrap();
+        repo.record_cache_hit(&sha, t1).await.unwrap();
+        let entry = repo.find_cache_entry(&sha).await.unwrap().unwrap();
+        assert_eq!(entry.hit_count, 2);
+        assert_eq!(entry.last_access_at.timestamp(), t1.timestamp());
+
+        repo.delete_cache_entry(&sha).await.unwrap();
+        assert!(repo.find_cache_entry(&sha).await.unwrap().is_none());
+    }
+}
