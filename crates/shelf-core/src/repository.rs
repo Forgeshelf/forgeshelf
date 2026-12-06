@@ -4,10 +4,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::access::{Grant, ShelfAccess};
+use crate::access::{Grant, Object, ShelfAccess};
 use crate::cache::CacheEntry;
 use crate::event::{Event, NewEvent};
-use crate::model::{Channel, ForgeKind, ShelfFormat, Visibility};
+use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::shelf::Shelf;
@@ -15,7 +15,7 @@ use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::token::{NewReadToken, ReadToken};
-use crate::user::{NewUser, User};
+use crate::user::{NewUser, User, UserUpdate};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PersistenceError {
@@ -42,6 +42,10 @@ pub trait UserRepository: Send + Sync {
     async fn find_user(&self, id: Uuid) -> Result<Option<User>>;
     async fn find_user_by_username(&self, username: &str) -> Result<Option<User>>;
     async fn create_user(&self, user: NewUser) -> Result<User>;
+    /// Every account, by user name.
+    async fn list_users(&self) -> Result<Vec<User>>;
+    /// `NotFound` if the user is gone. Disabling keeps the first date.
+    async fn update_user(&self, id: Uuid, update: UserUpdate, at: DateTime<Utc>) -> Result<User>;
 }
 
 /// Everything the permission layer loads into casbin.
@@ -49,6 +53,14 @@ pub trait UserRepository: Send + Sync {
 pub trait AccessRepository: Send + Sync {
     async fn list_grants(&self) -> Result<Vec<Grant>>;
     async fn list_shelf_access(&self) -> Result<Vec<ShelfAccess>>;
+    /// Replace every grant of `user` with `grants`, in one transaction.
+    /// Reload the permissions afterwards.
+    async fn replace_user_grants(
+        &self,
+        user: Uuid,
+        grants: Vec<(Object, GrantLevel)>,
+        by: Uuid,
+    ) -> Result<()>;
 }
 
 #[async_trait]

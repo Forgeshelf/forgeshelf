@@ -1,0 +1,37 @@
+import { expect, test } from '@playwright/test';
+
+import { loginForm, signIn } from '../fixtures/ui';
+
+test('an administrator creates a maintainer, who sees only what they may use', async ({ page }) => {
+  const username = `maint-${Date.now()}`;
+  const password = 'e2e password';
+  await signIn(page);
+  await page.getByRole('link', { name: 'Users' }).click();
+  await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
+
+  await page.getByTestId('create-user').click();
+  await page.getByTestId('user-username').getByRole('textbox').fill(username);
+  await page.getByTestId('user-password').getByLabel('Password').fill(password);
+  await page.getByTestId('save-user').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`User “${username}” created.`);
+  const row = page.getByTestId(`user-${username}`);
+  await expect(row).toContainText('Nothing yet');
+
+  // Maintainer of the whole instance.
+  await row.getByTestId('edit-grants').click();
+  await page.getByTestId('instance-level').click();
+  await page.getByRole('option', { name: 'Maintain' }).click();
+  await page.getByTestId('save-grants').click();
+  await expect(row.getByTestId('grants-summary')).toHaveText('Whole instance · Maintain');
+
+  // Their own session: read tokens, but no user administration.
+  await page.getByTestId('user-menu').click();
+  await page.getByText('Sign out').click();
+  const form = await loginForm(page);
+  await form.username.fill(username);
+  await form.password.fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByTestId('user-menu').waitFor();
+  await expect(page.getByRole('link', { name: 'Read tokens' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0);
+});

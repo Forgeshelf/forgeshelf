@@ -238,7 +238,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 
 - [x] 5.0 Écrire le tableau de bord : nombre de sources, sources en erreur, nouvelles releases des 7 derniers jours, fil d'activité et état de l'API
 - [x] 5.1 Créer le layout, la page de login et le store d'auth Pinia, et compléter `@forgeshelf/client` au fil de l'API
-- [ ] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
+- [x] 5.1b Écrire la page Utilisateurs et permissions (admin, maintainer), branchée sur les grants casbin
 - [x] 5.2 Écrire la page Sources : liste (formats, dernière vérification, état), ajout depuis `owner/repo` ou une URL GitHub, choix des formats et filtres, édition, suppression avec confirmation, « Vérifier maintenant »
 - [ ] 5.2b Ajouter l'autocomplétion GitHub et l'aperçu des assets détectés par format, avec la route backend correspondante (recherche de dépôts, liste des assets de la dernière release)
 - [x] 5.3 Écrire le détail d'une Source : règles, dernière vérification et erreur, releases et paquets (taille, SHA-256, téléchargement), édition et « Vérifier maintenant ». L'état d'indexation des en-têtes y est affiché depuis la 2.4.

@@ -1,0 +1,293 @@
+//! User accounts and their permission grants: instance administrators only.
+
+use std::collections::BTreeMap;
+
+use actix_web::{HttpResponse, web};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use shelf_core::access::{Grant, Object, Subject};
+use shelf_core::model::{GrantLevel, ObjectKind, Role};
+use shelf_core::repository::{AccessRepository, ShelfRepository, SourceRepository, UserRepository};
+use shelf_core::user::{NewUser, User, UserUpdate};
+use shelf_persistence::SeaOrmRepository;
+use uuid::Uuid;
+
+use crate::auth::{AuthUser, hash_password};
+use crate::handlers::error::ApiError;
+use crate::handlers::tokens::reload;
+use crate::rbac::Rbac;
+
+const MIN_PASSWORD_LEN: usize = 8;
+const MAX_PASSWORD_LEN: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrantView {
+    /// `instance`, `shelf` or `source`.
+    object: String,
+    /// The shelf or source; absent for `instance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
+    /// `read`, `maintain` or `admin`.
+    level: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserAdminView {
+    id: Uuid,
+    username: String,
+    display_name: String,
+    role: &'static str,
+    disabled_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    grants: Vec<GrantView>,
+}
+
+fn view(user: User, grants: &[Grant]) -> UserAdminView {
+    let subject = Subject::User(user.id);
+    UserAdminView {
+        grants: grants
+            .iter()
+            .filter(|g| g.subject == subject)
+            .map(|g| GrantView {
+                object: g.object.kind().as_str().to_owned(),
+                id: (g.object != Object::Instance).then(|| g.object.id()),
+                level: g.level.as_str().to_owned(),
+            })
+            .collect(),
+        id: user.id,
+        username: user.username,
+        display_name: user.display_name,
+        role: user.role.as_str(),
+        disabled_at: user.disabled_at,
+        created_at: user.created_at,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateRequest {
+    username: String,
+    display_name: Option<String>,
+    password: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateRequest {
+    display_name: String,
+    role: String,
+    disabled: bool,
+    /// A new password; absent keeps the current one.
+    password: Option<String>,
+}
+
+async fn require_admin(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> {
+    auth.require(rbac, &[Object::Instance], GrantLevel::Admin)
+        .await
+}
+
+fn parse_role(role: &str) -> Result<Role, ApiError> {
+    role.parse()
+        .map_err(|_| ApiError::bad_request("role must be admin or user"))
+}
+
+fn check_username(username: &str) -> Result<(), ApiError> {
+    let valid = (1..=64).contains(&username.chars().count())
+        && username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "username must be 1 to 64 letters, digits, dots, dashes or underscores",
+        ))
+    }
+}
+
+fn check_display_name(name: &str) -> Result<(), ApiError> {
+    if (1..=100).contains(&name.chars().count()) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "display name must be 1 to 100 characters",
+        ))
+    }
+}
+
+async fn hash(password: String) -> Result<String, ApiError> {
+    let len = password.chars().count();
+    if !(MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&len) {
+        return Err(ApiError::bad_request(format!(
+            "password must be {MIN_PASSWORD_LEN} to {MAX_PASSWORD_LEN} characters"
+        )));
+    }
+    web::block(move || hash_password(&password))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+/// `GET /api/v1/users`
+pub async fn list(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+) -> Result<web::Json<Vec<UserAdminView>>, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let grants = repo.list_grants().await?;
+    Ok(web::Json(
+        repo.list_users()
+            .await?
+            .into_iter()
+            .map(|u| view(u, &grants))
+            .collect(),
+    ))
+}
+
+/// `POST /api/v1/users`: 201; 409 when the user name is taken.
+pub async fn create(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    body: web::Json<CreateRequest>,
+) -> Result<HttpResponse, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let body = body.into_inner();
+    let username = body.username.trim().to_owned();
+    check_username(&username)?;
+    let display_name = body
+        .display_name
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| username.clone());
+    check_display_name(&display_name)?;
+    if repo.find_user_by_username(&username).await?.is_some() {
+        return Err(ApiError::Conflict(format!(
+            "user {username:?} already exists"
+        )));
+    }
+    let user = repo
+        .create_user(NewUser {
+            username,
+            display_name,
+            password_hash: hash(body.password).await?,
+            role: parse_role(&body.role)?,
+        })
+        .await?;
+    Ok(HttpResponse::Created().json(view(user, &[])))
+}
+
+/// `PUT /api/v1/users/{id}`: display name, role, disabled, password.
+/// Administrators cannot demote or disable themselves, and an instance
+/// keeps at least one active administrator.
+pub async fn update(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+    body: web::Json<UpdateRequest>,
+) -> Result<web::Json<UserAdminView>, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let id = id.into_inner();
+    let body = body.into_inner();
+    let display_name = body.display_name.trim().to_owned();
+    check_display_name(&display_name)?;
+    let role = parse_role(&body.role)?;
+    let stays_admin = role == Role::Admin && !body.disabled;
+    if id == auth.0.id && !stays_admin {
+        return Err(ApiError::bad_request(
+            "you cannot remove your own administrator role or disable yourself",
+        ));
+    }
+    let users = repo.list_users().await?;
+    let target = users
+        .iter()
+        .find(|u| u.id == id)
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    let other_admins = users
+        .iter()
+        .filter(|u| u.id != id && u.is_admin() && !u.is_disabled())
+        .count();
+    if target.is_admin() && !target.is_disabled() && !stays_admin && other_admins == 0 {
+        return Err(ApiError::bad_request("the last administrator must stay"));
+    }
+    let password_hash = match body.password {
+        Some(p) => Some(hash(p).await?),
+        None => None,
+    };
+    let user = repo
+        .update_user(
+            id,
+            UserUpdate {
+                display_name,
+                role,
+                disabled: body.disabled,
+                password_hash,
+            },
+            Utc::now(),
+        )
+        .await?;
+    // A disabled user's read tokens stop working: permissions change.
+    reload(&rbac, &repo).await?;
+    let grants = repo.list_grants().await?;
+    Ok(web::Json(view(user, &grants)))
+}
+
+/// `PUT /api/v1/users/{id}/grants`: replaces every grant of the user.
+/// Several grants on one object keep the highest level.
+pub async fn set_grants(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+    body: web::Json<Vec<GrantView>>,
+) -> Result<web::Json<UserAdminView>, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let id = id.into_inner();
+    let user = repo
+        .find_user(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    let shelves: Vec<Uuid> = repo.list_shelves().await?.iter().map(|s| s.id).collect();
+    let mut wanted: BTreeMap<(&'static str, Uuid), (Object, GrantLevel)> = BTreeMap::new();
+    for g in body.into_inner() {
+        let kind: ObjectKind = g
+            .object
+            .parse()
+            .map_err(|_| ApiError::bad_request("object must be instance, shelf or source"))?;
+        let level: GrantLevel = g
+            .level
+            .parse()
+            .map_err(|_| ApiError::bad_request("level must be read, maintain or admin"))?;
+        let object = match (kind, g.id) {
+            (ObjectKind::Instance, None) => Object::Instance,
+            (ObjectKind::Shelf, Some(shelf)) if shelves.contains(&shelf) => Object::Shelf(shelf),
+            (ObjectKind::Source, Some(source)) if repo.find_source(source).await?.is_some() => {
+                Object::Source(source)
+            }
+            (ObjectKind::Instance, Some(_)) => {
+                return Err(ApiError::bad_request("an instance grant takes no id"));
+            }
+            (_, None) => return Err(ApiError::bad_request("a shelf or source grant needs an id")),
+            (_, Some(other)) => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown shelf or source {other}"
+                )));
+            }
+        };
+        let key = (object.kind().as_str(), object.id());
+        let level = match wanted.get(&key) {
+            Some((_, current)) if current.implied().len() >= level.implied().len() => *current,
+            _ => level,
+        };
+        wanted.insert(key, (object, level));
+    }
+    let grants = wanted.into_values().collect();
+    repo.replace_user_grants(id, grants, auth.0.id).await?;
+    reload(&rbac, &repo).await?;
+    let grants = repo.list_grants().await?;
+    Ok(web::Json(view(user, &grants)))
+}

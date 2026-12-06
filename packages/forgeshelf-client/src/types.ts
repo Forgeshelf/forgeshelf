@@ -194,3 +194,40 @@ export interface ReadToken {
 export interface CreatedReadToken extends ReadToken {
   secret: string;
 }
+
+export type GrantObject = 'instance' | 'shelf' | 'source';
+
+/** A permission grant: a level on the whole instance, a shelf or a source. */
+export interface Grant {
+  object: GrantObject;
+  /** The shelf or source; absent for `instance`. */
+  id?: string;
+  level: GrantLevel;
+}
+
+/** An account, as administrators see it (`/api/v1/users`). */
+export interface ManagedUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: Role;
+  disabledAt: string | null;
+  createdAt: string;
+  grants: Grant[];
+}
+
+export interface NewUserInput {
+  username: string;
+  /** Defaults to the user name. */
+  displayName?: string;
+  password: string;
+  role: Role;
+}
+
+export interface UserUpdate {
+  displayName: string;
+  role: Role;
+  disabled: boolean;
+  /** A new password; absent keeps the current one. */
+  password?: string;
+}

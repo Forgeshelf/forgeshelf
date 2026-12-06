@@ -1,6 +1,11 @@
 export type {
   ActivityEvent,
   CreatedReadToken,
+  Grant,
+  GrantObject,
+  ManagedUser,
+  NewUserInput,
+  UserUpdate,
   EventsSummary,
   GrantLevel,
   Asset,

@@ -27,6 +27,13 @@ const allNav = [
     exact: true,
     visible: () => auth.canMaintainInstance,
   },
+  {
+    to: { name: 'users' },
+    icon: 'mdi-account-multiple',
+    label: 'nav.users',
+    exact: true,
+    visible: () => auth.isAdmin,
+  },
   { to: { name: 'settings' }, icon: 'mdi-cog', label: 'nav.settings', exact: true },
 ];
 const nav = computed(() => allNav.filter((item) => !('visible' in item) || item.visible?.()));

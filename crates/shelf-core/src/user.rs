@@ -35,3 +35,13 @@ pub struct NewUser {
     pub password_hash: String,
     pub role: Role,
 }
+
+/// Input of `UserRepository::update_user`: the editable fields.
+#[derive(Debug, Clone)]
+pub struct UserUpdate {
+    pub display_name: String,
+    pub role: Role,
+    pub disabled: bool,
+    /// A new password (Argon2id PHC string); None keeps the current one.
+    pub password_hash: Option<String>,
+}

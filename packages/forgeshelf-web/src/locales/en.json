@@ -8,7 +8,8 @@
     "sources": "Sources",
     "repositories": "Repositories",
     "tokens": "Read tokens",
-    "settings": "Settings"
+    "settings": "Settings",
+    "users": "Users"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -245,6 +246,51 @@
       "409": "This conflicts with existing data.",
       "429": "Too many requests: wait a moment.",
       "503": "The server is temporarily unavailable."
+    }
+  },
+  "users": {
+    "title": "Users",
+    "intro": "Accounts of this interface. Administrators can do everything; other users only what their permissions allow.",
+    "create": "New user",
+    "user": "User",
+    "role": "Role",
+    "permissions": "Permissions",
+    "createdAt": "Created",
+    "disabled": "Disabled",
+    "everything": "Everything (administrator)",
+    "noGrant": "Nothing yet: can only sign in",
+    "instance": "Whole instance",
+    "unknownTarget": "Deleted item",
+    "shelfTarget": "Repository {name}",
+    "sourceTarget": "Source {name}",
+    "edit": "Edit account",
+    "editGrants": "Edit permissions",
+    "editTitle": "Account {name}",
+    "username": "Username",
+    "usernameHint": "Letters, digits, dots, dashes and underscores; it cannot change later.",
+    "displayName": "Display name",
+    "password": "Password",
+    "newPassword": "New password (leave empty to keep it)",
+    "passwordHint": "At least {n} characters.",
+    "roleHint": "Administrators manage users and pass every check.",
+    "disable": "Disabled",
+    "disableHint": "A disabled user can no longer sign in, and the read tokens they created stop working.",
+    "notYourself": "You cannot disable your own account.",
+    "saved": "Account “{name}” saved.",
+    "created": "User “{name}” created.",
+    "grantsSaved": "Permissions of “{name}” saved.",
+    "grantsTitle": "Permissions of {name}",
+    "grantsIntro": "A level includes the ones below it: admin includes maintain, which includes read.",
+    "instanceLevel": "On the whole instance",
+    "instanceHint": "Maintain: manage every source and read token. Admin: also repository visibility.",
+    "target": "Repository or source",
+    "levelLabel": "Level",
+    "addGrant": "Add a permission",
+    "level": {
+      "none": "None",
+      "read": "Read",
+      "maintain": "Maintain",
+      "admin": "Admin"
     }
   }
 }

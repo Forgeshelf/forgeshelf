@@ -150,6 +150,22 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('manages users and their grants', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listUsers();
+    await client.createUser({ username: 'bob', password: 'long enough', role: 'user' });
+    await client.updateUser('u1', { displayName: 'Bob', role: 'user', disabled: true });
+    await client.setUserGrants('u1', [{ object: 'instance', level: 'read' }]);
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/users', 'GET', undefined],
+      ['/api/v1/users', 'POST', JSON.stringify({ username: 'bob', password: 'long enough', role: 'user' })],
+      ['/api/v1/users/u1', 'PUT', JSON.stringify({ displayName: 'Bob', role: 'user', disabled: true })],
+      ['/api/v1/users/u1/grants', 'PUT', JSON.stringify([{ object: 'instance', level: 'read' }])],
+    ]);
+  });
+
   it('returns the health of a degraded backend instead of failing', async () => {
     const degraded = { status: 'degraded', version: '0.1.0', database: 'down' };
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(degraded, 503));

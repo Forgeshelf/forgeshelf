@@ -83,6 +83,13 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}", web::delete().to(handlers::tokens::revoke)),
                 )
                 .service(
+                    web::scope("/users")
+                        .route("", web::get().to(handlers::users::list))
+                        .route("", web::post().to(handlers::users::create))
+                        .route("/{id}", web::put().to(handlers::users::update))
+                        .route("/{id}/grants", web::put().to(handlers::users::set_grants)),
+                )
+                .service(
                     web::scope("/sources")
                         .route("", web::get().to(handlers::sources::list))
                         .route("", web::post().to(handlers::sources::create))

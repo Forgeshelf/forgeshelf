@@ -8,6 +8,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
 use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
+use shelf_core::model::GrantLevel;
 use shelf_core::model::{ForgeKind, PackageFormat};
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
@@ -15,7 +16,7 @@ use shelf_core::repository::{
     ReleaseRepository, Result, SourceRepository, UserRepository,
 };
 use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
-use shelf_core::user::{NewUser, User};
+use shelf_core::user::{NewUser, User, UserUpdate};
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
@@ -110,6 +111,44 @@ impl UserRepository for SeaOrmRepository {
         .map_err(map_db_err)?;
         user_from_row(row)
     }
+
+    async fn list_users(&self) -> Result<Vec<User>> {
+        user::Entity::find()
+            .order_by_asc(user::Column::Username)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(user_from_row)
+            .collect()
+    }
+
+    async fn update_user(
+        &self,
+        id: Uuid,
+        update: UserUpdate,
+        at: chrono::DateTime<Utc>,
+    ) -> Result<User> {
+        let row = user::Entity::find_by_id(id)
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let disabled_at = match (update.disabled, row.disabled_at) {
+            (true, Some(since)) => Some(since),
+            (true, None) => Some(at),
+            (false, _) => None,
+        };
+        let mut active: user::ActiveModel = row.into();
+        active.display_name = Set(update.display_name);
+        active.role = Set(update.role.as_str().to_owned());
+        active.disabled_at = Set(disabled_at);
+        active.updated_at = Set(at);
+        if let Some(hash) = update.password_hash {
+            active.password_hash = Set(hash);
+        }
+        user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
+    }
 }
 
 #[async_trait]
@@ -128,6 +167,39 @@ impl AccessRepository for SeaOrmRepository {
                 })
             })
             .collect()
+    }
+
+    async fn replace_user_grants(
+        &self,
+        user: Uuid,
+        grants: Vec<(Object, GrantLevel)>,
+        by: Uuid,
+    ) -> Result<()> {
+        let subject = Subject::User(user);
+        let txn = self.begin_write().await?;
+        grant::Entity::delete_many()
+            .filter(grant::Column::SubjectKind.eq(subject.kind().as_str()))
+            .filter(grant::Column::SubjectId.eq(user))
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let now = Utc::now();
+        for (object, level) in grants {
+            grant::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                subject_kind: Set(subject.kind().as_str().to_owned()),
+                subject_id: Set(user),
+                object_kind: Set(object.kind().as_str().to_owned()),
+                object_id: Set(object.id()),
+                level: Set(level.as_str().to_owned()),
+                created_by: Set(Some(by)),
+                created_at: Set(now),
+            }
+            .insert(&txn)
+            .await
+            .map_err(map_db_err)?;
+        }
+        txn.commit().await.map_err(map_db_err)
     }
 
     async fn list_shelf_access(&self) -> Result<Vec<ShelfAccess>> {

@@ -3,6 +3,10 @@ import type { FetchLike } from './fetch';
 import type {
   ActivityEvent,
   CreatedReadToken,
+  Grant,
+  ManagedUser,
+  NewUserInput,
+  UserUpdate,
   EventsSummary,
   Health,
   LoginResponse,
@@ -149,6 +153,30 @@ export class ForgeshelfClient {
 
   revokeReadToken(id: string): Promise<void> {
     return this.request<void>(`/api/v1/read-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Accounts and their grants (administrators). */
+  listUsers(): Promise<ManagedUser[]> {
+    return this.request<ManagedUser[]>('/api/v1/users');
+  }
+
+  createUser(input: NewUserInput): Promise<ManagedUser> {
+    return this.request<ManagedUser>('/api/v1/users', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  updateUser(id: string, update: UserUpdate): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(update),
+    });
+  }
+
+  /** Replaces every grant of the user. */
+  setUserGrants(id: string, grants: Grant[]): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/grants`, {
+      method: 'PUT',
+      body: JSON.stringify(grants),
+    });
   }
 
   /** The key signing the repositories (public, no session needed). */

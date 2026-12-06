@@ -8,7 +8,8 @@
     "sources": "Sources",
     "repositories": "Dépôts",
     "tokens": "Tokens de lecture",
-    "settings": "Paramètres"
+    "settings": "Paramètres",
+    "users": "Utilisateurs"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -245,6 +246,51 @@
       "409": "Cela entre en conflit avec des données existantes.",
       "429": "Trop de requêtes : patientez un instant.",
       "503": "Le serveur est momentanément indisponible."
+    }
+  },
+  "users": {
+    "title": "Utilisateurs",
+    "intro": "Comptes de cette interface. Les administrateurs peuvent tout faire ; les autres utilisateurs, seulement ce que leurs permissions autorisent.",
+    "create": "Nouvel utilisateur",
+    "user": "Utilisateur",
+    "role": "Rôle",
+    "permissions": "Permissions",
+    "createdAt": "Créé",
+    "disabled": "Désactivé",
+    "everything": "Tout (administrateur)",
+    "noGrant": "Rien pour l’instant : peut seulement se connecter",
+    "instance": "Toute l’instance",
+    "unknownTarget": "Élément supprimé",
+    "shelfTarget": "Dépôt {name}",
+    "sourceTarget": "Source {name}",
+    "edit": "Modifier le compte",
+    "editGrants": "Modifier les permissions",
+    "editTitle": "Compte {name}",
+    "username": "Identifiant",
+    "usernameHint": "Lettres, chiffres, points, tirets et soulignés ; il ne pourra plus changer.",
+    "displayName": "Nom affiché",
+    "password": "Mot de passe",
+    "newPassword": "Nouveau mot de passe (vide pour le garder)",
+    "passwordHint": "Au moins {n} caractères.",
+    "roleHint": "Les administrateurs gèrent les utilisateurs et passent tous les contrôles.",
+    "disable": "Désactivé",
+    "disableHint": "Un utilisateur désactivé ne peut plus se connecter, et les tokens de lecture qu’il a créés cessent de fonctionner.",
+    "notYourself": "Vous ne pouvez pas désactiver votre propre compte.",
+    "saved": "Compte « {name} » enregistré.",
+    "created": "Utilisateur « {name} » créé.",
+    "grantsSaved": "Permissions de « {name} » enregistrées.",
+    "grantsTitle": "Permissions de {name}",
+    "grantsIntro": "Un niveau inclut ceux en dessous : admin inclut maintenance, qui inclut lecture.",
+    "instanceLevel": "Sur toute l’instance",
+    "instanceHint": "Maintenance : gérer toutes les sources et les tokens de lecture. Admin : aussi la visibilité des dépôts.",
+    "target": "Dépôt ou source",
+    "levelLabel": "Niveau",
+    "addGrant": "Ajouter une permission",
+    "level": {
+      "none": "Aucun",
+      "read": "Lecture",
+      "maintain": "Maintenance",
+      "admin": "Admin"
     }
   }
 }
