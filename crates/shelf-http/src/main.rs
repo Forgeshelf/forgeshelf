@@ -116,6 +116,8 @@ async fn main() -> std::io::Result<()> {
         config.cache_policy,
     ));
     let cache = web::Data::from(cache);
+    let forge_data: web::Data<dyn shelf_forge::Forge> =
+        web::Data::from(forge.clone() as Arc<dyn shelf_forge::Forge>);
 
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
@@ -181,6 +183,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(signing.clone())
             .app_data(throttle.clone())
             .app_data(cache.clone())
+            .app_data(forge_data.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

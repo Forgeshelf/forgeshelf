@@ -274,3 +274,37 @@ async fn pagination_never_leaves_the_api_host_with_the_token() {
     assert_eq!(releases.len(), 1);
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn repositories_are_searched_by_name_within_an_owner() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/repositories"))
+        .and(query_param("q", "g in:name user:cli"))
+        .and(query_param("per_page", "8"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 1,
+            "items": [{
+                "name": "gh-ext",
+                "owner": {"login": "cli"},
+                "description": "",
+                "stargazers_count": 12,
+                "private": false
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let found = github(&server, None)
+        .await
+        .search_repositories("cli/g", 8)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].owner.as_str(), found[0].repo.as_str()),
+        ("cli", "gh-ext")
+    );
+    assert_eq!(found[0].description, None, "empty descriptions are dropped");
+    assert_eq!(found[0].stars, 12);
+}

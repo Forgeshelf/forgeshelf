@@ -86,7 +86,17 @@
     "every6h": "Every 6 hours",
     "everyDay": "Every day",
     "everyMinutes": "Every {n} minutes",
-    "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000."
+    "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000.",
+    "suggestions": "Matching repositories",
+    "private": "Private repository",
+    "previewLoading": "Looking at the latest release…",
+    "previewNone": "No published release yet.",
+    "previewError": "The release could not be read: check the repository name, or the GitHub token for a private repository.",
+    "previewRelease": "Latest release {tag}:",
+    "previewNoPackage": "No .deb, .rpm or .apk file in it.",
+    "previewServed": "{n} served",
+    "previewIgnored": "{n} without SHA-256, ignored",
+    "useDetected": "Use these formats"
   },
   "detail": {
     "back": "Sources",

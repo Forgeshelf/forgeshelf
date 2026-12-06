@@ -85,3 +85,38 @@ test('the dashboard counts the sources and links to them', async ({ page }) => {
   const count = page.getByTestId('kpi-sources').locator('.v-card-title');
   await expect.poll(async () => Number(await count.innerText())).toBeGreaterThan(before);
 });
+
+test('adding a source suggests repositories and previews their packages', async ({ page }) => {
+  const repo = `suggested-${Date.now()}`;
+  // The forge is mocked: the test does not depend on GitHub.
+  await page.route('**/api/v1/forge/repositories?*', (route) =>
+    route.fulfill({
+      json: [{ owner: 'example', repo, description: 'A tool', stars: 42, private: false }],
+    })
+  );
+  await page.route('**/api/v1/forge/preview?*', (route) =>
+    route.fulfill({
+      json: {
+        tag: 'v1.0.0',
+        name: null,
+        prerelease: false,
+        publishedAt: new Date().toISOString(),
+        assets: [
+          { name: 'tool_1_amd64.deb', size: 10, format: 'deb', verifiable: true },
+          { name: 'tool-1.x86_64.rpm', size: 10, format: 'rpm', verifiable: true },
+        ],
+      },
+    })
+  );
+  await signIn(page);
+  await page.getByRole('link', { name: 'Sources' }).click();
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill('example/sug');
+  await page.getByTestId(`suggestion-example-${repo}`).click();
+  await expect(page.getByTestId('repository').locator('input')).toHaveValue(`example/${repo}`);
+  await expect(page.getByTestId('preview')).toContainText('Latest release v1.0.0');
+  await page.getByTestId('use-detected').click();
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`example/${repo} added`);
+  await expect(page.getByRole('row', { name: new RegExp(`example/${repo}`) })).toContainText('rpm');
+});

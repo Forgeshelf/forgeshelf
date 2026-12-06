@@ -231,3 +231,29 @@ export interface UserUpdate {
   /** A new password; absent keeps the current one. */
   password?: string;
 }
+
+/** A repository found by `/api/v1/forge/repositories`. */
+export interface RepoSearchResult {
+  owner: string;
+  repo: string;
+  description: string | null;
+  stars: number;
+  private: boolean;
+}
+
+/** The latest release of a repository and what its assets would give
+ *  (`/api/v1/forge/preview`). */
+export interface ReleasePreview {
+  tag: string;
+  name: string | null;
+  prerelease: boolean;
+  publishedAt: string;
+  assets: {
+    name: string;
+    size: number;
+    /** Null for files that are not packages. */
+    format: PackageFormat | null;
+    /** Only packages with a SHA-256 published by the forge are served. */
+    verifiable: boolean;
+  }[];
+}

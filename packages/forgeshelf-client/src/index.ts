@@ -15,6 +15,8 @@ export type {
   PackageFormat,
   Permissions,
   ReadToken,
+  ReleasePreview,
+  RepoSearchResult,
   Release,
   ReleasePublishedEvent,
   Role,

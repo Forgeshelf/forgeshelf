@@ -150,6 +150,17 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('searches repositories and previews a release', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse([])));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.searchRepositories('cli/g h');
+    await client.previewRelease('cli', 'cli');
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual([
+      '/api/v1/forge/repositories?q=cli%2Fg%20h',
+      '/api/v1/forge/preview?owner=cli&repo=cli',
+    ]);
+  });
+
   it('manages users and their grants', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

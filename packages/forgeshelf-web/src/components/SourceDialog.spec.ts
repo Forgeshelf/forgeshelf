@@ -1,11 +1,13 @@
 import type { Source, SourceInput } from '@forgeshelf/client';
-import { mount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { HttpError } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { createVuetify } from 'vuetify';
 
 import SourceDialog from '@/components/SourceDialog.vue';
 import i18n from '@/plugins/i18n';
+import { client } from '@/services/client';
 
 // The overlay needs browser APIs happy-dom lacks; the form is what we test.
 const InlineDialog = defineComponent({
@@ -25,6 +27,58 @@ function submitted(wrapper: ReturnType<typeof mountDialog>): SourceInput {
 }
 
 describe('SourceDialog', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(client, 'searchRepositories').mockResolvedValue([]);
+    vi.spyOn(client, 'previewRelease').mockRejectedValue(new HttpError(404, 'no release'));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('suggests repositories while typing and previews the picked one', async () => {
+    vi.useFakeTimers();
+    const search = vi.spyOn(client, 'searchRepositories').mockResolvedValue([
+      { owner: 'cli', repo: 'cli', description: 'GitHub on the command line', stars: 40000, private: false },
+    ]);
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v2.0.0',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [
+        { name: 'gh_2_amd64.deb', size: 1, format: 'deb', verifiable: true },
+        { name: 'gh_2_x86_64.rpm', size: 1, format: 'rpm', verifiable: true },
+        { name: 'gh_2_arm.rpm', size: 1, format: 'rpm', verifiable: false },
+        { name: 'checksums.txt', size: 1, format: null, verifiable: true },
+      ],
+    });
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('cli');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(search).toHaveBeenCalledWith('cli');
+    await wrapper.get('[data-test="suggestion-cli-cli"]').trigger('click');
+    expect((wrapper.get('[data-test="repository"] input').element as HTMLInputElement).value).toBe('cli/cli');
+    expect(wrapper.find('[data-test="suggestions"]').exists()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(preview).toHaveBeenCalledWith('cli', 'cli');
+    expect(wrapper.get('[data-test="preview"]').text()).toContain('Latest release v2.0.0');
+    expect(wrapper.get('[data-test="detected-rpm"]').text()).toContain('1 served · 1 without SHA-256, ignored');
+    await wrapper.get('[data-test="use-detected"]').trigger('click');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper).formats).toEqual(['deb', 'rpm']);
+  });
+
+  it('says when a repository has no release yet', async () => {
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('o/r');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.get('[data-test="preview"]').text()).toContain('No published release yet.');
+  });
+
   it('turns a GitHub URL and the chosen formats into a source input', async () => {
     const wrapper = mountDialog();
     await wrapper.get('[data-test="repository"] input').setValue('https://github.com/sharkdp/bat');

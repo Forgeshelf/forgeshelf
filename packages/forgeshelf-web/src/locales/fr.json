@@ -86,7 +86,17 @@
     "every6h": "Toutes les 6 heures",
     "everyDay": "Tous les jours",
     "everyMinutes": "Toutes les {n} minutes",
-    "keepReleasesRange": "Un nombre entier de 1 à 1000, ou vide pour jusqu'à 1000."
+    "keepReleasesRange": "Un nombre entier de 1 à 1000, ou vide pour jusqu'à 1000.",
+    "suggestions": "Dépôts correspondants",
+    "private": "Dépôt privé",
+    "previewLoading": "Lecture de la dernière release…",
+    "previewNone": "Aucune release publiée pour l’instant.",
+    "previewError": "Impossible de lire la release : vérifiez le nom du dépôt, ou le token GitHub pour un dépôt privé.",
+    "previewRelease": "Dernière release {tag} :",
+    "previewNoPackage": "Aucun fichier .deb, .rpm ou .apk.",
+    "previewServed": "{n} servi(s)",
+    "previewIgnored": "{n} sans SHA-256, ignoré(s)",
+    "useDetected": "Utiliser ces formats"
   },
   "detail": {
     "back": "Sources",

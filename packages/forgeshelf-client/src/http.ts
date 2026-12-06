@@ -11,6 +11,8 @@ import type {
   Health,
   LoginResponse,
   ReadToken,
+  ReleasePreview,
+  RepoSearchResult,
   Release,
   Shelf,
   SigningKey,
@@ -153,6 +155,17 @@ export class ForgeshelfClient {
 
   revokeReadToken(id: string): Promise<void> {
     return this.request<void>(`/api/v1/read-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Repositories matching `query` (`name` or `owner/name`). */
+  searchRepositories(query: string): Promise<RepoSearchResult[]> {
+    return this.request<RepoSearchResult[]>(`/api/v1/forge/repositories?q=${encodeURIComponent(query)}`);
+  }
+
+  /** The latest release of a repository and its package assets. */
+  previewRelease(owner: string, repo: string): Promise<ReleasePreview> {
+    const query = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`;
+    return this.request<ReleasePreview>(`/api/v1/forge/preview?${query}`);
   }
 
   /** Accounts and their grants (administrators). */

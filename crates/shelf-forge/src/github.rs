@@ -10,7 +10,8 @@ use shelf_core::range::RangeReader;
 
 use crate::range::HttpRangeReader;
 use crate::types::{
-    Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
+    Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
+    RepoRef, RepoSummary,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -180,6 +181,39 @@ impl Forge for GitHub {
             }
             other => other,
         }
+    }
+
+    async fn search_repositories(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<RepoSummary>, ForgeError> {
+        let q = search_query(query);
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut url = reqwest::Url::parse(&format!("{}/search/repositories", self.base_url))
+            .map_err(|e| ForgeError::Decode(e.to_string()))?;
+        url.query_pairs_mut()
+            .append_pair("q", &q)
+            .append_pair("per_page", &limit.clamp(1, 100).to_string());
+        let resp = self.get(url.as_str(), None).await?;
+        check_status(resp.status(), resp.headers())?;
+        let found: GhSearch = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::Decode(e.without_url().to_string()))?;
+        Ok(found
+            .items
+            .into_iter()
+            .map(|r| RepoSummary {
+                owner: r.owner.login,
+                repo: r.name,
+                description: r.description.filter(|d| !d.trim().is_empty()),
+                stars: r.stargazers_count,
+                private: r.private,
+            })
+            .collect())
     }
 
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
@@ -358,6 +392,56 @@ impl ApiAsset {
     }
 }
 
+#[derive(Deserialize)]
+struct GhSearch {
+    items: Vec<GhRepo>,
+}
+
+#[derive(Deserialize)]
+struct GhRepo {
+    name: String,
+    owner: GhOwner,
+    description: Option<String>,
+    #[serde(default)]
+    stargazers_count: u64,
+    #[serde(default)]
+    private: bool,
+}
+
+#[derive(Deserialize)]
+struct GhOwner {
+    login: String,
+}
+
+/// GitHub search syntax: `cli/gh` searches `gh` among `cli`'s repositories;
+/// anything else is a name search. Qualifiers typed by the user are dropped.
+fn search_query(input: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect()
+    };
+    let input = input.trim().trim_start_matches("https://github.com/");
+    match input.split_once('/') {
+        Some((owner, name)) if !clean(owner).is_empty() => {
+            let (owner, name) = (clean(owner), clean(name));
+            if name.is_empty() {
+                format!("user:{owner}")
+            } else {
+                format!("{name} in:name user:{owner}")
+            }
+        }
+        _ => {
+            let name = clean(input);
+            if name.is_empty() {
+                name
+            } else {
+                format!("{name} in:name")
+            }
+        }
+    }
+}
+
 fn parse_sha256(digest: &str) -> Option<String> {
     let hex = digest.strip_prefix("sha256:")?;
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -369,6 +453,22 @@ mod tests {
     use reqwest::header::HeaderValue;
 
     use super::*;
+
+    #[test]
+    fn search_queries_follow_github_syntax() {
+        assert_eq!(search_query("ripgrep"), "ripgrep in:name");
+        assert_eq!(search_query("cli/g"), "g in:name user:cli");
+        assert_eq!(search_query("cli/"), "user:cli");
+        assert_eq!(
+            search_query("https://github.com/cli/cli"),
+            "cli in:name user:cli"
+        );
+        assert_eq!(
+            search_query("x user:evil stars:>1"),
+            "xuserevilstars1 in:name"
+        );
+        assert_eq!(search_query("  "), "");
+    }
 
     #[test]
     fn digests_keep_only_valid_sha256() {

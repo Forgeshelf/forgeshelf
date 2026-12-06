@@ -82,6 +82,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("", web::post().to(handlers::tokens::create))
                         .route("/{id}", web::delete().to(handlers::tokens::revoke)),
                 )
+                .route(
+                    "/forge/repositories",
+                    web::get().to(handlers::forge::search),
+                )
+                .route("/forge/preview", web::get().to(handlers::forge::preview))
                 .service(
                     web::scope("/users")
                         .route("", web::get().to(handlers::users::list))

@@ -51,6 +51,16 @@ pub struct ForgeAsset {
     pub content_type: Option<String>,
 }
 
+/// A repository found by `Forge::search_repositories`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSummary {
+    pub owner: String,
+    pub repo: String,
+    pub description: Option<String>,
+    pub stars: u64,
+    pub private: bool,
+}
+
 /// Result of a conditional request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed<T> {
@@ -130,6 +140,17 @@ pub trait Forge: Send + Sync {
     /// Downloads a whole asset, as a stream: the binary cache fills itself
     /// while serving the first client. Private assets as for `range_reader`.
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError>;
+
+    /// Repositories matching `query` (`name`, or `owner/name` to search one
+    /// owner's repositories), at most `limit`. Forges without a search
+    /// return nothing.
+    async fn search_repositories(
+        &self,
+        _query: &str,
+        _limit: usize,
+    ) -> Result<Vec<RepoSummary>, ForgeError> {
+        Ok(Vec::new())
+    }
 }
 
 /// An asset download in progress.

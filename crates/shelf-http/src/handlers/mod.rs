@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod error;
 pub mod events;
+pub mod forge;
 pub mod health;
 pub mod repos;
 pub mod shelves;
