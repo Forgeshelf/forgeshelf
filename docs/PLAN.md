@@ -270,6 +270,9 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 8.0d Permettre de restreindre un token de lecture à certaines shelves
 - [ ] 8.0e Permettre en option une clé de signature par shelf
 
+### Phase 8b — Authentification externe (exploration, ≈ 2 j)
+- [ ] 8b.1 Explorer la connexion via LDAP, OIDC et OAuth2 : bibliothèques Rust disponibles, correspondance des groupes et claims avec les rôles et les grants casbin, création des comptes à la première connexion, cohabitation avec les comptes locaux, impact sur les tokens de lecture ; conclure par une recommandation et un découpage en tâches
+
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
 - [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)
 - [ ] 9.2 Implémenter GitLab (releases + generic packages ; vérifier la disponibilité des digests)
