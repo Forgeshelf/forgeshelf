@@ -399,7 +399,8 @@ async fn stored_releases_are_listed_newest_first() {
         deb["index"],
         serde_json::json!({"status": "indexed", "package": "neovim", "version": "0.2", "arch": "amd64"})
     );
-    assert_eq!(body[0]["assets"][0]["index"]["status"], "unsupported");
+    // Android packages have a parser: waiting for the indexer.
+    assert_eq!(body[0]["assets"][0]["index"]["status"], "pending");
     assert_eq!(
         body[1]["assets"][1]["index"],
         serde_json::json!({"status": "failed", "error": "not an ar archive", "retryAt": null})

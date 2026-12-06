@@ -136,7 +136,7 @@
     "indexRetry": "{error}: retried {when}",
     "indexFinal": "{error}: not retried, the file is not a valid package",
     "indexPendingHint": "The header is read from GitHub without downloading the package.",
-    "indexUnsupportedHint": "Android packages are parsed in a later version.",
+    "indexUnsupportedHint": "This package format has no parser.",
     "storedReleases": "no release | 1 release | {n} releases",
     "storedPackages": "no package stored | 1 package stored | {n} packages stored"
   },

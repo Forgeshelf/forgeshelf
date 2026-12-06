@@ -136,7 +136,7 @@
     "indexRetry": "{error} : nouvel essai {when}",
     "indexFinal": "{error} : pas de nouvel essai, le fichier n'est pas un paquet valide",
     "indexPendingHint": "L'en-tête est lu sur GitHub sans télécharger le paquet.",
-    "indexUnsupportedHint": "Les paquets Android seront lus dans une version ultérieure.",
+    "indexUnsupportedHint": "Ce format de paquet n’a pas de parser.",
     "storedReleases": "aucune release | 1 release | {n} releases",
     "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés"
   },

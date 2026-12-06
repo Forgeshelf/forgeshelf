@@ -5023,10 +5023,12 @@ dependencies = [
 name = "shelf-formats"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "flate2",
  "lzma-rust2",
  "pgp",
+ "reqwest",
  "roxmltree",
  "ruzstd",
  "serde",
