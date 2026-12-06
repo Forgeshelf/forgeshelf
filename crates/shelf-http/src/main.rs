@@ -130,6 +130,7 @@ async fn main() -> std::io::Result<()> {
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
+    let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
     let policy_data = web::Data::new(config.cache_policy);
     let forge_data: web::Data<dyn shelf_forge::Forge> =
         web::Data::from(forge.clone() as Arc<dyn shelf_forge::Forge>);
@@ -204,6 +205,7 @@ async fn main() -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .wrap(build_cors(&config))
+            .wrap(from_fn(shelf_http::metrics::track))
             .wrap(from_fn(request_id::assign))
             .wrap(Logger::new("%r %s %Dms %{x-request-id}o"))
             .app_data(repo.clone())
@@ -217,6 +219,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(policy_data.clone())
             .app_data(icons.clone())
             .app_data(notifier.clone())
+            .app_data(http_metrics.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

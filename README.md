@@ -134,6 +134,17 @@ mv .env.example .env   # JWT_SECRET, FORGESHELF_PUBLIC_URL, FORGESHELF_ADMIN_PAS
 docker compose -f compose.sqlite.yml up -d   # http://localhost:8081
 ```
 
+Monitoring: the backend serves `GET /metrics` in the Prometheus text format. It covers:
+
+- HTTP requests by route pattern, method and status, with the time spent;
+- the binary cache: hits, downloads from the forges, downloads joined or in flight, files and bytes;
+- watched and failing sources;
+- running and finished tasks by kind and status;
+- the packages and the publication time of each shelf channel;
+- the version.
+
+`GET /ready` answers `200` once the database and the cache storage respond, `503` otherwise; `GET /health` stays the liveness probe. The web front does not proxy `/metrics` or `/ready`: scrape the `http` service on its internal network (port 8080).
+
 Put a TLS reverse proxy in front: Caddy answers on `WEB_HTTP_PORT`, plain HTTP. Behind it, `FORGESHELF_PUBLIC_URL` is the public HTTPS address.
 
 To build from this checkout, [`docker-compose.yml`](docker-compose.yml) runs the stack with PostgreSQL 19 (`task docker:up`, with `POSTGRES_PASSWORD`, `JWT_SECRET` and `FORGESHELF_ADMIN_PASSWORD` set).

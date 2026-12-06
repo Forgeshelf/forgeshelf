@@ -13,6 +13,7 @@ pub mod config;
 pub mod handlers;
 pub mod icons;
 pub mod janitor;
+pub mod metrics;
 pub mod notify;
 pub mod rbac;
 pub mod request_id;
@@ -47,6 +48,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     }));
 
     cfg.route("/health", web::get().to(handlers::health::get))
+        .route("/ready", web::get().to(handlers::metrics::ready))
+        .route("/metrics", web::get().to(handlers::metrics::get))
         // Package repositories: GET and HEAD, as apt and dnf use both.
         .service(
             web::resource("/apt/{tail:.*}")

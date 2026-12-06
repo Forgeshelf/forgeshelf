@@ -103,6 +103,7 @@ async fn build(
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(shelf_http::metrics::HttpMetrics::default()))
             .app_data(web::Data::new(icons))
             .app_data(web::Data::new(shelf_http::notify::Notifier::new(
                 Arc::new(repo_notify),

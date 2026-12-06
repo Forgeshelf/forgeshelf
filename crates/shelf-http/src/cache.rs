@@ -162,6 +162,12 @@ impl PackageCache {
         Ok((files, bytes))
     }
 
+    /// Whether the storage answers (readiness probe).
+    pub async fn storage_ready(&self) -> Result<(), CacheError> {
+        self.store.size("readiness-probe").await?;
+        Ok(())
+    }
+
     /// Requests served since the process started.
     pub fn counters(&self) -> CacheCounters {
         use std::sync::atomic::Ordering::Relaxed;

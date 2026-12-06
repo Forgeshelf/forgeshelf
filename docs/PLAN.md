@@ -260,7 +260,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 ### Phase 7 — Exploitation (≈ 4 j)
 - [x] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
 - [x] 7.2 Envoyer les notifications de nouvelle release : webhook, ntfy, email
-- [ ] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
+- [x] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
 - [ ] 7.4 Ajouter les environnements (`prod` → snapshot X) avec promotion et rollback, en rafraîchissant `Date:`
 - [ ] 7.5 Écrire la documentation : README, guide d'installation, exemples client
 
