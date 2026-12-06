@@ -1003,6 +1003,57 @@ mod snapshots {
                 .is_none()
         );
     }
+    #[tokio::test]
+    async fn pruning_keeps_the_last_snapshots_of_each_channel_and_their_blobs() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let snap = |channel: Channel, release: String| NewSnapshot {
+            shelf_id: apt.id,
+            channel,
+            fingerprint: release.clone(),
+            packages: 1,
+            files: vec![
+                ("Release".into(), release.into_bytes()),
+                ("Packages".into(), b"shared".to_vec()),
+            ],
+        };
+        let mut stable = Vec::new();
+        for i in 0..5 {
+            stable.push(
+                repo.publish_snapshot(snap(Channel::Stable, format!("stable {i}")))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let pre = repo
+            .publish_snapshot(snap(Channel::Prerelease, "pre".into()))
+            .await
+            .unwrap();
+
+        let summary = repo.prune_snapshots(2).await.unwrap();
+        assert_eq!((summary.snapshots, summary.blobs), (3, 3));
+        // The two newest stable releases and the prerelease one stay.
+        for kept in [&stable[3], &stable[4], &pre] {
+            assert!(repo.blob(&kept.files["Release"]).await.unwrap().is_some());
+        }
+        for gone in &stable[..3] {
+            assert!(repo.blob(&gone.files["Release"]).await.unwrap().is_none());
+        }
+        assert!(repo.blob(&pre.files["Packages"]).await.unwrap().is_some());
+        assert_eq!(
+            repo.current_snapshot(apt.id, Channel::Stable)
+                .await
+                .unwrap()
+                .unwrap(),
+            stable[4]
+        );
+        // Nothing more to do.
+        assert_eq!(repo.prune_snapshots(2).await.unwrap(), Default::default());
+    }
 }
 
 mod read_tokens {
@@ -1145,5 +1196,58 @@ mod concurrency {
             t.await.unwrap().unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+mod cache_entries {
+    use chrono::{Duration, Utc};
+    use shelf_core::repository::CacheRepository;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn entries_are_committed_hit_and_deleted() {
+        let repo = repo().await;
+        let sha = "a".repeat(64);
+        assert!(repo.find_cache_entry(&sha).await.unwrap().is_none());
+
+        let t0 = Utc::now();
+        let entry = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/x", t0)
+            .await
+            .unwrap();
+        assert_eq!((entry.size, entry.hit_count), (1234, 0));
+
+        let t1 = t0 + Duration::minutes(5);
+        repo.record_cache_hit(&sha, t1).await.unwrap();
+        repo.record_cache_hit(&sha, t1).await.unwrap();
+        let entry = repo.find_cache_entry(&sha).await.unwrap().unwrap();
+        assert_eq!(entry.hit_count, 2);
+        assert_eq!(entry.last_access_at.timestamp(), t1.timestamp());
+
+        repo.delete_cache_entry(&sha).await.unwrap();
+        assert!(repo.find_cache_entry(&sha).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn entries_are_listed_least_recently_used_first() {
+        let repo = repo().await;
+        let t0 = Utc::now();
+        for (sha, at) in [("b", t0), ("a", t0 - Duration::days(1)), ("c", t0)] {
+            repo.commit_cache_entry(&sha.repeat(64), 1, sha, at)
+                .await
+                .unwrap();
+        }
+        repo.record_cache_hit(&"b".repeat(64), t0 + Duration::hours(1))
+            .await
+            .unwrap();
+        let order: Vec<String> = repo
+            .list_cache_entries()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.storage_key)
+            .collect();
+        assert_eq!(order, ["a", "c", "b"]);
     }
 }

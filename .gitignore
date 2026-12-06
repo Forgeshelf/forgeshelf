@@ -49,6 +49,8 @@ packages/forgeshelf-e2e/playwright-report/
 
 # ---> Local dev data (SQLite databases, cache, blobs)
 .devdata/
+# Binary cache of a local run (FORGESHELF_STORAGE_PATH default).
+/data/
 
 # ---> Editors / OS
 .idea/

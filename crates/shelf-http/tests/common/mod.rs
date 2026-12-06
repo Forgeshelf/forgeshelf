@@ -46,6 +46,16 @@ pub async fn app_with_trigger(
     repo: SeaOrmRepository,
     trigger: Option<PollTrigger>,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let cache = test_cache(&repo, Arc::new(FileForge::default()));
+    app_with(repo, trigger, cache).await
+}
+
+/// The application with a given binary cache.
+pub async fn app_with(
+    repo: SeaOrmRepository,
+    trigger: Option<PollTrigger>,
+    cache: shelf_http::cache::PackageCache,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     test::init_service(
         App::new()
@@ -53,6 +63,7 @@ pub async fn app_with_trigger(
             .app_data(web::Data::from(Arc::new(rbac)))
             .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
             .app_data(web::Data::new(test_key()))
+            .app_data(web::Data::new(cache))
             .app_data(web::Data::new(
                 shelf_http::throttle::LoginThrottle::default(),
             ))
@@ -83,5 +94,83 @@ pub fn test_key() -> InstanceKey {
             .get_or_init(|| shelf_signing::Signer::generate("test <test@example.test>").unwrap())
             .clone(),
         created_at: chrono::Utc::now(),
+    }
+}
+
+/// A binary cache over an in-memory store and `forge`.
+pub fn test_cache(
+    repo: &SeaOrmRepository,
+    forge: Arc<FileForge>,
+) -> shelf_http::cache::PackageCache {
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    shelf_http::cache::PackageCache::new(store, forge, Arc::new(repo.clone()))
+}
+
+/// A forge serving files from memory, counting downloads.
+#[derive(Default)]
+pub struct FileForge {
+    pub files: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    pub downloads: std::sync::atomic::AtomicUsize,
+    /// Pause between chunks: a slow download, for concurrent requests.
+    pub chunk_delay: std::sync::Mutex<Option<std::time::Duration>>,
+}
+
+impl FileForge {
+    pub fn serve(&self, url: &str, bytes: Vec<u8>) {
+        self.files.lock().unwrap().insert(url.to_owned(), bytes);
+    }
+
+    pub fn downloads(&self) -> usize {
+        self.downloads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+use futures_util::StreamExt as _;
+
+#[async_trait::async_trait]
+impl shelf_forge::Forge for FileForge {
+    fn kind(&self) -> shelf_core::model::ForgeKind {
+        shelf_core::model::ForgeKind::Github
+    }
+
+    async fn list_releases(
+        &self,
+        _: &shelf_forge::RepoRef,
+        _: Option<&str>,
+        _: usize,
+    ) -> Result<shelf_forge::ReleaseList, shelf_forge::ForgeError> {
+        unimplemented!("not polled in these tests")
+    }
+
+    fn range_reader(&self, _: &str) -> Box<dyn shelf_core::range::RangeReader> {
+        unimplemented!("not indexed in these tests")
+    }
+
+    async fn download(&self, url: &str) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {
+        self.downloads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let bytes = self
+            .files
+            .lock()
+            .unwrap()
+            .get(url)
+            .cloned()
+            .ok_or(shelf_forge::ForgeError::NotFound)?;
+        // In small chunks, like a network body.
+        let chunks: Vec<Result<bytes::Bytes, shelf_forge::ForgeError>> = bytes
+            .chunks(1000)
+            .map(|c| Ok(bytes::Bytes::copy_from_slice(c)))
+            .collect();
+        let delay = *self.chunk_delay.lock().unwrap();
+        let body = futures_util::stream::iter(chunks).then(move |chunk| async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            chunk
+        });
+        Ok(shelf_forge::Download {
+            content_length: Some(bytes.len() as u64),
+            body: Box::pin(body),
+        })
     }
 }

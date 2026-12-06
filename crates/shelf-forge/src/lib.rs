@@ -3,11 +3,12 @@
 //! GitHub is the first implementation; Forgejo and GitLab come later.
 
 mod github;
+mod private;
 mod range;
 mod types;
 
 pub use github::GitHub;
 pub use range::HttpRangeReader;
 pub use types::{
-    Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
+    Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
 };

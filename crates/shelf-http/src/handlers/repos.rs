@@ -6,7 +6,7 @@
 //! paths (`by-hash`, `repodata/<sha256>-…`) are also served from its recent
 //! snapshots, so a client holding an older `InRelease` or `repomd.xml` never
 //! fails midway.
-//! Package files redirect to the forge until the binary cache takes over.
+//! Package files come from the lazy binary cache.
 
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
@@ -16,15 +16,13 @@ use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotReposit
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
 
+use crate::cache::{CacheError, PackageCache};
 use crate::handlers::error::ApiError;
 use crate::rbac::Rbac;
 use crate::signing::InstanceKey;
 
 /// Clients retry after this when a channel is not published yet.
 const RETRY_AFTER_SECS: u32 = 60;
-/// Snapshots of a channel whose content-addressed files stay reachable after
-/// a switch, for clients still holding an older index.
-const RECENT_SNAPSHOTS: u64 = 20;
 /// Mutable entry points (`InRelease`, `repomd.xml`…): short client cache.
 const MUTABLE_MAX_AGE: u32 = 60;
 
@@ -32,6 +30,7 @@ pub struct RepoContext {
     pub repo: web::Data<SeaOrmRepository>,
     pub rbac: web::Data<Rbac>,
     pub key: web::Data<InstanceKey>,
+    pub cache: web::Data<PackageCache>,
 }
 
 /// `GET|HEAD /apt/{tail}`
@@ -41,8 +40,14 @@ pub async fn apt(
     repo: web::Data<SeaOrmRepository>,
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
 ) -> Result<HttpResponse, ApiError> {
-    let ctx = RepoContext { repo, rbac, key };
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+    };
     serve(&req, &ctx, ShelfFormat::Apt, "default", &tail).await
 }
 
@@ -53,8 +58,14 @@ pub async fn rpm(
     repo: web::Data<SeaOrmRepository>,
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
 ) -> Result<HttpResponse, ApiError> {
-    let ctx = RepoContext { repo, rbac, key };
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+    };
     serve(&req, &ctx, ShelfFormat::Rpm, "default", &tail).await
 }
 
@@ -65,6 +76,7 @@ pub async fn shelf(
     repo: web::Data<SeaOrmRepository>,
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
 ) -> Result<HttpResponse, ApiError> {
     let (slug, format, tail) = path.into_inner();
     let format = match format.as_str() {
@@ -72,7 +84,12 @@ pub async fn shelf(
         "rpm" => ShelfFormat::Rpm,
         _ => return Err(not_found()),
     };
-    let ctx = RepoContext { repo, rbac, key };
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+    };
     serve(&req, &ctx, format, &slug, &tail).await
 }
 
@@ -104,7 +121,7 @@ async fn serve(
         // dists/<channel>/… and pool/… share the shelf root.
         ShelfFormat::Apt => {
             if let Some(rest) = tail.strip_prefix("pool/") {
-                return pool(ctx, format, rest).await;
+                return pool(req, ctx, format, rest).await;
             }
             let rest = tail.strip_prefix("dists/").ok_or_else(not_found)?;
             let (channel, _) = rest.split_once('/').ok_or_else(not_found)?;
@@ -114,7 +131,7 @@ async fn serve(
         ShelfFormat::Rpm => {
             let (channel, rest) = tail.split_once('/').ok_or_else(not_found)?;
             if let Some(rest) = rest.strip_prefix("pool/") {
-                return pool(ctx, format, rest).await;
+                return pool(req, ctx, format, rest).await;
             }
             (channel, rest)
         }
@@ -135,7 +152,7 @@ async fn serve(
             let sha = content_addressed(path).ok_or_else(not_found)?;
             if !ctx
                 .repo
-                .recently_published(shelf.id, channel, sha, RECENT_SNAPSHOTS)
+                .recently_published(shelf.id, channel, sha, shelf_core::snapshot::KEPT_SNAPSHOTS)
                 .await?
             {
                 return Err(not_found());
@@ -186,9 +203,10 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `pool/<xx>/<sha256>/<file name>`: the package file, from the forge for
-/// now (lazy cache in phase 4).
+/// `pool/<xx>/<sha256>/<file name>`: the package file, from the binary
+/// cache (downloaded from the forge on its first request).
 async fn pool(
+    req: &HttpRequest,
     ctx: &RepoContext,
     format: ShelfFormat,
     rest: &str,
@@ -205,9 +223,149 @@ async fn pool(
         .find_asset_by_sha256(format.package_format(), sha)
         .await?
         .ok_or_else(not_found)?;
-    Ok(HttpResponse::Found()
-        .insert_header((header::LOCATION, asset.download_url))
-        .finish())
+    let etag = format!("\"{sha}\"");
+    let cached_at = ctx.cache.cached_at(&asset).await.map_err(cache_error)?;
+    let headers = |resp: &mut actix_web::HttpResponseBuilder| {
+        resp.insert_header((header::CONTENT_TYPE, package_content_type(format)))
+            .insert_header((header::ETAG, etag.clone()))
+            .insert_header((header::ACCEPT_RANGES, "bytes"))
+            .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"));
+        if let Some(at) = cached_at {
+            resp.insert_header(header::LastModified(std::time::SystemTime::from(at).into()));
+        }
+    };
+
+    // The file never changes: a matching ETag is all a client needs.
+    if if_none_match(req, &etag) {
+        let mut resp = HttpResponse::NotModified();
+        headers(&mut resp);
+        return Ok(resp.finish());
+    }
+    let range = match requested_range(req, &etag, asset.size) {
+        RangeRequest::Whole => None,
+        RangeRequest::Part(range) => Some(range),
+        RangeRequest::Unsatisfiable => {
+            return Ok(HttpResponse::RangeNotSatisfiable()
+                .insert_header((header::CONTENT_RANGE, format!("bytes */{}", asset.size)))
+                .finish());
+        }
+    };
+    // HEAD tells the size without downloading anything.
+    if req.method() == actix_web::http::Method::HEAD {
+        let mut resp = HttpResponse::Ok();
+        headers(&mut resp);
+        return Ok(resp.no_chunking(asset.size).finish());
+    }
+    let served = ctx
+        .cache
+        .serve_range(&asset, range.clone().unwrap_or(0..asset.size))
+        .await
+        .map_err(cache_error)?;
+    let mut resp = match range {
+        Some(r) => {
+            let mut resp = HttpResponse::PartialContent();
+            resp.insert_header((
+                header::CONTENT_RANGE,
+                format!("bytes {}-{}/{}", r.start, r.end - 1, asset.size),
+            ));
+            resp
+        }
+        None => HttpResponse::Ok(),
+    };
+    headers(&mut resp);
+    resp.insert_header(("X-Cache", if served.hit { "HIT" } else { "MISS" }));
+    let length = served.range.end - served.range.start;
+    Ok(resp.no_chunking(length).streaming(served.body))
+}
+
+fn cache_error(e: CacheError) -> ApiError {
+    match e {
+        CacheError::Forge(shelf_forge::ForgeError::NotFound) => {
+            ApiError::BadGateway("the forge no longer has this file".into())
+        }
+        CacheError::Forge(e) => {
+            ApiError::BadGateway(format!("the forge could not provide the file: {e}"))
+        }
+        other => ApiError::Internal(other.to_string()),
+    }
+}
+
+fn if_none_match(req: &HttpRequest, etag: &str) -> bool {
+    req.headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RangeRequest {
+    Whole,
+    Part(std::ops::Range<u64>),
+    Unsatisfiable,
+}
+
+/// One byte range (`bytes=a-b`, `bytes=a-`, `bytes=-n`) within `size`. Several
+/// ranges, another unit, a malformed header or an `If-Range` that does not
+/// match: the whole file, as RFC 9110 allows.
+fn requested_range(req: &HttpRequest, etag: &str, size: u64) -> RangeRequest {
+    let Some(value) = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return RangeRequest::Whole;
+    };
+    if let Some(if_range) = req
+        .headers()
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        && if_range.trim() != etag
+    {
+        return RangeRequest::Whole;
+    }
+    parse_range(value, size)
+}
+
+fn parse_range(value: &str, size: u64) -> RangeRequest {
+    let Some(spec) = value.trim().strip_prefix("bytes=") else {
+        return RangeRequest::Whole;
+    };
+    if spec.contains(',') {
+        return RangeRequest::Whole;
+    }
+    let Some((start, end)) = spec.trim().split_once('-') else {
+        return RangeRequest::Whole;
+    };
+    let parse = |s: &str| s.trim().parse::<u64>().ok();
+    let range = match (start.trim().is_empty(), end.trim().is_empty()) {
+        // bytes=-n: the last n bytes.
+        (true, false) => match parse(end) {
+            Some(0) | None => return RangeRequest::Unsatisfiable,
+            Some(n) => size.saturating_sub(n)..size,
+        },
+        (false, true) => match parse(start) {
+            Some(a) => a..size,
+            None => return RangeRequest::Whole,
+        },
+        (false, false) => match (parse(start), parse(end)) {
+            (Some(a), Some(b)) if a <= b => a..(b + 1).min(size),
+            _ => return RangeRequest::Whole,
+        },
+        (true, true) => return RangeRequest::Whole,
+    };
+    if range.start >= size || range.is_empty() {
+        RangeRequest::Unsatisfiable
+    } else {
+        RangeRequest::Part(range)
+    }
+}
+
+fn package_content_type(format: ShelfFormat) -> &'static str {
+    match format {
+        ShelfFormat::Apt => "application/vnd.debian.binary-package",
+        ShelfFormat::Rpm => "application/x-rpm",
+        ShelfFormat::Fdroid => "application/vnd.android.package-archive",
+    }
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -340,6 +498,21 @@ mod tests {
             .insert_header(("if-modified-since", lm.as_str()))
             .to_http_request();
         assert!(served.not_modified(&req).is_some());
+    }
+
+    #[test]
+    fn byte_ranges_are_parsed_like_rfc_9110() {
+        use RangeRequest::*;
+        assert_eq!(parse_range("bytes=0-99", 1000), Part(0..100));
+        assert_eq!(parse_range("bytes=900-", 1000), Part(900..1000));
+        assert_eq!(parse_range("bytes=-100", 1000), Part(900..1000));
+        assert_eq!(parse_range("bytes=-5000", 1000), Part(0..1000));
+        assert_eq!(parse_range("bytes=990-2000", 1000), Part(990..1000));
+        assert_eq!(parse_range("bytes=1000-", 1000), Unsatisfiable);
+        assert_eq!(parse_range("bytes=-0", 1000), Unsatisfiable);
+        assert_eq!(parse_range("bytes=0-1,5-6", 1000), Whole);
+        assert_eq!(parse_range("items=0-1", 1000), Whole);
+        assert_eq!(parse_range("bytes=9-1", 1000), Whole);
     }
 
     #[test]

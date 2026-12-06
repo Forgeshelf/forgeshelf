@@ -1,0 +1,456 @@
+//! The lazy binary cache: package files are downloaded from the forge on
+//! their first request only, streamed to clients while they are written to
+//! the store, and served from the store afterwards.
+//!
+//! A stored file becomes servable when its cache entry is committed, which
+//! happens only after its size and SHA-256 matched the forge's: a partial or
+//! corrupt download is deleted, never served.
+//!
+//! One download per file at a time (single-flight): the download writes a
+//! local spool file as well, and every client of that file while it is in
+//! flight (the first one included) follows the spool as it grows. Clients
+//! come and go without affecting the download, and memory stays flat
+//! whatever the package size.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use bytes::{Bytes, BytesMut};
+use chrono::Utc;
+use futures_util::stream::{self, BoxStream};
+use futures_util::{StreamExt, TryStreamExt};
+use sha2::{Digest, Sha256};
+use shelf_core::release::Asset;
+use shelf_core::repository::CacheRepository;
+use shelf_forge::{Forge, ForgeError};
+use shelf_storage::{BlobStore, package_key};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::watch;
+
+/// Bytes read from the spool per chunk sent to a client.
+const CHUNK: usize = 64 * 1024;
+
+pub type Body = BoxStream<'static, Result<Bytes, std::io::Error>>;
+
+/// A package file (or a range of it) to send.
+pub struct Served {
+    /// Size of the whole file.
+    pub size: u64,
+    /// The bytes sent: the whole file, or the requested range.
+    pub range: std::ops::Range<u64>,
+    pub body: Body,
+    /// Served from the cache (as opposed to downloaded for this request).
+    pub hit: bool,
+    /// When the file entered the cache, when it is there.
+    pub cached_at: Option<chrono::DateTime<Utc>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("forge: {0}")]
+    Forge(#[from] ForgeError),
+    #[error("cache storage: {0}")]
+    Storage(#[from] shelf_storage::StorageError),
+    #[error("cache index: {0}")]
+    Index(#[from] shelf_core::repository::PersistenceError),
+    #[error("spool: {0}")]
+    Spool(#[from] std::io::Error),
+}
+
+/// How far a download got.
+#[derive(Debug, Clone, Default)]
+struct Progress {
+    /// Bytes already in the spool file.
+    written: u64,
+    /// Set when the download is over: Ok once verified (clients may trust
+    /// every byte), Err otherwise.
+    done: Option<Result<(), String>>,
+}
+
+/// A download in flight. The spool file goes away with the last holder: a
+/// client that joins at the very end still finds it.
+struct Inflight {
+    path: PathBuf,
+    progress: watch::Receiver<Progress>,
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("removing spool {} failed: {e}", self.path.display());
+        }
+    }
+}
+
+type InflightMap = Arc<Mutex<HashMap<String, Arc<Inflight>>>>;
+
+pub struct PackageCache {
+    store: BlobStore,
+    forge: Arc<dyn Forge>,
+    index: Arc<dyn CacheRepository>,
+    spool_dir: PathBuf,
+    inflight: InflightMap,
+}
+
+impl PackageCache {
+    /// Spool files go to a directory of the system temporary directory.
+    pub fn new(store: BlobStore, forge: Arc<dyn Forge>, index: Arc<dyn CacheRepository>) -> Self {
+        // One directory per cache instance: two caches (tests, or two
+        // processes) never share a spool file.
+        let spool_dir = std::env::temp_dir().join(format!(
+            "forgeshelf-spool-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7().simple()
+        ));
+        Self {
+            store,
+            forge,
+            index,
+            spool_dir,
+            inflight: Arc::default(),
+        }
+    }
+
+    /// Evicts what `policy` rejects, least recently used first; files being
+    /// downloaded are left alone. Returns the files and bytes removed.
+    pub async fn evict(
+        &self,
+        policy: &shelf_core::cache::CachePolicy,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<(u64, u64), CacheError> {
+        let entries = self.index.list_cache_entries().await?;
+        let (mut files, mut bytes) = (0, 0);
+        for entry in policy.select(&entries, now) {
+            if self
+                .inflight
+                .lock()
+                .expect("inflight lock")
+                .contains_key(&entry.sha256)
+            {
+                continue;
+            }
+            // The index first: a request that misses the entry downloads
+            // again rather than reading a blob being deleted.
+            self.index.delete_cache_entry(&entry.sha256).await?;
+            self.store.delete(&entry.storage_key).await?;
+            files += 1;
+            bytes += entry.size;
+        }
+        Ok((files, bytes))
+    }
+
+    /// Downloads in flight right now.
+    pub fn downloads_in_flight(&self) -> usize {
+        self.inflight.lock().expect("inflight lock").len()
+    }
+
+    /// The file of `asset`: from the cache, or downloaded once (joining the
+    /// download in flight if there is one).
+    pub async fn serve(&self, asset: &Asset) -> Result<Served, CacheError> {
+        self.serve_range(asset, 0..asset.size).await
+    }
+
+    /// When `asset` entered the cache, if it is there (no side effect).
+    pub async fn cached_at(
+        &self,
+        asset: &Asset,
+    ) -> Result<Option<chrono::DateTime<Utc>>, CacheError> {
+        Ok(self
+            .index
+            .find_cache_entry(&asset.sha256)
+            .await?
+            .map(|e| e.created_at))
+    }
+
+    /// `range` (within the file) of `asset`. A miss still downloads the
+    /// whole file into the cache; the range is cut from it as it arrives.
+    pub async fn serve_range(
+        &self,
+        asset: &Asset,
+        range: std::ops::Range<u64>,
+    ) -> Result<Served, CacheError> {
+        if let Some(served) = self.cached(asset, range.clone()).await? {
+            return Ok(served);
+        }
+        let joined = self
+            .inflight
+            .lock()
+            .expect("inflight lock")
+            .get(&asset.sha256)
+            .cloned();
+        let inflight = match joined {
+            Some(inflight) => inflight,
+            None => self.start(asset).await?,
+        };
+        Ok(Served {
+            size: asset.size,
+            body: follow(inflight, asset.size, range.clone()).await?,
+            range,
+            hit: false,
+            cached_at: None,
+        })
+    }
+
+    async fn cached(
+        &self,
+        asset: &Asset,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<Served>, CacheError> {
+        let Some(entry) = self.index.find_cache_entry(&asset.sha256).await? else {
+            return Ok(None);
+        };
+        // The blob may have been removed behind our back: forget the entry.
+        if self.store.size(&entry.storage_key).await? != Some(entry.size) {
+            log::warn!(
+                "cached {} is missing or truncated: downloading again",
+                entry.sha256
+            );
+            self.index.delete_cache_entry(&entry.sha256).await?;
+            return Ok(None);
+        }
+        self.index
+            .record_cache_hit(&entry.sha256, Utc::now())
+            .await?;
+        let body = self
+            .store
+            .read(&entry.storage_key, range.clone())
+            .await?
+            .map_err(std::io::Error::other)
+            .boxed();
+        Ok(Some(Served {
+            size: entry.size,
+            range,
+            body,
+            hit: true,
+            cached_at: Some(entry.created_at),
+        }))
+    }
+
+    /// Starts the download of `asset`, or joins the one another request
+    /// started meanwhile.
+    async fn start(&self, asset: &Asset) -> Result<Arc<Inflight>, CacheError> {
+        tokio::fs::create_dir_all(&self.spool_dir).await?;
+        let path = self.spool_dir.join(format!("{}.part", asset.sha256));
+        let (progress_tx, progress) = watch::channel(Progress::default());
+        let inflight = {
+            let mut map = self.inflight.lock().expect("inflight lock");
+            if let Some(existing) = map.get(&asset.sha256) {
+                return Ok(existing.clone());
+            }
+            let inflight = Arc::new(Inflight {
+                path: path.clone(),
+                progress,
+            });
+            map.insert(asset.sha256.clone(), inflight.clone());
+            inflight
+        };
+
+        let opened = async {
+            let spool = tokio::fs::File::create(&path).await?;
+            let download = self.forge.download(&asset.download_url).await?;
+            let key = package_key(&asset.sha256);
+            let writer = self.store.writer(&key).await?;
+            Ok::<_, CacheError>((spool, download, key, writer))
+        }
+        .await;
+        let (spool, download, key, writer) = match opened {
+            Ok(parts) => parts,
+            Err(e) => {
+                self.inflight
+                    .lock()
+                    .expect("inflight lock")
+                    .remove(&asset.sha256);
+                progress_tx.send_modify(|p| p.done = Some(Err(e.to_string())));
+                return Err(e);
+            }
+        };
+
+        let fill = Fill {
+            store: self.store.clone(),
+            index: self.index.clone(),
+            inflight: self.inflight.clone(),
+            key,
+            sha256: asset.sha256.clone(),
+            size: asset.size,
+        };
+        // The task holds the download open until it is over, clients or not.
+        tokio::spawn(fill.run(download.body, writer, spool, progress_tx, inflight.clone()));
+        Ok(inflight)
+    }
+}
+
+impl Drop for PackageCache {
+    /// The spool directory is per instance: remove it with the instance
+    /// (downloads still running keep their open files).
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.spool_dir);
+    }
+}
+
+type FollowState = (
+    Arc<Inflight>,
+    watch::Receiver<Progress>,
+    tokio::fs::File,
+    u64,
+);
+
+/// A client's view of a download: the spool from its start, then as it
+/// grows; it ends on an error unless the download was verified.
+async fn follow(
+    inflight: Arc<Inflight>,
+    size: u64,
+    range: std::ops::Range<u64>,
+) -> Result<Body, CacheError> {
+    let file = tokio::fs::File::open(&inflight.path).await?;
+    let progress = inflight.progress.clone();
+    let end = range.end;
+    let state: Option<FollowState> = Some((inflight, progress, file, range.start));
+    let body = stream::unfold(state, move |state| async move {
+        let (inflight, mut progress, mut file, read) = state?;
+        loop {
+            let current = progress.borrow_and_update().clone();
+            // The bytes of the range already in the spool.
+            let available = current.written.min(end);
+            if read < available {
+                let want = usize::try_from(available - read)
+                    .unwrap_or(CHUNK)
+                    .min(CHUNK);
+                let mut buf = BytesMut::zeroed(want);
+                let item = async {
+                    file.seek(std::io::SeekFrom::Start(read)).await?;
+                    file.read_exact(&mut buf).await?;
+                    Ok::<_, std::io::Error>(buf.freeze())
+                }
+                .await;
+                return Some(match item {
+                    Ok(chunk) => {
+                        let next = read + chunk.len() as u64;
+                        (Ok(chunk), Some((inflight, progress, file, next)))
+                    }
+                    Err(e) => (Err(e), None),
+                });
+            }
+            if read == end && end < size {
+                // A range before the end of the file: complete once its own
+                // bytes arrived. Clients verify the whole file anyway.
+                return None;
+            }
+            match current.done {
+                Some(Ok(())) if read == size => return None,
+                Some(Ok(())) => {
+                    return Some((Err(std::io::Error::other("download ended early")), None));
+                }
+                Some(Err(reason)) => return Some((Err(std::io::Error::other(reason)), None)),
+                None => {
+                    if progress.changed().await.is_err() {
+                        return Some((Err(std::io::Error::other("download interrupted")), None));
+                    }
+                }
+            }
+        }
+    });
+    Ok(body.boxed())
+}
+
+/// One download filling the cache.
+struct Fill {
+    store: BlobStore,
+    index: Arc<dyn CacheRepository>,
+    inflight: InflightMap,
+    key: String,
+    sha256: String,
+    size: u64,
+}
+
+impl Fill {
+    async fn run(
+        self,
+        mut upstream: BoxStream<'static, Result<Bytes, ForgeError>>,
+        writer: shelf_storage::BlobWriter,
+        mut spool: tokio::fs::File,
+        progress: watch::Sender<Progress>,
+        inflight: Arc<Inflight>,
+    ) {
+        let mut hasher = Sha256::new();
+        let mut received: u64 = 0;
+        // A storage failure only stops the caching: clients still get the
+        // file from the spool.
+        let mut writer = Some(writer);
+        let outcome: Result<(), String> = async {
+            while let Some(chunk) = upstream.next().await {
+                let chunk = chunk.map_err(|e| format!("download: {e}"))?;
+                received += chunk.len() as u64;
+                if received > self.size {
+                    return Err(format!("larger than the announced {} bytes", self.size));
+                }
+                hasher.update(&chunk);
+                spool
+                    .write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("spool: {e}"))?;
+                spool.flush().await.map_err(|e| format!("spool: {e}"))?;
+                progress.send_modify(|p| p.written = received);
+                if let Some(w) = writer.as_mut()
+                    && let Err(e) = w.write(chunk).await
+                {
+                    log::error!("caching {} failed, serving without cache: {e}", self.sha256);
+                    self.discard(writer.take()).await;
+                }
+            }
+            let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if received != self.size || digest != self.sha256 {
+                return Err(format!(
+                    "checksum mismatch: {received} bytes with SHA-256 {digest}, expected {} bytes with {}",
+                    self.size, self.sha256
+                ));
+            }
+            Ok(())
+        }
+        .await;
+
+        let outcome = match (outcome, writer) {
+            (Ok(()), Some(writer)) => {
+                match writer.finish().await {
+                    Ok(_) => match self
+                        .index
+                        .commit_cache_entry(&self.sha256, self.size, &self.key, Utc::now())
+                        .await
+                    {
+                        Ok(_) => log::info!("cached {} ({} bytes)", self.sha256, self.size),
+                        Err(e) => log::error!("indexing cached {} failed: {e}", self.sha256),
+                    },
+                    Err(e) => log::error!("storing {} failed: {e}", self.sha256),
+                }
+                // Verified: clients may trust what they got.
+                Ok(())
+            }
+            (Ok(()), None) => Ok(()),
+            (Err(reason), writer) => {
+                log::warn!("not caching {}: {reason}", self.sha256);
+                self.discard(writer).await;
+                Err(reason)
+            }
+        };
+        // Later requests go to the cache (or start a new download).
+        self.inflight
+            .lock()
+            .expect("inflight lock")
+            .remove(&self.sha256);
+        // Clients end on an error unless the bytes were verified.
+        progress.send_modify(|p| p.done = Some(outcome));
+        drop(inflight);
+    }
+
+    /// Drops a partial blob.
+    async fn discard(&self, writer: Option<shelf_storage::BlobWriter>) {
+        if let Some(w) = writer {
+            let _ = w.abort().await;
+        }
+        if let Err(e) = self.store.delete(&self.key).await {
+            log::warn!("removing the partial {} failed: {e}", self.key);
+        }
+    }
+}

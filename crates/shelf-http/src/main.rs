@@ -85,6 +85,10 @@ async fn main() -> std::io::Result<()> {
     let mut auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
     auth.trust_proxy = config.trusted_proxy;
 
+    let store = shelf_storage::BlobStore::open(&config.storage)
+        .map_err(|e| fatal(format!("binary cache storage: {e}")))?;
+    log::info!("binary cache in {}", store.describe());
+
     let signing = shelf_http::signing::load_instance_key(&repo, &config)
         .await
         .map_err(fatal)?;
@@ -101,6 +105,17 @@ async fn main() -> std::io::Result<()> {
     if config.github_token.is_none() {
         log::warn!("FORGESHELF_GITHUB_TOKEN not set: GitHub allows 60 requests per hour");
     }
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store,
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let janitor = Arc::new(shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        config.cache_policy,
+    ));
+    let cache = web::Data::from(cache);
 
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
@@ -114,6 +129,7 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             signing.signer.clone(),
         )),
+        janitor,
         index.clone(),
     );
 
@@ -164,6 +180,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(auth.clone())
             .app_data(signing.clone())
             .app_data(throttle.clone())
+            .app_data(cache.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

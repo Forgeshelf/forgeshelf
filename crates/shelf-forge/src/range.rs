@@ -1,6 +1,6 @@
 //! HTTP `Range` reads of release assets.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};
@@ -19,6 +19,13 @@ pub struct HttpRangeReader {
     client: Client,
     url: String,
     resolved: Mutex<Option<String>>,
+    fallback: Option<Arc<dyn Fallback>>,
+}
+
+/// Where to read when the URL is not found: a private asset's signed URL.
+#[async_trait]
+pub trait Fallback: Send + Sync {
+    async fn url(&self) -> Result<String, RangeError>;
 }
 
 impl HttpRangeReader {
@@ -27,7 +34,15 @@ impl HttpRangeReader {
             client,
             url: url.into(),
             resolved: Mutex::new(None),
+            fallback: None,
         }
+    }
+
+    /// Reads from `fallback`'s URL when the URL itself is not found.
+    #[must_use]
+    pub fn with_fallback(mut self, fallback: Arc<dyn Fallback>) -> Self {
+        self.fallback = Some(fallback);
+        self
     }
 
     fn resolved(&self) -> Option<String> {
@@ -106,7 +121,15 @@ impl RangeReader for HttpRangeReader {
                 other => return other.map(|f| f.bytes),
             }
         }
-        let fetched = self.fetch(&self.url, offset, len).await?;
+        let fetched = match (self.fetch(&self.url, offset, len).await, &self.fallback) {
+            (Err(RangeError::NotFound), Some(fallback)) => {
+                let url = fallback.url().await?;
+                let fetched = self.fetch(&url, offset, len).await?;
+                self.set_resolved(Some(fetched.final_url.clone()));
+                return Ok(fetched.bytes);
+            }
+            (fetched, _) => fetched?,
+        };
         self.set_resolved((fetched.final_url != self.url).then_some(fetched.final_url));
         Ok(fetched.bytes)
     }

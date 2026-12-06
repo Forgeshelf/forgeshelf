@@ -10,7 +10,7 @@ use shelf_core::range::RangeReader;
 
 use crate::range::HttpRangeReader;
 use crate::types::{
-    Changed, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
+    Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList, RepoRef,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -21,8 +21,12 @@ const MAX_RELEASES: usize = 1000;
 
 pub struct GitHub {
     client: Client,
+    /// Package downloads: no overall timeout (large files), a read one.
+    downloads: Client,
     base_url: String,
     token: Option<String>,
+    /// With a token: assets of private repositories.
+    private: Option<std::sync::Arc<crate::private::PrivateAssets>>,
 }
 
 impl GitHub {
@@ -36,10 +40,23 @@ impl GitHub {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| ForgeError::Network(e.to_string()))?;
+        let downloads = Client::builder()
+            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| ForgeError::Network(e.to_string()))?;
+        let token = token.filter(|t| !t.is_empty());
+        let private = token
+            .as_deref()
+            .map(|t| crate::private::PrivateAssets::new(base_url, t).map(std::sync::Arc::new))
+            .transpose()?;
         Ok(Self {
             client,
+            downloads,
             base_url: base_url.trim_end_matches('/').to_owned(),
-            token: token.filter(|t| !t.is_empty()),
+            token,
+            private,
         })
     }
 
@@ -151,14 +168,86 @@ impl Forge for GitHub {
         })
     }
 
-    /// Public assets only: the token is not sent. Private repositories go
-    /// through the API asset endpoint (phase 4).
+    /// The token is never sent to the download URL. A private asset (404
+    /// anonymously) goes through the API with the token, then its signed
+    /// URL without it.
+    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
+        match self.stream(download_url).await {
+            Err(ForgeError::NotFound) if self.private.is_some() => {
+                let private = self.private.as_ref().expect("checked above");
+                let signed = private.signed_url(download_url).await?;
+                self.stream(&signed).await
+            }
+            other => other,
+        }
+    }
+
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        Box::new(HttpRangeReader::new(self.client.clone(), download_url))
+        let reader = HttpRangeReader::new(self.client.clone(), download_url);
+        Box::new(match &self.private {
+            Some(private) => reader.with_fallback(std::sync::Arc::new(PrivateRange {
+                private: private.clone(),
+                download_url: download_url.to_owned(),
+            })),
+            None => reader,
+        })
     }
 }
 
-fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ForgeError> {
+impl GitHub {
+    async fn stream(&self, url: &str) -> Result<Download, ForgeError> {
+        use futures_util::TryStreamExt;
+        let resp = self
+            .downloads
+            .get(url)
+            // The bytes as published: their SHA-256 is checked.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+        match resp.status() {
+            s if s.is_success() => {}
+            StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::FORBIDDEN => {
+                return Err(ForgeError::NotFound);
+            }
+            other => {
+                return Err(ForgeError::Status {
+                    status: other.as_u16(),
+                });
+            }
+        }
+        Ok(Download {
+            content_length: resp.content_length(),
+            body: Box::pin(
+                resp.bytes_stream()
+                    .map_err(|e| ForgeError::Network(e.without_url().to_string())),
+            ),
+        })
+    }
+}
+
+/// Ranged reads of a private asset: through its signed URL.
+struct PrivateRange {
+    private: std::sync::Arc<crate::private::PrivateAssets>,
+    download_url: String,
+}
+
+#[async_trait]
+impl crate::range::Fallback for PrivateRange {
+    async fn url(&self) -> Result<String, shelf_core::range::RangeError> {
+        use shelf_core::range::RangeError;
+        self.private
+            .signed_url(&self.download_url)
+            .await
+            .map_err(|e| match e {
+                ForgeError::NotFound | ForgeError::Unauthorized => RangeError::NotFound,
+                e if e.is_transient() => RangeError::Network(e.to_string()),
+                e => RangeError::Protocol(e.to_string()),
+            })
+    }
+}
+
+pub(crate) fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ForgeError> {
     if status.is_success() {
         return Ok(());
     }

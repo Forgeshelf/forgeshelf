@@ -223,3 +223,51 @@ async fn live_github_asset_header() {
     assert_eq!(&ladder.read(8, 13).await.unwrap(), b"debian-binary");
     assert_eq!(ladder.requests(), 1);
 }
+
+#[tokio::test]
+async fn downloads_stream_the_whole_asset_through_redirects() {
+    use futures_util::TryStreamExt;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/download"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", format!("{}/cdn", server.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn"))
+        .and(header("accept-encoding", "identity"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(file()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gone"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    let forge = GitHub::new("http://unused.invalid", Some("secret".into())).unwrap();
+    let download = forge
+        .download(&format!("{}/download", server.uri()))
+        .await
+        .unwrap();
+    assert_eq!(download.content_length, Some(10_000));
+    let chunks: Vec<_> = download.body.try_collect().await.unwrap();
+    assert_eq!(chunks.concat(), file());
+    // The token never goes to the download host.
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.headers.get("authorization").is_none())
+    );
+
+    assert!(matches!(
+        forge
+            .download(&format!("{}/gone", server.uri()))
+            .await
+            .err(),
+        Some(shelf_forge::ForgeError::NotFound)
+    ));
+}

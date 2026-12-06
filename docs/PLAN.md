@@ -225,12 +225,12 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 3.7 Tester de bout en bout dans des conteneurs `debian:13` et `fedora` (`apt update && apt install`, `dnf install`), en anonyme puis avec authentification
 
 ### Phase 4 — Lazy cache des binaires (≈ 4 j)
-- [ ] 4.1 Créer l'abstraction de stockage OpenDAL (FS local, S3)
-- [ ] 4.2 Sur cache miss : récupérer depuis la forge, streamer vers le client et écrire en cache en même temps, vérifier le SHA256, puis valider l'entrée
-- [ ] 4.3 Dédupliquer les téléchargements concurrents d'un même asset (single-flight)
-- [ ] 4.4 Supporter les requêtes `Range` et `HEAD` côté client, avec `ETag` et `Last-Modified`
-- [ ] 4.5 Écrire le janitor : éviction LRU par taille max ou âge, purge des snapshots non référencés
-- [ ] 4.6 Gérer les dépôts privés : proxy authentifié, sans jamais rediriger vers une URL portant un token
+- [x] 4.1 Créer l'abstraction de stockage OpenDAL (FS local, S3)
+- [x] 4.2 Sur cache miss : récupérer depuis la forge, streamer vers le client et écrire en cache en même temps, vérifier le SHA256, puis valider l'entrée
+- [x] 4.3 Dédupliquer les téléchargements concurrents d'un même asset (single-flight)
+- [x] 4.4 Supporter les requêtes `Range` et `HEAD` côté client, avec `ETag` et `Last-Modified`
+- [x] 4.5 Écrire le janitor : éviction LRU par taille max ou âge, purge des snapshots non référencés
+- [x] 4.6 Gérer les dépôts privés : proxy authentifié, sans jamais rediriger vers une URL portant un token
 
 ### Phase 5 — Interface Vue 3 + Vuetify (≈ 6 j)
 

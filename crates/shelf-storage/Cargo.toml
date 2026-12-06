@@ -8,3 +8,12 @@ repository.workspace = true
 description = "Forgeshelf blob storage and lazy binary cache"
 [dependencies]
 shelf-core.workspace = true
+opendal.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true

@@ -51,6 +51,9 @@ impl Forge for ScriptedForge {
             .pop_front()
             .expect("unexpected forge call")
     }
+    async fn download(&self, _url: &str) -> Result<shelf_forge::Download, ForgeError> {
+        unimplemented!("not downloaded in these tests")
+    }
     fn range_reader(&self, _download_url: &str) -> Box<dyn RangeReader> {
         unimplemented!("the poller never reads assets")
     }

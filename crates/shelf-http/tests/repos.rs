@@ -329,21 +329,15 @@ async fn rpm_metadata_and_packages() {
     let resp = test::call_service(&app, get("/rpm/stable/repodata/repomd.xml.asc")).await;
     assert_eq!(resp.status(), 200);
 
-    // Packages redirect to the forge, by content.
+    // Packages come from the binary cache; this forge has none of them.
     let sha = RPM_SHA.to_string().repeat(64);
     let resp = test::call_service(
         &app,
         get(&format!("/rpm/stable/pool/bb/{sha}/gh-1.x86_64.rpm")),
     )
     .await;
-    assert_eq!(resp.status(), 302);
-    assert_eq!(
-        header(&resp, "location"),
-        "https://github.com/cli/cli/releases/download/v1/gh-1.x86_64.rpm"
-    );
+    assert_eq!(resp.status(), 502);
     let deb = DEB_SHA.to_string().repeat(64);
-    let resp = test::call_service(&app, get(&format!("/apt/pool/aa/{deb}/gh_1_amd64.deb"))).await;
-    assert_eq!(resp.status(), 302);
     // A deb is not an rpm; a wrong prefix or hash is not found.
     for bad in [
         format!("/rpm/stable/pool/aa/{deb}/gh_1_amd64.deb"),
