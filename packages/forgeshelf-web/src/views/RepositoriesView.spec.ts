@@ -99,7 +99,9 @@ describe('RepositoriesView', () => {
     const rpm = wrapper.get('[data-test="shelf-rpm"]').text();
     expect(rpm).toContain('Private');
     expect(rpm).toContain('No source publishes .rpm files yet.');
-    expect(wrapper.get('[data-test="shelf-fdroid"]').text()).toContain('later version');
+    expect(wrapper.get('[data-test="shelf-fdroid"] [data-test="url-stable"]').text()).toBe(
+      `${window.location.origin}/fdroid/repo`
+    );
 
     expect(wrapper.get('[data-test="fingerprint"]').text()).toBe(
       '5057 532E FF06 E9B9 D6E1 9044 E46D 215F 6303 7D4A'
@@ -186,5 +188,23 @@ describe('RepositoriesView', () => {
     expect(
       wrapper.get('[data-test="install-rpm"] [data-test="install-anonymous"]').attributes('disabled')
     ).toBeDefined();
+  });
+
+  it('gives the F-Droid address with its fingerprint, as text and QR code', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('fdroid')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    await wrapper.get('[data-test="install-fdroid"] button').trigger('click');
+    await flushPromises();
+    const url = () => wrapper.get('[data-test="snippet-fdroid"]').text();
+    expect(url()).toBe(`${window.location.origin}/fdroid/repo?fingerprint=${'AB'.repeat(32)}`);
+    expect(wrapper.get('[data-test="fdroid-qr"]').html()).toContain('<svg');
+
+    await wrapper.get('[data-test="install-fdroid"] [data-test="install-prerelease"]').trigger('click');
+    expect(url()).toContain('/fdroid/prerelease/repo?');
+    // With a token: credentials in the address, no QR code of a placeholder.
+    await wrapper.get('[data-test="install-fdroid"] [data-test="install-token"]').trigger('click');
+    expect(url()).toContain('//token:<TOKEN>@');
+    expect(wrapper.find('[data-test="fdroid-qr"]').exists()).toBe(false);
   });
 });

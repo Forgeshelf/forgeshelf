@@ -10,6 +10,7 @@ import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
 import { relativeTime } from '@/services/format';
+import { fdroidAddUrl, fdroidRepoUrl, qrSvg } from '@/services/fdroid';
 import { aptSnippet, type Channel, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
 import { useAuth } from '@/store';
 
@@ -89,6 +90,7 @@ async function copy(text: string) {
 /** Where clients point: the shelf root for APT (the channel is the suite),
  * the channel directory for RPM. */
 function repositoryUrl(shelf: Shelf, channel: 'stable' | 'prerelease'): string {
+  if (shelf.format === 'fdroid') return fdroidRepoUrl(apiOrigin, shelf.slug, channel);
   const root = shelf.slug === 'default' ? `/${shelf.format}` : `/s/${shelf.slug}/${shelf.format}`;
   return `${apiOrigin}${root}${shelf.format === 'rpm' ? `/${channel}` : ''}`;
 }
@@ -119,6 +121,10 @@ function snippet(shelf: Shelf): string {
     name: shelf.slug === 'default' ? 'forgeshelf' : `forgeshelf-${shelf.slug}`,
     token: choice.withToken ? TOKEN_PLACEHOLDER : null,
   };
+  if (shelf.format === 'fdroid') {
+    const fingerprint = signingKey.value?.fdroid.fingerprint ?? '';
+    return fdroidAddUrl(repositoryUrl(shelf, choice.channel), fingerprint, target.token);
+  }
   return shelf.format === 'apt' ? aptSnippet(target) : rpmSnippet(target);
 }
 
@@ -161,10 +167,6 @@ function channelLabel(channel: ShelfChannel): string {
         </v-card-item>
 
         <v-card-text>
-          <template v-if="shelf.format === 'fdroid'">
-            <div class="text-body-2 text-medium-emphasis">{{ t('repositories.fdroidLater') }}</div>
-          </template>
-          <template v-else>
             <div class="text-overline">{{ t('repositories.channels') }}</div>
             <v-table density="compact" class="mb-3" data-test="channels">
               <tbody>
@@ -248,7 +250,36 @@ function channelLabel(channel: ShelfChannel): string {
                     {{ t('repositories.install.tokenHint', { placeholder: TOKEN_PLACEHOLDER }) }}
                     <router-link v-if="auth.canMaintainInstance" :to="{ name: 'tokens' }">{{ t('repositories.install.createToken') }}</router-link>
                   </p>
-                  <div class="snippet-wrapper">
+                  <div v-if="shelf.format === 'fdroid'" class="d-flex flex-wrap ga-4 align-start" data-test="fdroid-install">
+                    <div class="flex-grow-1" style="min-width: 0">
+                      <p class="text-body-2 mb-2">{{ t('repositories.install.fdroidHint') }}</p>
+                      <div class="snippet-wrapper">
+                        <pre class="snippet text-body-2 pa-3 rounded" data-test="snippet-fdroid">{{ snippet(shelf) }}</pre>
+                        <v-btn
+                          class="snippet-copy"
+                          icon="mdi-content-copy"
+                          size="small"
+                          variant="text"
+                          :aria-label="t('repositories.copyUrl')"
+                          data-test="copy-snippet-fdroid"
+                          @click="copy(snippet(shelf))"
+                        />
+                      </div>
+                      <p v-if="installOf(shelf).withToken" class="text-caption text-medium-emphasis mt-2">
+                        {{ t('repositories.install.fdroidTokenHint') }}
+                      </p>
+                    </div>
+                    <!-- A QR code is only useful without a secret to fill in. -->
+                    <div
+                      v-if="!installOf(shelf).withToken"
+                      class="qr rounded"
+                      role="img"
+                      :aria-label="t('repositories.install.qr')"
+                      data-test="fdroid-qr"
+                      v-html="qrSvg(snippet(shelf))"
+                    />
+                  </div>
+                  <div v-else class="snippet-wrapper">
                     <pre class="snippet text-body-2 pa-3 rounded" :data-test="`snippet-${shelf.format}`">{{ snippet(shelf) }}</pre>
                     <v-btn
                       class="snippet-copy"
@@ -263,7 +294,6 @@ function channelLabel(channel: ShelfChannel): string {
                 </v-expansion-panel-text>
               </v-expansion-panel>
             </v-expansion-panels>
-          </template>
 
           <div class="text-overline">{{ t('repositories.sources') }}</div>
           <div v-if="shelf.sources.length" class="d-flex flex-wrap ga-1" data-test="shelf-sources">
@@ -285,7 +315,7 @@ function channelLabel(channel: ShelfChannel): string {
             <router-link :to="{ name: 'sources' }">{{ t('repositories.addSource') }}</router-link>
           </div>
         </v-card-text>
-        <v-card-actions v-if="auth.canAdminShelf(shelf.id) && shelf.format !== 'fdroid'">
+        <v-card-actions v-if="auth.canAdminShelf(shelf.id)">
           <v-btn
             variant="text"
             size="small"
@@ -367,6 +397,17 @@ function channelLabel(channel: ShelfChannel): string {
   white-space: pre;
   /* Room for the copy button. */
   padding-inline-end: 3rem !important;
+}
+.qr {
+  width: 10rem;
+  flex-shrink: 0;
+  /* The code stays dark on light, as scanners expect. */
+  background: #fff;
+}
+.qr :deep(svg) {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 .snippet-copy {
   position: absolute;
