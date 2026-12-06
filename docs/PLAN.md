@@ -262,7 +262,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 7.2 Envoyer les notifications de nouvelle release : webhook, ntfy, email
 - [x] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
 - [x] 7.4 Ajouter les environnements (`prod` → snapshot X) avec promotion et rollback, en rafraîchissant `Date:`
-- [ ] 7.5 Écrire la documentation : README, guide d'installation, exemples client
+- [x] 7.5 Écrire la documentation : README, guide d'installation, exemples client
 
 ### Phase 8 — Plusieurs shelves par format (≈ 4 j)
 - [ ] 8.0a Écrire l'API et l'interface de CRUD des shelves (nom, format, sources choisies, visibilité)
