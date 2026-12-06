@@ -1,5 +1,6 @@
 export type {
   ActivityEvent,
+  CacheStats,
   CreatedReadToken,
   Grant,
   GrantObject,

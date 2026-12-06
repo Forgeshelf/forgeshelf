@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod cache_stats;
 pub mod error;
 pub mod events;
 pub mod forge;

@@ -2,6 +2,7 @@ import { HttpError } from './errors';
 import type { FetchLike } from './fetch';
 import type {
   ActivityEvent,
+  CacheStats,
   CreatedReadToken,
   Grant,
   ManagedUser,
@@ -168,6 +169,11 @@ export class ForgeshelfClient {
   previewRelease(owner: string, repo: string): Promise<ReleasePreview> {
     const query = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`;
     return this.request<ReleasePreview>(`/api/v1/forge/preview?${query}`);
+  }
+
+  /** Binary cache usage and the most requested packages. */
+  getCacheStats(): Promise<CacheStats> {
+    return this.request<CacheStats>('/api/v1/cache');
   }
 
   /** Running tasks and the recent history. */

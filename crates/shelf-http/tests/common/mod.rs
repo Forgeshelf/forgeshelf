@@ -97,6 +97,10 @@ async fn build(
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(shelf_core::cache::CachePolicy {
+                max_bytes: Some(1 << 30),
+                max_idle: Some(chrono::Duration::days(90)),
+            }))
             .app_data(web::Data::from(forge as Arc<dyn shelf_forge::Forge>))
             .app_data(web::Data::new(
                 shelf_http::throttle::LoginThrottle::default(),

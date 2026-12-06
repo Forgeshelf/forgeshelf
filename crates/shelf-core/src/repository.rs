@@ -113,6 +113,9 @@ pub trait ReleaseRepository: Send + Sync {
         format: crate::model::PackageFormat,
         sha256: &str,
     ) -> Result<Option<crate::release::Asset>>;
+    /// Name and source of the assets with these hashes (the newest asset
+    /// when several share one).
+    async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
 }
 
 #[async_trait]

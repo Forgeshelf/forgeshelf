@@ -292,3 +292,32 @@ export interface TaskList {
 export interface TaskLogEvent extends TaskLog {
   taskId: string;
 }
+
+/** Binary cache statistics (`/api/v1/cache`). */
+export interface CacheStats {
+  files: number;
+  bytes: number;
+  /** Null: no size limit. */
+  maxBytes: number | null;
+  /** Null: files are never evicted for being unused. */
+  maxIdleDays: number | null;
+  downloadsInFlight: number;
+  /** Since the server started. */
+  sinceStart: {
+    hits: number;
+    downloads: number;
+    joined: number;
+    /** Share served from the cache; null before any request. */
+    hitRate: number | null;
+  };
+  /** Most requested first. */
+  packages: {
+    sha256: string;
+    name: string | null;
+    source: { id: string; owner: string; repo: string } | null;
+    size: number;
+    hits: number;
+    cachedAt: string;
+    lastAccessAt: string;
+  }[];
+}

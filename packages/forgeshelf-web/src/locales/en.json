@@ -10,7 +10,8 @@
     "tokens": "Read tokens",
     "settings": "Settings",
     "users": "Users",
-    "tasks": "Tasks"
+    "tasks": "Tasks",
+    "cache": "Cache"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -340,5 +341,29 @@
       "succeeded": "Done",
       "failed": "Failed"
     }
+  },
+  "cache": {
+    "title": "Cache",
+    "intro": "Package files downloaded from the forges on their first request, then served from here.",
+    "refresh": "Refresh",
+    "size": "Size",
+    "files": "no file | one file | {n} files",
+    "limit": "limit {size}",
+    "noLimit": "no size limit",
+    "idle": "Files unused for {n} days are evicted.",
+    "noIdle": "Unused files are kept.",
+    "hitRate": "Hit rate",
+    "requests": "no request | one request | {n} requests",
+    "sinceStart": "Since the server started.",
+    "fromForge": "Downloads from the forge",
+    "joined": "no shared download | one request joined a download | {n} requests joined a download",
+    "inFlight": "{n} in progress",
+    "empty": "Nothing cached yet: package files arrive with their first download.",
+    "package": "Package",
+    "hits": "Hits",
+    "fileSize": "Size",
+    "lastAccess": "Last request",
+    "cachedAt": "Cached",
+    "unknown": "No longer listed"
   }
 }

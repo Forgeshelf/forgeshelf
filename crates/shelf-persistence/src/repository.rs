@@ -602,6 +602,52 @@ impl ReleaseRepository for SeaOrmRepository {
             .transpose()
     }
 
+    async fn asset_origins(
+        &self,
+        sha256s: &[String],
+    ) -> Result<Vec<shelf_core::release::AssetOrigin>> {
+        let mut origins = std::collections::BTreeMap::new();
+        for chunk in sha256s.chunks(500) {
+            let assets: Vec<(Option<String>, String, Uuid)> = asset::Entity::find()
+                .select_only()
+                .column(asset::Column::Sha256)
+                .column(asset::Column::Name)
+                .column(asset::Column::ReleaseId)
+                .filter(asset::Column::Sha256.is_in(chunk.iter().cloned()))
+                .order_by_asc(asset::Column::CreatedAt)
+                .into_tuple()
+                .all(&self.conn)
+                .await
+                .map_err(map_db_err)?;
+            let release_ids: Vec<Uuid> = assets.iter().map(|a| a.2).collect();
+            let sources: std::collections::HashMap<Uuid, Uuid> = release::Entity::find()
+                .select_only()
+                .column(release::Column::Id)
+                .column(release::Column::SourceId)
+                .filter(release::Column::Id.is_in(release_ids))
+                .into_tuple::<(Uuid, Uuid)>()
+                .all(&self.conn)
+                .await
+                .map_err(map_db_err)?
+                .into_iter()
+                .collect();
+            // Oldest first: the newest asset of a hash wins.
+            for (sha, name, release_id) in assets {
+                if let (Some(sha), Some(source_id)) = (sha, sources.get(&release_id)) {
+                    origins.insert(
+                        sha.clone(),
+                        shelf_core::release::AssetOrigin {
+                            sha256: sha,
+                            name,
+                            source_id: *source_id,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(origins.into_values().collect())
+    }
+
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
         let rows = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))

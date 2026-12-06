@@ -166,7 +166,8 @@ describe('ForgeshelfClient', () => {
     const client = new ForgeshelfClient({ fetchImpl });
     await client.listTasks();
     await client.getTask('t1');
-    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/tasks', '/api/v1/tasks/t1']);
+    await client.getCacheStats();
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/tasks', '/api/v1/tasks/t1', '/api/v1/cache']);
   });
 
   it('manages users and their grants', async () => {

@@ -10,7 +10,8 @@
     "tokens": "Tokens de lecture",
     "settings": "Paramètres",
     "users": "Utilisateurs",
-    "tasks": "Tâches"
+    "tasks": "Tâches",
+    "cache": "Cache"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -340,5 +341,29 @@
       "succeeded": "Terminée",
       "failed": "Échec"
     }
+  },
+  "cache": {
+    "title": "Cache",
+    "intro": "Fichiers de paquets téléchargés depuis les forges à leur première demande, puis servis d’ici.",
+    "refresh": "Actualiser",
+    "size": "Taille",
+    "files": "aucun fichier | un fichier | {n} fichiers",
+    "limit": "limite {size}",
+    "noLimit": "pas de limite de taille",
+    "idle": "Les fichiers inutilisés depuis {n} jours sont supprimés.",
+    "noIdle": "Les fichiers inutilisés sont gardés.",
+    "hitRate": "Taux de hit",
+    "requests": "aucune requête | une requête | {n} requêtes",
+    "sinceStart": "Depuis le démarrage du serveur.",
+    "fromForge": "Téléchargements depuis la forge",
+    "joined": "aucun téléchargement partagé | une requête a rejoint un téléchargement | {n} requêtes ont rejoint un téléchargement",
+    "inFlight": "{n} en cours",
+    "empty": "Rien en cache pour l’instant : les fichiers arrivent avec leur premier téléchargement.",
+    "package": "Paquet",
+    "hits": "Hits",
+    "fileSize": "Taille",
+    "lastAccess": "Dernière requête",
+    "cachedAt": "En cache depuis",
+    "unknown": "Plus référencé"
   }
 }

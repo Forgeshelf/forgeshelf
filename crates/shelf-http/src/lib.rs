@@ -83,6 +83,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("", web::post().to(handlers::tokens::create))
                         .route("/{id}", web::delete().to(handlers::tokens::revoke)),
                 )
+                .route("/cache", web::get().to(handlers::cache_stats::get))
                 .service(
                     web::scope("/tasks")
                         .route("", web::get().to(handlers::tasks::list))

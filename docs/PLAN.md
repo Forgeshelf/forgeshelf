@@ -245,7 +245,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code) — F-Droid (URL et QR code) reporté en 6.7, le dépôt F-Droid n'étant pas encore servi
 - [x] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation
 - [x] 5.5 Écrire la page Tâches avec les logs en direct (SSE)
-- [ ] 5.6 Écrire la page Cache et Stats : taille, taux de hit, téléchargements par package
+- [x] 5.6 Écrire la page Cache et Stats : taille, taux de hit, téléchargements par package
 
 ### Phase 6 — Android / F-Droid (≈ 6 j)
 - [ ] 6.1 Écrire le parser APK par Range : EOCD → central directory → `AndroidManifest.xml` → APK Signing Block (certificat signataire)
