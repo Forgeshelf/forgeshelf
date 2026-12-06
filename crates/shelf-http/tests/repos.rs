@@ -167,6 +167,27 @@ async fn apt_metadata_is_served_from_the_current_snapshot() {
     )
     .await;
     assert_eq!(resp.status(), 304);
+    // apt asks by date.
+    let resp = test::call_service(&app, get("/apt/dists/stable/InRelease")).await;
+    let modified = header(&resp, "last-modified").to_owned();
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/apt/dists/stable/InRelease")
+            .insert_header(("if-modified-since", modified.as_str()))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 304);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/apt/dists/stable/InRelease")
+            .insert_header(("if-modified-since", "Thu, 01 Jan 2015 00:00:00 GMT"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
     let resp = test::call_service(
         &app,
         test::TestRequest::default()
