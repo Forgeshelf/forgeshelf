@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { loginForm } from '../fixtures/ui';
+
 import { ADMIN_PASSWORD, ADMIN_USERNAME } from '../fixtures/env';
 
 test('signing in opens the dashboard, signing out comes back to the login page', async ({
@@ -8,7 +10,7 @@ test('signing in opens the dashboard, signing out comes back to the login page',
   await page.goto('/');
   await expect(page).toHaveURL(/\/login$/);
 
-  await page.getByLabel('Username').fill(ADMIN_USERNAME);
+  await (await loginForm(page)).username.fill(ADMIN_USERNAME);
   await page.getByLabel('Password', { exact: true }).fill('wrong password');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByTestId('login-error')).toHaveText('Invalid username or password.');
@@ -32,7 +34,7 @@ test('signing in opens the dashboard, signing out comes back to the login page',
 test('a page asked while signed out is reopened after login', async ({ page }) => {
   await page.goto('/?tab=activity');
   await expect(page).toHaveURL(/\/login\?redirect=/);
-  await page.getByLabel('Username').fill(ADMIN_USERNAME);
+  await (await loginForm(page)).username.fill(ADMIN_USERNAME);
   await page.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL(/\/\?tab=activity$/);
