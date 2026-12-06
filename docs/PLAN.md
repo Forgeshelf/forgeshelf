@@ -229,7 +229,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 4.2 Sur cache miss : récupérer depuis la forge, streamer vers le client et écrire en cache en même temps, vérifier le SHA256, puis valider l'entrée
 - [x] 4.3 Dédupliquer les téléchargements concurrents d'un même asset (single-flight)
 - [x] 4.4 Supporter les requêtes `Range` et `HEAD` côté client, avec `ETag` et `Last-Modified`
-- [ ] 4.5 Écrire le janitor : éviction LRU par taille max ou âge, purge des snapshots non référencés
+- [x] 4.5 Écrire le janitor : éviction LRU par taille max ou âge, purge des snapshots non référencés
 - [ ] 4.6 Gérer les dépôts privés : proxy authentifié, sans jamais rediriger vers une URL portant un token
 
 ### Phase 5 — Interface Vue 3 + Vuetify (≈ 6 j)

@@ -114,6 +114,34 @@ impl PackageCache {
         }
     }
 
+    /// Evicts what `policy` rejects, least recently used first; files being
+    /// downloaded are left alone. Returns the files and bytes removed.
+    pub async fn evict(
+        &self,
+        policy: &shelf_core::cache::CachePolicy,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<(u64, u64), CacheError> {
+        let entries = self.index.list_cache_entries().await?;
+        let (mut files, mut bytes) = (0, 0);
+        for entry in policy.select(&entries, now) {
+            if self
+                .inflight
+                .lock()
+                .expect("inflight lock")
+                .contains_key(&entry.sha256)
+            {
+                continue;
+            }
+            // The index first: a request that misses the entry downloads
+            // again rather than reading a blob being deleted.
+            self.index.delete_cache_entry(&entry.sha256).await?;
+            self.store.delete(&entry.storage_key).await?;
+            files += 1;
+            bytes += entry.size;
+        }
+        Ok((files, bytes))
+    }
+
     /// Downloads in flight right now.
     pub fn downloads_in_flight(&self) -> usize {
         self.inflight.lock().expect("inflight lock").len()

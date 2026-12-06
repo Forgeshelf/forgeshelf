@@ -11,6 +11,7 @@ pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod handlers;
+pub mod janitor;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;

@@ -23,9 +23,6 @@ use crate::signing::InstanceKey;
 
 /// Clients retry after this when a channel is not published yet.
 const RETRY_AFTER_SECS: u32 = 60;
-/// Snapshots of a channel whose content-addressed files stay reachable after
-/// a switch, for clients still holding an older index.
-const RECENT_SNAPSHOTS: u64 = 20;
 /// Mutable entry points (`InRelease`, `repomd.xml`…): short client cache.
 const MUTABLE_MAX_AGE: u32 = 60;
 
@@ -155,7 +152,7 @@ async fn serve(
             let sha = content_addressed(path).ok_or_else(not_found)?;
             if !ctx
                 .repo
-                .recently_published(shelf.id, channel, sha, RECENT_SNAPSHOTS)
+                .recently_published(shelf.id, channel, sha, shelf_core::snapshot::KEPT_SNAPSHOTS)
                 .await?
             {
                 return Err(not_found());

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use shelf_core::cache::CacheEntry;
 use shelf_core::repository::{CacheRepository, Result};
 
@@ -31,6 +31,18 @@ impl CacheRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .map(from_row))
+    }
+
+    async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>> {
+        Ok(cache_entry::Entity::find()
+            .order_by_asc(cache_entry::Column::LastAccessAt)
+            .order_by_asc(cache_entry::Column::Sha256)
+            .all(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(from_row)
+            .collect())
     }
 
     async fn commit_cache_entry(

@@ -90,12 +90,17 @@ pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>, index: Ind
 /// `TICK` (failed headers come due for a retry, sources may have changed)
 /// and whenever `trigger` fires. Each round indexes what is pending, then
 /// republishes the shelf channels whose content changed.
+///
+/// The janitor runs in the same loop, at most every `JANITOR_EVERY`: never
+/// alongside a publication, which may reuse a blob it would delete.
 pub fn spawn_indexer(
     indexer: Arc<Indexer>,
     publisher: Arc<Publisher<SeaOrmRepository>>,
+    janitor: Arc<crate::janitor::Janitor>,
     trigger: IndexTrigger,
 ) {
     tokio::spawn(async move {
+        let mut janitor_due = tokio::time::Instant::now();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -118,9 +123,26 @@ pub fn spawn_indexer(
                 async move { publish_round(&publisher).await },
             )
             .await;
+            if tokio::time::Instant::now() >= janitor_due {
+                janitor_due = tokio::time::Instant::now() + JANITOR_EVERY;
+                let janitor = janitor.clone();
+                round("janitor", async move {
+                    match janitor.run(Utc::now()).await {
+                        Ok(summary) if summary != Default::default() => {
+                            log::info!("janitor: {summary:?}");
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::error!("janitor failed: {e}"),
+                    }
+                })
+                .await;
+            }
         }
     });
 }
+
+/// How often the janitor runs (and once at startup).
+pub const JANITOR_EVERY: Duration = Duration::from_secs(3600);
 
 async fn publish_round(publisher: &Publisher<SeaOrmRepository>) {
     let outcomes = match publisher.publish_all(Utc::now()).await {

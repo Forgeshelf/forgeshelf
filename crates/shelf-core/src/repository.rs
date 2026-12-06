@@ -12,7 +12,7 @@ use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::shelf::Shelf;
 use crate::signing::{NewSigningKey, SigningKey};
-use crate::snapshot::{NewSnapshot, Snapshot};
+use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::token::{NewReadToken, ReadToken};
 use crate::user::{NewUser, User};
@@ -179,6 +179,9 @@ pub trait SnapshotRepository: Send + Sync {
         sha256: &str,
         recent: u64,
     ) -> Result<bool>;
+    /// Delete the published snapshots of each shelf channel but the `keep`
+    /// last ones, then the blobs no remaining snapshot lists.
+    async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary>;
 }
 
 #[async_trait]
@@ -198,6 +201,8 @@ pub trait ReadTokenRepository: Send + Sync {
 #[async_trait]
 pub trait CacheRepository: Send + Sync {
     async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>>;
+    /// Every entry, least recently used first.
+    async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>>;
     /// Record a verified file (replaces an entry with the same hash).
     async fn commit_cache_entry(
         &self,

@@ -349,3 +349,41 @@ async fn ranges_conditional_requests_and_validators() {
     );
     assert_eq!(forge.downloads(), 1);
 }
+
+#[actix_web::test]
+async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = repo
+        .find_asset_by_sha256(PackageFormat::Deb, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+    let _: Vec<_> = cache.serve(&asset).await.unwrap().body.collect().await;
+    wait_for_entry(&repo, &digest).await;
+
+    // Within limits: kept.
+    let roomy = shelf_core::cache::CachePolicy {
+        max_bytes: Some(1 << 20),
+        max_idle: None,
+    };
+    let janitor = shelf_http::janitor::Janitor::new(cache.clone(), Arc::new(repo.clone()), roomy);
+    assert_eq!(janitor.run(Utc::now()).await.unwrap().evicted_files, 0);
+
+    // Over the size limit: evicted, then downloaded again on request.
+    let tight = shelf_core::cache::CachePolicy {
+        max_bytes: Some(10_000),
+        max_idle: None,
+    };
+    let janitor = shelf_http::janitor::Janitor::new(cache.clone(), Arc::new(repo.clone()), tight);
+    let summary = janitor.run(Utc::now()).await.unwrap();
+    assert_eq!((summary.evicted_files, summary.evicted_bytes), (1, 25_000));
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    let served = cache.serve(&asset).await.unwrap();
+    assert!(!served.hit);
+    let _: Vec<_> = served.body.collect().await;
+    assert_eq!(forge.downloads(), 2);
+}

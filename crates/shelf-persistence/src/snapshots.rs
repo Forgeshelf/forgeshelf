@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shelf_core::model::{Channel, SnapshotStatus};
 use shelf_core::repository::{PersistenceError, Result, SnapshotRepository};
-use shelf_core::snapshot::{NewSnapshot, Snapshot};
+use shelf_core::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use uuid::Uuid;
 
 use crate::SeaOrmRepository;
@@ -155,6 +155,77 @@ impl SnapshotRepository for SeaOrmRepository {
                 .as_object()
                 .is_some_and(|files| files.values().any(|v| v.as_str() == Some(sha256)))
         }))
+    }
+
+    async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary> {
+        let txn = self.begin_write().await?;
+        let rows: Vec<(Uuid, Uuid, String)> = snapshot::Entity::find()
+            .select_only()
+            .column(snapshot::Column::Id)
+            .column(snapshot::Column::ShelfId)
+            .column(snapshot::Column::Channel)
+            .filter(snapshot::Column::PublishedAt.is_not_null())
+            .order_by_asc(snapshot::Column::ShelfId)
+            .order_by_asc(snapshot::Column::Channel)
+            .order_by_desc(snapshot::Column::PublishedAt)
+            .order_by_desc(snapshot::Column::Id)
+            .into_tuple()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?;
+        // Rows come newest first within each shelf channel.
+        let mut seen: BTreeMap<(Uuid, String), u64> = BTreeMap::new();
+        let old: Vec<Uuid> = rows
+            .into_iter()
+            .filter_map(|(id, shelf, channel)| {
+                let n = seen.entry((shelf, channel)).or_default();
+                *n += 1;
+                (*n > keep).then_some(id)
+            })
+            .collect();
+        let mut summary = PruneSummary::default();
+        for ids in old.chunks(500) {
+            summary.snapshots += snapshot::Entity::delete_many()
+                .filter(snapshot::Column::Id.is_in(ids.iter().copied()))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?
+                .rows_affected;
+        }
+
+        let manifests: Vec<Value> = snapshot::Entity::find()
+            .select_only()
+            .column(snapshot::Column::Manifest)
+            .into_tuple()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let listed: HashSet<&str> = manifests
+            .iter()
+            .filter_map(|m| m["files"].as_object())
+            .flat_map(|files| files.values().filter_map(Value::as_str))
+            .collect();
+        let stored: Vec<String> = blob::Entity::find()
+            .select_only()
+            .column(blob::Column::Sha256)
+            .into_tuple()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let orphans: Vec<&String> = stored
+            .iter()
+            .filter(|sha| !listed.contains(sha.as_str()))
+            .collect();
+        for shas in orphans.chunks(500) {
+            summary.blobs += blob::Entity::delete_many()
+                .filter(blob::Column::Sha256.is_in(shas.iter().map(|s| (*s).clone())))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?
+                .rows_affected;
+        }
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(summary)
     }
 
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {

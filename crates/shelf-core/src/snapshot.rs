@@ -11,6 +11,18 @@ use uuid::Uuid;
 
 use crate::model::Channel;
 
+/// Published snapshots kept per shelf channel: clients that fetched an
+/// older `InRelease` or `repomd.xml` still find its `by-hash` files. The
+/// janitor deletes older ones, and the blobs no snapshot lists anymore.
+pub const KEPT_SNAPSHOTS: u64 = 20;
+
+/// What a snapshot purge removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PruneSummary {
+    pub snapshots: u64,
+    pub blobs: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub id: Uuid,

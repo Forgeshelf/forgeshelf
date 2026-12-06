@@ -60,6 +60,7 @@ impl std::fmt::Debug for Config {
             .field("signing_key_passphrase", &self.signing_key_passphrase)
             .field("trusted_proxy", &self.trusted_proxy)
             .field("storage", &self.storage)
+            .field("cache_policy", &self.cache_policy)
             .finish()
     }
 }
@@ -149,6 +150,10 @@ pub struct Config {
     /// (`FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` default
     /// `forgeshelf`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`).
     pub storage: shelf_storage::StorageConfig,
+    /// Binary cache limits, enforced hourly: `FORGESHELF_CACHE_MAX_SIZE`
+    /// (bytes, or with a K, M, G or T suffix, powers of 1024) and
+    /// `FORGESHELF_CACHE_MAX_IDLE_DAYS`. Unlimited when unset.
+    pub cache_policy: shelf_core::cache::CachePolicy,
 }
 
 impl Config {
@@ -241,6 +246,29 @@ impl Config {
         );
 
         let storage = storage_config(&lookup)?;
+        let cache_policy = shelf_core::cache::CachePolicy {
+            max_bytes: lookup("FORGESHELF_CACHE_MAX_SIZE")
+                .filter(|v| !v.trim().is_empty())
+                .map(|raw| {
+                    parse_size(&raw).ok_or_else(|| {
+                        format!("FORGESHELF_CACHE_MAX_SIZE must be a size such as 50G, got {raw:?}")
+                    })
+                })
+                .transpose()?,
+            max_idle: lookup("FORGESHELF_CACHE_MAX_IDLE_DAYS")
+                .filter(|v| !v.trim().is_empty())
+                .map(|raw| {
+                    raw.trim()
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|d| (1..=36_500).contains(d))
+                        .map(chrono::Duration::days)
+                        .ok_or_else(|| {
+                            format!("FORGESHELF_CACHE_MAX_IDLE_DAYS must be a number of days, got {raw:?}")
+                        })
+                })
+                .transpose()?,
+        };
 
         let config = Self {
             bind_addr,
@@ -256,6 +284,7 @@ impl Config {
             signing_key_passphrase,
             trusted_proxy,
             storage,
+            cache_policy,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -280,6 +309,28 @@ impl Config {
             ))
         }
     }
+}
+
+/// `1234`, `512M`, `50G`, `1T` (powers of 1024; an optional `B` or `iB`).
+fn parse_size(raw: &str) -> Option<u64> {
+    let raw = raw.trim().to_ascii_uppercase();
+    let raw = raw
+        .strip_suffix("IB")
+        .or_else(|| raw.strip_suffix('B'))
+        .unwrap_or(&raw);
+    let (digits, unit) = match raw.char_indices().last()? {
+        (i, c) if c.is_ascii_alphabetic() => (&raw[..i], Some(c)),
+        _ => (raw, None),
+    };
+    let shift = match unit {
+        None => 0,
+        Some('K') => 10,
+        Some('M') => 20,
+        Some('G') => 30,
+        Some('T') => 40,
+        Some(_) => return None,
+    };
+    digits.trim().parse::<u64>().ok()?.checked_mul(1 << shift)
 }
 
 fn parse_flag(value: Option<&str>) -> bool {
@@ -307,6 +358,28 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn cache_limits_are_read_with_units() {
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(c.cache_policy, Default::default());
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_CACHE_MAX_SIZE", "50G"),
+            ("FORGESHELF_CACHE_MAX_IDLE_DAYS", "90"),
+        ])
+        .unwrap();
+        assert_eq!(c.cache_policy.max_bytes, Some(50 << 30));
+        assert_eq!(c.cache_policy.max_idle, Some(chrono::Duration::days(90)));
+        assert_eq!(super::parse_size("512MiB"), Some(512 << 20));
+        assert_eq!(super::parse_size("1234"), Some(1234));
+        for bad in ["", "G", "12X", "-1G", "99999999999T"] {
+            assert_eq!(super::parse_size(bad), None, "{bad}");
+        }
+        assert!(config(&[DB, JWT, ("FORGESHELF_CACHE_MAX_SIZE", "lots")]).is_err());
+        assert!(config(&[DB, JWT, ("FORGESHELF_CACHE_MAX_IDLE_DAYS", "0")]).is_err());
+    }
 
     #[test]
     fn secrets_never_show_in_debug_output() {
