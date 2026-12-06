@@ -58,6 +58,7 @@ async function mountView() {
 describe('RepositoriesView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(client, 'listEnvironments').mockResolvedValue([]);
     signInAs({ instance: 'read' });
   });
 

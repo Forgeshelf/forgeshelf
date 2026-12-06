@@ -5,6 +5,7 @@
 
 pub mod access;
 pub mod cache;
+pub mod environment;
 pub mod event;
 pub mod model;
 pub mod notify;

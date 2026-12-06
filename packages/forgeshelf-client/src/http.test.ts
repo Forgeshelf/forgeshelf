@@ -200,6 +200,24 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('manages environments', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listEnvironments('s1');
+    await client.createEnvironment('s1', 'prod', 'stable');
+    await client.promoteEnvironment('e1');
+    await client.rollbackEnvironment('e1');
+    await client.deleteEnvironment('e1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/shelves/s1/environments', 'GET', undefined],
+      ['/api/v1/shelves/s1/environments', 'POST', JSON.stringify({ name: 'prod', channel: 'stable' })],
+      ['/api/v1/environments/e1/promote', 'POST', undefined],
+      ['/api/v1/environments/e1/rollback', 'POST', undefined],
+      ['/api/v1/environments/e1', 'DELETE', undefined],
+    ]);
+  });
+
   it('manages users and their grants', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

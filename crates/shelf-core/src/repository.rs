@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::access::{Grant, Object, ShelfAccess};
 use crate::cache::CacheEntry;
+use crate::environment::{Environment, EnvironmentVersion, NewEnvironmentVersion};
 use crate::event::{Event, NewEvent};
 use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
 use crate::notify::{ChannelInput, NotificationChannel};
@@ -265,4 +266,44 @@ pub trait NotificationRepository: Send + Sync {
         at: DateTime<Utc>,
         error: Option<String>,
     ) -> Result<()>;
+}
+
+#[async_trait]
+pub trait EnvironmentRepository: Send + Sync {
+    /// Environments of a shelf, by name.
+    async fn list_environments(&self, shelf_id: Uuid) -> Result<Vec<Environment>>;
+    async fn find_environment(&self, id: Uuid) -> Result<Option<Environment>>;
+    async fn find_environment_by_name(
+        &self,
+        shelf_id: Uuid,
+        name: &str,
+    ) -> Result<Option<Environment>>;
+    /// `UniqueViolation` when the shelf has one with this name.
+    async fn create_environment(
+        &self,
+        shelf_id: Uuid,
+        name: &str,
+        channel: Channel,
+    ) -> Result<Environment>;
+    /// `NotFound` if gone; its versions go with it.
+    async fn delete_environment(&self, id: Uuid) -> Result<()>;
+    /// Store the blobs (each once) and the version in one transaction.
+    async fn promote_environment(
+        &self,
+        version: NewEnvironmentVersion,
+    ) -> Result<EnvironmentVersion>;
+    /// The `limit` latest versions, newest first; the first is current.
+    async fn environment_versions(
+        &self,
+        environment_id: Uuid,
+        limit: u64,
+    ) -> Result<Vec<EnvironmentVersion>>;
+    /// Whether one of the `recent` latest versions lists the blob: older
+    /// `by-hash` paths keep working after a promotion.
+    async fn environment_recently_listed(
+        &self,
+        environment_id: Uuid,
+        sha256: &str,
+        recent: u64,
+    ) -> Result<bool>;
 }

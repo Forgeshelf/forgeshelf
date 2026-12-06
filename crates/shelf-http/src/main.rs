@@ -135,6 +135,13 @@ async fn main() -> std::io::Result<()> {
     let forge_data: web::Data<dyn shelf_forge::Forge> =
         web::Data::from(forge.clone() as Arc<dyn shelf_forge::Forge>);
 
+    let publisher = Arc::new(
+        shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
+            .with_public_url(config.public_url.clone())
+            .with_jar_signer(signing.jar.clone()),
+    );
+    let publisher_data = web::Data::from(publisher.clone());
+
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
     let index = IndexTrigger::default();
@@ -143,11 +150,7 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             forge.clone(),
         )),
-        Arc::new(
-            shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
-                .with_public_url(config.public_url.clone())
-                .with_jar_signer(signing.jar.clone()),
-        ),
+        publisher.clone(),
         janitor,
         index.clone(),
         hub.clone(),
@@ -220,6 +223,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(icons.clone())
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())
+            .app_data(publisher_data.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

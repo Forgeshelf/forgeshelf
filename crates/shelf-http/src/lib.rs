@@ -84,6 +84,26 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route("/signing-key", web::get().to(handlers::signing::get))
                 .route("/shelves", web::get().to(handlers::shelves::list))
                 .route(
+                    "/shelves/{id}/environments",
+                    web::get().to(handlers::environments::list),
+                )
+                .route(
+                    "/shelves/{id}/environments",
+                    web::post().to(handlers::environments::create),
+                )
+                .service(
+                    web::scope("/environments")
+                        .route(
+                            "/{id}/promote",
+                            web::post().to(handlers::environments::promote),
+                        )
+                        .route(
+                            "/{id}/rollback",
+                            web::post().to(handlers::environments::rollback),
+                        )
+                        .route("/{id}", web::delete().to(handlers::environments::delete)),
+                )
+                .route(
                     "/shelves/{id}/visibility",
                     web::put().to(handlers::shelves::set_visibility),
                 )

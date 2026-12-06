@@ -12,7 +12,9 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
-use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotRepository};
+use shelf_core::repository::{
+    EnvironmentRepository, ReleaseRepository, ShelfRepository, SnapshotRepository,
+};
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
 
@@ -192,24 +194,45 @@ async fn serve(
             (channel, rest)
         }
     };
-    let channel: Channel = channel.parse().map_err(|_| not_found())?;
-
-    let Some(snapshot) = ctx.repo.current_snapshot(shelf.id, channel).await? else {
-        return Ok(HttpResponse::ServiceUnavailable()
-            .insert_header((header::RETRY_AFTER, RETRY_AFTER_SECS.to_string()))
-            .content_type("text/plain; charset=utf-8")
-            .body("this repository is being prepared, retry shortly\n"));
+    // A channel, or else an environment of the shelf.
+    let (files, published_at, environment) = match channel.parse::<Channel>() {
+        Ok(channel) => {
+            let Some(snapshot) = ctx.repo.current_snapshot(shelf.id, channel).await? else {
+                return Ok(not_ready());
+            };
+            (snapshot.files, snapshot.published_at, Err(channel))
+        }
+        Err(_) => {
+            let env = ctx
+                .repo
+                .find_environment_by_name(shelf.id, channel)
+                .await?
+                .ok_or_else(not_found)?;
+            let Some(version) = ctx.repo.environment_versions(env.id, 1).await?.pop() else {
+                return Ok(not_ready());
+            };
+            (version.files, version.promoted_at, Ok(env.id))
+        }
     };
-    let (sha, immutable) = match snapshot.files.get(path) {
+    let (sha, immutable) = match files.get(path) {
         Some(sha) => (sha.clone(), content_addressed(path).is_some()),
         None => {
             // An older index of this very channel may still point there.
             let sha = content_addressed(path).ok_or_else(not_found)?;
-            if !ctx
-                .repo
-                .recently_published(shelf.id, channel, sha, shelf_core::snapshot::KEPT_SNAPSHOTS)
-                .await?
-            {
+            let recent = shelf_core::snapshot::KEPT_SNAPSHOTS;
+            let listed = match environment {
+                Err(channel) => {
+                    ctx.repo
+                        .recently_published(shelf.id, channel, sha, recent)
+                        .await?
+                }
+                Ok(env) => {
+                    ctx.repo
+                        .environment_recently_listed(env, sha, recent)
+                        .await?
+                }
+            };
+            if !listed {
                 return Err(not_found());
             }
             (sha.to_owned(), true)
@@ -219,7 +242,7 @@ async fn serve(
         path,
         sha: &sha,
         immutable,
-        modified: snapshot.published_at.into(),
+        modified: published_at.into(),
     };
     // Conditional requests are answered from the manifest alone, without
     // reading the blob.
@@ -251,6 +274,13 @@ async fn icon(ctx: &RepoContext, name: &str) -> Result<HttpResponse, ApiError> {
         Err(IconError::Format(e)) if e.is_transient() => Err(ApiError::BadGateway(e.to_string())),
         Err(e) => Err(ApiError::Internal(e.to_string())),
     }
+}
+
+fn not_ready() -> HttpResponse {
+    HttpResponse::ServiceUnavailable()
+        .insert_header((header::RETRY_AFTER, RETRY_AFTER_SECS.to_string()))
+        .content_type("text/plain; charset=utf-8")
+        .body("this repository is being prepared, retry shortly\n")
 }
 
 /// Public shelves are open to anyone; private ones need a read token as

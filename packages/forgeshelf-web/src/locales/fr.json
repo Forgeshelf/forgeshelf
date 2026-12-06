@@ -415,5 +415,25 @@
     "releasesOnly": "releases",
     "deleteTitle": "Supprimer le canal",
     "deleteMessage": "« {name} » n’annoncera plus les releases."
+  },
+  "environments": {
+    "title": "Environnements",
+    "create": "Nouvel environnement",
+    "empty": "Aucun environnement : les clients suivent directement les canaux.",
+    "aptSuite": "suite {name} de {root}",
+    "from": "depuis {channel}",
+    "rolledBack": "retour arrière",
+    "notPromoted": "Pas encore promu",
+    "promotedAt": "promu {when}",
+    "promote": "Promouvoir",
+    "rollback": "Revenir en arrière",
+    "promoted": "« {name} » sert maintenant le snapshot courant du canal.",
+    "rollbackd": "« {name} » est revenu à sa version précédente.",
+    "created": "Environnement « {name} » créé.",
+    "name": "Nom",
+    "nameHint": "Minuscules, chiffres et tirets, par exemple prod ou staging.",
+    "channel": "Promu depuis",
+    "deleteTitle": "Supprimer l’environnement",
+    "deleteMessage": "Les clients qui pointent vers « {name} » recevront des erreurs."
   }
 }

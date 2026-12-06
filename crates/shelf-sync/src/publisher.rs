@@ -9,11 +9,14 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
+use shelf_core::environment::{
+    Environment, EnvironmentVersion, NewEnvironmentVersion, VersionSource,
+};
 use shelf_core::model::{Channel, ShelfFormat};
 use shelf_core::package::ParserVersions;
 use shelf_core::repository::{
-    PackageMetaRepository, PersistenceError, ReleaseRepository, ShelfRepository,
-    SnapshotRepository, SourceRepository,
+    EnvironmentRepository, PackageMetaRepository, PersistenceError, ReleaseRepository,
+    ShelfRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
@@ -23,6 +26,7 @@ use shelf_formats::fdroid::{self, FdroidPackage, FdroidRepo};
 use shelf_formats::rpm::RpmHeader;
 use shelf_formats::rpm_repo::{self, RpmPackage};
 use shelf_signing::{Signer, SigningError};
+use uuid::Uuid;
 
 /// Bump when generated files change for the same packages: every channel
 /// is republished.
@@ -38,6 +42,14 @@ pub enum PublishError {
     Signing(#[from] SigningError),
     #[error("stored header of {0} is unreadable: {1}")]
     Meta(String, String),
+    /// Promoting a channel that has no snapshot yet.
+    #[error("the {0} channel is not published yet")]
+    NotPublished(&'static str),
+    /// Rolling back an environment without an earlier version.
+    #[error("no earlier version to roll back to")]
+    NothingToRollBack,
+    #[error("blob {0} of the published files is missing")]
+    MissingBlob(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +68,12 @@ pub enum PublishOutcome {
 
 /// Every repository the publisher needs.
 pub trait PublishRepository:
-    ShelfRepository + SourceRepository + ReleaseRepository + PackageMetaRepository + SnapshotRepository
+    ShelfRepository
+    + SourceRepository
+    + ReleaseRepository
+    + PackageMetaRepository
+    + SnapshotRepository
+    + EnvironmentRepository
 {
 }
 
@@ -66,6 +83,7 @@ impl<T> PublishRepository for T where
         + ReleaseRepository
         + PackageMetaRepository
         + SnapshotRepository
+        + EnvironmentRepository
 {
 }
 
@@ -309,6 +327,116 @@ impl<R: PublishRepository> Publisher<R> {
             })
             .collect();
         Ok(rpm_repo::build_repo(&packages, now, &self.signer)?)
+    }
+}
+
+impl<R: PublishRepository> Publisher<R> {
+    /// Pins `env` to the current snapshot of its channel.
+    pub async fn promote(
+        &self,
+        shelf: &Shelf,
+        env: &Environment,
+        by: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<EnvironmentVersion, PublishError> {
+        let snapshot = self
+            .repo
+            .current_snapshot(shelf.id, env.channel)
+            .await?
+            .ok_or(PublishError::NotPublished(env.channel.as_str()))?;
+        let files = self.read_files(&snapshot.files).await?;
+        let derived =
+            self.environment_files(shelf, env.channel.as_str(), &env.name, &files, now)?;
+        Ok(self
+            .repo
+            .promote_environment(NewEnvironmentVersion {
+                environment_id: env.id,
+                source: VersionSource::Snapshot {
+                    id: snapshot.id,
+                    published_at: snapshot.published_at,
+                },
+                packages: snapshot.packages,
+                files: derived,
+                promoted_by: by,
+            })
+            .await?)
+    }
+
+    /// Pins `env` back to its previous version, dated again.
+    pub async fn rollback(
+        &self,
+        shelf: &Shelf,
+        env: &Environment,
+        by: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<EnvironmentVersion, PublishError> {
+        let versions = self.repo.environment_versions(env.id, 2).await?;
+        let previous = versions.get(1).ok_or(PublishError::NothingToRollBack)?;
+        let files = self.read_files(&previous.files).await?;
+        let derived = self.environment_files(shelf, &env.name, &env.name, &files, now)?;
+        Ok(self
+            .repo
+            .promote_environment(NewEnvironmentVersion {
+                environment_id: env.id,
+                source: VersionSource::Rollback {
+                    version_id: previous.id,
+                },
+                packages: previous.packages,
+                files: derived,
+                promoted_by: by,
+            })
+            .await?)
+    }
+
+    async fn read_files(
+        &self,
+        files: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
+        let mut out = Vec::with_capacity(files.len());
+        for (path, sha) in files {
+            let bytes = self
+                .repo
+                .blob(sha)
+                .await?
+                .ok_or_else(|| PublishError::MissingBlob(sha.clone()))?;
+            out.push((path.clone(), bytes));
+        }
+        Ok(out)
+    }
+
+    /// The files of `env`, from files served under `from` (a channel, or
+    /// the environment itself), dated `now` and signed again.
+    fn environment_files(
+        &self,
+        shelf: &Shelf,
+        from: &str,
+        env: &str,
+        files: &[(String, Vec<u8>)],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
+        use shelf_formats::environment::{retarget_apt, retarget_fdroid, retarget_rpm};
+        let derived = match shelf.format {
+            ShelfFormat::Apt => retarget_apt(files, from, env, now, &self.signer)?,
+            ShelfFormat::Rpm => retarget_rpm(files, now, &self.signer)?,
+            ShelfFormat::Fdroid => {
+                let address = format!(
+                    "{}{}",
+                    self.public_url.as_deref().unwrap_or(""),
+                    fdroid_environment_path(shelf, env)
+                );
+                retarget_fdroid(files, &address, now, self.jar.as_ref())?
+            }
+        };
+        Ok(derived.into_iter().map(|f| (f.path, f.bytes)).collect())
+    }
+}
+
+/// Where an F-Droid environment is served: `/fdroid/<env>/repo`.
+pub fn fdroid_environment_path(shelf: &Shelf, env: &str) -> String {
+    if shelf.slug == "default" {
+        format!("/fdroid/{env}/repo")
+    } else {
+        format!("/s/{}/fdroid/{env}/repo", shelf.slug)
     }
 }
 

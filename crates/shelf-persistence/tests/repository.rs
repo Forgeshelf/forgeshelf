@@ -1398,3 +1398,112 @@ mod notifications {
         ));
     }
 }
+
+mod environments {
+    use chrono::Utc;
+    use shelf_core::environment::{NewEnvironmentVersion, VersionSource};
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{
+        EnvironmentRepository, PersistenceError, ShelfRepository, SnapshotRepository,
+    };
+    use uuid::Uuid;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn promotions_are_kept_in_order_and_their_blobs_survive_pruning() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let prod = repo
+            .create_environment(apt.id, "prod", Channel::Stable)
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.create_environment(apt.id, "prod", Channel::Stable)
+                .await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+        assert_eq!(
+            repo.find_environment_by_name(apt.id, "prod")
+                .await
+                .unwrap()
+                .unwrap(),
+            prod
+        );
+
+        let promote = |release: &'static str, source: VersionSource| NewEnvironmentVersion {
+            environment_id: prod.id,
+            source,
+            packages: 1,
+            files: vec![("dists/prod/Release".into(), release.as_bytes().to_vec())],
+            promoted_by: None,
+        };
+        let first = repo
+            .promote_environment(promote(
+                "Release one",
+                VersionSource::Snapshot {
+                    id: Uuid::now_v7(),
+                    published_at: Utc::now(),
+                },
+            ))
+            .await
+            .unwrap();
+        let second = repo
+            .promote_environment(promote(
+                "Release two",
+                VersionSource::Rollback {
+                    version_id: first.id,
+                },
+            ))
+            .await
+            .unwrap();
+        let versions = repo.environment_versions(prod.id, 10).await.unwrap();
+        assert_eq!(
+            versions.iter().map(|v| v.id).collect::<Vec<_>>(),
+            [second.id, first.id]
+        );
+        assert_eq!(
+            versions[0].source,
+            VersionSource::Rollback {
+                version_id: first.id
+            }
+        );
+        assert!(matches!(versions[1].source, VersionSource::Snapshot { .. }));
+        let first_sha = &first.files["dists/prod/Release"];
+        assert!(
+            repo.environment_recently_listed(prod.id, first_sha, 2)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .environment_recently_listed(prod.id, first_sha, 1)
+                .await
+                .unwrap()
+        );
+
+        // No snapshot lists these blobs: environments keep them.
+        repo.prune_snapshots(20).await.unwrap();
+        assert!(repo.blob(first_sha).await.unwrap().is_some());
+        // Beyond the window, old versions and their blobs go.
+        repo.prune_snapshots(1).await.unwrap();
+        assert_eq!(
+            repo.environment_versions(prod.id, 10).await.unwrap().len(),
+            1
+        );
+        assert!(repo.blob(first_sha).await.unwrap().is_none());
+
+        repo.delete_environment(prod.id).await.unwrap();
+        assert!(repo.find_environment(prod.id).await.unwrap().is_none());
+        assert!(
+            repo.environment_versions(prod.id, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

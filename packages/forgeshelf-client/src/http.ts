@@ -4,6 +4,7 @@ import type {
   ActivityEvent,
   CacheStats,
   CreatedReadToken,
+  Environment,
   Grant,
   ManagedUser,
   NewUserInput,
@@ -144,6 +145,31 @@ export class ForgeshelfClient {
       method: 'PUT',
       body: JSON.stringify({ visibility }),
     });
+  }
+
+  /** Environments of a shelf, with their latest promotions. */
+  listEnvironments(shelfId: string): Promise<Environment[]> {
+    return this.request<Environment[]>(`/api/v1/shelves/${encodeURIComponent(shelfId)}/environments`);
+  }
+
+  /** Created and promoted at once when the channel is published. */
+  createEnvironment(shelfId: string, name: string, channel: Environment['channel']): Promise<Environment> {
+    return this.request<Environment>(`/api/v1/shelves/${encodeURIComponent(shelfId)}/environments`, {
+      method: 'POST',
+      body: JSON.stringify({ name, channel }),
+    });
+  }
+
+  promoteEnvironment(id: string): Promise<Environment> {
+    return this.request<Environment>(`/api/v1/environments/${encodeURIComponent(id)}/promote`, { method: 'POST' });
+  }
+
+  rollbackEnvironment(id: string): Promise<Environment> {
+    return this.request<Environment>(`/api/v1/environments/${encodeURIComponent(id)}/rollback`, { method: 'POST' });
+  }
+
+  deleteEnvironment(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/environments/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   listReadTokens(): Promise<ReadToken[]> {

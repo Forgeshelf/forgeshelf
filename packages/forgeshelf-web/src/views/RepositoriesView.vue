@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import HintText from '@/components/HintText.vue';
+import ShelfEnvironments from '@/components/ShelfEnvironments.vue';
 import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
@@ -314,6 +315,12 @@ function channelLabel(channel: ShelfChannel): string {
             {{ t('repositories.noSources', { ext: FORMATS[shelf.format].ext }) }}
             <router-link :to="{ name: 'sources' }">{{ t('repositories.addSource') }}</router-link>
           </div>
+          <ShelfEnvironments
+            :shelf="shelf"
+            :root="shelfRoot(shelf)"
+            :can-admin="auth.canAdminShelf(shelf.id)"
+            @notify="(text, color) => (snackbar = { show: true, text, color })"
+          />
         </v-card-text>
         <v-card-actions v-if="auth.canAdminShelf(shelf.id)">
           <v-btn

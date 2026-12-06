@@ -7,6 +7,8 @@ export type {
   ManagedUser,
   NewUserInput,
   UserUpdate,
+  Environment,
+  EnvironmentVersion,
   EventsSummary,
   GrantLevel,
   Asset,

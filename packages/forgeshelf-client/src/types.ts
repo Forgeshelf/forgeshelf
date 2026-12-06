@@ -364,3 +364,26 @@ export interface NotificationChannelInput {
   includePrereleases: boolean;
   sourceIds: string[];
 }
+
+/** One promotion of an environment. */
+export interface EnvironmentVersion {
+  id: string;
+  /** `snapshot`: a channel snapshot; `rollback`: an earlier version. */
+  source: 'snapshot' | 'rollback';
+  sourceId: string;
+  snapshotPublishedAt: string | null;
+  packages: number;
+  promotedAt: string;
+  promotedBy: string | null;
+}
+
+/** A shelf's published state pinned under a name (`prod`…). */
+export interface Environment {
+  id: string;
+  shelfId: string;
+  name: string;
+  channel: 'stable' | 'prerelease';
+  createdAt: string;
+  /** Newest first; the first one is served. */
+  versions: EnvironmentVersion[];
+}

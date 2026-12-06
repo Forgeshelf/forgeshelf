@@ -70,6 +70,32 @@ test('the F-Droid card gives an address that serves the signed index', async ({ 
   expect(entry.headers()['content-type']).toBe('application/java-archive');
 });
 
+test('an environment pins the apt repository under its own suite', async ({ page, request }) => {
+  const name = `prod${Date.now() % 100000}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  await page.getByTestId('create-env-apt').click();
+  await page.getByTestId('env-name').getByRole('textbox').fill(name);
+  await page.getByTestId('save-env').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Environment “${name}” created.`);
+  const row = page.getByTestId(`env-apt-${name}`);
+  await expect(row).toContainText('from stable');
+
+  const release = await request.get(`/apt/dists/${name}/InRelease`);
+  expect(release.status()).toBe(200);
+  const text = await release.text();
+  expect(text).toContain('BEGIN PGP SIGNED MESSAGE');
+  expect(text).toContain(`Suite: ${name}`);
+
+  await row.getByTestId('promote-env').click();
+  await expect(page.getByTestId('snackbar')).toContainText('now serves the current channel snapshot');
+  await expect(row.getByTestId('rollback-env')).toBeEnabled();
+  await row.getByTestId('delete-env').click();
+  await page.getByTestId('confirm').click();
+  await expect(row).toHaveCount(0);
+  expect((await request.get(`/apt/dists/${name}/InRelease`)).status()).toBe(404);
+});
+
 const REPOMD = '/rpm/stable/repodata/repomd.xml';
 
 function basic(token: string) {

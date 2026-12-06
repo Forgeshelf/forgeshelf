@@ -8,6 +8,7 @@
 pub mod apk;
 pub mod apt;
 pub mod deb;
+pub mod environment;
 mod error;
 pub mod fdroid;
 mod meta;
