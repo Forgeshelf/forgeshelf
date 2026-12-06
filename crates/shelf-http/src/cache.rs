@@ -33,12 +33,17 @@ const CHUNK: usize = 64 * 1024;
 
 pub type Body = BoxStream<'static, Result<Bytes, std::io::Error>>;
 
-/// A package file to send.
+/// A package file (or a range of it) to send.
 pub struct Served {
+    /// Size of the whole file.
     pub size: u64,
+    /// The bytes sent: the whole file, or the requested range.
+    pub range: std::ops::Range<u64>,
     pub body: Body,
     /// Served from the cache (as opposed to downloaded for this request).
     pub hit: bool,
+    /// When the file entered the cache, when it is there.
+    pub cached_at: Option<chrono::DateTime<Utc>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -117,7 +122,29 @@ impl PackageCache {
     /// The file of `asset`: from the cache, or downloaded once (joining the
     /// download in flight if there is one).
     pub async fn serve(&self, asset: &Asset) -> Result<Served, CacheError> {
-        if let Some(served) = self.cached(asset).await? {
+        self.serve_range(asset, 0..asset.size).await
+    }
+
+    /// When `asset` entered the cache, if it is there (no side effect).
+    pub async fn cached_at(
+        &self,
+        asset: &Asset,
+    ) -> Result<Option<chrono::DateTime<Utc>>, CacheError> {
+        Ok(self
+            .index
+            .find_cache_entry(&asset.sha256)
+            .await?
+            .map(|e| e.created_at))
+    }
+
+    /// `range` (within the file) of `asset`. A miss still downloads the
+    /// whole file into the cache; the range is cut from it as it arrives.
+    pub async fn serve_range(
+        &self,
+        asset: &Asset,
+        range: std::ops::Range<u64>,
+    ) -> Result<Served, CacheError> {
+        if let Some(served) = self.cached(asset, range.clone()).await? {
             return Ok(served);
         }
         let joined = self
@@ -132,12 +159,18 @@ impl PackageCache {
         };
         Ok(Served {
             size: asset.size,
-            body: follow(inflight, asset.size).await?,
+            body: follow(inflight, asset.size, range.clone()).await?,
+            range,
             hit: false,
+            cached_at: None,
         })
     }
 
-    async fn cached(&self, asset: &Asset) -> Result<Option<Served>, CacheError> {
+    async fn cached(
+        &self,
+        asset: &Asset,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<Served>, CacheError> {
         let Some(entry) = self.index.find_cache_entry(&asset.sha256).await? else {
             return Ok(None);
         };
@@ -155,14 +188,16 @@ impl PackageCache {
             .await?;
         let body = self
             .store
-            .read(&entry.storage_key, 0..entry.size)
+            .read(&entry.storage_key, range.clone())
             .await?
             .map_err(std::io::Error::other)
             .boxed();
         Ok(Some(Served {
             size: entry.size,
+            range,
             body,
             hit: true,
+            cached_at: Some(entry.created_at),
         }))
     }
 
@@ -236,16 +271,23 @@ type FollowState = (
 
 /// A client's view of a download: the spool from its start, then as it
 /// grows; it ends on an error unless the download was verified.
-async fn follow(inflight: Arc<Inflight>, size: u64) -> Result<Body, CacheError> {
+async fn follow(
+    inflight: Arc<Inflight>,
+    size: u64,
+    range: std::ops::Range<u64>,
+) -> Result<Body, CacheError> {
     let file = tokio::fs::File::open(&inflight.path).await?;
     let progress = inflight.progress.clone();
-    let state: Option<FollowState> = Some((inflight, progress, file, 0));
+    let end = range.end;
+    let state: Option<FollowState> = Some((inflight, progress, file, range.start));
     let body = stream::unfold(state, move |state| async move {
         let (inflight, mut progress, mut file, read) = state?;
         loop {
             let current = progress.borrow_and_update().clone();
-            if read < current.written {
-                let want = usize::try_from(current.written - read)
+            // The bytes of the range already in the spool.
+            let available = current.written.min(end);
+            if read < available {
+                let want = usize::try_from(available - read)
                     .unwrap_or(CHUNK)
                     .min(CHUNK);
                 let mut buf = BytesMut::zeroed(want);
@@ -262,6 +304,11 @@ async fn follow(inflight: Arc<Inflight>, size: u64) -> Result<Body, CacheError> 
                     }
                     Err(e) => (Err(e), None),
                 });
+            }
+            if read == end && end < size {
+                // A range before the end of the file: complete once its own
+                // bytes arrived. Clients verify the whole file anyway.
+                return None;
             }
             match current.done {
                 Some(Ok(())) if read == size => return None,

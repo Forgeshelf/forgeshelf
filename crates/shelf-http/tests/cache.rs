@@ -290,3 +290,62 @@ async fn a_file_gone_from_the_forge_is_a_bad_gateway() {
     .await;
     assert_eq!(resp.status(), 502);
 }
+
+#[actix_web::test]
+async fn ranges_conditional_requests_and_validators() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let etag = format!("\"{digest}\"");
+    let get = |headers: &[(&str, &str)]| {
+        let mut req = test::TestRequest::get().uri(&pool(&digest));
+        for (k, v) in headers {
+            req = req.insert_header((*k, *v));
+        }
+        req.to_request()
+    };
+
+    // A range on a miss: cut from the download, which still caches the file.
+    let resp = test::call_service(&app, get(&[("range", "bytes=100-199")])).await;
+    assert_eq!(resp.status(), 206);
+    assert_eq!(
+        resp.headers().get("content-range").unwrap(),
+        "bytes 100-199/25000"
+    );
+    assert_eq!(resp.headers().get("content-length").unwrap(), "100");
+    assert_eq!(test::read_body(resp).await.to_vec(), package()[100..200]);
+    wait_for_entry(&repo, &digest).await;
+
+    // A range on a hit, with Last-Modified and the ETag.
+    let resp = test::call_service(&app, get(&[("range", "bytes=-10")])).await;
+    assert_eq!(resp.status(), 206);
+    assert_eq!(resp.headers().get("x-cache").unwrap(), "HIT");
+    assert_eq!(resp.headers().get("etag").unwrap(), etag.as_str());
+    assert!(resp.headers().contains_key("last-modified"));
+    assert_eq!(resp.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(test::read_body(resp).await.to_vec(), package()[24_990..]);
+
+    // A stale If-Range: the whole file.
+    let resp = test::call_service(
+        &app,
+        get(&[("range", "bytes=0-9"), ("if-range", "\"other\"")]),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(test::read_body(resp).await.len(), 25_000);
+
+    // Matching validator: nothing to send.
+    let resp = test::call_service(&app, get(&[("if-none-match", etag.as_str())])).await;
+    assert_eq!(resp.status(), 304);
+
+    // Past the end.
+    let resp = test::call_service(&app, get(&[("range", "bytes=30000-")])).await;
+    assert_eq!(resp.status(), 416);
+    assert_eq!(
+        resp.headers().get("content-range").unwrap(),
+        "bytes */25000"
+    );
+    assert_eq!(forge.downloads(), 1);
+}
