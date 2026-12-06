@@ -176,6 +176,11 @@ export class ForgeshelfClient {
     return this.request<CacheStats>('/api/v1/cache');
   }
 
+  /** Address of the launcher icon of an Android package (for an `<img>`). */
+  iconUrl(sha256: string): string {
+    return `${this.baseUrl}/api/v1/assets/${encodeURIComponent(sha256)}/icon`;
+  }
+
   /** Running tasks and the recent history. */
   listTasks(): Promise<TaskList> {
     return this.request<TaskList>('/api/v1/tasks');

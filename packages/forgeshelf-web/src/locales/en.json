@@ -138,7 +138,8 @@
     "indexPendingHint": "The header is read from GitHub without downloading the package.",
     "indexUnsupportedHint": "This package format has no parser.",
     "storedReleases": "no release | 1 release | {n} releases",
-    "storedPackages": "no package stored | 1 package stored | {n} packages stored"
+    "storedPackages": "no package stored | 1 package stored | {n} packages stored",
+    "icon": "Application icon"
   },
   "dashboard": {
     "title": "Dashboard",

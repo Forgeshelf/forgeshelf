@@ -105,6 +105,11 @@ async fn main() -> std::io::Result<()> {
     if config.github_token.is_none() {
         log::warn!("FORGESHELF_GITHUB_TOKEN not set: GitHub allows 60 requests per hour");
     }
+    let icons = web::Data::new(shelf_http::icons::IconCache::new(
+        store.clone(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
     let cache = Arc::new(shelf_http::cache::PackageCache::new(
         store,
         forge.clone(),
@@ -191,6 +196,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(forge_data.clone())
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
+            .app_data(icons.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

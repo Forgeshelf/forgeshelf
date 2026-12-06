@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { IndexStatus, Release, Source, SourceInput } from '@forgeshelf/client';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import SourceDialog from '@/components/SourceDialog.vue';
@@ -26,6 +26,9 @@ const saving = ref(false);
 const saveError = ref<string | null>(null);
 const snackbar = ref({ show: false, text: '', color: 'success' });
 
+
+/** APKs whose icon failed to load: no broken image. */
+const missingIcons = reactive(new Set<string>());
 
 const packageCount = computed(() => releases.value.reduce((n, r) => n + r.assets.length, 0));
 
@@ -303,7 +306,21 @@ function rules(s: Source): { label: string; value: string }[] {
             </thead>
             <tbody>
               <tr v-for="a in r.assets" :key="a.id">
-                <td class="text-body-2">{{ a.name }}</td>
+                <td class="text-body-2">
+                  <div class="d-flex align-center ga-2">
+                    <img
+                      v-if="a.format === 'apk' && a.index.status === 'indexed' && !missingIcons.has(a.sha256)"
+                      :src="client.iconUrl(a.sha256)"
+                      :alt="t('detail.icon')"
+                      width="24"
+                      height="24"
+                      loading="lazy"
+                      data-test="apk-icon"
+                      @error="missingIcons.add(a.sha256)"
+                    />
+                    {{ a.name }}
+                  </div>
+                </td>
                 <td>
                   <v-chip size="x-small" variant="tonal" :color="FORMAT_COLORS[a.format]">{{ a.format }}</v-chip>
                 </td>

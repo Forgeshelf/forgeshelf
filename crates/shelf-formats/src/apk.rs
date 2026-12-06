@@ -578,3 +578,214 @@ fn parse_binary_manifest(xml: &[u8]) -> Result<ApkManifest, FormatError> {
     m.permissions.dedup();
     Ok(m)
 }
+
+// --- launcher icon -----------------------------------------------------
+
+const MAX_RESOURCE_TABLE: u64 = 16 * 1024 * 1024;
+const MAX_ICON: u64 = 2 * 1024 * 1024;
+
+const RES_TABLE: u16 = 0x0002;
+const RES_TABLE_PACKAGE: u16 = 0x0200;
+const RES_TABLE_TYPE: u16 = 0x0201;
+const FLAG_SPARSE: u8 = 0x01;
+const FLAG_OFFSET16: u8 = 0x02;
+const ENTRY_FLAG_COMPLEX: u16 = 0x0001;
+const ENTRY_FLAG_COMPACT: u16 = 0x0008;
+/// Densities without a bitmap meaning: `anydpi` and `nodpi`.
+const DENSITY_ANY: u16 = 0xfffe;
+const DENSITY_NONE: u16 = 0xffff;
+
+/// A launcher icon extracted from an APK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Icon {
+    /// Path in the APK, e.g. `res/mipmap-xxxhdpi-v4/ic_launcher.png`.
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Icon {
+    pub fn content_type(&self) -> &'static str {
+        if self.path.ends_with(".webp") {
+            "image/webp"
+        } else {
+            "image/png"
+        }
+    }
+}
+
+/// One value of a resource in one configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResValue {
+    Path(String),
+    Reference(u32),
+}
+
+/// Values of resource `id` in every configuration, with their density.
+fn resource_values(table: &[u8], id: u32) -> Result<Vec<(u16, ResValue)>, FormatError> {
+    if u16_at(table, 0)? != RES_TABLE {
+        return Err(FormatError::invalid(
+            "resources.arsc is not a resource table",
+        ));
+    }
+    let (package_id, type_id, entry_id) =
+        ((id >> 24) as u8, ((id >> 16) & 0xff) as u8, id & 0xffff);
+    let mut strings = Vec::new();
+    let mut out = Vec::new();
+    let mut at = usize::from(u16_at(table, 2)?);
+    while at + 8 <= table.len() {
+        let kind = u16_at(table, at)?;
+        let size = u32_at(table, at + 4)? as usize;
+        if size < 8 || at + size > table.len() {
+            return Err(FormatError::invalid("bad resource table chunk"));
+        }
+        let chunk = &table[at..at + size];
+        match kind {
+            RES_STRING_POOL => strings = string_pool(chunk)?,
+            RES_TABLE_PACKAGE if u32_at(chunk, 8)? == u32::from(package_id) => {
+                package_values(chunk, type_id, entry_id, &strings, &mut out)?;
+            }
+            _ => {}
+        }
+        at += size;
+    }
+    Ok(out)
+}
+
+fn package_values(
+    package: &[u8],
+    type_id: u8,
+    entry_id: u32,
+    strings: &[String],
+    out: &mut Vec<(u16, ResValue)>,
+) -> Result<(), FormatError> {
+    let mut at = usize::from(u16_at(package, 2)?);
+    while at + 8 <= package.len() {
+        let kind = u16_at(package, at)?;
+        let header_size = usize::from(u16_at(package, at + 2)?);
+        let size = u32_at(package, at + 4)? as usize;
+        if size < 8 || at + size > package.len() {
+            return Err(FormatError::invalid("bad resource package chunk"));
+        }
+        let chunk = &package[at..at + size];
+        if kind == RES_TABLE_TYPE && chunk.get(8) == Some(&type_id) {
+            let flags = chunk[9];
+            let count = u32_at(chunk, 12)?;
+            let entries_start = u32_at(chunk, 16)? as usize;
+            // ResTable_config: size, imsi, locale, then screenType whose
+            // last two bytes are the density.
+            let density = u16_at(chunk, 20 + 14)?;
+            let offset = if flags & FLAG_SPARSE != 0 {
+                // (index, offset / 4) pairs, sorted by index.
+                (0..count as usize).find_map(|i| {
+                    let idx = u16_at(chunk, header_size + 4 * i).ok()?;
+                    (u32::from(idx) == entry_id)
+                        .then(|| {
+                            u16_at(chunk, header_size + 4 * i + 2)
+                                .ok()
+                                .map(|o| usize::from(o) * 4)
+                        })
+                        .flatten()
+                })
+            } else if entry_id < count {
+                if flags & FLAG_OFFSET16 != 0 {
+                    let o = u16_at(chunk, header_size + 2 * entry_id as usize)?;
+                    (o != 0xffff).then_some(usize::from(o) * 4)
+                } else {
+                    let o = u32_at(chunk, header_size + 4 * entry_id as usize)?;
+                    (o != u32::MAX).then_some(o as usize)
+                }
+            } else {
+                None
+            };
+            if let Some(offset) = offset
+                && let Some(value) = entry_value(chunk, entries_start + offset, strings)?
+            {
+                out.push((density, value));
+            }
+        }
+        at += size;
+    }
+    Ok(())
+}
+
+fn entry_value(
+    chunk: &[u8],
+    at: usize,
+    strings: &[String],
+) -> Result<Option<ResValue>, FormatError> {
+    let flags = u16_at(chunk, at + 2)?;
+    let (data_type, data) = if flags & ENTRY_FLAG_COMPACT != 0 {
+        // key (u16), flags with the value type in the high byte, data.
+        ((flags >> 8) as u8, u32_at(chunk, at + 4)?)
+    } else if flags & ENTRY_FLAG_COMPLEX != 0 {
+        return Ok(None); // a style or array, not a file
+    } else {
+        let value = at + usize::from(u16_at(chunk, at)?);
+        (
+            *chunk
+                .get(value + 3)
+                .ok_or_else(|| FormatError::invalid("truncated resource value"))?,
+            u32_at(chunk, value + 4)?,
+        )
+    };
+    Ok(match data_type {
+        TYPE_STRING => strings.get(data as usize).cloned().map(ResValue::Path),
+        TYPE_REFERENCE => Some(ResValue::Reference(data)),
+        _ => None,
+    })
+}
+
+/// The bitmap to show for resource `id`: the highest density PNG or WebP,
+/// following references; adaptive icons (XML) are skipped.
+fn best_icon_path(table: &[u8], id: u32) -> Result<Option<String>, FormatError> {
+    let mut ids = vec![id];
+    let mut candidates: Vec<(u16, String)> = Vec::new();
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for id in &ids {
+            for (density, value) in resource_values(table, *id)? {
+                match value {
+                    ResValue::Path(p) if p.ends_with(".png") || p.ends_with(".webp") => {
+                        candidates.push((density, p));
+                    }
+                    ResValue::Path(_) => {}
+                    ResValue::Reference(r) => next.push(r),
+                }
+            }
+        }
+        if !candidates.is_empty() || next.is_empty() {
+            break;
+        }
+        ids = next;
+    }
+    let rank = |d: u16| match d {
+        DENSITY_ANY | DENSITY_NONE => 0,
+        0 => 160, // default: mdpi
+        d => u32::from(d),
+    };
+    Ok(candidates
+        .into_iter()
+        .max_by_key(|(d, _)| rank(*d))
+        .map(|(_, p)| p))
+}
+
+/// The launcher icon of an APK whose manifest points at `icon_resource`.
+pub async fn read_icon<R: RangeReader + ?Sized>(
+    reader: &R,
+    size: u64,
+    icon_resource: u32,
+) -> Result<Option<Icon>, FormatError> {
+    let archive = read_archive(reader, size).await?;
+    let Some(table_entry) = archive.entries.get("resources.arsc") else {
+        return Ok(None);
+    };
+    let table = read_entry(reader, table_entry, MAX_RESOURCE_TABLE).await?;
+    let Some(path) = best_icon_path(&table, icon_resource)? else {
+        return Ok(None);
+    };
+    let Some(entry) = archive.entries.get(&path) else {
+        return Ok(None);
+    };
+    let bytes = read_entry(reader, entry, MAX_ICON).await?;
+    Ok(Some(Icon { path, bytes }))
+}

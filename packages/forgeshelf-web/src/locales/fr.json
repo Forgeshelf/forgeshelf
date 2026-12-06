@@ -138,7 +138,8 @@
     "indexPendingHint": "L'en-tête est lu sur GitHub sans télécharger le paquet.",
     "indexUnsupportedHint": "Ce format de paquet n’a pas de parser.",
     "storedReleases": "aucune release | 1 release | {n} releases",
-    "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés"
+    "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés",
+    "icon": "Icône de l’application"
   },
   "dashboard": {
     "title": "Tableau de bord",

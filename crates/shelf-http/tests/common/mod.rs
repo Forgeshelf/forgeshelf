@@ -89,6 +89,11 @@ async fn build(
     hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    let icons = shelf_http::icons::IconCache::new(
+        shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    );
     test::init_service(
         App::new()
             .app_data(web::Data::new(repo))
@@ -97,6 +102,7 @@ async fn build(
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(icons))
             .app_data(web::Data::new(shelf_core::cache::CachePolicy {
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),
@@ -212,8 +218,15 @@ impl shelf_forge::Forge for FileForge {
             .collect())
     }
 
-    fn range_reader(&self, _: &str) -> Box<dyn shelf_core::range::RangeReader> {
-        unimplemented!("not indexed in these tests")
+    fn range_reader(&self, url: &str) -> Box<dyn shelf_core::range::RangeReader> {
+        Box::new(
+            self.files
+                .lock()
+                .unwrap()
+                .get(url)
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     async fn download(&self, url: &str) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {

@@ -170,6 +170,11 @@ describe('ForgeshelfClient', () => {
     expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/tasks', '/api/v1/tasks/t1', '/api/v1/cache']);
   });
 
+  it('builds icon addresses', () => {
+    expect(new ForgeshelfClient({}).iconUrl('ab')).toBe('/api/v1/assets/ab/icon');
+    expect(new ForgeshelfClient({ baseUrl: 'https://x/' }).iconUrl('ab')).toBe('https://x/api/v1/assets/ab/icon');
+  });
+
   it('manages users and their grants', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

@@ -89,37 +89,7 @@ impl Axml {
     }
 
     fn finish(self) -> Vec<u8> {
-        // UTF-16 string pool.
-        let mut data = Vec::new();
-        let mut offsets = Vec::new();
-        for s in &self.strings {
-            offsets.push(data.len() as u32);
-            let units: Vec<u16> = s.encode_utf16().collect();
-            data.extend((units.len() as u16).to_le_bytes());
-            for u in units {
-                data.extend(u.to_le_bytes());
-            }
-            data.extend([0, 0]);
-        }
-        while data.len() % 4 != 0 {
-            data.push(0);
-        }
-        let header = 28;
-        let strings_start = header + 4 * self.strings.len();
-        let mut pool = Vec::new();
-        pool.extend(0x0001u16.to_le_bytes());
-        pool.extend((header as u16).to_le_bytes());
-        pool.extend(((strings_start + data.len()) as u32).to_le_bytes());
-        pool.extend((self.strings.len() as u32).to_le_bytes());
-        pool.extend(0u32.to_le_bytes()); // styles
-        pool.extend(0u32.to_le_bytes()); // flags: UTF-16
-        pool.extend((strings_start as u32).to_le_bytes());
-        pool.extend(0u32.to_le_bytes());
-        for o in offsets {
-            pool.extend(o.to_le_bytes());
-        }
-        pool.extend(data);
-
+        let pool = pool(&self.strings);
         let mut map = Vec::new();
         map.extend(0x0180u16.to_le_bytes());
         map.extend(8u16.to_le_bytes());
@@ -138,6 +108,104 @@ impl Axml {
         out.extend(self.body);
         out
     }
+}
+
+/// A UTF-16 string pool chunk.
+fn pool(strings: &[String]) -> Vec<u8> {
+    {
+        let mut data = Vec::new();
+        let mut offsets = Vec::new();
+        for s in strings {
+            offsets.push(data.len() as u32);
+            let units: Vec<u16> = s.encode_utf16().collect();
+            data.extend((units.len() as u16).to_le_bytes());
+            for u in units {
+                data.extend(u.to_le_bytes());
+            }
+            data.extend([0, 0]);
+        }
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        let header = 28;
+        let strings_start = header + 4 * strings.len();
+        let mut pool = Vec::new();
+        pool.extend(0x0001u16.to_le_bytes());
+        pool.extend((header as u16).to_le_bytes());
+        pool.extend(((strings_start + data.len()) as u32).to_le_bytes());
+        pool.extend((strings.len() as u32).to_le_bytes());
+        pool.extend(0u32.to_le_bytes()); // styles
+        pool.extend(0u32.to_le_bytes()); // flags: UTF-16
+        pool.extend((strings_start as u32).to_le_bytes());
+        pool.extend(0u32.to_le_bytes());
+        for o in offsets {
+            pool.extend(o.to_le_bytes());
+        }
+        pool.extend(data);
+        pool
+    }
+}
+
+/// A resources.arsc with, in package 0x7f: type 1 entry 0 (the icon) as an
+/// hdpi and an xxxhdpi PNG and an anydpi adaptive icon; type 2 entry 0 as
+/// a reference to it.
+fn resource_table() -> Vec<u8> {
+    let paths: Vec<String> = [
+        "res/mipmap-hdpi-v4/ic_launcher.png",
+        "res/mipmap-xxxhdpi-v4/ic_launcher.png",
+        "res/mipmap-anydpi-v26/ic_launcher.xml",
+    ]
+    .map(String::from)
+    .to_vec();
+    let type_chunk = |type_id: u8, density: u16, data_type: u8, data: u32| {
+        let header_size: u16 = 20 + 64;
+        let mut c = Vec::new();
+        c.extend(0x0201u16.to_le_bytes());
+        c.extend(header_size.to_le_bytes());
+        c.extend((u32::from(header_size) + 4 + 16).to_le_bytes());
+        c.push(type_id);
+        c.push(0); // flags
+        c.extend(0u16.to_le_bytes());
+        c.extend(1u32.to_le_bytes()); // entry count
+        c.extend((u32::from(header_size) + 4).to_le_bytes()); // entries start
+        let mut config = vec![0u8; 64];
+        config[..4].copy_from_slice(&64u32.to_le_bytes());
+        config[14..16].copy_from_slice(&density.to_le_bytes());
+        c.extend(config);
+        c.extend(0u32.to_le_bytes()); // entry 0 at offset 0
+        c.extend(8u16.to_le_bytes()); // entry size
+        c.extend(0u16.to_le_bytes()); // flags
+        c.extend(0u32.to_le_bytes()); // key
+        c.extend(8u16.to_le_bytes()); // value size
+        c.push(0);
+        c.push(data_type);
+        c.extend(data.to_le_bytes());
+        c
+    };
+    let types = [
+        type_chunk(1, 240, 0x03, 0),
+        type_chunk(1, 640, 0x03, 1),
+        type_chunk(1, 0xfffe, 0x03, 2),
+        type_chunk(2, 0, 0x01, 0x7f01_0000),
+    ]
+    .concat();
+    let mut package = Vec::new();
+    package.extend(0x0200u16.to_le_bytes());
+    package.extend(288u16.to_le_bytes());
+    package.extend(((288 + types.len()) as u32).to_le_bytes());
+    package.extend(0x7fu32.to_le_bytes());
+    package.extend([0u8; 256]); // name
+    package.extend([0u8; 20]); // type and key string pools: unused here
+    package.extend(types);
+    let strings = pool(&paths);
+    let mut table = Vec::new();
+    table.extend(0x0002u16.to_le_bytes());
+    table.extend(12u16.to_le_bytes());
+    table.extend(((12 + strings.len() + package.len()) as u32).to_le_bytes());
+    table.extend(1u32.to_le_bytes());
+    table.extend(strings);
+    table.extend(package);
+    table
 }
 
 fn manifest(obfuscated: bool) -> Vec<u8> {
@@ -307,7 +375,18 @@ fn apk(obfuscated: bool, signed: bool) -> Vec<u8> {
             ("classes.dex", &payload, false),
             ("lib/arm64-v8a/libtool.so", b"elf", true),
             ("lib/armeabi-v7a/libtool.so", b"elf", true),
-            ("res/drawable/icon.png", b"png", false),
+            ("resources.arsc", &resource_table(), false),
+            ("res/mipmap-hdpi-v4/ic_launcher.png", b"\x89PNG hdpi", false),
+            (
+                "res/mipmap-xxxhdpi-v4/ic_launcher.png",
+                b"\x89PNG xxxhdpi",
+                true,
+            ),
+            (
+                "res/mipmap-anydpi-v26/ic_launcher.xml",
+                b"<adaptive/>",
+                true,
+            ),
         ],
         signed,
     )
@@ -372,6 +451,33 @@ async fn v1_only_apks_have_no_signer_and_requests_stay_few() {
     // Tail (with the central directory), signing block footer, manifest
     // header and data: never the 300 kB payload.
     assert!(requests <= 4, "{requests} requests");
+}
+
+#[tokio::test]
+async fn the_highest_density_bitmap_icon_is_extracted() {
+    use shelf_formats::apk::read_icon;
+    let file = apk(false, true);
+    let size = file.len() as u64;
+    let icon = read_icon(file.as_slice(), size, 0x7f01_0000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(icon.path, "res/mipmap-xxxhdpi-v4/ic_launcher.png");
+    assert_eq!(icon.bytes, b"\x89PNG xxxhdpi");
+    assert_eq!(icon.content_type(), "image/png");
+    // Through a reference.
+    let via = read_icon(file.as_slice(), size, 0x7f02_0000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(via.path, icon.path);
+    // Unknown resource: no icon, not an error.
+    assert!(
+        read_icon(file.as_slice(), size, 0x7f05_0000)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
