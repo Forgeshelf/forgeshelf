@@ -138,7 +138,8 @@ async fn main() -> std::io::Result<()> {
         )),
         Arc::new(
             shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
-                .with_public_url(config.public_url.clone()),
+                .with_public_url(config.public_url.clone())
+                .with_jar_signer(signing.jar.clone()),
         ),
         janitor,
         index.clone(),

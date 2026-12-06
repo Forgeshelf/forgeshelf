@@ -163,6 +163,10 @@ pub trait SigningKeyRepository: Send + Sync {
     async fn instance_signing_key(&self) -> Result<Option<SigningKey>>;
     /// Replace the instance key.
     async fn save_instance_signing_key(&self, key: NewSigningKey) -> Result<SigningKey>;
+    /// The key signing F-Droid indexes (JAR signatures).
+    async fn instance_jar_signing_key(&self) -> Result<Option<SigningKey>>;
+    /// Replace the F-Droid signing key.
+    async fn save_instance_jar_signing_key(&self, key: NewSigningKey) -> Result<SigningKey>;
 }
 
 #[async_trait]

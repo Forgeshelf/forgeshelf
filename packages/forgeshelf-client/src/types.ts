@@ -174,6 +174,14 @@ export interface SigningKey {
   fingerprint: string;
   algorithm: string;
   createdAt: string;
+  /** The key signing F-Droid indexes: clients pin its fingerprint. */
+  fdroid: {
+    /** SHA-256 of the certificate, lowercase hex. */
+    fingerprint: string;
+    algorithm: string;
+    createdAt: string;
+    certificate: string;
+  };
   /** ASCII-armored public key. */
   publicKey: string;
 }

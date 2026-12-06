@@ -206,7 +206,9 @@
       "tokenHint": "Remplacez {placeholder} par un token de lecture : un token n’est affiché qu’à sa création.",
       "createToken": "Créer un token",
       "copy": "Copier les commandes"
-    }
+    },
+    "fdroidKey": "Empreinte du dépôt F-Droid",
+    "fdroidKeyHint": "SHA-256 du certificat qui signe les index F-Droid (RSA, signature JAR). Les clients F-Droid la vérifient à l’ajout du dépôt, puis à chaque mise à jour."
   },
   "tokens": {
     "title": "Tokens de lecture",

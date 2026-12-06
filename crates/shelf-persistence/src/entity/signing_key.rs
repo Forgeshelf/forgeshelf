@@ -1,13 +1,14 @@
 use sea_orm::entity::prelude::*;
 
-/// An OpenPGP key signing repository metadata; `shelf_id` null for the
-/// instance key.
+/// A key signing repository metadata; `shelf_id` null for the instance
+/// key. `kind`: `openpgp` (apt, rpm) or `jar` (F-Droid).
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "signing_keys")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
     pub shelf_id: Option<Uuid>,
+    pub kind: String,
     pub fingerprint: String,
     pub algorithm: String,
     #[sea_orm(column_type = "Text")]

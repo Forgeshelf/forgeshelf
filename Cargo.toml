@@ -69,6 +69,15 @@ tar = { version = "0.4.46", default-features = false }
 # OpenPGP signing of repository metadata: pure Rust, no gpg binary.
 pgp = "0.22.0"
 sha2 = "0.11.3"
+rsa = { version = "0.10.0", features = ["pkcs5", "pkcs1v15"] }
+x509-cert = { version = "0.3.1", features = ["builder"] }
+pkcs8 = { version = "0.11.0", features = [
+  "encryption",
+  "getrandom",
+  "pem",
+  "std",
+] }
+der = { version = "0.8.3", features = ["std"] }
 # Tests only: checks that generated XML is well-formed.
 roxmltree = "0.21.2"
 base64 = "0.23.1"
@@ -111,6 +120,16 @@ sea-orm-migration = { version = "2.0.4", default-features = false, features = [
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Generating RSA keys (F-Droid repository signing) is slow unoptimized.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
+[profile.dev.package.rsa]
 opt-level = 3
 
 [profile.release]

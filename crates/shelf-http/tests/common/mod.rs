@@ -133,11 +133,16 @@ pub fn token(user: &User) -> String {
 /// One key per test binary: generating is cheap, but keep tests fast.
 pub fn test_key() -> InstanceKey {
     static SIGNER: std::sync::OnceLock<shelf_signing::Signer> = std::sync::OnceLock::new();
+    static JAR: std::sync::OnceLock<shelf_signing::jar::JarSigner> = std::sync::OnceLock::new();
     InstanceKey {
         signer: SIGNER
             .get_or_init(|| shelf_signing::Signer::generate("test <test@example.test>").unwrap())
             .clone(),
         created_at: chrono::Utc::now(),
+        jar: JAR
+            .get_or_init(|| shelf_signing::jar::JarSigner::generate("test").unwrap())
+            .clone(),
+        jar_created_at: chrono::Utc::now(),
     }
 }
 

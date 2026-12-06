@@ -206,7 +206,9 @@
       "tokenHint": "Replace {placeholder} with a read token: tokens are shown only when created.",
       "createToken": "Create a token",
       "copy": "Copy the commands"
-    }
+    },
+    "fdroidKey": "F-Droid repository fingerprint",
+    "fdroidKeyHint": "SHA-256 of the certificate signing the F-Droid indexes (RSA, JAR signature). F-Droid clients check it when the repository is added, then on every update."
   },
   "tokens": {
     "title": "Read tokens",

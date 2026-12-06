@@ -79,6 +79,9 @@ pub struct Publisher<R> {
     /// `https://packages.example.org`: F-Droid indexes announce their
     /// address; relative without it.
     public_url: Option<String>,
+    /// Signs `entry.jar` and `index-v1.jar`; without it (tests), only the
+    /// JSON files are published.
+    jar: Option<shelf_signing::jar::JarSigner>,
 }
 
 impl<R: PublishRepository> Publisher<R> {
@@ -88,7 +91,15 @@ impl<R: PublishRepository> Publisher<R> {
             signer,
             versions: shelf_formats::parser_versions(),
             public_url: None,
+            jar: None,
         }
+    }
+
+    /// The key signing F-Droid indexes.
+    #[must_use]
+    pub fn with_jar_signer(mut self, jar: shelf_signing::jar::JarSigner) -> Self {
+        self.jar = Some(jar);
+        self
     }
 
     /// The address clients reach the server at, without a trailing slash.
@@ -153,8 +164,9 @@ impl<R: PublishRepository> Publisher<R> {
     fn fingerprint(&self, shelf: &Shelf, channel: Channel, content: &ShelfContent) -> String {
         let mut h = Sha256::new();
         h.update(format!(
-            "generator {GENERATOR_VERSION}\nkey {}\nurl {:?}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
+            "generator {GENERATOR_VERSION}\nkey {}\njar {:?}\nurl {:?}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
             self.signer.fingerprint(),
+            self.jar.as_ref().map(shelf_signing::jar::JarSigner::fingerprint),
             self.public_url,
             shelf.format.as_str(),
             shelf.slug,
@@ -257,7 +269,26 @@ impl<R: PublishRepository> Publisher<R> {
             address: format!("{}{path}", self.public_url.as_deref().unwrap_or("")),
             timestamp: now,
         };
-        Ok(fdroid::build_index(&repo, &packages))
+        let mut files = fdroid::build_index(&repo, &packages);
+        if let Some(jar) = &self.jar {
+            let mut jars = Vec::new();
+            for (json, jar_name) in [
+                ("entry.json", "entry.jar"),
+                ("index-v1.json", "index-v1.jar"),
+            ] {
+                let content = &files
+                    .iter()
+                    .find(|f| f.path == json)
+                    .expect("generated")
+                    .bytes;
+                jars.push(shelf_formats::File {
+                    path: jar_name.into(),
+                    bytes: jar.sign_jar(&[(json, content)])?,
+                });
+            }
+            files.extend(jars);
+        }
+        Ok(files)
     }
 
     async fn rpm_files(

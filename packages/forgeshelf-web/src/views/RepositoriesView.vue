@@ -327,6 +327,19 @@ function channelLabel(channel: ShelfChannel): string {
               {{ t('repositories.downloadKey') }}
             </v-btn>
           </div>
+          <v-divider class="my-4" />
+          <div class="text-subtitle-2">{{ t('repositories.fdroidKey') }}</div>
+          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('repositories.fdroidKeyHint') }}</p>
+          <div class="d-flex align-center flex-wrap ga-2">
+            <code class="text-body-2 text-break" data-test="fdroid-fingerprint">{{ groupFingerprint(signingKey.fdroid.fingerprint.toUpperCase()) }}</code>
+            <v-btn
+              icon="mdi-content-copy"
+              size="small"
+              variant="text"
+              :aria-label="t('repositories.copyFingerprint')"
+              @click="copy(signingKey.fdroid.fingerprint)"
+            />
+          </div>
         </v-card-text>
       </v-card>
     </v-col>

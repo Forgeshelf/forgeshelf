@@ -30,6 +30,12 @@ async fn a_key_is_generated_once_then_reused() {
     let first = load_instance_key(&repo, &cfg).await.unwrap();
     let again = load_instance_key(&repo, &cfg).await.unwrap();
     assert_eq!(first.signer.fingerprint(), again.signer.fingerprint());
+    // The F-Droid key too: clients pin its fingerprint.
+    assert_eq!(first.jar.fingerprint(), again.jar.fingerprint());
+    let jar = repo.instance_jar_signing_key().await.unwrap().unwrap();
+    assert!(jar.secret_key.contains("BEGIN ENCRYPTED PRIVATE KEY"));
+    assert!(jar.public_key.contains("BEGIN CERTIFICATE"));
+    assert_eq!(jar.fingerprint, first.jar.fingerprint());
 
     // Stored protected: the passphrase is needed to load it.
     let stored = repo.instance_signing_key().await.unwrap().unwrap();

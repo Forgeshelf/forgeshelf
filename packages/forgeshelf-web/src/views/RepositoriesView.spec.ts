@@ -37,6 +37,12 @@ const key: SigningKey = {
   algorithm: 'ed25519',
   createdAt: '2026-12-09T00:00:00Z',
   publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----',
+  fdroid: {
+    fingerprint: 'ab'.repeat(32),
+    algorithm: 'rsa3072',
+    createdAt: '2026-12-09T00:00:00Z',
+    certificate: '-----BEGIN CERTIFICATE-----',
+  },
 };
 
 async function mountView() {
@@ -98,6 +104,7 @@ describe('RepositoriesView', () => {
     expect(wrapper.get('[data-test="fingerprint"]').text()).toBe(
       '5057 532E FF06 E9B9 D6E1 9044 E46D 215F 6303 7D4A'
     );
+    expect(wrapper.get('[data-test="fdroid-fingerprint"]').text()).toBe(('AB'.repeat(2) + ' ').repeat(16).trim());
     expect(wrapper.get('[data-test="signing-key"]').text()).toContain('ed25519');
   });
 
