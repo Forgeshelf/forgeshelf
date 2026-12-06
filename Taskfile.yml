@@ -157,6 +157,19 @@ tasks:
       - "FORGESHELF_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:{{.PG_PORT}}/forgeshelf_test cargo test -p shelf-persistence postgres_scenarios -- --nocapture"
       - "FORGESHELF_TEST_REPO_PG=1 FORGESHELF_TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:{{.PG_PORT}}/forgeshelf_test cargo test -p shelf-persistence --test repository -- --test-threads=1"
 
+  test:storage:s3:
+    desc: "Cache des binaires sur un stockage S3 jetable (SeaweedFS, podman)"
+    vars:
+      S3_CONTAINER: "forgeshelf-s3-test"
+      S3_PORT: "{{.S3_PORT | default \"58333\"}}"
+    cmds:
+      - "podman rm -f {{.S3_CONTAINER}} >/dev/null 2>&1 || true"
+      - "podman run -d --rm --name {{.S3_CONTAINER}} -p 127.0.0.1:{{.S3_PORT}}:8333 docker.io/chrislusf/seaweedfs:latest server -s3 -dir=/data"
+      - defer: "podman kill {{.S3_CONTAINER}} >/dev/null 2>&1 || true"
+      # No identities configured: SeaweedFS accepts any credentials.
+      - "until curl -sf -X PUT http://127.0.0.1:{{.S3_PORT}}/forgeshelf-test >/dev/null 2>&1; do sleep 1; done"
+      - "FORGESHELF_TEST_S3_ENDPOINT=http://127.0.0.1:{{.S3_PORT}} FORGESHELF_TEST_S3_BUCKET=forgeshelf-test FORGESHELF_TEST_S3_KEY=test FORGESHELF_TEST_S3_SECRET=test-secret cargo test -p shelf-storage -- --ignored --nocapture"
+
   test:clients:
     desc: "apt (Debian 13) et dnf (Fedora 43) installent un vrai paquet depuis Forgeshelf, en anonyme puis avec un token (podman, réseau)"
     cmds:

@@ -85,6 +85,11 @@ async fn main() -> std::io::Result<()> {
     let mut auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
     auth.trust_proxy = config.trusted_proxy;
 
+    let store = shelf_storage::BlobStore::open(&config.storage)
+        .map_err(|e| fatal(format!("binary cache storage: {e}")))?;
+    log::info!("binary cache in {}", store.describe());
+    let store = web::Data::new(store);
+
     let signing = shelf_http::signing::load_instance_key(&repo, &config)
         .await
         .map_err(fatal)?;
@@ -164,6 +169,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(auth.clone())
             .app_data(signing.clone())
             .app_data(throttle.clone())
+            .app_data(store.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

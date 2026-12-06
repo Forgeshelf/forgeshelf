@@ -33,6 +33,7 @@ VOLUME ["/app/data"]
 # The dev default 127.0.0.1 would refuse connections from other containers.
 ENV BIND_ADDR=0.0.0.0:8080 \
     DATABASE_URL=sqlite:///app/data/forgeshelf.db?mode=rwc \
+    FORGESHELF_STORAGE_PATH=/app/data/cache \
     RUST_LOG=info
 
 EXPOSE 8080

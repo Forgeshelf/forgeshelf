@@ -71,6 +71,19 @@ sha2 = "0.11.3"
 # Tests only: checks that generated XML is well-formed.
 roxmltree = "0.21.2"
 base64 = "0.23.1"
+# Binary cache storage: local disk or S3-compatible object storage.
+opendal = { version = "0.60.0", default-features = false, features = [
+  "services-fs",
+  "services-s3",
+  "services-memory",
+  "http-transport-reqwest-rustls",
+  "executors-tokio",
+  "layers-retry",
+  "layers-timeout",
+  "reqsign-rustcrypto",
+] }
+bytes = "1.12.2"
+futures-util = "0.3.34"
 # Held back on 0.8: the RNG handed to pgp must implement its rand_core.
 rand = "0.8.6"
 casbin = { version = "2.20", default-features = false, features = [

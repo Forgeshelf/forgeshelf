@@ -59,7 +59,40 @@ impl std::fmt::Debug for Config {
             .field("signing_key_file", &self.signing_key_file)
             .field("signing_key_passphrase", &self.signing_key_passphrase)
             .field("trusted_proxy", &self.trusted_proxy)
+            .field("storage", &self.storage)
             .finish()
+    }
+}
+
+/// Default directory of the binary cache (relative to the working directory).
+pub const DEFAULT_STORAGE_PATH: &str = "data/cache";
+
+fn storage_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<shelf_storage::StorageConfig, String> {
+    let get = |key: &str| {
+        lookup(key)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    match get("FORGESHELF_STORAGE").as_deref().unwrap_or("fs") {
+        "fs" => Ok(shelf_storage::StorageConfig::Fs {
+            root: get("FORGESHELF_STORAGE_PATH")
+                .unwrap_or_else(|| DEFAULT_STORAGE_PATH.to_owned())
+                .into(),
+        }),
+        "s3" => Ok(shelf_storage::StorageConfig::S3 {
+            bucket: get("FORGESHELF_S3_BUCKET")
+                .ok_or("FORGESHELF_S3_BUCKET is required with FORGESHELF_STORAGE=s3")?,
+            region: get("FORGESHELF_S3_REGION"),
+            endpoint: get("FORGESHELF_S3_ENDPOINT"),
+            prefix: get("FORGESHELF_S3_PREFIX").unwrap_or_else(|| "forgeshelf".to_owned()),
+            access_key_id: get("FORGESHELF_S3_ACCESS_KEY_ID"),
+            secret_access_key: get("FORGESHELF_S3_SECRET_ACCESS_KEY"),
+        }),
+        other => Err(format!(
+            "FORGESHELF_STORAGE must be fs or s3, got {other:?}"
+        )),
     }
 }
 
@@ -111,6 +144,11 @@ pub struct Config {
     /// client address (login throttling). Off by default: those headers are
     /// forgeable when clients reach the server directly.
     pub trusted_proxy: bool,
+    /// Binary cache storage: `FORGESHELF_STORAGE` = `fs` (default, directory
+    /// `FORGESHELF_STORAGE_PATH`, default `data/cache`) or `s3`
+    /// (`FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` default
+    /// `forgeshelf`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`).
+    pub storage: shelf_storage::StorageConfig,
 }
 
 impl Config {
@@ -202,6 +240,8 @@ impl Config {
             Some("1" | "true" | "yes" | "on")
         );
 
+        let storage = storage_config(&lookup)?;
+
         let config = Self {
             bind_addr,
             database_url,
@@ -215,6 +255,7 @@ impl Config {
             signing_key_file,
             signing_key_passphrase,
             trusted_proxy,
+            storage,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -283,6 +324,32 @@ mod tests {
             assert!(!debug.contains(secret), "{secret} in {debug}");
         }
         assert!(debug.contains("postgres://forgeshelf:***@db:5432/forgeshelf"));
+    }
+
+    #[test]
+    fn storage_is_a_local_directory_or_an_s3_bucket() {
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(
+            c.storage,
+            shelf_storage::StorageConfig::Fs {
+                root: "data/cache".into()
+            }
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_STORAGE", "s3"),
+            ("FORGESHELF_S3_BUCKET", "cache"),
+            ("FORGESHELF_S3_ENDPOINT", "https://s3.example"),
+            ("FORGESHELF_S3_SECRET_ACCESS_KEY", "s3cret"),
+        ])
+        .unwrap();
+        assert!(
+            matches!(&c.storage, shelf_storage::StorageConfig::S3 { bucket, prefix, .. } if bucket == "cache" && prefix == "forgeshelf")
+        );
+        assert!(!format!("{c:?}").contains("s3cret"));
+        assert!(config(&[DB, JWT, ("FORGESHELF_STORAGE", "s3")]).is_err());
+        assert!(config(&[DB, JWT, ("FORGESHELF_STORAGE", "ftp")]).is_err());
     }
 
     #[test]

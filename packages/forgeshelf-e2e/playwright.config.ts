@@ -32,6 +32,7 @@ export default defineConfig({
         BIND_ADDR: `127.0.0.1:${API_PORT}`,
         FORGESHELF_DEV_MODE: '1',
         DATABASE_URL: `sqlite://${database}?mode=rwc`,
+        FORGESHELF_STORAGE_PATH: `${root}target/e2e/cache`,
         FORGESHELF_ADMIN_USERNAME: ADMIN_USERNAME,
         FORGESHELF_ADMIN_PASSWORD: ADMIN_PASSWORD,
         // Never reach the real GitHub from the e2e suite.
