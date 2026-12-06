@@ -2,11 +2,13 @@ export type {
   ActivityEvent,
   CreatedReadToken,
   EventsSummary,
+  GrantLevel,
   Asset,
   Health,
   IndexStatus,
   LoginResponse,
   PackageFormat,
+  Permissions,
   ReadToken,
   Release,
   ReleasePublishedEvent,
@@ -23,5 +25,3 @@ export type { FetchLike } from './fetch';
 export type { HttpClientOptions } from './http';
 export { ForgeshelfClient } from './http';
 export { HttpError, isConflictError, isForbiddenError, isUnauthorizedError } from './errors';
-
-export const APP_NAME = 'Forgeshelf';

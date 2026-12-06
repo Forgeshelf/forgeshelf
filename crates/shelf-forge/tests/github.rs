@@ -160,6 +160,33 @@ async fn follows_pagination_up_to_the_limit() {
 }
 
 #[tokio::test]
+async fn prereleases_do_not_count_towards_the_limit() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/o/r/releases"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            release(9, "nightly-3", false, true),
+            release(8, "nightly-2", false, true),
+            release(7, "v2", false, false),
+            release(6, "nightly-1", false, true),
+            release(5, "v1", false, false),
+            release(4, "v0", false, false),
+        ])))
+        .mount(&server)
+        .await;
+
+    let (releases, _) = modified(
+        github(&server, None)
+            .await
+            .list_releases(&RepoRef::new("o", "r"), None, 2)
+            .await
+            .unwrap(),
+    );
+    let tags: Vec<_> = releases.iter().map(|r| r.tag.as_str()).collect();
+    assert_eq!(tags, ["nightly-3", "nightly-2", "v2", "nightly-1", "v1"]);
+}
+
+#[tokio::test]
 async fn reports_missing_repositories_and_exhausted_quota() {
     let server = MockServer::start().await;
     Mock::given(path("/repos/o/missing/releases"))
@@ -218,4 +245,32 @@ async fn no_authorization_header_without_token() {
             .unwrap(),
     );
     assert!(releases.is_empty());
+}
+
+#[tokio::test]
+async fn pagination_never_leaves_the_api_host_with_the_token() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/o/r/releases"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "link",
+                    format!("<{}/steal?page=2>; rel=\"next\"", elsewhere.uri()).as_str(),
+                )
+                .set_body_json(json!([release(1, "v1", false, true)])),
+        )
+        .mount(&server)
+        .await;
+
+    let (releases, _) = modified(
+        github(&server, Some("secret"))
+            .await
+            .list_releases(&RepoRef::new("o", "r"), None, 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(releases.len(), 1);
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }

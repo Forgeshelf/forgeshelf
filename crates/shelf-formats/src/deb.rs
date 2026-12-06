@@ -52,6 +52,11 @@ impl DebControl {
 
     /// Parses a `control` file (its first paragraph).
     pub fn parse(text: &str) -> Result<Self, FormatError> {
+        // Valid control files are plain text; databases (PostgreSQL) cannot
+        // store NUL characters either.
+        if text.contains('\0') {
+            return Err(FormatError::invalid("control contains a NUL character"));
+        }
         let mut fields: Vec<(String, String)> = Vec::new();
         for line in text.lines() {
             if line.trim().is_empty() {
@@ -88,8 +93,48 @@ impl DebControl {
                 return Err(FormatError::MissingField(required));
             }
         }
+        // These end up in paths and in `Release`: one odd value must not
+        // break the repository for every source.
+        let checks: [(&str, FieldCheck); 3] = [
+            ("Package", valid_package),
+            ("Version", valid_version),
+            ("Architecture", valid_architecture),
+        ];
+        for (name, valid) in checks {
+            let value = control.get(name).unwrap_or_default();
+            if !valid(value) {
+                return Err(FormatError::invalid(format!("invalid {name} {value:?}")));
+            }
+        }
         Ok(control)
     }
+}
+
+type FieldCheck = fn(&str) -> bool;
+
+fn lower_alnum(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit()
+}
+
+/// Debian policy: lower-case letters, digits, `+ - .`, two characters at
+/// least, starting with a letter or digit.
+fn valid_package(v: &str) -> bool {
+    v.len() >= 2
+        && v.starts_with(lower_alnum)
+        && v.chars()
+            .all(|c| lower_alnum(c) || matches!(c, '+' | '-' | '.'))
+}
+
+/// `[epoch:]upstream[-revision]`, starting with a digit.
+fn valid_version(v: &str) -> bool {
+    v.starts_with(|c: char| c.is_ascii_digit())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '~' | '-' | ':'))
+}
+
+/// One architecture name, such as `amd64` or `musl-linux-arm64`.
+fn valid_architecture(v: &str) -> bool {
+    v.starts_with(lower_alnum) && v.chars().all(|c| lower_alnum(c) || c == '-')
 }
 
 /// Reads the `control` file of a `.deb`.
@@ -239,6 +284,23 @@ mod tests {
 
     #[test]
     fn malformed_controls_are_rejected() {
+        assert!(DebControl::parse("Package: a\0b\nVersion: 1\nArchitecture: all\n").is_err());
+        for bad in [
+            "Package: Tool\nVersion: 1\nArchitecture: amd64\n",
+            "Package: tool\nVersion: 1 2\nArchitecture: amd64\n",
+            "Package: tool\nVersion: 1\nArchitecture: amd64 arm64\n",
+            "Package: tool\nVersion: 1\nArchitecture: ../amd64\n",
+        ] {
+            assert!(
+                matches!(DebControl::parse(bad), Err(FormatError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        // Real-world values pass.
+        DebControl::parse(
+            "Package: bat-musl\nVersion: 1:0.25.0~rc1+dfsg-2\nArchitecture: musl-linux-amd64\n",
+        )
+        .unwrap();
         assert!(DebControl::parse(" leading continuation\n").is_err());
         assert!(DebControl::parse("Package bat\n").is_err());
         assert!(DebControl::parse("Bad Name: x\n").is_err());

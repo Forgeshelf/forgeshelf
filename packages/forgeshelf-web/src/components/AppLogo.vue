@@ -1,7 +1,21 @@
 <script setup lang="ts">
 /** Forgeshelf logo: packages on three shelves form an F. Same drawing as the favicon
  *  (public/favicon.svg): keep both in sync. */
-withDefaults(defineProps<{ size?: number }>(), { size: 32 });
+import { computed } from 'vue';
+
+const props = withDefaults(
+  defineProps<{
+    size?: number;
+    /** A thin light outline, following the tile's rounded corners: sets the dark tile
+     *  apart from a dark background (the app bar). */
+    outlined?: boolean;
+  }>(),
+  { size: 32, outlined: false }
+);
+
+/** One screen pixel in viewBox units, so the outline is 1px at any size and sits
+ *  just inside the tile (half the stroke on each side of its path). */
+const pixel = computed(() => 64 / props.size);
 </script>
 
 <template>
@@ -15,6 +29,20 @@ withDefaults(defineProps<{ size?: number }>(), { size: 32 });
     data-test="app-logo"
   >
     <rect width="64" height="64" rx="12" fill="#1F2933" />
+    <!-- Drawn on the tile itself, so the outline and the corners always match. -->
+    <rect
+      v-if="outlined"
+      :x="pixel / 2"
+      :y="pixel / 2"
+      :width="64 - pixel"
+      :height="64 - pixel"
+      :rx="12 - pixel / 2"
+      fill="none"
+      stroke="#FFFFFF"
+      stroke-opacity="0.25"
+      :stroke-width="pixel"
+      data-test="logo-outline"
+    />
     <!-- Three shelves. -->
     <rect x="9" y="22" width="46" height="3" rx="1" fill="#CBD2D9" />
     <rect x="9" y="38" width="46" height="3" rx="1" fill="#CBD2D9" />

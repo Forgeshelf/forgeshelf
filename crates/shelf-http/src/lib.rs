@@ -13,6 +13,7 @@ pub mod handlers;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
+pub mod throttle;
 pub mod tokens;
 pub mod worker;
 
@@ -62,6 +63,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .service(
                     web::scope("/auth")
                         .route("/login", web::post().to(handlers::auth::login))
+                        .route("/logout", web::post().to(handlers::auth::logout))
                         .route("/me", web::get().to(handlers::auth::me)),
                 )
                 .route("/events", web::get().to(handlers::events::list))
@@ -108,6 +110,9 @@ pub fn build_cors(config: &Config) -> Cors {
             .allowed_methods(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
             .allow_any_header()
             .expose_headers([request_id::HEADER])
+            // The session cookie travels with cross-origin requests from
+            // the allowed origins only.
+            .supports_credentials()
             .max_age(3600),
         |cors, origin| cors.allowed_origin(origin),
     )

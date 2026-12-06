@@ -606,6 +606,51 @@ mod package_index {
     }
 
     #[tokio::test]
+    async fn transient_failures_give_up_after_the_last_attempt() {
+        let repo = repo().await;
+        source_with(
+            &repo,
+            "a",
+            true,
+            vec![asset("net", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = repo
+            .pending_index_jobs(&versions(), Utc::now(), 10)
+            .await
+            .unwrap()[0]
+            .key
+            .clone();
+        let mut now = Utc::now();
+        for attempt in 1..=shelf_core::package::MAX_INDEX_ATTEMPTS {
+            repo.record_index_failure(&key, "timeout", true, now)
+                .await
+                .unwrap();
+            let state = repo
+                .index_states(std::slice::from_ref(&key))
+                .await
+                .unwrap()
+                .remove(0);
+            let IndexState::Failed { retry_at, .. } = state else {
+                panic!("{state:?}")
+            };
+            assert_eq!(
+                retry_at.is_some(),
+                attempt < shelf_core::package::MAX_INDEX_ATTEMPTS,
+                "attempt {attempt}"
+            );
+            now += Duration::hours(7);
+        }
+        // Treated as invalid: no longer pending.
+        assert!(
+            repo.pending_index_jobs(&versions(), now, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn failures_are_retried_with_backoff_or_never() {
         let repo = repo().await;
         source_with(
@@ -704,6 +749,7 @@ mod signing_keys {
             algorithm: "ed25519".into(),
             public_key: format!("public {fingerprint}"),
             secret_key: format!("secret {fingerprint}"),
+            created_at: None,
         }
     }
 
@@ -1046,5 +1092,58 @@ mod read_tokens {
                 .unwrap_err(),
             PersistenceError::NotFound
         );
+    }
+}
+
+mod concurrency {
+    use chrono::Utc;
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{ShelfRepository, SnapshotRepository};
+    use shelf_core::snapshot::NewSnapshot;
+
+    /// A file-backed SQLite database shared by several connections, like
+    /// production (an in-memory one has a single connection).
+    #[tokio::test]
+    async fn concurrent_publications_of_the_same_blobs_all_succeed() {
+        let dir = std::env::temp_dir().join(format!("forgeshelf-conc-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+        let conn = shelf_persistence::connect(&url).await.unwrap();
+        shelf_persistence::run_migrations(&conn).await.unwrap();
+        let repo = shelf_persistence::SeaOrmRepository::new(conn);
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let repo = repo.clone();
+                tokio::spawn(async move {
+                    repo.publish_snapshot(NewSnapshot {
+                        shelf_id: apt.id,
+                        channel: Channel::Stable,
+                        fingerprint: format!("f{i}"),
+                        packages: 0,
+                        files: vec![
+                            (
+                                "dists/stable/main/binary-all/Packages".into(),
+                                b"shared".to_vec(),
+                            ),
+                            (
+                                "dists/stable/Release".into(),
+                                format!("Release {i} {}", Utc::now()).into_bytes(),
+                            ),
+                        ],
+                    })
+                    .await
+                })
+            })
+            .collect();
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

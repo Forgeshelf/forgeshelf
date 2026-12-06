@@ -123,7 +123,22 @@ async fn index_one(
                 meta.summary.arch,
                 reader.requests()
             );
-            repo.store_package_meta(&job.key, meta).await.map(|()| true)
+            match repo.store_package_meta(&job.key, meta).await {
+                Ok(()) => Ok(true),
+                // Record why instead of leaving the header pending for ever
+                // (retried later, like a network error).
+                Err(e) => {
+                    log::error!("storing the header of {} failed: {e}", job.key);
+                    repo.record_index_failure(
+                        &job.key,
+                        &format!("storing the header failed: {e}"),
+                        true,
+                        Utc::now(),
+                    )
+                    .await
+                    .map(|()| false)
+                }
+            }
         }
         Err(e) => {
             log::warn!("indexing {} failed: {e}", job.key);

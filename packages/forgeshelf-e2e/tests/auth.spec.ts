@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { loginForm, signIn } from '../fixtures/ui';
+
 import { ADMIN_PASSWORD, ADMIN_USERNAME } from '../fixtures/env';
 
 test('signing in opens the dashboard, signing out comes back to the login page', async ({
@@ -8,7 +10,7 @@ test('signing in opens the dashboard, signing out comes back to the login page',
   await page.goto('/');
   await expect(page).toHaveURL(/\/login$/);
 
-  await page.getByLabel('Username').fill(ADMIN_USERNAME);
+  await (await loginForm(page)).username.fill(ADMIN_USERNAME);
   await page.getByLabel('Password', { exact: true }).fill('wrong password');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByTestId('login-error')).toHaveText('Invalid username or password.');
@@ -32,7 +34,7 @@ test('signing in opens the dashboard, signing out comes back to the login page',
 test('a page asked while signed out is reopened after login', async ({ page }) => {
   await page.goto('/?tab=activity');
   await expect(page).toHaveURL(/\/login\?redirect=/);
-  await page.getByLabel('Username').fill(ADMIN_USERNAME);
+  await (await loginForm(page)).username.fill(ADMIN_USERNAME);
   await page.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL(/\/\?tab=activity$/);
@@ -46,4 +48,32 @@ test('the interface switches to French', async ({ page }) => {
   });
   await page.reload();
   await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+});
+
+test.describe('with a French browser', () => {
+  test.use({ locale: 'fr-FR' });
+
+  test('the interface speaks French by default', async ({ page }) => {
+    await page.goto('/login');
+    await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
+  });
+});
+
+test('language and theme are chosen on the settings page', async ({ page }) => {
+  await signIn(page);
+  await page.getByTestId('user-menu').click();
+  await page.getByTestId('settings-link').click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
+  await page.getByTestId('language-fr').getByRole('radio').check();
+  await expect(page.getByRole('heading', { name: 'Paramètres' })).toBeVisible();
+  await page.getByTestId('theme-dark').getByRole('radio').check();
+  await expect(page.locator('.v-application')).toHaveClass(/v-theme--forgeshelfDark/);
+
+  // Kept across reloads.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Paramètres' })).toBeVisible();
+  await page.getByTestId('language-auto').getByRole('radio').check();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 });

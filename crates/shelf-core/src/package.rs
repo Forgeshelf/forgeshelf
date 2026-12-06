@@ -85,6 +85,11 @@ pub enum IndexState {
     },
 }
 
+/// Transient failures retried at most this many times (about 8 hours with
+/// the growing delay): past it the file is treated as invalid, so one
+/// unreachable asset cannot hold a whole channel back for ever.
+pub const MAX_INDEX_ATTEMPTS: u32 = 10;
+
 /// Delay before retrying a transient failure: 1 min, doubling per attempt,
 /// capped at 6 hours.
 pub fn retry_delay(attempts: u32) -> Duration {

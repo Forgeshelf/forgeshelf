@@ -18,6 +18,8 @@ pub enum ApiError {
     Conflict(String),
     PayloadTooLarge(String),
     UnsupportedMediaType(String),
+    /// Too many attempts: retry after this many seconds.
+    TooManyRequests(String, u64),
     /// A required background service is off.
     Unavailable(String),
     /// Logged with the request id; the client only sees a generic message.
@@ -55,6 +57,7 @@ impl ApiError {
             | Self::PayloadTooLarge(m)
             | Self::UnsupportedMediaType(m)
             | Self::Unavailable(m)
+            | Self::TooManyRequests(m, _)
             | Self::Internal(m) => m,
             Self::Forbidden => "forbidden",
         }
@@ -83,6 +86,7 @@ impl ResponseError for ApiError {
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::TooManyRequests(..) => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -97,6 +101,9 @@ impl ResponseError for ApiError {
             other => other.message(),
         };
         let mut resp = HttpResponse::build(self.status_code());
+        if let Self::TooManyRequests(_, secs) = self {
+            resp.insert_header((actix_web::http::header::RETRY_AFTER, secs.to_string()));
+        }
         if matches!(self, Self::UnauthorizedBasic(_)) {
             resp.insert_header((
                 actix_web::http::header::WWW_AUTHENTICATE,

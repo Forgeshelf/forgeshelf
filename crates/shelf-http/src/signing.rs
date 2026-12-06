@@ -40,7 +40,13 @@ pub async fn load_instance_key(
     } else if let Some(k) = stored {
         let signer = Signer::import(&k.secret_key, passphrase)
             .map_err(|e| format!("stored signing key {}: {e}", k.fingerprint))?;
-        (signer, k.created_at, false)
+        // A passphrase set after the key was stored: protect the stored copy.
+        let unprotected = passphrase.is_some()
+            && !Signer::is_protected(&k.secret_key).map_err(|e| e.to_string())?;
+        if unprotected {
+            log::info!("protecting the stored signing key with the configured passphrase");
+        }
+        (signer, k.created_at, unprotected)
     } else {
         let signer = Signer::generate(USER_ID).map_err(|e| e.to_string())?;
         log::info!("generated the signing key {}", signer.fingerprint());
@@ -56,6 +62,7 @@ pub async fn load_instance_key(
                 secret_key: signer
                     .export_secret(passphrase)
                     .map_err(|e| e.to_string())?,
+                created_at: Some(created_at),
             })
             .await
             .map_err(|e| format!("storing the signing key failed: {e}"))?;

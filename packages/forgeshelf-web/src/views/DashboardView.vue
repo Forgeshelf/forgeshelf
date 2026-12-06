@@ -9,7 +9,10 @@ import { relativeTime } from '@/services/format';
 
 const { t, locale } = useI18n();
 
-type ApiState = { kind: 'checking' } | { kind: 'up'; version: string } | { kind: 'down' };
+type ApiState =
+  | { kind: 'checking' }
+  | { kind: 'up' | 'degraded'; version: string }
+  | { kind: 'down' };
 const api = ref<ApiState>({ kind: 'checking' });
 const sources = ref<Source[]>([]);
 const events = ref<ActivityEvent[]>([]);
@@ -28,7 +31,7 @@ const kpis = computed(() => [
     color: 'primary',
     label: t('dashboard.sources'),
     value: String(sources.value.length),
-    hint: t('dashboard.enabled', { n: sources.value.filter((s) => s.enabled).length }),
+    hint: t('dashboard.enabled', sources.value.filter((s) => s.enabled).length),
   },
   {
     key: 'failing',
@@ -56,8 +59,12 @@ onMounted(async () => {
     client.eventsSummary(7),
   ]);
   if (summary.status === 'fulfilled') weekReleases.value = summary.value.releasesPublished;
+  // A degraded backend (database down) still answers: tell it from an
+  // unreachable one.
   api.value =
-    health.status === 'fulfilled' ? { kind: 'up', version: health.value.version } : { kind: 'down' };
+    health.status === 'fulfilled'
+      ? { kind: health.value.status === 'ok' ? 'up' : 'degraded', version: health.value.version }
+      : { kind: 'down' };
   if (list.status === 'fulfilled') sources.value = list.value;
   if (feed.status === 'fulfilled') events.value = feed.value;
   const failed = [list, feed].find((r) => r.status === 'rejected');
@@ -72,6 +79,9 @@ onMounted(async () => {
     <v-spacer />
     <v-chip v-if="api.kind === 'up'" color="success" prepend-icon="mdi-check-circle" data-test="api-status">
       {{ t('home.apiUp', { version: api.version }) }}
+    </v-chip>
+    <v-chip v-else-if="api.kind === 'degraded'" color="warning" prepend-icon="mdi-database-alert" data-test="api-status">
+      {{ t('home.apiDegraded', { version: api.version }) }}
     </v-chip>
     <v-chip v-else-if="api.kind === 'down'" color="error" prepend-icon="mdi-alert-circle" data-test="api-status">
       {{ t('home.apiDown') }}

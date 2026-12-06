@@ -2,6 +2,7 @@
 //! demand (`PollTrigger`), and one that indexes the headers of new packages
 //! after each poll and every minute (`IndexTrigger`).
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,17 @@ impl IndexTrigger {
     }
 }
 
+/// Runs one round in its own task: a panic is logged and the loop goes on,
+/// instead of stopping polling, indexing or publication for good.
+async fn round<F>(name: &'static str, work: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if let Err(e) = tokio::spawn(work).await {
+        log::error!("{name} round panicked, retrying at the next tick: {e}");
+    }
+}
+
 /// Run the polling loop until the process exits. Each poll wakes the
 /// indexer up.
 pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>, index: IndexTrigger) {
@@ -51,21 +63,24 @@ pub fn spawn(poller: Arc<Poller>, mut requests: mpsc::Receiver<Uuid>, index: Ind
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            let (poller, index) = (poller.clone(), index.clone());
             tokio::select! {
-                _ = tick.tick() => match poller.poll_due(Utc::now()).await {
-                    Ok(summary) if summary != Default::default() => {
-                        log::info!("polling: {summary:?}");
-                        index.request();
+                _ = tick.tick() => round("polling", async move {
+                    match poller.poll_due(Utc::now()).await {
+                        Ok(summary) if summary != Default::default() => {
+                            log::info!("polling: {summary:?}");
+                            index.request();
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::error!("polling failed: {e}"),
                     }
-                    Ok(_) => {}
-                    Err(e) => log::error!("polling failed: {e}"),
-                },
-                Some(id) = requests.recv() => {
+                }).await,
+                Some(id) = requests.recv() => round("polling", async move {
                     match poller.poll_now(id, Utc::now()).await {
                         Ok(_) => index.request(),
                         Err(e) => log::warn!("poll of {id} skipped: {e}"),
                     }
-                }
+                }).await,
             }
         }
     });
@@ -88,33 +103,46 @@ pub fn spawn_indexer(
                 _ = tick.tick() => {}
                 () = trigger.0.notified() => {}
             }
-            match indexer.index_all(Utc::now()).await {
-                Ok(summary) if summary.total() > 0 => log::info!("indexing: {summary:?}"),
-                Ok(_) => {}
-                Err(e) => log::error!("indexing failed: {e}"),
-            }
-            match publisher.publish_all(Utc::now()).await {
-                Ok(outcomes) => {
-                    for (shelf, channel, outcome) in outcomes {
-                        match outcome {
-                            PublishOutcome::Published { packages } => log::info!(
-                                "published {}/{} {}: {packages} packages",
-                                shelf.format.as_str(),
-                                shelf.slug,
-                                channel.as_str()
-                            ),
-                            PublishOutcome::Waiting { pending } => log::debug!(
-                                "{}/{} {} waits for {pending} headers",
-                                shelf.format.as_str(),
-                                shelf.slug,
-                                channel.as_str()
-                            ),
-                            PublishOutcome::Unchanged | PublishOutcome::Unsupported => {}
-                        }
-                    }
+            let indexer = indexer.clone();
+            round("indexing", async move {
+                match indexer.index_all(Utc::now()).await {
+                    Ok(summary) if summary.total() > 0 => log::info!("indexing: {summary:?}"),
+                    Ok(_) => {}
+                    Err(e) => log::error!("indexing failed: {e}"),
                 }
-                Err(e) => log::error!("publication failed: {e}"),
-            }
+            })
+            .await;
+            let publisher = publisher.clone();
+            round(
+                "publication",
+                async move { publish_round(&publisher).await },
+            )
+            .await;
         }
     });
+}
+
+async fn publish_round(publisher: &Publisher<SeaOrmRepository>) {
+    let outcomes = match publisher.publish_all(Utc::now()).await {
+        Ok(outcomes) => outcomes,
+        Err(e) => return log::error!("publication failed: {e}"),
+    };
+    for (shelf, channel, outcome) in outcomes {
+        let name = format!(
+            "{}/{} {}",
+            shelf.format.as_str(),
+            shelf.slug,
+            channel.as_str()
+        );
+        match outcome {
+            Ok(PublishOutcome::Published { packages }) => {
+                log::info!("published {name}: {packages} packages");
+            }
+            Ok(PublishOutcome::Waiting { pending }) => {
+                log::debug!("{name} waits for {pending} headers");
+            }
+            Ok(PublishOutcome::Unchanged | PublishOutcome::Unsupported) => {}
+            Err(e) => log::error!("publishing {name} failed: {e}"),
+        }
+    }
 }

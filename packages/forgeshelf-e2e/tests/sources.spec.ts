@@ -23,7 +23,7 @@ test('a source is added, edited, checked and deleted', async ({ page }) => {
   await page.getByTestId('add-source').click();
   await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
   await page.getByTestId('save-source').click();
-  await expect(page.getByTestId('source-error')).toHaveText('this repository is already watched');
+  await expect(page.getByTestId('source-error')).toHaveText('This repository is already watched.');
   await page.getByRole('button', { name: 'Cancel' }).click();
 
   // Edit: drop rpm.
@@ -35,7 +35,7 @@ test('a source is added, edited, checked and deleted', async ({ page }) => {
 
   // The e2e backend runs without polling: checking now is refused clearly.
   await row.getByTestId('poll-source').click();
-  await expect(page.getByTestId('snackbar')).toContainText('background polling is disabled');
+  await expect(page.getByTestId('snackbar')).toContainText('Background polling is disabled on this server.');
 
   // Delete, after confirmation.
   await row.getByTestId('delete-source').click();

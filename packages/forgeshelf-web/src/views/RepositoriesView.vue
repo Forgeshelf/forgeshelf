@@ -4,10 +4,13 @@ import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import HintText from '@/components/HintText.vue';
 import { client } from '@/services/client';
+import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
+import { FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
 import { relativeTime } from '@/services/format';
-import useAuthStore from '@/store/AuthStore';
+import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
 
@@ -16,7 +19,7 @@ const signingKey = ref<SigningKey | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 const snackbar = ref({ show: false, text: '', color: 'success' });
-const auth = useAuthStore();
+const auth = useAuth();
 
 const toToggle = ref<Shelf | null>(null);
 const confirmOpen = ref(false);
@@ -45,22 +48,30 @@ async function toggleVisibility() {
 }
 
 const FORMATS: Record<Shelf['format'], { title: string; icon: string; color: string; ext: string }> = {
-  apt: { title: 'APT', icon: 'mdi-debian', color: 'error', ext: '.deb' },
-  rpm: { title: 'RPM', icon: 'mdi-fedora', color: 'info', ext: '.rpm' },
-  fdroid: { title: 'F-Droid', icon: 'mdi-android', color: 'success', ext: '.apk' },
+  apt: { title: 'APT', icon: 'mdi-debian', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.apt], ext: '.deb' },
+  rpm: { title: 'RPM', icon: 'mdi-fedora', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.rpm], ext: '.rpm' },
+  fdroid: { title: 'F-Droid', icon: 'mdi-android', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.fdroid], ext: '.apk' },
 };
 
+const keyError = ref<string | null>(null);
+
+/** Shelves and signing key load independently: one failing does not hide
+ *  the other. */
 async function load() {
   loading.value = true;
   loadError.value = null;
-  try {
-    [shelves.value, signingKey.value] = await Promise.all([client.listShelves(), client.getSigningKey()]);
-  } catch (e) {
-    loadError.value = errorMessage(e, t);
-  } finally {
-    loading.value = false;
-  }
+  keyError.value = null;
+  const [list, key] = await Promise.allSettled([client.listShelves(), client.getSigningKey()]);
+  if (list.status === 'fulfilled') shelves.value = list.value;
+  else loadError.value = errorMessage(list.reason, t);
+  if (key.status === 'fulfilled') signingKey.value = key.value;
+  else keyError.value = errorMessage(key.reason, t);
+  loading.value = false;
 }
+
+/** Where clients reach the server: the API's origin when it is elsewhere
+ *  (`VITE_API_BASE_URL`), this page's otherwise. */
+const apiOrigin = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/$/, '');
 onMounted(load);
 
 /** `ABCD EF01 …`, as gpg prints it. */
@@ -69,15 +80,16 @@ function groupFingerprint(fingerprint: string): string {
 }
 
 async function copy(text: string) {
-  await navigator.clipboard.writeText(text);
-  snackbar.value = { show: true, text: t('repositories.copied'), color: 'success' };
+  snackbar.value = (await copyText(text))
+    ? { show: true, text: t('repositories.copied'), color: 'success' }
+    : { show: true, text: t('common.copyFailed'), color: 'warning' };
 }
 
 /** Where clients point: the shelf root for APT (the channel is the suite),
  * the channel directory for RPM. */
 function repositoryUrl(shelf: Shelf, channel: 'stable' | 'prerelease'): string {
   const root = shelf.slug === 'default' ? `/${shelf.format}` : `/s/${shelf.slug}/${shelf.format}`;
-  return `${window.location.origin}${root}${shelf.format === 'rpm' ? `/${channel}` : ''}`;
+  return `${apiOrigin}${root}${shelf.format === 'rpm' ? `/${channel}` : ''}`;
 }
 
 function channelLabel(channel: ShelfChannel): string {
@@ -95,7 +107,8 @@ function channelLabel(channel: ShelfChannel): string {
   <v-progress-linear v-if="loading" indeterminate color="accent" class="mb-4" />
 
   <v-row v-if="!loading && !loadError">
-    <v-col v-for="shelf in shelves" :key="shelf.id" cols="12" md="4">
+    <!-- One repository per row: addresses and channels need the width. -->
+    <v-col v-for="shelf in shelves" :key="shelf.id" cols="12">
       <v-card variant="outlined" height="100%" :data-test="`shelf-${shelf.format}`">
         <v-card-item>
           <template #prepend>
@@ -129,7 +142,7 @@ function channelLabel(channel: ShelfChannel): string {
                   <td>
                     <div>{{ t(`repositories.channel.${name}`) }}</div>
                     <div class="d-flex align-center">
-                      <code class="text-caption" :data-test="`url-${name}`">{{ repositoryUrl(shelf, name) }}</code>
+                      <code class="text-caption text-no-wrap" :data-test="`url-${name}`">{{ repositoryUrl(shelf, name) }}</code>
                       <v-btn
                         icon="mdi-content-copy"
                         size="x-small"
@@ -141,34 +154,28 @@ function channelLabel(channel: ShelfChannel): string {
                   </td>
                   <td class="text-end">{{ channelLabel(shelf.channels[name]) }}</td>
                   <td class="text-caption text-medium-emphasis" :data-test="`published-${name}`">
-                    <span
+                    <HintText
                       v-if="shelf.channels[name].published"
-                      :title="new Date(shelf.channels[name].published!.publishedAt).toLocaleString(locale)"
-                    >
-                      {{ t('repositories.published', { when: relativeTime(shelf.channels[name].published!.publishedAt, locale) }) }}
-                    </span>
+                      :text="t('repositories.published', { when: relativeTime(shelf.channels[name].published!.publishedAt, locale) })"
+                      :hint="new Date(shelf.channels[name].published!.publishedAt).toLocaleString(locale)"
+                    />
                     <span v-else>{{ t('repositories.notPublished') }}</span>
                   </td>
                   <td class="text-end">
-                    <v-chip
-                      v-if="shelf.channels[name].pending"
-                      size="x-small"
-                      variant="tonal"
-                      prepend-icon="mdi-timer-sand"
-                      :title="t('repositories.pendingHint')"
-                    >
-                      {{ t('repositories.pending', { n: shelf.channels[name].pending }) }}
-                    </v-chip>
-                    <v-chip
-                      v-if="shelf.channels[name].invalid"
-                      size="x-small"
-                      variant="tonal"
-                      color="error"
-                      class="ms-1"
-                      :title="t('repositories.invalidHint')"
-                    >
-                      {{ t('repositories.invalid', shelf.channels[name].invalid) }}
-                    </v-chip>
+                    <v-tooltip v-if="shelf.channels[name].pending" :text="t('repositories.pendingHint')" location="top">
+                      <template #activator="{ props: tip }">
+                        <v-chip v-bind="tip" size="x-small" variant="tonal" prepend-icon="mdi-timer-sand" tabindex="0">
+                          {{ t('repositories.pending', { n: shelf.channels[name].pending }) }}
+                        </v-chip>
+                      </template>
+                    </v-tooltip>
+                    <v-tooltip v-if="shelf.channels[name].invalid" :text="t('repositories.invalidHint')" location="top">
+                      <template #activator="{ props: tip }">
+                        <v-chip v-bind="tip" size="x-small" variant="tonal" color="error" class="ms-1" tabindex="0">
+                          {{ t('repositories.invalid', shelf.channels[name].invalid) }}
+                        </v-chip>
+                      </template>
+                    </v-tooltip>
                   </td>
                 </tr>
               </tbody>
@@ -187,6 +194,7 @@ function channelLabel(channel: ShelfChannel): string {
               prepend-icon="mdi-github"
             >
               {{ s.owner }}/{{ s.repo }}
+              <span v-if="!s.enabled" class="ms-1">({{ t('repositories.sourceDisabled') }})</span>
             </v-chip>
           </div>
           <div v-else class="text-body-2 text-medium-emphasis" data-test="no-sources">
@@ -194,7 +202,7 @@ function channelLabel(channel: ShelfChannel): string {
             <router-link :to="{ name: 'sources' }">{{ t('repositories.addSource') }}</router-link>
           </div>
         </v-card-text>
-        <v-card-actions v-if="auth.isAdmin && shelf.format !== 'fdroid'">
+        <v-card-actions v-if="auth.canAdminShelf(shelf.id) && shelf.format !== 'fdroid'">
           <v-btn
             variant="text"
             size="small"
@@ -208,6 +216,9 @@ function channelLabel(channel: ShelfChannel): string {
       </v-card>
     </v-col>
 
+    <v-col v-if="keyError" cols="12">
+      <v-alert type="warning" variant="tonal" data-test="key-error">{{ t('repositories.keyUnavailable', { error: keyError }) }}</v-alert>
+    </v-col>
     <v-col v-if="signingKey" cols="12">
       <v-card variant="outlined" data-test="signing-key">
         <v-card-item prepend-icon="mdi-key-variant">
@@ -229,7 +240,7 @@ function channelLabel(channel: ShelfChannel): string {
               @click="copy(signingKey.fingerprint)"
             />
             <v-spacer />
-            <v-btn variant="tonal" prepend-icon="mdi-download" href="/apt/public.key" download="forgeshelf.asc">
+            <v-btn variant="tonal" prepend-icon="mdi-download" :href="`${apiOrigin}/apt/public.key`" download="forgeshelf.asc">
               {{ t('repositories.downloadKey') }}
             </v-btn>
           </div>

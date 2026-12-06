@@ -4,12 +4,16 @@ import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import HintText from '@/components/HintText.vue';
 import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
+import { FORMAT_COLORS } from '@/services/formats';
 import { relativeTime } from '@/services/format';
+import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
+const auth = useAuth();
 
 const sources = ref<Source[]>([]);
 const loading = ref(true);
@@ -26,7 +30,6 @@ const deleting = ref(false);
 
 const snackbar = ref({ show: false, text: '', color: 'success' });
 
-const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 'success' };
 
 function message(e: unknown): string {
   return errorMessage(e, t);
@@ -123,7 +126,14 @@ const headers = [
   <div class="d-flex align-center mb-6">
     <h1 class="text-h4">{{ t('sources.title') }}</h1>
     <v-spacer />
-    <v-btn color="accent" variant="flat" prepend-icon="mdi-plus" data-test="add-source" @click="openCreate">
+    <v-btn
+      v-if="auth.canMaintainInstance"
+      color="accent"
+      variant="flat"
+      prepend-icon="mdi-plus"
+      data-test="add-source"
+      @click="openCreate"
+    >
       {{ t('sources.add') }}
     </v-btn>
   </div>
@@ -166,15 +176,18 @@ const headers = [
         </v-chip>
       </template>
       <template #[`item.lastPolledAt`]="{ item }">
-        <span v-if="item.lastPolledAt" :title="new Date(item.lastPolledAt).toLocaleString(locale)">
-          {{ relativeTime(item.lastPolledAt, locale) }}
-        </span>
+        <HintText
+          v-if="item.lastPolledAt"
+          :text="relativeTime(item.lastPolledAt, locale)"
+          :hint="new Date(item.lastPolledAt).toLocaleString(locale)"
+        />
         <span v-else class="text-medium-emphasis">{{ t('sources.never') }}</span>
       </template>
       <template #[`item.status`]="{ item }">
         <v-tooltip v-if="item.lastError" :text="item.lastError" location="top">
           <template #activator="{ props }">
-            <v-chip v-bind="props" size="small" color="error" prepend-icon="mdi-alert-circle">
+            <!-- Focusable: keyboard users reach the error too. -->
+            <v-chip v-bind="props" size="small" color="error" prepend-icon="mdi-alert-circle" tabindex="0">
               {{ t('sources.statusError') }}
             </v-chip>
           </template>
@@ -185,6 +198,7 @@ const headers = [
         <v-chip v-else size="small" prepend-icon="mdi-timer-sand">{{ t('sources.statusPending') }}</v-chip>
       </template>
       <template #[`item.actions`]="{ item }">
+        <template v-if="auth.canMaintainSource(item.id)">
         <v-btn
           icon="mdi-sync"
           size="small"
@@ -211,6 +225,7 @@ const headers = [
           data-test="delete-source"
           @click="askDelete(item)"
         />
+        </template>
       </template>
     </v-data-table>
   </v-card>

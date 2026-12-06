@@ -264,6 +264,14 @@ async fn invalid_packages_are_rejected() {
         Err(FormatError::MissingField("Arch"))
     );
 
+    let mut spaced = hello();
+    spaced.retain(|(t, _)| *t != 1022);
+    spaced.push((1022, Value::Str("x86_64 aarch64")));
+    assert!(matches!(
+        read_header(&mut LadderReader::new(rpm(&spaced).0)).await,
+        Err(FormatError::Invalid(_))
+    ));
+
     let mut bad_kind = hello();
     bad_kind.push((1020, Value::Int32(vec![1])));
     bad_kind.retain(|(t, v)| *t != 1020 || matches!(v, Value::Int32(_)));
@@ -277,6 +285,28 @@ async fn invalid_packages_are_rejected() {
     assert!(matches!(
         read_header(&mut LadderReader::new(truncated)).await,
         Err(FormatError::Range(RangeError::UnexpectedEof { .. }))
+    ));
+}
+
+#[tokio::test]
+async fn directory_names_cannot_amplify_the_file_list() {
+    // One 1 MiB directory shared by 100 000 one-byte base names: 100 GiB once
+    // joined, from a 1.5 MiB header.
+    let mut main: Vec<_> = hello()
+        .into_iter()
+        .filter(|(t, _)| !matches!(t, 1030 | 1037 | 1116..=1118))
+        .collect();
+    let count = 100_000;
+    main.push((1116, Value::Int32(vec![0; count])));
+    main.push((1117, Value::Strings(vec!["a".to_owned(); count])));
+    main.push((
+        1118,
+        Value::Strings(vec![format!("/{}/", "d".repeat(1024 * 1024))]),
+    ));
+    let (file, _, _) = rpm(&main);
+    assert!(matches!(
+        read_header(&mut LadderReader::new(file)).await,
+        Err(FormatError::TooLarge { .. })
     ));
 }
 

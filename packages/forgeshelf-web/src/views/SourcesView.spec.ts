@@ -5,6 +5,7 @@ import { defineComponent, h } from 'vue';
 import { createVuetify } from 'vuetify';
 
 import i18n from '@/plugins/i18n';
+import { signInAs } from '@/test/session';
 import { client } from '@/services/client';
 import SourcesView from '@/views/SourcesView.vue';
 
@@ -47,7 +48,10 @@ async function mountView() {
 }
 
 describe('SourcesView', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    signInAs();
+  });
 
   it('lists sources with their formats and status', async () => {
     vi.spyOn(client, 'listSources').mockResolvedValue([
@@ -73,7 +77,7 @@ describe('SourcesView', () => {
     const wrapper = await mountView();
     await wrapper.get('[data-test="poll-source"]').trigger('click');
     await flushPromises();
-    expect(wrapper.get('[data-test="snackbar"]').text()).toContain('background polling is disabled');
+    expect(wrapper.get('[data-test="snackbar"]').text()).toContain('Background polling is disabled on this server.');
   });
 
   it('deletes a source after confirmation', async () => {
@@ -96,5 +100,18 @@ describe('SourcesView', () => {
     vi.spyOn(client, 'listSources').mockRejectedValue(new HttpError(403, 'forbidden'));
     const wrapper = await mountView();
     expect(wrapper.text()).toContain('You do not have the rights for this action.');
+  });
+
+  it('shows only the actions the user may take', async () => {
+    signInAs({ instance: 'read', sources: { s2: 'maintain' } });
+    vi.spyOn(client, 'listSources').mockResolvedValue([
+      source({ id: 's1', repo: 'one' }),
+      source({ id: 's2', repo: 'two' }),
+    ]);
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="add-source"]').exists()).toBe(false);
+    const rows = wrapper.findAll('tbody tr');
+    expect(rows[0].find('[data-test="edit-source"]').exists()).toBe(false);
+    expect(rows[1].find('[data-test="edit-source"]').exists()).toBe(true);
   });
 });

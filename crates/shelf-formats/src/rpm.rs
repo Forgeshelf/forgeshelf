@@ -20,6 +20,9 @@ const INTRO_LEN: u64 = 16;
 const ENTRY_LEN: u64 = 16;
 /// Index entries allowed in one header; real ones have a few hundred.
 const MAX_ENTRIES: u64 = 100_000;
+/// Total size of the file paths of a package once directories and base
+/// names are joined. The largest real packages list a few megabytes.
+pub const MAX_FILE_LIST_BYTES: u64 = 64 * 1024 * 1024;
 
 mod tag {
     pub const NAME: u32 = 1000;
@@ -393,6 +396,21 @@ impl<'a> Header<'a> {
                 if indexes.len() != basenames.len() {
                     return Err(FormatError::invalid("file arrays of different lengths"));
                 }
+                // Each path repeats its directory: a long DIRNAMES entry shared
+                // by many BASENAMES would expand far beyond the header size.
+                // Add up the expanded size before building anything.
+                let mut total: u64 = 0;
+                for (base, &dir) in basenames.iter().zip(&indexes) {
+                    let dir = dirs
+                        .get(dir as usize)
+                        .ok_or_else(|| FormatError::invalid("file directory index out of range"))?;
+                    total += (dir.len() + base.len()) as u64;
+                    if total > MAX_FILE_LIST_BYTES {
+                        return Err(FormatError::TooLarge {
+                            limit: MAX_FILE_LIST_BYTES,
+                        });
+                    }
+                }
                 basenames
                     .into_iter()
                     .zip(indexes)
@@ -445,16 +463,33 @@ impl<'a> Header<'a> {
     }
 }
 
+/// Name, version, release and arch end up in paths and metadata: plain
+/// tokens only (version and release cannot hold `-`, the EVR separator).
+fn token(value: String, field: &'static str, allow_dash: bool) -> Result<String, FormatError> {
+    let ok = value
+        .chars()
+        .all(|c| c.is_ascii_graphic() && c != '/' && (allow_dash || c != '-'));
+    if ok {
+        Ok(value)
+    } else {
+        Err(FormatError::invalid(format!("invalid {field} {value:?}")))
+    }
+}
+
 fn from_header(header: &Header<'_>, start: u64, end: u64) -> Result<RpmHeader, FormatError> {
     let size = |long, short| -> Result<Option<u64>, FormatError> {
         Ok(header.int(long)?.or(header.int(short)?))
     };
+    let epoch = header
+        .int(tag::EPOCH)?
+        .map(|e| u32::try_from(e).map_err(|_| FormatError::invalid("invalid Epoch")))
+        .transpose()?;
     Ok(RpmHeader {
-        name: header.required(tag::NAME, "Name")?,
-        epoch: header.int(tag::EPOCH)?.map(|e| e as u32),
-        version: header.required(tag::VERSION, "Version")?,
-        release: header.required(tag::RELEASE, "Release")?,
-        arch: header.required(tag::ARCH, "Arch")?,
+        name: token(header.required(tag::NAME, "Name")?, "Name", true)?,
+        epoch,
+        version: token(header.required(tag::VERSION, "Version")?, "Version", false)?,
+        release: token(header.required(tag::RELEASE, "Release")?, "Release", false)?,
+        arch: token(header.required(tag::ARCH, "Arch")?, "Arch", true)?,
         summary: header.string(tag::SUMMARY)?.unwrap_or_default(),
         description: header.string(tag::DESCRIPTION)?.unwrap_or_default(),
         url: header.string(tag::URL)?,

@@ -27,6 +27,9 @@ pub struct AuthSettings {
     encoding: EncodingKey,
     decoding: DecodingKey,
     ttl: Duration,
+    /// Take the client address from the reverse proxy's headers (login
+    /// throttling).
+    pub trust_proxy: bool,
 }
 
 impl AuthSettings {
@@ -36,7 +39,12 @@ impl AuthSettings {
             encoding: EncodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             decoding: DecodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             ttl: Duration::hours(ttl_hours),
+            trust_proxy: false,
         })
+    }
+
+    pub fn ttl(&self) -> Duration {
+        self.ttl
     }
 
     /// Issue a session token for `user_id`.
@@ -89,8 +97,16 @@ pub fn verify_password(password: &str, phc: &str) -> bool {
 pub static DUMMY_HASH: LazyLock<String> =
     LazyLock::new(|| hash_password("forgeshelf-timing-equalizer").expect("argon2 with defaults"));
 
-/// The signed-in user of the request (`Authorization: Bearer <jwt>`).
-/// Disabled or deleted accounts are rejected.
+/// Name of the httpOnly session cookie set at sign-in.
+pub const SESSION_COOKIE: &str = "forgeshelf_session";
+/// Header the web front sends with every request. Required on state-changing
+/// requests authenticated by the cookie: a cross-site page cannot add it
+/// without passing CORS, so a forged form or link is refused.
+pub const CSRF_HEADER: &str = "x-forgeshelf-csrf";
+
+/// The signed-in user of the request: the session cookie (web front), or
+/// `Authorization: Bearer <jwt>` (API clients). Disabled or deleted
+/// accounts are rejected.
 #[derive(Debug, Clone)]
 pub struct AuthUser(pub User);
 
@@ -127,12 +143,21 @@ impl FromRequest for AuthUser {
     fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
         let settings = req.app_data::<web::Data<AuthSettings>>().cloned();
         let repo = req.app_data::<web::Data<SeaOrmRepository>>().cloned();
-        let token = bearer_token(req);
+        let bearer = bearer_token(req);
+        let cookie = req.cookie(SESSION_COOKIE).map(|c| c.value().to_owned());
+        // Safe methods change nothing: only the others need the CSRF header.
+        let csrf_ok = req.method().is_safe() || req.headers().contains_key(CSRF_HEADER);
+        let token = match (bearer, cookie) {
+            (Some(bearer), _) => Ok(Some(bearer)),
+            (None, Some(_)) if !csrf_ok => Err(ApiError::forbidden()),
+            (None, cookie) => Ok(cookie),
+        };
 
         Box::pin(async move {
             let (Some(settings), Some(repo)) = (settings, repo) else {
                 return Err(ApiError::Internal("auth is not configured".into()));
             };
+            let token = token?;
             let user_id = token
                 .as_deref()
                 .and_then(|t| settings.verify(t))

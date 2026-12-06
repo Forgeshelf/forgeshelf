@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
-    TransactionTrait,
 };
 use shelf_core::access::{Object, Subject};
 use shelf_core::model::GrantLevel;
@@ -34,7 +33,7 @@ impl ReadTokenRepository for SeaOrmRepository {
     async fn create_read_token(&self, new: NewReadToken) -> Result<ReadToken> {
         let now = Utc::now();
         let id = Uuid::now_v7();
-        let txn = self.connection().begin().await.map_err(map_db_err)?;
+        let txn = self.begin_write().await?;
         let row = read_token::ActiveModel {
             id: Set(id),
             name: Set(new.name),
@@ -78,7 +77,7 @@ impl ReadTokenRepository for SeaOrmRepository {
     }
 
     async fn revoke_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<ReadToken> {
-        let txn = self.connection().begin().await.map_err(map_db_err)?;
+        let txn = self.begin_write().await?;
         let row = read_token::Entity::find_by_id(id)
             .one(&txn)
             .await

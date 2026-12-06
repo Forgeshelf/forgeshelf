@@ -1,26 +1,30 @@
 {
   "app": {
-    "name": "Forgeshelf",
-    "tagline": "Release-driven package proxy cache"
+    "name": "Forgeshelf"
   },
   "nav": {
     "home": "Dashboard",
     "menu": "Menu",
     "sources": "Sources",
     "repositories": "Repositories",
-    "tokens": "Read tokens"
+    "tokens": "Read tokens",
+    "settings": "Settings"
   },
   "home": {
     "apiUp": "Online (v{version})",
     "apiDown": "Unreachable",
-    "apiChecking": "Checking…"
+    "apiChecking": "Checking…",
+    "apiDegraded": "Degraded: database unavailable (v{version})"
   },
   "settings": {
     "theme": "Theme",
     "themeLight": "Light",
     "themeDark": "Dark",
     "themeSystem": "System",
-    "language": "Language"
+    "language": "Language",
+    "title": "Settings",
+    "intro": "Preferences of this browser: language and theme.",
+    "languageAuto": "Browser language ({language})"
   },
   "login": {
     "subtitle": "Sign in to manage your sources",
@@ -41,7 +45,8 @@
     "save": "Save",
     "delete": "Delete",
     "forbidden": "You do not have the rights for this action.",
-    "failed": "Something went wrong, try again."
+    "failed": "Something went wrong, try again.",
+    "copyFailed": "Copy failed: select the text and copy it by hand."
   },
   "sources": {
     "title": "Sources",
@@ -79,14 +84,14 @@
     "everyHour": "Every hour",
     "every6h": "Every 6 hours",
     "everyDay": "Every day",
-    "everyMinutes": "Every {n} minutes"
+    "everyMinutes": "Every {n} minutes",
+    "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000."
   },
   "detail": {
     "back": "Sources",
     "openOnGitHub": "Open on GitHub",
     "lastError": "Last check failed",
     "status": "Status",
-    "stored": "{releases} releases, {packages} packages stored",
     "rules": "Selection rules",
     "all": "All",
     "upTo1000": "Up to 1000",
@@ -118,12 +123,14 @@
     "indexRetry": "{error}: retried {when}",
     "indexFinal": "{error}: not retried, the file is not a valid package",
     "indexPendingHint": "The header is read from GitHub without downloading the package.",
-    "indexUnsupportedHint": "Android packages are parsed in a later version."
+    "indexUnsupportedHint": "Android packages are parsed in a later version.",
+    "storedReleases": "no release | 1 release | {n} releases",
+    "storedPackages": "no package stored | 1 package stored | {n} packages stored"
   },
   "dashboard": {
     "title": "Dashboard",
     "sources": "Sources",
-    "enabled": "{n} enabled",
+    "enabled": "none enabled | 1 enabled | {n} enabled",
     "failing": "Sources in error",
     "seeBelow": "See the list below",
     "allGood": "Every check succeeded",
@@ -174,7 +181,9 @@
     "nowVisibility": {
       "private": "The repository is now private.",
       "public": "The repository is now public."
-    }
+    },
+    "sourceDisabled": "disabled",
+    "keyUnavailable": "The signing key could not be read: {error}"
   },
   "tokens": {
     "title": "Read tokens",
@@ -199,11 +208,43 @@
     "secretOnce": "Copy this token now: it is not shown again.",
     "copy": "Copy the token",
     "copied": "Copied to the clipboard.",
-    "usage": "apt: put it in /etc/apt/auth.conf.d/forgeshelf.conf (machine HOST login token password TOKEN). dnf: username=token and password=TOKEN in the .repo file.",
+    "usage": "apt: put it in /etc/apt/auth.conf.d/forgeshelf.conf (machine HOST login token password TOKEN; write machine http://HOST for a plain HTTP address). dnf: username=token and password=TOKEN in the .repo file.",
     "done": "Done",
     "revoke": "Revoke",
     "revokeTitle": "Revoke this token?",
     "revokeMessage": "Clients using “{name}” lose access to private repositories at once.",
-    "revoked": "Token “{name}” revoked."
+    "revoked": "Token “{name}” revoked.",
+    "copyFailed": "Copy failed: select the token and copy it by hand."
+  },
+  "errors": {
+    "server": {
+      "invalidCredentials": "Invalid username or password.",
+      "tooManyAttempts": "Too many failed sign-in attempts: wait a few minutes before trying again.",
+      "authRequired": "Your session has ended: sign in again.",
+      "alreadyWatched": "This repository is already watched.",
+      "pollingDisabled": "Background polling is disabled on this server.",
+      "sourceDisabled": "This source is disabled: enable it first.",
+      "sourceNotFound": "This source no longer exists.",
+      "notFound": "Not found.",
+      "invalidOwner": "The owner is not a valid GitHub name.",
+      "invalidRepo": "The repository is not a valid GitHub name.",
+      "noFormat": "Select at least one package format.",
+      "tokenName": "The name must be 1 to 100 characters.",
+      "tokenExpiry": "Choose an expiry between 1 and 3650 days.",
+      "invalidVisibility": "The visibility must be public or private.",
+      "keepReleases": "Releases kept: between 1 and {max}.",
+      "pollInterval": "Check interval: between {min} and {max} seconds.",
+      "invalidRegex": "{field} is not a valid regular expression: {detail}",
+      "emptyField": "{field} must not be empty."
+    },
+    "status": {
+      "400": "The request was refused.",
+      "401": "Your session has ended: sign in again.",
+      "403": "You do not have the rights for this action.",
+      "404": "Not found.",
+      "409": "This conflicts with existing data.",
+      "429": "Too many requests: wait a moment.",
+      "503": "The server is temporarily unavailable."
+    }
   }
 }

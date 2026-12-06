@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { createVuetify } from 'vuetify';
 
 import i18n from '@/plugins/i18n';
+import { signInAs } from '@/test/session';
 import { routes } from '@/router';
 import { client } from '@/services/client';
 import SourceDetailView from '@/views/SourceDetailView.vue';
@@ -67,7 +68,10 @@ async function mountDetail() {
 }
 
 describe('SourceDetailView', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    signInAs();
+  });
 
   it('shows the source, its rules and its releases with packages', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue(source);
@@ -129,6 +133,56 @@ describe('SourceDetailView', () => {
     }
   });
 
+  it('stops refreshing when left while a request is in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'getSource').mockResolvedValue(source);
+      let answer: (r: Release[]) => void = () => {};
+      const list = vi
+        .spyOn(client, 'listReleases')
+        .mockResolvedValueOnce([release('v1', 1)])
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        .mockResolvedValue([release('v1', 1)]);
+      const wrapper = await mountDetail();
+
+      // The refresh request is pending when the page is left.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(list).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+      answer([release('v1', 1)]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the result of "Check now" once the poll has run', async () => {
+    vi.useFakeTimers();
+    try {
+      const polledAt = new Date().toISOString();
+      vi.spyOn(client, 'getSource')
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce(source) // not polled yet
+        .mockResolvedValue({ ...source, lastPolledAt: polledAt });
+      const list = vi
+        .spyOn(client, 'listReleases')
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([release('v2', 1, false, { status: 'indexed', package: 'bat', version: '2', arch: 'amd64' })]);
+      vi.spyOn(client, 'pollSource').mockResolvedValue({ queued: true });
+      const wrapper = await mountDetail();
+      await wrapper.get('[data-test="poll-source"]').trigger('click');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(list).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(wrapper.text()).toContain('v2');
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('explains an empty list before the first check', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue({ ...source, lastPolledAt: null });
     vi.spyOn(client, 'listReleases').mockResolvedValue([]);
@@ -150,6 +204,6 @@ describe('SourceDetailView', () => {
     vi.spyOn(client, 'getSource').mockRejectedValue(new HttpError(404, 'source not found'));
     vi.spyOn(client, 'listReleases').mockRejectedValue(new HttpError(404, 'source not found'));
     const wrapper = await mountDetail();
-    expect(wrapper.text()).toContain('source not found');
+    expect(wrapper.text()).toContain('This source no longer exists.');
   });
 });

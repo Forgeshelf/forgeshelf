@@ -167,6 +167,27 @@ async fn apt_metadata_is_served_from_the_current_snapshot() {
     )
     .await;
     assert_eq!(resp.status(), 304);
+    // apt asks by date.
+    let resp = test::call_service(&app, get("/apt/dists/stable/InRelease")).await;
+    let modified = header(&resp, "last-modified").to_owned();
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/apt/dists/stable/InRelease")
+            .insert_header(("if-modified-since", modified.as_str()))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 304);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/apt/dists/stable/InRelease")
+            .insert_header(("if-modified-since", "Thu, 01 Jan 2015 00:00:00 GMT"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
     let resp = test::call_service(
         &app,
         test::TestRequest::default()
@@ -245,6 +266,44 @@ async fn old_content_addressed_files_survive_a_republication() {
     let app = common::app(repo.clone()).await;
     let resp = test::call_service(&app, get(&format!("/apt/{old_by_hash}"))).await;
     assert_eq!(resp.status(), 200);
+
+    // Content-addressed paths only reach files of this shelf channel: the
+    // RPM metadata blob is not served through the APT shelf, nor through
+    // another channel.
+    let rpm = repo
+        .find_shelf(ShelfFormat::Rpm, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let rpm_snapshot = repo
+        .current_snapshot(rpm.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    let primary = rpm_snapshot
+        .files
+        .iter()
+        .find(|(p, _)| p.ends_with("-primary.xml.gz"))
+        .unwrap()
+        .1;
+    let leak = format!("/apt/dists/stable/main/binary-amd64/by-hash/SHA256/{primary}");
+    assert_eq!(test::call_service(&app, get(&leak)).await.status(), 404);
+    let hash = old_by_hash.rsplit('/').next().unwrap();
+    let other_channel = format!("/apt/dists/prerelease/main/binary-amd64/by-hash/SHA256/{hash}");
+    let resp = test::call_service(&app, get(&other_channel)).await;
+    // Same bytes may legitimately exist in prerelease (empty index): only
+    // the channel's own manifests decide.
+    let prerelease = repo
+        .current_snapshot(apt.id, Channel::Prerelease)
+        .await
+        .unwrap()
+        .unwrap();
+    let expected = if prerelease.files.values().any(|v| v == hash) {
+        200
+    } else {
+        404
+    };
+    assert_eq!(resp.status(), expected);
 }
 
 #[actix_web::test]
@@ -290,6 +349,7 @@ async fn rpm_metadata_and_packages() {
         format!("/rpm/stable/pool/aa/{deb}/gh_1_amd64.deb"),
         format!("/apt/pool/bb/{deb}/x.deb"),
         "/apt/pool/aa/aaaa/x.deb".to_owned(),
+        format!("/apt/pool//{deb}/gh_1_amd64.deb"),
     ] {
         assert_eq!(
             test::call_service(&app, get(&bad)).await.status(),

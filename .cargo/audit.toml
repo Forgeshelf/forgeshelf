@@ -1,4 +1,22 @@
 # cargo audit configuration. List each ignored advisory with the reason it
 # does not apply, and remove it as soon as a fixed release exists.
 [advisories]
-ignore = []
+ignore = [
+  # cookie 0.16 (pinned by actix-web 4): nonces of *private* (encrypted)
+  # cookies may repeat after fork(). Forgeshelf sets one plain cookie (the
+  # signed JWT) and uses no private cookie jar.
+  "RUSTSEC-2026-0594",
+  # curve25519-dalek 4 (via pgp, Ed25519 signing): the bug is in the AVX-512
+  # backend, only built on nightly with an explicit cfg. Release builds use
+  # the stable backends.
+  "RUSTSEC-2026-0620",
+  # crypto-bigint 0.5 (via pgp): timing variability in constant-time code
+  # used by RSA/ECDSA keys. The generated signing key is Ed25519; an imported
+  # RSA key signs only when metadata is republished, never on request.
+  "RUSTSEC-2026-0387",
+  # rsa 0.9 (via pgp): Marvin timing attack on RSA private-key operations.
+  # Same exposure as above: only an imported RSA key, signing on publication,
+  # with no way for a client to trigger or time it. No fixed rsa release is
+  # usable until pgp upgrades.
+  "RUSTSEC-2023-0071",
+]

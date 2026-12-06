@@ -1,43 +1,38 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { useDisplay } from 'vuetify';
 
 import AppLogo from '@/components/AppLogo.vue';
-import { LOCALES, type Locale } from '@/plugins/i18n';
-import { useAuth, useConfig } from '@/store';
-import type { ThemePreference } from '@/store/ConfigStore';
+import { useAuth } from '@/store';
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const auth = useAuth();
-const config = useConfig();
 const router = useRouter();
 const { mdAndUp } = useDisplay();
 const drawer = ref(mdAndUp.value);
 
-/** Navigation. Each feature adds its entry with its page. */
-const nav = [
+/** Navigation. Each feature adds its entry with its page; `visible` hides
+ *  pages the user has no use for. */
+const allNav = [
   { to: { name: 'home' }, icon: 'mdi-view-dashboard', label: 'nav.home', exact: true },
   // Not exact: stays highlighted on the detail pages below /sources.
   { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources', exact: false },
   { to: { name: 'repositories' }, icon: 'mdi-bookshelf', label: 'nav.repositories', exact: true },
-  { to: { name: 'tokens' }, icon: 'mdi-key-chain-variant', label: 'nav.tokens', exact: true },
+  {
+    to: { name: 'tokens' },
+    icon: 'mdi-key-chain-variant',
+    label: 'nav.tokens',
+    exact: true,
+    visible: () => auth.canMaintainInstance,
+  },
+  { to: { name: 'settings' }, icon: 'mdi-cog', label: 'nav.settings', exact: true },
 ];
-
-const themes: { value: ThemePreference; icon: string; label: string }[] = [
-  { value: 'light', icon: 'mdi-white-balance-sunny', label: 'settings.themeLight' },
-  { value: 'dark', icon: 'mdi-weather-night', label: 'settings.themeDark' },
-  { value: 'system', icon: 'mdi-theme-light-dark', label: 'settings.themeSystem' },
-];
-
-function setLocale(value: Locale) {
-  config.locale = value;
-  locale.value = value;
-}
+const nav = computed(() => allNav.filter((item) => !('visible' in item) || item.visible?.()));
 
 async function logout() {
-  auth.logout();
+  await auth.logout();
   await router.push({ name: 'login' });
 }
 </script>
@@ -47,41 +42,10 @@ async function logout() {
     <v-app-bar-nav-icon :aria-label="t('nav.menu')" @click="drawer = !drawer" />
     <v-app-bar-title>
       <div class="d-flex align-center">
-        <AppLogo :size="30" class="me-3 logo-on-toolbar" />
+        <AppLogo :size="30" outlined class="me-3" />
         {{ t('app.name') }}
       </div>
     </v-app-bar-title>
-
-    <v-menu>
-      <template #activator="{ props }">
-        <v-btn v-bind="props" icon="mdi-translate" :aria-label="t('settings.language')" />
-      </template>
-      <v-list density="compact">
-        <v-list-item
-          v-for="code in LOCALES"
-          :key="code"
-          :active="config.locale === code"
-          :title="code.toUpperCase()"
-          @click="setLocale(code)"
-        />
-      </v-list>
-    </v-menu>
-
-    <v-menu>
-      <template #activator="{ props }">
-        <v-btn v-bind="props" icon="mdi-palette" :aria-label="t('settings.theme')" />
-      </template>
-      <v-list density="compact">
-        <v-list-item
-          v-for="item in themes"
-          :key="item.value"
-          :active="config.theme === item.value"
-          :prepend-icon="item.icon"
-          :title="t(item.label)"
-          @click="config.theme = item.value"
-        />
-      </v-list>
-    </v-menu>
 
     <v-menu>
       <template #activator="{ props }">
@@ -95,6 +59,7 @@ async function logout() {
           data-test="user-name"
         />
         <v-divider />
+        <v-list-item prepend-icon="mdi-cog" :title="t('nav.settings')" :to="{ name: 'settings' }" data-test="settings-link" />
         <v-list-item prepend-icon="mdi-logout" :title="t('user.logout')" @click="logout" />
       </v-list>
     </v-menu>
@@ -108,7 +73,7 @@ async function logout() {
         :to="item.to"
         :prepend-icon="item.icon"
         :title="t(item.label)"
-        color="accent"
+        color="accent-text"
         :exact="item.exact"
       />
     </v-list>
@@ -120,11 +85,3 @@ async function logout() {
     </v-container>
   </v-main>
 </template>
-
-<style scoped>
-/* The tile has the toolbar colour: outline it so it stays visible. */
-.logo-on-toolbar {
-  border-radius: 8px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
-}
-</style>

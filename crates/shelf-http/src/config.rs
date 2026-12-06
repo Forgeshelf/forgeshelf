@@ -32,11 +32,46 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// `scheme://user:password@host…` without the password.
+fn redact_url(url: &str) -> String {
+    match (url.find("://"), url.rfind('@')) {
+        (Some(scheme), Some(at)) if at > scheme => {
+            let userinfo = &url[scheme + 3..at];
+            let user = userinfo.split(':').next().unwrap_or("");
+            format!("{}{user}:***{}", &url[..scheme + 3], &url[at..])
+        }
+        _ => url.to_owned(),
+    }
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("bind_addr", &self.bind_addr)
+            .field("database_url", &redact_url(&self.database_url))
+            .field("dev_mode", &self.dev_mode)
+            .field("jwt_secret", &"***")
+            .field("jwt_ttl_hours", &self.jwt_ttl_hours)
+            .field("initial_admin", &self.initial_admin)
+            .field("github_token", &self.github_token.as_ref().map(|_| "***"))
+            .field("polling", &self.polling)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("signing_key_file", &self.signing_key_file)
+            .field("signing_key_passphrase", &self.signing_key_passphrase)
+            .field("trusted_proxy", &self.trusted_proxy)
+            .finish()
+    }
+}
+
 /// Dev-mode default: wiped on every restart.
 pub const IN_MEMORY_DATABASE_URL: &str = "sqlite::memory:";
 
-/// Runtime configuration of the HTTP server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Longest session allowed: one year.
+pub const MAX_JWT_TTL_HOURS: i64 = 24 * 366;
+
+/// Runtime configuration of the HTTP server. Its `Debug` output hides the
+/// secrets (JWT key, GitHub token, database password).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     /// `BIND_ADDR`, default `127.0.0.1:8080`.
     pub bind_addr: String,
@@ -71,6 +106,11 @@ pub struct Config {
     /// `FORGESHELF_SIGNING_KEY_PASSPHRASE`: unlocks the imported key, and
     /// protects the key stored in the database.
     pub signing_key_passphrase: Option<Secret>,
+    /// `FORGESHELF_TRUSTED_PROXY`: the server is only reachable through a
+    /// reverse proxy, whose `X-Forwarded-For`/`Forwarded` headers give the
+    /// client address (login throttling). Off by default: those headers are
+    /// forgeable when clients reach the server directly.
+    pub trusted_proxy: bool,
 }
 
 impl Config {
@@ -115,8 +155,10 @@ impl Config {
                 .trim()
                 .parse::<i64>()
                 .ok()
-                .filter(|h| *h > 0)
-                .ok_or_else(|| format!("JWT_TTL_HOURS must be a positive integer, got {raw:?}"))?,
+                .filter(|h| (1..=MAX_JWT_TTL_HOURS).contains(h))
+                .ok_or_else(|| {
+                    format!("JWT_TTL_HOURS must be between 1 and {MAX_JWT_TTL_HOURS}, got {raw:?}")
+                })?,
         };
         let initial_admin = lookup("FORGESHELF_ADMIN_PASSWORD")
             .filter(|p| !p.is_empty())
@@ -153,6 +195,13 @@ impl Config {
             .filter(|p| !p.is_empty())
             .map(Secret);
 
+        let trusted_proxy = matches!(
+            lookup("FORGESHELF_TRUSTED_PROXY")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        );
+
         let config = Self {
             bind_addr,
             database_url,
@@ -165,6 +214,7 @@ impl Config {
             allowed_origins,
             signing_key_file,
             signing_key_passphrase,
+            trusted_proxy,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -216,6 +266,35 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn secrets_never_show_in_debug_output() {
+        let c = config(&[
+            (
+                "DATABASE_URL",
+                "postgres://forgeshelf:pg-s3cret@db:5432/forgeshelf",
+            ),
+            ("JWT_SECRET", "jwt-secret-jwt-secret-jwt-secret-xx"),
+            ("FORGESHELF_GITHUB_TOKEN", "ghp_token"),
+        ])
+        .unwrap();
+        let debug = format!("{c:?}");
+        for secret in ["pg-s3cret", "jwt-secret", "ghp_token"] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+        assert!(debug.contains("postgres://forgeshelf:***@db:5432/forgeshelf"));
+    }
+
+    #[test]
+    fn session_lifetime_is_bounded() {
+        assert!(config(&[DB, JWT, ("JWT_TTL_HOURS", "99999999999")]).is_err());
+        assert_eq!(
+            config(&[DB, JWT, ("JWT_TTL_HOURS", "8784")])
+                .unwrap()
+                .jwt_ttl_hours,
+            8784
+        );
+    }
 
     #[test]
     fn the_signing_passphrase_never_shows_in_debug_output() {

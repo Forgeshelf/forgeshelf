@@ -20,15 +20,18 @@ describe('ForgeshelfClient', () => {
     expect(fetchImpl.mock.calls[0][0]).toBe('http://api/health');
   });
 
-  it('sends the bearer token when signed in', async () => {
+  it('sends the session cookie and the CSRF header with every request', async () => {
     const fetchImpl = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ status: 'ok', version: '0', database: 'up' }));
-    const client = new ForgeshelfClient({ tokenGetter: () => 'tok', fetchImpl });
+      .mockImplementation(() => Promise.resolve(jsonResponse({ status: 'ok', version: '0', database: 'up' })));
+    await new ForgeshelfClient({ fetchImpl }).health();
+    const init = fetchImpl.mock.calls[0][1];
+    expect((init.headers as Headers).get('X-Forgeshelf-Csrf')).toBe('1');
+    expect((init.headers as Headers).has('Authorization')).toBe(false);
+    expect(init.credentials).toBe('same-origin');
 
-    await client.health();
-    const headers = fetchImpl.mock.calls[0][1].headers as Headers;
-    expect(headers.get('Authorization')).toBe('Bearer tok');
+    await new ForgeshelfClient({ baseUrl: 'https://api.example', fetchImpl }).health();
+    expect(fetchImpl.mock.calls[1][1].credentials).toBe('include');
   });
 
   it('raises HttpError with the server message and reports 401', async () => {
@@ -60,14 +63,20 @@ describe('ForgeshelfClient', () => {
     expect((init.headers as Headers).get('Content-Type')).toBe('application/json');
   });
 
-  it('reads the current user with the session token', async () => {
+  it('reads the current user and closes the session', async () => {
     const user = { id: 'u1', username: 'alice', displayName: 'Alice', role: 'user' };
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(user));
-    const client = new ForgeshelfClient({ tokenGetter: () => 'jwt', fetchImpl });
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(user))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = new ForgeshelfClient({ fetchImpl });
 
     await expect(client.me()).resolves.toEqual(user);
-    expect(fetchImpl.mock.calls[0][0]).toBe('/api/v1/auth/me');
-    expect((fetchImpl.mock.calls[0][1].headers as Headers).get('Authorization')).toBe('Bearer jwt');
+    await client.logout();
+    expect(fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET'])).toEqual([
+      ['/api/v1/auth/me', 'GET'],
+      ['/api/v1/auth/logout', 'POST'],
+    ]);
   });
 
   it('manages sources through the REST endpoints', async () => {
@@ -139,6 +148,15 @@ describe('ForgeshelfClient', () => {
       ['/api/v1/read-tokens/t1', 'DELETE', undefined],
       ['/api/v1/shelves/s1/visibility', 'PUT', JSON.stringify({ visibility: 'private' })],
     ]);
+  });
+
+  it('returns the health of a degraded backend instead of failing', async () => {
+    const degraded = { status: 'degraded', version: '0.1.0', database: 'down' };
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(degraded, 503));
+    await expect(new ForgeshelfClient({ fetchImpl }).health()).resolves.toEqual(degraded);
+
+    const down = vi.fn().mockResolvedValue(new Response('bad gateway', { status: 502 }));
+    await expect(new ForgeshelfClient({ fetchImpl: down }).health()).rejects.toBeInstanceOf(HttpError);
   });
 
   it('falls back to the status text when the body is not JSON', async () => {

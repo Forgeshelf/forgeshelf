@@ -41,6 +41,19 @@ describe('SourceDialog', () => {
     });
   });
 
+  it('refuses 0 or out-of-range releases kept, and sends an empty field as no limit', async () => {
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('sharkdp/bat');
+    const keep = wrapper.get('[data-test="keep-releases"] input');
+    for (const bad of ['0', '-5', '1001', '2.5']) {
+      await keep.setValue(bad);
+      expect(wrapper.get('[data-test="save-source"]').attributes('disabled'), bad).toBeDefined();
+    }
+    await keep.setValue('');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper).keepReleases).toBeNull();
+  });
+
   it('refuses an invalid repository', async () => {
     const wrapper = mountDialog();
     await wrapper.get('[data-test="repository"] input').setValue('not a repo');

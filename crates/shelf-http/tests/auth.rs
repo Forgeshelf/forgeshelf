@@ -14,6 +14,15 @@ fn login(username: &str, password: &str) -> actix_http::Request {
         .to_request()
 }
 
+/// The session cookie set by a login response.
+fn session_cookie(resp: &actix_web::dev::ServiceResponse) -> actix_web::cookie::Cookie<'static> {
+    resp.response()
+        .cookies()
+        .find(|c| c.name() == "forgeshelf_session")
+        .expect("session cookie")
+        .into_owned()
+}
+
 fn me(token: Option<&str>) -> actix_http::Request {
     let mut req = test::TestRequest::get().uri("/api/v1/auth/me");
     if let Some(token) = token {
@@ -23,23 +32,80 @@ fn me(token: Option<&str>) -> actix_http::Request {
 }
 
 #[actix_web::test]
-async fn login_returns_a_token_that_opens_me() {
+async fn login_sets_an_http_only_session_cookie_that_opens_me() {
     let repo = common::repo().await;
     common::create_user(&repo, "alice", Role::Admin).await;
     let app = common::app(repo).await;
 
     let resp = test::call_service(&app, login("alice", common::PASSWORD)).await;
     assert_eq!(resp.status(), 200);
+    let cookie = session_cookie(&resp);
+    assert_eq!(cookie.http_only(), Some(true));
+    assert_eq!(
+        cookie.same_site(),
+        Some(actix_web::cookie::SameSite::Strict)
+    );
+    assert_eq!(cookie.path(), Some("/api"));
+    // Plain HTTP here: not Secure (it is behind HTTPS).
+    assert_ne!(cookie.secure(), Some(true));
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["user"]["username"], "alice");
     assert_eq!(body["user"]["role"], "admin");
     assert!(body["user"].get("passwordHash").is_none());
-    let token = body["token"].as_str().unwrap();
+    assert!(body.get("token").is_none(), "scripts never see the session");
+    assert_eq!(body["user"]["permissions"]["instance"], "admin");
 
-    let resp = test::call_service(&app, me(Some(token))).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/me")
+            .cookie(cookie)
+            .to_request(),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["username"], "alice");
+}
+
+#[actix_web::test]
+async fn cookie_sessions_need_the_csrf_header_to_change_anything() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::Admin).await;
+    let app = common::app(repo).await;
+    let cookie = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    let create = |csrf: bool| {
+        let mut r = test::TestRequest::post()
+            .uri("/api/v1/read-tokens")
+            .cookie(cookie.clone())
+            .set_json(json!({"name": "ci"}));
+        if csrf {
+            r = r.insert_header(("X-Forgeshelf-Csrf", "1"));
+        }
+        r.to_request()
+    };
+    // A forged cross-site form carries the cookie but not the header.
+    assert_eq!(test::call_service(&app, create(false)).await.status(), 403);
+    assert_eq!(test::call_service(&app, create(true)).await.status(), 201);
+}
+
+#[actix_web::test]
+async fn logout_clears_the_cookie() {
+    let app = common::app(common::repo().await).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/logout")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    let cookie = session_cookie(&resp);
+    assert_eq!(cookie.value(), "");
+    assert_eq!(
+        cookie.max_age(),
+        Some(actix_web::cookie::time::Duration::ZERO)
+    );
 }
 
 #[actix_web::test]
@@ -72,8 +138,7 @@ async fn disabled_accounts_can_neither_log_in_nor_use_a_token() {
     let app = common::app(repo.clone()).await;
 
     let resp = test::call_service(&app, login("alice", common::PASSWORD)).await;
-    let body: Value = test::read_body_json(resp).await;
-    let token = body["token"].as_str().unwrap().to_owned();
+    let token = session_cookie(&resp).value().to_owned();
 
     let mut row: user::ActiveModel = user::Entity::find_by_id(alice.id)
         .one(repo.connection())
@@ -94,4 +159,59 @@ async fn disabled_accounts_can_neither_log_in_nor_use_a_token() {
             .status(),
         401
     );
+}
+
+#[actix_web::test]
+async fn repeated_failures_lock_the_account_for_a_while() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+    for _ in 0..shelf_http::throttle::PER_ACCOUNT {
+        let resp = test::call_service(&app, login("alice", "wrong password")).await;
+        assert_eq!(resp.status(), 401);
+    }
+    // Even the right password is refused now, before any password check.
+    let resp = test::call_service(&app, login("alice", common::PASSWORD)).await;
+    assert_eq!(resp.status(), 429);
+    let retry: u64 = resp
+        .headers()
+        .get("retry-after")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry > 0 && retry <= 15 * 60, "{retry}");
+}
+
+#[actix_web::test]
+async fn me_lists_the_permissions_of_the_user() {
+    use shelf_core::access::{Object, Subject};
+    use shelf_core::model::GrantLevel;
+
+    let repo = common::repo().await;
+    let bob = common::create_user(&repo, "bob", Role::User).await;
+    let source = uuid::Uuid::now_v7();
+    shelf_persistence::entity::grant::ActiveModel {
+        id: Set(uuid::Uuid::now_v7()),
+        subject_kind: Set(Subject::User(bob.id).kind().as_str().into()),
+        subject_id: Set(bob.id),
+        object_kind: Set(Object::Source(source).kind().as_str().into()),
+        object_id: Set(source),
+        level: Set(GrantLevel::Maintain.as_str().into()),
+        created_by: Set(None),
+        created_at: Set(Utc::now()),
+    }
+    .insert(repo.connection())
+    .await
+    .unwrap();
+    let app = common::app(repo).await;
+    let token = common::token(&bob);
+    let body: Value = test::read_body_json(test::call_service(&app, me(Some(&token))).await).await;
+    assert_eq!(body["permissions"]["instance"], Value::Null);
+    assert_eq!(
+        body["permissions"]["sources"][source.to_string()],
+        "maintain"
+    );
+    assert_eq!(body["permissions"]["shelves"], json!({}));
 }

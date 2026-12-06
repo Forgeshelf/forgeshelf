@@ -107,7 +107,9 @@ impl ForgeError {
 pub trait Forge: Send + Sync {
     fn kind(&self) -> ForgeKind;
 
-    /// Every published release of `repo`, newest first, up to `max_releases`.
+    /// Published releases of `repo`, newest first: the `max_releases` newest
+    /// stable releases, with the prereleases published since the oldest of
+    /// them (prereleases do not count towards the limit).
     /// `etag` is the value returned by the previous call: when nothing
     /// changed, the forge answers `NotModified` without counting the request
     /// against the quota (GitHub).

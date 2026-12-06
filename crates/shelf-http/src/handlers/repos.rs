@@ -3,12 +3,13 @@
 //! `default` shelf).
 //!
 //! Metadata comes from the current snapshot of the channel. Content-addressed
-//! paths (`by-hash`, `repodata/<sha256>-…`) are served from any snapshot, so
-//! a client holding an older `InRelease` or `repomd.xml` never fails midway.
+//! paths (`by-hash`, `repodata/<sha256>-…`) are also served from its recent
+//! snapshots, so a client holding an older `InRelease` or `repomd.xml` never
+//! fails midway.
 //! Package files redirect to the forge until the binary cache takes over.
 
 use actix_web::http::header::{self, HeaderValue};
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, ShelfFormat};
 use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotRepository};
@@ -21,6 +22,9 @@ use crate::signing::InstanceKey;
 
 /// Clients retry after this when a channel is not published yet.
 const RETRY_AFTER_SECS: u32 = 60;
+/// Snapshots of a channel whose content-addressed files stay reachable after
+/// a switch, for clients still holding an older index.
+const RECENT_SNAPSHOTS: u64 = 20;
 /// Mutable entry points (`InRelease`, `repomd.xml`…): short client cache.
 const MUTABLE_MAX_AGE: u32 = 60;
 
@@ -126,13 +130,32 @@ async fn serve(
     };
     let (sha, immutable) = match snapshot.files.get(path) {
         Some(sha) => (sha.clone(), content_addressed(path).is_some()),
-        None => (
-            content_addressed(path).ok_or_else(not_found)?.to_owned(),
-            true,
-        ),
+        None => {
+            // An older index of this very channel may still point there.
+            let sha = content_addressed(path).ok_or_else(not_found)?;
+            if !ctx
+                .repo
+                .recently_published(shelf.id, channel, sha, RECENT_SNAPSHOTS)
+                .await?
+            {
+                return Err(not_found());
+            }
+            (sha.to_owned(), true)
+        }
     };
+    let served = Served {
+        path,
+        sha: &sha,
+        immutable,
+        modified: snapshot.published_at.into(),
+    };
+    // Conditional requests are answered from the manifest alone, without
+    // reading the blob.
+    if let Some(resp) = served.not_modified(req) {
+        return Ok(resp);
+    }
     let bytes = ctx.repo.blob(&sha).await?.ok_or_else(not_found)?;
-    Ok(file_response(req, path, &sha, immutable, bytes))
+    Ok(served.response(bytes))
 }
 
 /// Public shelves are open to anyone; private ones need a read token as
@@ -174,7 +197,7 @@ async fn pool(
     let (Some(prefix), Some(sha), Some(_name)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(not_found());
     };
-    if !is_sha256(sha) || !sha.starts_with(prefix) {
+    if !is_sha256(sha) || prefix.len() != 2 || !sha.starts_with(prefix) {
         return Err(not_found());
     }
     let asset = ctx
@@ -200,39 +223,69 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn file_response(
-    req: &HttpRequest,
-    path: &str,
-    sha: &str,
+/// HTTP dates have a one-second resolution: compare at that precision.
+fn whole_seconds(t: std::time::SystemTime) -> std::time::SystemTime {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+}
+
+/// A file about to be served, and what its caching headers say.
+struct Served<'a> {
+    path: &'a str,
+    sha: &'a str,
     immutable: bool,
-    bytes: Vec<u8>,
-) -> HttpResponse {
-    let etag = format!("\"{sha}\"");
-    let cache = if immutable {
-        "public, max-age=31536000, immutable".to_owned()
-    } else {
-        format!("public, max-age={MUTABLE_MAX_AGE}")
-    };
-    let not_modified = req
-        .headers()
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"));
-    let mut resp = if not_modified {
-        HttpResponse::NotModified()
-    } else {
-        HttpResponse::Ok()
-    };
-    resp.insert_header((header::ETAG, etag))
-        .insert_header((header::CACHE_CONTROL, cache));
-    if not_modified {
-        return resp.finish();
+    /// When the snapshot serving it was published (`Last-Modified`).
+    modified: std::time::SystemTime,
+}
+
+impl Served<'_> {
+    fn etag(&self) -> String {
+        format!("\"{}\"", self.sha)
     }
-    resp.insert_header((
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type(path)),
-    ))
-    .body(bytes)
+
+    fn headers(&self, resp: &mut actix_web::HttpResponseBuilder) {
+        let cache = if self.immutable {
+            "public, max-age=31536000, immutable".to_owned()
+        } else {
+            format!("public, max-age={MUTABLE_MAX_AGE}")
+        };
+        resp.insert_header((header::ETAG, self.etag()))
+            .insert_header((header::CACHE_CONTROL, cache))
+            .insert_header(header::LastModified(self.modified.into()));
+    }
+
+    /// `304` when the client's copy is current: by ETag, else (apt) by date.
+    fn not_modified(&self, req: &HttpRequest) -> Option<HttpResponse> {
+        let etag = self.etag();
+        let current = match req.headers().get(header::IF_NONE_MATCH) {
+            Some(v) => v
+                .to_str()
+                .ok()
+                .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*")),
+            None => req
+                .get_header::<header::IfModifiedSince>()
+                .is_some_and(|since| {
+                    whole_seconds(self.modified) <= std::time::SystemTime::from(since.0)
+                }),
+        };
+        current.then(|| {
+            let mut resp = HttpResponse::NotModified();
+            self.headers(&mut resp);
+            resp.finish()
+        })
+    }
+
+    fn response(&self, bytes: Vec<u8>) -> HttpResponse {
+        let mut resp = HttpResponse::Ok();
+        self.headers(&mut resp);
+        resp.insert_header((
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type(self.path)),
+        ))
+        .body(bytes)
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +314,32 @@ mod tests {
             content_addressed(&format!("repodata/{}-x", "A".repeat(64))),
             None
         );
+    }
+
+    #[test]
+    fn last_modified_round_trips_through_if_modified_since() {
+        use actix_web::test::TestRequest;
+        let modified = std::time::SystemTime::now();
+        let served = Served {
+            path: "x",
+            sha: "s",
+            immutable: false,
+            modified,
+        };
+        let mut b = HttpResponse::Ok();
+        served.headers(&mut b);
+        let resp = b.finish();
+        let lm = resp
+            .headers()
+            .get("last-modified")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let req = TestRequest::default()
+            .insert_header(("if-modified-since", lm.as_str()))
+            .to_http_request();
+        assert!(served.not_modified(&req).is_some());
     }
 
     #[test]

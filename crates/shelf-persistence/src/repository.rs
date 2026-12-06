@@ -35,6 +35,21 @@ impl SeaOrmRepository {
     pub fn connection(&self) -> &DatabaseConnection {
         &self.conn
     }
+
+    /// A transaction that reads then writes. On SQLite it takes the write
+    /// lock at `BEGIN` (`IMMEDIATE`): a deferred one would fail at its first
+    /// write when another connection committed meanwhile, whatever the busy
+    /// timeout. Other backends ignore the mode.
+    pub(crate) async fn begin_write(&self) -> Result<sea_orm::DatabaseTransaction> {
+        self.conn
+            .begin_with_options(sea_orm::TransactionOptions {
+                isolation_level: None,
+                access_mode: None,
+                sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+            })
+            .await
+            .map_err(map_db_err)
+    }
 }
 
 fn user_from_row(row: user::Model) -> Result<User> {
@@ -415,7 +430,7 @@ impl ReleaseRepository for SeaOrmRepository {
         source_id: Uuid,
         releases: Vec<ReleaseData>,
     ) -> Result<SyncReport> {
-        let txn = self.conn.begin().await.map_err(map_db_err)?;
+        let txn = self.begin_write().await?;
         let existing = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))
             .all(&txn)

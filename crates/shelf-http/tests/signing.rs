@@ -39,6 +39,21 @@ async fn a_key_is_generated_once_then_reused() {
 }
 
 #[actix_web::test]
+async fn a_passphrase_set_later_protects_the_stored_key() {
+    let repo = common::repo().await;
+    let first = load_instance_key(&repo, &config(&[])).await.unwrap();
+    let stored = repo.instance_signing_key().await.unwrap().unwrap();
+    assert!(!shelf_signing::Signer::is_protected(&stored.secret_key).unwrap());
+
+    let cfg = config(&[("FORGESHELF_SIGNING_KEY_PASSPHRASE", "hunter2")]);
+    let again = load_instance_key(&repo, &cfg).await.unwrap();
+    assert_eq!(again.signer.fingerprint(), first.signer.fingerprint());
+    assert_eq!(again.created_at.timestamp(), first.created_at.timestamp());
+    let stored = repo.instance_signing_key().await.unwrap().unwrap();
+    assert!(shelf_signing::Signer::is_protected(&stored.secret_key).unwrap());
+}
+
+#[actix_web::test]
 async fn a_key_file_replaces_the_stored_key() {
     let repo = common::repo().await;
     let generated = load_instance_key(&repo, &config(&[])).await.unwrap();

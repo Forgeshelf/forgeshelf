@@ -1,26 +1,30 @@
 {
   "app": {
-    "name": "Forgeshelf",
-    "tagline": "Proxy cache de packages piloté par les releases"
+    "name": "Forgeshelf"
   },
   "nav": {
     "home": "Tableau de bord",
     "menu": "Menu",
     "sources": "Sources",
     "repositories": "Dépôts",
-    "tokens": "Tokens de lecture"
+    "tokens": "Tokens de lecture",
+    "settings": "Paramètres"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
     "apiDown": "Injoignable",
-    "apiChecking": "Vérification…"
+    "apiChecking": "Vérification…",
+    "apiDegraded": "Dégradé : base de données indisponible (v{version})"
   },
   "settings": {
     "theme": "Thème",
     "themeLight": "Clair",
     "themeDark": "Sombre",
     "themeSystem": "Système",
-    "language": "Langue"
+    "language": "Langue",
+    "title": "Paramètres",
+    "intro": "Préférences de ce navigateur : langue et thème.",
+    "languageAuto": "Langue du navigateur ({language})"
   },
   "login": {
     "subtitle": "Connectez-vous pour gérer vos sources",
@@ -41,7 +45,8 @@
     "save": "Enregistrer",
     "delete": "Supprimer",
     "forbidden": "Vous n'avez pas les droits pour cette action.",
-    "failed": "Une erreur est survenue, réessayez."
+    "failed": "Une erreur est survenue, réessayez.",
+    "copyFailed": "La copie a échoué : sélectionnez le texte et copiez-le à la main."
   },
   "sources": {
     "title": "Sources",
@@ -79,14 +84,14 @@
     "everyHour": "Toutes les heures",
     "every6h": "Toutes les 6 heures",
     "everyDay": "Tous les jours",
-    "everyMinutes": "Toutes les {n} minutes"
+    "everyMinutes": "Toutes les {n} minutes",
+    "keepReleasesRange": "Un nombre entier de 1 à 1000, ou vide pour jusqu'à 1000."
   },
   "detail": {
     "back": "Sources",
     "openOnGitHub": "Ouvrir sur GitHub",
     "lastError": "La dernière vérification a échoué",
     "status": "État",
-    "stored": "{releases} releases, {packages} paquets stockés",
     "rules": "Règles de sélection",
     "all": "Toutes",
     "upTo1000": "Jusqu'à 1000",
@@ -118,12 +123,14 @@
     "indexRetry": "{error} : nouvel essai {when}",
     "indexFinal": "{error} : pas de nouvel essai, le fichier n'est pas un paquet valide",
     "indexPendingHint": "L'en-tête est lu sur GitHub sans télécharger le paquet.",
-    "indexUnsupportedHint": "Les paquets Android seront lus dans une version ultérieure."
+    "indexUnsupportedHint": "Les paquets Android seront lus dans une version ultérieure.",
+    "storedReleases": "aucune release | 1 release | {n} releases",
+    "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés"
   },
   "dashboard": {
     "title": "Tableau de bord",
     "sources": "Sources",
-    "enabled": "{n} activées",
+    "enabled": "aucune activée | 1 activée | {n} activées",
     "failing": "Sources en erreur",
     "seeBelow": "Voir la liste ci-dessous",
     "allGood": "Toutes les vérifications ont réussi",
@@ -174,7 +181,9 @@
     "nowVisibility": {
       "private": "Le dépôt est maintenant privé.",
       "public": "Le dépôt est maintenant public."
-    }
+    },
+    "sourceDisabled": "désactivée",
+    "keyUnavailable": "La clé de signature n'a pas pu être lue : {error}"
   },
   "tokens": {
     "title": "Tokens de lecture",
@@ -199,11 +208,43 @@
     "secretOnce": "Copiez ce token maintenant : il ne sera plus affiché.",
     "copy": "Copier le token",
     "copied": "Copié dans le presse-papiers.",
-    "usage": "apt : dans /etc/apt/auth.conf.d/forgeshelf.conf (machine HÔTE login token password TOKEN). dnf : username=token et password=TOKEN dans le fichier .repo.",
+    "usage": "apt : dans /etc/apt/auth.conf.d/forgeshelf.conf (machine HÔTE login token password TOKEN ; écrivez machine http://HÔTE pour une adresse en HTTP simple). dnf : username=token et password=TOKEN dans le fichier .repo.",
     "done": "Terminé",
     "revoke": "Révoquer",
     "revokeTitle": "Révoquer ce token ?",
     "revokeMessage": "Les clients qui utilisent « {name} » perdent aussitôt l'accès aux dépôts privés.",
-    "revoked": "Token « {name} » révoqué."
+    "revoked": "Token « {name} » révoqué.",
+    "copyFailed": "La copie a échoué : sélectionnez le token et copiez-le à la main."
+  },
+  "errors": {
+    "server": {
+      "invalidCredentials": "Identifiant ou mot de passe incorrect.",
+      "tooManyAttempts": "Trop de tentatives de connexion échouées : attendez quelques minutes avant de réessayer.",
+      "authRequired": "Votre session est terminée : reconnectez-vous.",
+      "alreadyWatched": "Ce dépôt est déjà surveillé.",
+      "pollingDisabled": "La vérification en arrière-plan est désactivée sur ce serveur.",
+      "sourceDisabled": "Cette source est désactivée : activez-la d'abord.",
+      "sourceNotFound": "Cette source n'existe plus.",
+      "notFound": "Introuvable.",
+      "invalidOwner": "Le propriétaire n'est pas un nom GitHub valide.",
+      "invalidRepo": "Le dépôt n'est pas un nom GitHub valide.",
+      "noFormat": "Choisissez au moins un format de paquet.",
+      "tokenName": "Le nom doit faire entre 1 et 100 caractères.",
+      "tokenExpiry": "Choisissez une expiration entre 1 et 3650 jours.",
+      "invalidVisibility": "La visibilité doit être publique ou privée.",
+      "keepReleases": "Releases gardées : entre 1 et {max}.",
+      "pollInterval": "Intervalle de vérification : entre {min} et {max} secondes.",
+      "invalidRegex": "{field} n'est pas une expression régulière valide : {detail}",
+      "emptyField": "{field} ne doit pas être vide."
+    },
+    "status": {
+      "400": "La requête a été refusée.",
+      "401": "Votre session est terminée : reconnectez-vous.",
+      "403": "Vous n'avez pas les droits pour cette action.",
+      "404": "Introuvable.",
+      "409": "Cela entre en conflit avec des données existantes.",
+      "429": "Trop de requêtes : patientez un instant.",
+      "503": "Le serveur est momentanément indisponible."
+    }
   }
 }
