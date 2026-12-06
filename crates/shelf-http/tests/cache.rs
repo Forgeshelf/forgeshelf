@@ -109,6 +109,7 @@ async fn the_first_request_downloads_and_caches_then_the_cache_serves() {
     .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers().get("x-cache").unwrap(), "MISS");
+    assert!(resp.headers().get("location").is_none(), "never a redirect");
     assert_eq!(resp.headers().get("content-length").unwrap(), "25000");
     assert_eq!(
         resp.headers().get("content-type").unwrap(),

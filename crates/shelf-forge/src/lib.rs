@@ -3,6 +3,7 @@
 //! GitHub is the first implementation; Forgejo and GitLab come later.
 
 mod github;
+mod private;
 mod range;
 mod types;
 

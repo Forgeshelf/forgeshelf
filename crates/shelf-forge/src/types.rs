@@ -123,11 +123,12 @@ pub trait Forge: Send + Sync {
     ) -> Result<ReleaseList, ForgeError>;
 
     /// Ranged reads of an asset, from its `download_url`: package headers
-    /// are parsed without downloading the package.
+    /// are parsed without downloading the package. Private assets are read
+    /// through the forge's authenticated route, never with a token in a URL.
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader>;
 
     /// Downloads a whole asset, as a stream: the binary cache fills itself
-    /// while serving the first client.
+    /// while serving the first client. Private assets as for `range_reader`.
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError>;
 }
 

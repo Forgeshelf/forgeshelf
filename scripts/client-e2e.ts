@@ -112,6 +112,7 @@ const backend = spawn(['cargo', 'run', '-q', '-p', 'shelf-http'], {
     JWT_SECRET: 'client-e2e-secret-client-e2e-secret',
     BIND_ADDR: `127.0.0.1:${PORT}`,
     FORGESHELF_ADMIN_PASSWORD: 'admin',
+    FORGESHELF_STORAGE_PATH: join(work, 'cache'),
     RUST_LOG: process.env.RUST_LOG ?? 'info',
   },
   stdout: Bun.file(join(work, 'backend.log')),
