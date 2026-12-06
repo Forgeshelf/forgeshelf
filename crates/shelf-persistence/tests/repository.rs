@@ -1305,3 +1305,96 @@ mod tasks {
         assert!(repo.find_task(old.id).await.unwrap().is_none());
     }
 }
+
+mod notifications {
+    use chrono::Utc;
+    use shelf_core::notify::{ChannelInput, NotifyTarget};
+    use shelf_core::repository::{NotificationRepository, PersistenceError};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn input(name: &str, target: NotifyTarget) -> ChannelInput {
+        ChannelInput {
+            name: name.into(),
+            target,
+            enabled: true,
+            include_prereleases: false,
+            source_ids: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn channels_are_stored_updated_and_record_deliveries() {
+        let repo = repo().await;
+        let ntfy = repo
+            .create_channel(input(
+                "phones",
+                NotifyTarget::Ntfy {
+                    server: "https://ntfy.sh".into(),
+                    topic: "releases".into(),
+                    token: Some("tk".into()),
+                },
+            ))
+            .await
+            .unwrap();
+        let source = Uuid::now_v7();
+        let mut hook = input(
+            "ci",
+            NotifyTarget::Webhook {
+                url: "https://ci.example/hook".into(),
+                secret: None,
+            },
+        );
+        hook.source_ids = vec![source];
+        let hook = repo.create_channel(hook).await.unwrap();
+
+        let names: Vec<_> = repo
+            .list_channels()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.input.name)
+            .collect();
+        assert_eq!(names, ["ci", "phones"]);
+        let found = repo.find_channel(hook.id).await.unwrap().unwrap();
+        assert_eq!(found.input.source_ids, [source]);
+
+        let mut changed = ntfy.input.clone();
+        changed.target = NotifyTarget::Email {
+            to: vec!["ops@example.org".into()],
+        };
+        changed.include_prereleases = true;
+        let updated = repo.update_channel(ntfy.id, changed.clone()).await.unwrap();
+        assert_eq!(updated.input, changed);
+
+        repo.record_delivery(hook.id, Utc::now(), Some("HTTP 500".into()))
+            .await
+            .unwrap();
+        let failed = repo.find_channel(hook.id).await.unwrap().unwrap();
+        assert_eq!(failed.last_error.as_deref(), Some("HTTP 500"));
+        assert!(failed.last_sent_at.is_some());
+        repo.record_delivery(hook.id, Utc::now(), None)
+            .await
+            .unwrap();
+        assert!(
+            repo.find_channel(hook.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+
+        repo.delete_channel(hook.id).await.unwrap();
+        assert!(repo.find_channel(hook.id).await.unwrap().is_none());
+        assert!(matches!(
+            repo.delete_channel(hook.id).await,
+            Err(PersistenceError::NotFound)
+        ));
+        assert!(matches!(
+            repo.update_channel(hook.id, changed).await,
+            Err(PersistenceError::NotFound)
+        ));
+    }
+}

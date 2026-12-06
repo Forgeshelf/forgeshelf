@@ -1,0 +1,139 @@
+//! Notification channels: where new releases are announced.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Where and how a channel delivers.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NotifyTarget {
+    /// A JSON POST; signed with HMAC-SHA256 when a secret is set.
+    Webhook { url: String, secret: Option<String> },
+    /// A message to an ntfy topic.
+    Ntfy {
+        server: String,
+        topic: String,
+        token: Option<String>,
+    },
+    /// An email to these addresses, through the configured SMTP server.
+    Email { to: Vec<String> },
+}
+
+impl NotifyTarget {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Webhook { .. } => "webhook",
+            Self::Ntfy { .. } => "ntfy",
+            Self::Email { .. } => "email",
+        }
+    }
+}
+
+/// Never prints secrets.
+impl std::fmt::Debug for NotifyTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Webhook { url, secret } => f
+                .debug_struct("Webhook")
+                .field("url", url)
+                .field("secret", &secret.as_ref().map(|_| "***"))
+                .finish(),
+            Self::Ntfy {
+                server,
+                topic,
+                token,
+            } => f
+                .debug_struct("Ntfy")
+                .field("server", server)
+                .field("topic", topic)
+                .field("token", &token.as_ref().map(|_| "***"))
+                .finish(),
+            Self::Email { to } => f.debug_struct("Email").field("to", to).finish(),
+        }
+    }
+}
+
+/// What a channel announces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelInput {
+    pub name: String,
+    pub target: NotifyTarget,
+    pub enabled: bool,
+    pub include_prereleases: bool,
+    /// Sources to announce; empty: every source.
+    pub source_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationChannel {
+    pub id: Uuid,
+    pub input: ChannelInput,
+    pub created_at: DateTime<Utc>,
+    pub last_sent_at: Option<DateTime<Utc>>,
+    /// Error of the last delivery; None after a success.
+    pub last_error: Option<String>,
+}
+
+impl NotificationChannel {
+    /// Whether a release of `source_id` goes to this channel.
+    pub fn wants(&self, source_id: Option<Uuid>, prerelease: bool) -> bool {
+        self.input.enabled
+            && (self.input.include_prereleases || !prerelease)
+            && (self.input.source_ids.is_empty()
+                || source_id.is_some_and(|id| self.input.source_ids.contains(&id)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel(
+        source_ids: Vec<Uuid>,
+        include_prereleases: bool,
+        enabled: bool,
+    ) -> NotificationChannel {
+        NotificationChannel {
+            id: Uuid::nil(),
+            input: ChannelInput {
+                name: "c".into(),
+                target: NotifyTarget::Email { to: vec![] },
+                enabled,
+                include_prereleases,
+                source_ids,
+            },
+            created_at: Utc::now(),
+            last_sent_at: None,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn channels_filter_by_source_prerelease_and_state() {
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        assert!(channel(vec![], false, true).wants(Some(a), false));
+        assert!(!channel(vec![], false, true).wants(Some(a), true));
+        assert!(channel(vec![], true, true).wants(Some(a), true));
+        assert!(channel(vec![a], false, true).wants(Some(a), false));
+        assert!(!channel(vec![a], false, true).wants(Some(b), false));
+        assert!(!channel(vec![a], false, true).wants(None, false));
+        assert!(!channel(vec![], true, false).wants(Some(a), false));
+    }
+
+    #[test]
+    fn secrets_never_show_in_debug_output() {
+        let t = NotifyTarget::Ntfy {
+            server: "https://ntfy.sh".into(),
+            topic: "t".into(),
+            token: Some("tk_secret".into()),
+        };
+        assert!(!format!("{t:?}").contains("tk_secret"));
+        let w = NotifyTarget::Webhook {
+            url: "https://x".into(),
+            secret: Some("whsec".into()),
+        };
+        assert!(!format!("{w:?}").contains("whsec"));
+    }
+}

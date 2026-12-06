@@ -62,6 +62,7 @@ impl std::fmt::Debug for Config {
             .field("storage", &self.storage)
             .field("cache_policy", &self.cache_policy)
             .field("public_url", &self.public_url)
+            .field("smtp", &self.smtp)
             .finish()
     }
 }
@@ -158,6 +159,26 @@ pub struct Config {
     /// `FORGESHELF_PUBLIC_URL`: where clients reach the server
     /// (`https://packages.example.org`), announced by F-Droid indexes.
     pub public_url: Option<String>,
+    /// `FORGESHELF_SMTP_URL` (`smtp://user:pass@host:587`, `smtps://…`)
+    /// and `FORGESHELF_SMTP_FROM`: email notifications; off without them.
+    pub smtp: Option<SmtpConfig>,
+}
+
+/// Where release emails leave from.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SmtpConfig {
+    pub url: Secret,
+    pub from: String,
+}
+
+/// Never prints the credentials of the URL.
+impl std::fmt::Debug for SmtpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConfig")
+            .field("url", &redact_url(&self.url.0))
+            .field("from", &self.from)
+            .finish()
+    }
 }
 
 impl Config {
@@ -287,6 +308,19 @@ impl Config {
             None => None,
         };
 
+        let smtp_url = lookup("FORGESHELF_SMTP_URL").filter(|v| !v.trim().is_empty());
+        let smtp_from = lookup("FORGESHELF_SMTP_FROM").filter(|v| !v.trim().is_empty());
+        let smtp = match (smtp_url, smtp_from) {
+            (Some(url), Some(from)) => Some(SmtpConfig {
+                url: Secret(url.trim().to_owned()),
+                from: from.trim().to_owned(),
+            }),
+            (None, None) => None,
+            _ => {
+                return Err("FORGESHELF_SMTP_URL and FORGESHELF_SMTP_FROM go together".to_owned());
+            }
+        };
+
         let config = Self {
             bind_addr,
             database_url,
@@ -303,6 +337,7 @@ impl Config {
             storage,
             cache_policy,
             public_url,
+            smtp,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -376,6 +411,24 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn smtp_settings_go_together_and_hide_their_password() {
+        assert!(config(&[DB, JWT]).unwrap().smtp.is_none());
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_SMTP_URL", "smtp://bot:p4ss@mail.example:587"),
+            ("FORGESHELF_SMTP_FROM", "Forgeshelf <bot@example.org>"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.smtp.as_ref().unwrap().from,
+            "Forgeshelf <bot@example.org>"
+        );
+        assert!(!format!("{c:?}").contains("p4ss"));
+        assert!(config(&[DB, JWT, ("FORGESHELF_SMTP_URL", "smtp://x")]).is_err());
+    }
 
     #[test]
     fn the_public_url_is_checked_and_trimmed() {

@@ -89,6 +89,7 @@ async fn build(
     hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    let repo_notify = repo.clone();
     let icons = shelf_http::icons::IconCache::new(
         shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap(),
         forge.clone(),
@@ -103,6 +104,10 @@ async fn build(
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
             .app_data(web::Data::new(icons))
+            .app_data(web::Data::new(shelf_http::notify::Notifier::new(
+                Arc::new(repo_notify),
+                None,
+            )))
             .app_data(web::Data::new(shelf_core::cache::CachePolicy {
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),

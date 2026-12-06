@@ -11,7 +11,8 @@
     "settings": "Settings",
     "users": "Users",
     "tasks": "Tasks",
-    "cache": "Cache"
+    "cache": "Cache",
+    "notifications": "Notifications"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -338,7 +339,8 @@
       "poll": "Poll",
       "index": "Header indexing",
       "publish": "Publication",
-      "janitor": "Janitor"
+      "janitor": "Janitor",
+      "notify": "Notifications"
     },
     "statuses": {
       "queued": "Queued",
@@ -370,5 +372,48 @@
     "lastAccess": "Last request",
     "cachedAt": "Cached",
     "unknown": "No longer listed"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "intro": "New releases announced by webhook, ntfy or email, as soon as Forgeshelf stores them.",
+    "create": "New channel",
+    "edit": "Edit channel",
+    "empty": "No channel yet: new releases are not announced.",
+    "name": "Name",
+    "scope": "Announces",
+    "lastDelivery": "Last delivery",
+    "disabled": "disabled",
+    "never": "Never",
+    "sentAt": "Sent {when}",
+    "test": "Send a test",
+    "testSent": "Test sent to “{name}”.",
+    "testFailed": "Test failed: {error}",
+    "saved": "Channel “{name}” saved.",
+    "kind": "Kind",
+    "kinds": {
+      "webhook": "Webhook",
+      "ntfy": "ntfy",
+      "email": "Email"
+    },
+    "secret": "Secret (optional)",
+    "secretHint": "Signs each request with an HMAC-SHA256 of its body, in the X-Forgeshelf-Signature header (sha256=…).",
+    "secretKept": "Leave empty to keep the stored one.",
+    "clearSecret": "Remove the stored secret",
+    "server": "Server",
+    "topic": "Topic",
+    "token": "Access token (optional)",
+    "tokenHint": "For protected topics.",
+    "recipients": "Recipients",
+    "recipientsHint": "Addresses separated by commas.",
+    "emailOff": "Email is not configured on the server (FORGESHELF_SMTP_URL, FORGESHELF_SMTP_FROM): deliveries will fail.",
+    "sources": "Sources",
+    "sourcesHint": "Empty: every source.",
+    "includePrereleases": "Prereleases too",
+    "enabled": "Enabled",
+    "allSources": "Every source",
+    "withPrereleases": "releases and prereleases",
+    "releasesOnly": "releases",
+    "deleteTitle": "Delete the channel",
+    "deleteMessage": "“{name}” will no longer announce releases."
   }
 }

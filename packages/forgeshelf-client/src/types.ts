@@ -266,7 +266,7 @@ export interface ReleasePreview {
   }[];
 }
 
-export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor';
+export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor' | 'notify';
 export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
 export interface TaskLog {
@@ -328,4 +328,39 @@ export interface CacheStats {
     cachedAt: string;
     lastAccessAt: string;
   }[];
+}
+
+/** Where a notification channel delivers, as the API shows it. */
+export type NotificationTarget =
+  | { kind: 'webhook'; url: string; hasSecret: boolean }
+  | { kind: 'ntfy'; server: string; topic: string; hasToken: boolean }
+  | { kind: 'email'; to: string[] };
+
+/** A notification channel (`/api/v1/notifications`). */
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  target: NotificationTarget;
+  enabled: boolean;
+  includePrereleases: boolean;
+  /** Empty: every source. */
+  sourceIds: string[];
+  createdAt: string;
+  lastSentAt: string | null;
+  /** Error of the last delivery; null after a success. */
+  lastError: string | null;
+}
+
+/** Secrets: absent keeps the stored one, `''` removes it. */
+export type NotificationTargetInput =
+  | { kind: 'webhook'; url: string; secret?: string }
+  | { kind: 'ntfy'; server: string; topic: string; token?: string }
+  | { kind: 'email'; to: string[] };
+
+export interface NotificationChannelInput {
+  name: string;
+  target: NotificationTargetInput;
+  enabled: boolean;
+  includePrereleases: boolean;
+  sourceIds: string[];
 }

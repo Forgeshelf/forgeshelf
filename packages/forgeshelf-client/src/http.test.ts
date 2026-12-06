@@ -175,6 +175,31 @@ describe('ForgeshelfClient', () => {
     expect(new ForgeshelfClient({ baseUrl: 'https://x/' }).iconUrl('ab')).toBe('https://x/api/v1/assets/ab/icon');
   });
 
+  it('manages notification channels', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    const input = {
+      name: 'ci',
+      target: { kind: 'webhook' as const, url: 'https://ci.example' },
+      enabled: true,
+      includePrereleases: false,
+      sourceIds: [],
+    };
+    await client.listNotifications();
+    await client.createNotification(input);
+    await client.updateNotification('n1', input);
+    await client.testNotification('n1');
+    await client.deleteNotification('n1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET']);
+    expect(calls).toEqual([
+      ['/api/v1/notifications', 'GET'],
+      ['/api/v1/notifications', 'POST'],
+      ['/api/v1/notifications/n1', 'PUT'],
+      ['/api/v1/notifications/n1/test', 'POST'],
+      ['/api/v1/notifications/n1', 'DELETE'],
+    ]);
+  });
+
   it('manages users and their grants', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

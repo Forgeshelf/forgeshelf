@@ -63,6 +63,7 @@ The `forgeshelf` binary reads its configuration from environment variables (see 
 | `FORGESHELF_CACHE_MAX_SIZE` | *(unlimited)* | Cache size limit (`50G`, `512M`…, powers of 1024): the least recently used files go first |
 | `FORGESHELF_CACHE_MAX_IDLE_DAYS` | *(unlimited)* | Files not requested for this many days go |
 | `FORGESHELF_PUBLIC_URL` | *(unset)* | Address clients reach the server at (`https://packages.example.org`); F-Droid indexes announce their repository address from it, and stay relative without it |
+| `FORGESHELF_SMTP_URL`, `FORGESHELF_SMTP_FROM` | *(unset)* | Email notifications: `smtp://user:pass@host:587` (STARTTLS), `smtps://…:465` or `smtp://relay:25`, and the sender (`Forgeshelf <bot@example.org>`); both or neither |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 Authentication: `POST /api/v1/auth/login` with `{"username","password"}` opens a session: a JWT in the `forgeshelf_session` cookie (httpOnly, `SameSite=Strict`, scoped to `/api`, `Secure` over HTTPS), never readable by scripts; the body gives its expiry and the user. Requests that change data with that cookie must carry the `X-Forgeshelf-Csrf` header (any value), which a cross-site page cannot add. `POST /api/v1/auth/logout` clears the cookie; `GET /api/v1/auth/me` returns the signed-in user with their effective `permissions` (highest level on the instance, and per shelf and source), so clients show only the actions they may take. API clients may send the JWT as `Authorization: Bearer <jwt>` instead. After 5 failed attempts on an account (or 20 from one client address) within 15 minutes, sign-in answers `429` with `Retry-After`, before checking any password. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
@@ -70,6 +71,14 @@ Authentication: `POST /api/v1/auth/login` with `{"username","password"}` opens a
 Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files, total size, the configured limits, downloads in progress, and, since the server started, hits, downloads from the forge, requests that joined a download, and the hit rate. It also lists the 100 most requested packages, with their name, source, size, hits and last request. It needs `read` on the instance and backs the Cache page.
 
 Tasks: polls, header indexing, publications and the janitor run as **tasks**. `GET /api/v1/tasks` lists the running ones and the recent history, and `GET /api/v1/tasks/{id}` returns one with its log lines. `GET /api/v1/tasks/events` streams every change as server-sent events: a `task` event when a task starts or ends, and a `log` event for each log line. Behind a reverse proxy, the stream must not be buffered; the response says so with `X-Accel-Buffering: no`. Only rounds that did something, or failed, are kept, for 7 days. All of this needs `read` on the instance, and the Tasks page follows it live.
+
+Notifications: every new release is announced to the channels that want it:
+
+- a **webhook**: a JSON `POST`, with `X-Forgeshelf-Event: release.published`, signed as `X-Forgeshelf-Signature: sha256=<HMAC-SHA256 of the body>` when a secret is set;
+- an **ntfy** topic, with an optional access token;
+- **email** through the configured SMTP server.
+
+A channel can be limited to some sources and to stable releases. Maintainers manage channels with `GET`/`POST /api/v1/notifications` and `PUT`/`DELETE /api/v1/notifications/{id}`, or from the Notifications page. `POST /api/v1/notifications/{id}/test` sends an example release. Secrets are never read back: leave them out of an update to keep them, send `""` to remove them. Each delivery is recorded on its channel (last delivery, last error), and each announcement appears on the Tasks page.
 
 Users: administrators manage accounts from the Users page or the API. `GET`/`POST /api/v1/users` list and create accounts (password of at least 8 characters, role `admin` or `user`). `PUT /api/v1/users/{id}` changes the display name, role, password and disabled state; a disabled user can no longer sign in, and their read tokens stop working. Administrators cannot demote or disable themselves, and the last active administrator stays. `PUT /api/v1/users/{id}/grants` replaces the user's grants: `read`, `maintain` or `admin` on the whole instance, a shelf or a source. A level includes the ones below it, and changes apply at once.
 

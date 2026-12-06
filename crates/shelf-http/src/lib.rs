@@ -13,6 +13,7 @@ pub mod config;
 pub mod handlers;
 pub mod icons;
 pub mod janitor;
+pub mod notify;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
@@ -102,6 +103,14 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     web::get().to(handlers::forge::search),
                 )
                 .route("/forge/preview", web::get().to(handlers::forge::preview))
+                .service(
+                    web::scope("/notifications")
+                        .route("", web::get().to(handlers::notifications::list))
+                        .route("", web::post().to(handlers::notifications::create))
+                        .route("/{id}", web::put().to(handlers::notifications::update))
+                        .route("/{id}", web::delete().to(handlers::notifications::delete))
+                        .route("/{id}/test", web::post().to(handlers::notifications::test)),
+                )
                 .service(
                     web::scope("/users")
                         .route("", web::get().to(handlers::users::list))

@@ -154,6 +154,18 @@ async fn main() -> std::io::Result<()> {
 
     // Live events (new releases); later consumed by notifications and SSE.
     let events = shelf_sync::EventBus::default();
+    let email: Option<Arc<dyn shelf_http::notify::EmailSender>> = match &config.smtp {
+        Some(smtp) => Some(Arc::new(
+            shelf_http::notify::SmtpSender::new(&smtp.url.0, &smtp.from).map_err(fatal)?,
+        )),
+        None => None,
+    };
+    let notifier = Arc::new(shelf_http::notify::Notifier::new(
+        Arc::new(repo.clone()),
+        email,
+    ));
+    notifier.clone().spawn(&events, hub.clone());
+    let notifier = web::Data::from(notifier);
     let trigger = if config.polling {
         let poller = shelf_sync::Poller::new(
             Arc::new(repo.clone()),
@@ -204,6 +216,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
             .app_data(icons.clone())
+            .app_data(notifier.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

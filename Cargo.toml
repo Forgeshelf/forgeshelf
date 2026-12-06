@@ -69,6 +69,17 @@ tar = { version = "0.4.46", default-features = false }
 # OpenPGP signing of repository metadata: pure Rust, no gpg binary.
 pgp = "0.22.0"
 sha2 = "0.11.3"
+hmac = "0.13.0"
+lettre = { version = "0.11.26", default-features = false, features = [
+  "builder",
+  "smtp-transport",
+  "pool",
+  "hostname",
+  "tokio1",
+  "tokio1-rustls",
+  "aws-lc-rs",
+  "webpki-roots",
+] }
 rsa = { version = "0.10.0", features = ["pkcs5", "pkcs1v15"] }
 x509-cert = { version = "0.3.1", features = ["builder"] }
 pkcs8 = { version = "0.11.0", features = [

@@ -11,7 +11,8 @@
     "settings": "Paramètres",
     "users": "Utilisateurs",
     "tasks": "Tâches",
-    "cache": "Cache"
+    "cache": "Cache",
+    "notifications": "Notifications"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -338,7 +339,8 @@
       "poll": "Vérification",
       "index": "Indexation des en-têtes",
       "publish": "Publication",
-      "janitor": "Nettoyage"
+      "janitor": "Nettoyage",
+      "notify": "Notifications"
     },
     "statuses": {
       "queued": "En attente",
@@ -370,5 +372,48 @@
     "lastAccess": "Dernière requête",
     "cachedAt": "En cache depuis",
     "unknown": "Plus référencé"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "intro": "Nouvelles releases annoncées par webhook, ntfy ou email, dès que Forgeshelf les enregistre.",
+    "create": "Nouveau canal",
+    "edit": "Modifier le canal",
+    "empty": "Aucun canal : les nouvelles releases ne sont pas annoncées.",
+    "name": "Nom",
+    "scope": "Annonce",
+    "lastDelivery": "Dernier envoi",
+    "disabled": "désactivé",
+    "never": "Jamais",
+    "sentAt": "Envoyé {when}",
+    "test": "Envoyer un test",
+    "testSent": "Test envoyé à « {name} ».",
+    "testFailed": "Échec du test : {error}",
+    "saved": "Canal « {name} » enregistré.",
+    "kind": "Type",
+    "kinds": {
+      "webhook": "Webhook",
+      "ntfy": "ntfy",
+      "email": "Email"
+    },
+    "secret": "Secret (facultatif)",
+    "secretHint": "Signe chaque requête par un HMAC-SHA256 de son corps, dans l’en-tête X-Forgeshelf-Signature (sha256=…).",
+    "secretKept": "Laissez vide pour garder celui enregistré.",
+    "clearSecret": "Supprimer le secret enregistré",
+    "server": "Serveur",
+    "topic": "Topic",
+    "token": "Token d’accès (facultatif)",
+    "tokenHint": "Pour les topics protégés.",
+    "recipients": "Destinataires",
+    "recipientsHint": "Adresses séparées par des virgules.",
+    "emailOff": "L’email n’est pas configuré sur le serveur (FORGESHELF_SMTP_URL, FORGESHELF_SMTP_FROM) : les envois échoueront.",
+    "sources": "Sources",
+    "sourcesHint": "Vide : toutes les sources.",
+    "includePrereleases": "Prereleases aussi",
+    "enabled": "Activé",
+    "allSources": "Toutes les sources",
+    "withPrereleases": "releases et prereleases",
+    "releasesOnly": "releases",
+    "deleteTitle": "Supprimer le canal",
+    "deleteMessage": "« {name} » n’annoncera plus les releases."
   }
 }

@@ -8,6 +8,7 @@ use crate::access::{Grant, Object, ShelfAccess};
 use crate::cache::CacheEntry;
 use crate::event::{Event, NewEvent};
 use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
+use crate::notify::{ChannelInput, NotificationChannel};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
 use crate::shelf::Shelf;
@@ -245,4 +246,23 @@ pub trait TaskRepository: Send + Sync {
     async fn find_task(&self, id: Uuid) -> Result<Option<Task>>;
     /// Delete the tasks started before `before`; returns how many.
     async fn prune_tasks(&self, before: DateTime<Utc>) -> Result<u64>;
+}
+
+#[async_trait]
+pub trait NotificationRepository: Send + Sync {
+    /// Every channel, by name.
+    async fn list_channels(&self) -> Result<Vec<NotificationChannel>>;
+    async fn find_channel(&self, id: Uuid) -> Result<Option<NotificationChannel>>;
+    async fn create_channel(&self, input: ChannelInput) -> Result<NotificationChannel>;
+    /// `NotFound` if the channel is gone.
+    async fn update_channel(&self, id: Uuid, input: ChannelInput) -> Result<NotificationChannel>;
+    /// `NotFound` if the channel is gone.
+    async fn delete_channel(&self, id: Uuid) -> Result<()>;
+    /// The outcome of a delivery: `error` None for a success.
+    async fn record_delivery(
+        &self,
+        id: Uuid,
+        at: DateTime<Utc>,
+        error: Option<String>,
+    ) -> Result<()>;
 }

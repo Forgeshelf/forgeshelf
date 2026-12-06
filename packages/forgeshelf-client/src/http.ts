@@ -11,6 +11,8 @@ import type {
   EventsSummary,
   Health,
   LoginResponse,
+  NotificationChannel,
+  NotificationChannelInput,
   ReadToken,
   Task,
   TaskList,
@@ -194,6 +196,34 @@ export class ForgeshelfClient {
   /** Live task events (`task`, `log`, `lagged`), over the session cookie. */
   taskEvents(): EventSource {
     return new EventSource(`${this.baseUrl}/api/v1/tasks/events`, { withCredentials: !!this.baseUrl });
+  }
+
+  /** Notification channels, and whether email can be sent. */
+  listNotifications(): Promise<{ emailConfigured: boolean; channels: NotificationChannel[] }> {
+    return this.request('/api/v1/notifications');
+  }
+
+  createNotification(input: NotificationChannelInput): Promise<NotificationChannel> {
+    return this.request<NotificationChannel>('/api/v1/notifications', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateNotification(id: string, input: NotificationChannelInput): Promise<NotificationChannel> {
+    return this.request<NotificationChannel>(`/api/v1/notifications/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteNotification(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Sends an example release now. */
+  testNotification(id: string): Promise<{ ok: boolean; error: string | null }> {
+    return this.request(`/api/v1/notifications/${encodeURIComponent(id)}/test`, { method: 'POST' });
   }
 
   /** Accounts and their grants (administrators). */
