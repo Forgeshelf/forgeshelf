@@ -161,6 +161,14 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('lists tasks and reads one with its logs', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listTasks();
+    await client.getTask('t1');
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/tasks', '/api/v1/tasks/t1']);
+  });
+
   it('manages users and their grants', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

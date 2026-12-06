@@ -67,6 +67,27 @@ pub async fn app_full(
     cache: shelf_http::cache::PackageCache,
     forge: Arc<FileForge>,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
+    build(repo, trigger, cache, forge, hub).await
+}
+
+/// The application with a task hub the test drives.
+pub async fn app_with_hub(
+    repo: SeaOrmRepository,
+    hub: shelf_http::task_hub::TaskHub,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let forge = Arc::new(FileForge::default());
+    let cache = test_cache(&repo, forge.clone());
+    build(repo, None, cache, forge, hub).await
+}
+
+async fn build(
+    repo: SeaOrmRepository,
+    trigger: Option<PollTrigger>,
+    cache: shelf_http::cache::PackageCache,
+    forge: Arc<FileForge>,
+    hub: shelf_http::task_hub::TaskHub,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     test::init_service(
         App::new()
@@ -75,6 +96,7 @@ pub async fn app_full(
             .app_data(web::Data::new(AuthSettings::new(JWT_SECRET, 1).unwrap()))
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
+            .app_data(web::Data::new(hub))
             .app_data(web::Data::from(forge as Arc<dyn shelf_forge::Forge>))
             .app_data(web::Data::new(
                 shelf_http::throttle::LoginThrottle::default(),

@@ -21,6 +21,13 @@ const allNav = [
   { to: { name: 'sources' }, icon: 'mdi-source-repository', label: 'nav.sources', exact: false },
   { to: { name: 'repositories' }, icon: 'mdi-bookshelf', label: 'nav.repositories', exact: true },
   {
+    to: { name: 'tasks' },
+    icon: 'mdi-progress-clock',
+    label: 'nav.tasks',
+    exact: true,
+    visible: () => auth.canReadInstance,
+  },
+  {
     to: { name: 'tokens' },
     icon: 'mdi-key-chain-variant',
     label: 'nav.tokens',

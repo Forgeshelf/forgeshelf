@@ -9,7 +9,8 @@
     "repositories": "Repositories",
     "tokens": "Read tokens",
     "settings": "Settings",
-    "users": "Users"
+    "users": "Users",
+    "tasks": "Tasks"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -310,6 +311,34 @@
       "read": "Read",
       "maintain": "Maintain",
       "admin": "Admin"
+    }
+  },
+  "tasks": {
+    "title": "Tasks",
+    "intro": "Background work: polls, header indexing, publications and the janitor. Rounds that found nothing to do are not kept; the history covers 7 days.",
+    "live": "Live",
+    "offline": "Reconnecting…",
+    "empty": "No task yet.",
+    "kind": "Task",
+    "status": "Status",
+    "result": "Result",
+    "started": "Started",
+    "duration": "Duration",
+    "seconds": "{n} s",
+    "minutes": "{n} min",
+    "noLogs": "No log line.",
+    "close": "Close",
+    "kinds": {
+      "poll": "Poll",
+      "index": "Header indexing",
+      "publish": "Publication",
+      "janitor": "Janitor"
+    },
+    "statuses": {
+      "queued": "Queued",
+      "running": "Running",
+      "succeeded": "Done",
+      "failed": "Failed"
     }
   }
 }

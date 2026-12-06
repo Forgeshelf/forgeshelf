@@ -14,6 +14,7 @@ use crate::shelf::Shelf;
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
+use crate::task::Task;
 use crate::token::{NewReadToken, ReadToken};
 use crate::user::{NewUser, User, UserUpdate};
 
@@ -226,4 +227,15 @@ pub trait CacheRepository: Send + Sync {
     /// A request served from the cache.
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
     async fn delete_cache_entry(&self, sha256: &str) -> Result<()>;
+}
+
+#[async_trait]
+pub trait TaskRepository: Send + Sync {
+    /// Store a finished task with its logs.
+    async fn save_task(&self, task: &Task) -> Result<()>;
+    /// The `limit` most recent tasks, newest first, logs included.
+    async fn list_tasks(&self, limit: u64) -> Result<Vec<Task>>;
+    async fn find_task(&self, id: Uuid) -> Result<Option<Task>>;
+    /// Delete the tasks started before `before`; returns how many.
+    async fn prune_tasks(&self, before: DateTime<Utc>) -> Result<u64>;
 }

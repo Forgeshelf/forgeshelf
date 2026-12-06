@@ -257,3 +257,38 @@ export interface ReleasePreview {
     verifiable: boolean;
   }[];
 }
+
+export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor';
+export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export interface TaskLog {
+  at: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+/** A background task (`/api/v1/tasks`). */
+export interface Task {
+  id: string;
+  kind: TaskKind;
+  status: TaskStatus;
+  /** The source of a poll on demand. */
+  sourceId: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  summary: string | null;
+  error: string | null;
+  /** Only in `getTask`. */
+  logs?: TaskLog[];
+}
+
+export interface TaskList {
+  running: Task[];
+  /** Finished tasks that did something or failed, newest first. */
+  recent: Task[];
+}
+
+/** `log` event of the task stream. */
+export interface TaskLogEvent extends TaskLog {
+  taskId: string;
+}

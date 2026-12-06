@@ -244,7 +244,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 5.3 Écrire le détail d'une Source : règles, dernière vérification et erreur, releases et paquets (taille, SHA-256, téléchargement), édition et « Vérifier maintenant ». L'état d'indexation des en-têtes y est affiché depuis la 2.4.
 - [x] 5.4 Écrire la page Dépôts (une carte par format) : visibilité, sources incluses, et **snippets d'installation** prêts à copier, en version anonyme ou avec token (`.sources` + `auth.conf.d`, `.repo`, URL F-Droid avec QR code) — F-Droid (URL et QR code) reporté en 6.7, le dépôt F-Droid n'étant pas encore servi
 - [x] 5.4b Écrire la page Tokens de lecture : création, révocation, date de dernière utilisation
-- [ ] 5.5 Écrire la page Tâches avec les logs en direct (SSE)
+- [x] 5.5 Écrire la page Tâches avec les logs en direct (SSE)
 - [ ] 5.6 Écrire la page Cache et Stats : taille, taux de hit, téléchargements par package
 
 ### Phase 6 — Android / F-Droid (≈ 6 j)

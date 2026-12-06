@@ -15,6 +15,7 @@ pub mod janitor;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
+pub mod task_hub;
 pub mod throttle;
 pub mod tokens;
 pub mod worker;
@@ -81,6 +82,12 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("", web::get().to(handlers::tokens::list))
                         .route("", web::post().to(handlers::tokens::create))
                         .route("/{id}", web::delete().to(handlers::tokens::revoke)),
+                )
+                .service(
+                    web::scope("/tasks")
+                        .route("", web::get().to(handlers::tasks::list))
+                        .route("/events", web::get().to(handlers::tasks::events))
+                        .route("/{id}", web::get().to(handlers::tasks::get)),
                 )
                 .route(
                     "/forge/repositories",

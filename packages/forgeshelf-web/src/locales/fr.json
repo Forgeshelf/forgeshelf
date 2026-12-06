@@ -9,7 +9,8 @@
     "repositories": "Dépôts",
     "tokens": "Tokens de lecture",
     "settings": "Paramètres",
-    "users": "Utilisateurs"
+    "users": "Utilisateurs",
+    "tasks": "Tâches"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -310,6 +311,34 @@
       "read": "Lecture",
       "maintain": "Maintenance",
       "admin": "Admin"
+    }
+  },
+  "tasks": {
+    "title": "Tâches",
+    "intro": "Travail en arrière-plan : vérifications, indexation des en-têtes, publications et nettoyage. Les passages sans rien à faire ne sont pas gardés ; l’historique couvre 7 jours.",
+    "live": "En direct",
+    "offline": "Reconnexion…",
+    "empty": "Aucune tâche pour l’instant.",
+    "kind": "Tâche",
+    "status": "État",
+    "result": "Résultat",
+    "started": "Début",
+    "duration": "Durée",
+    "seconds": "{n} s",
+    "minutes": "{n} min",
+    "noLogs": "Aucune ligne de log.",
+    "close": "Fermer",
+    "kinds": {
+      "poll": "Vérification",
+      "index": "Indexation des en-têtes",
+      "publish": "Publication",
+      "janitor": "Nettoyage"
+    },
+    "statuses": {
+      "queued": "En attente",
+      "running": "En cours",
+      "succeeded": "Terminée",
+      "failed": "Échec"
     }
   }
 }

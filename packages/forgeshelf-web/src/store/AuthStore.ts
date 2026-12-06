@@ -30,6 +30,10 @@ export default defineStore('auth', {
     isAdmin(state): boolean {
       return state.user?.role === 'admin';
     },
+    /** See sources and background tasks. */
+    canReadInstance(state): boolean {
+      return atLeast(state.user?.permissions?.instance, 'read');
+    },
     /** Add sources, manage read tokens. */
     canMaintainInstance(state): boolean {
       return atLeast(state.user?.permissions?.instance, 'maintain');

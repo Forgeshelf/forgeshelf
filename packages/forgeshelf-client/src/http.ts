@@ -11,6 +11,8 @@ import type {
   Health,
   LoginResponse,
   ReadToken,
+  Task,
+  TaskList,
   ReleasePreview,
   RepoSearchResult,
   Release,
@@ -166,6 +168,21 @@ export class ForgeshelfClient {
   previewRelease(owner: string, repo: string): Promise<ReleasePreview> {
     const query = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`;
     return this.request<ReleasePreview>(`/api/v1/forge/preview?${query}`);
+  }
+
+  /** Running tasks and the recent history. */
+  listTasks(): Promise<TaskList> {
+    return this.request<TaskList>('/api/v1/tasks');
+  }
+
+  /** A task with its logs. */
+  getTask(id: string): Promise<Task> {
+    return this.request<Task>(`/api/v1/tasks/${encodeURIComponent(id)}`);
+  }
+
+  /** Live task events (`task`, `log`, `lagged`), over the session cookie. */
+  taskEvents(): EventSource {
+    return new EventSource(`${this.baseUrl}/api/v1/tasks/events`, { withCredentials: !!this.baseUrl });
   }
 
   /** Accounts and their grants (administrators). */

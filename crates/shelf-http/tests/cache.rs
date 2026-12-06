@@ -371,7 +371,12 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
         max_bytes: Some(1 << 20),
         max_idle: None,
     };
-    let janitor = shelf_http::janitor::Janitor::new(cache.clone(), Arc::new(repo.clone()), roomy);
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        roomy,
+    );
     assert_eq!(janitor.run(Utc::now()).await.unwrap().evicted_files, 0);
 
     // Over the size limit: evicted, then downloaded again on request.
@@ -379,7 +384,12 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
         max_bytes: Some(10_000),
         max_idle: None,
     };
-    let janitor = shelf_http::janitor::Janitor::new(cache.clone(), Arc::new(repo.clone()), tight);
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        tight,
+    );
     let summary = janitor.run(Utc::now()).await.unwrap();
     assert_eq!((summary.evicted_files, summary.evicted_bytes), (1, 25_000));
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
