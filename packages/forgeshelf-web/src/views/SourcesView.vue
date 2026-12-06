@@ -4,6 +4,7 @@ import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import HintText from '@/components/HintText.vue';
 import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
@@ -175,15 +176,18 @@ const headers = [
         </v-chip>
       </template>
       <template #[`item.lastPolledAt`]="{ item }">
-        <span v-if="item.lastPolledAt" :title="new Date(item.lastPolledAt).toLocaleString(locale)">
-          {{ relativeTime(item.lastPolledAt, locale) }}
-        </span>
+        <HintText
+          v-if="item.lastPolledAt"
+          :text="relativeTime(item.lastPolledAt, locale)"
+          :hint="new Date(item.lastPolledAt).toLocaleString(locale)"
+        />
         <span v-else class="text-medium-emphasis">{{ t('sources.never') }}</span>
       </template>
       <template #[`item.status`]="{ item }">
         <v-tooltip v-if="item.lastError" :text="item.lastError" location="top">
           <template #activator="{ props }">
-            <v-chip v-bind="props" size="small" color="error" prepend-icon="mdi-alert-circle">
+            <!-- Focusable: keyboard users reach the error too. -->
+            <v-chip v-bind="props" size="small" color="error" prepend-icon="mdi-alert-circle" tabindex="0">
               {{ t('sources.statusError') }}
             </v-chip>
           </template>

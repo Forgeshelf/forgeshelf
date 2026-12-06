@@ -157,6 +157,32 @@ describe('SourceDetailView', () => {
     }
   });
 
+  it('shows the result of "Check now" once the poll has run', async () => {
+    vi.useFakeTimers();
+    try {
+      const polledAt = new Date().toISOString();
+      vi.spyOn(client, 'getSource')
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce(source) // not polled yet
+        .mockResolvedValue({ ...source, lastPolledAt: polledAt });
+      const list = vi
+        .spyOn(client, 'listReleases')
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([release('v2', 1, false, { status: 'indexed', package: 'bat', version: '2', arch: 'amd64' })]);
+      vi.spyOn(client, 'pollSource').mockResolvedValue({ queued: true });
+      const wrapper = await mountDetail();
+      await wrapper.get('[data-test="poll-source"]').trigger('click');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(list).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(wrapper.text()).toContain('v2');
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('explains an empty list before the first check', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue({ ...source, lastPolledAt: null });
     vi.spyOn(client, 'listReleases').mockResolvedValue([]);

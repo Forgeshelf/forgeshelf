@@ -132,6 +132,24 @@ describe('RepositoriesView', () => {
     expect(wrapper.find('[data-test="toggle-visibility"]').exists()).toBe(false);
   });
 
+  it('keeps the shelves when only the signing key fails', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt')]);
+    vi.spyOn(client, 'getSigningKey').mockRejectedValue(new Error('boom'));
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="shelf-apt"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="key-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="load-error"]').exists()).toBe(false);
+  });
+
+  it('marks disabled sources in words, not only by colour', async () => {
+    vi.spyOn(client, 'listShelves').mockResolvedValue([
+      shelf('apt', { sources: [{ id: 's1', owner: 'cli', repo: 'cli', enabled: false }] }),
+    ]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    expect(wrapper.get('[data-test="shelf-sources"]').text()).toContain('cli/cli (disabled)');
+  });
+
   it('reports a loading error', async () => {
     vi.spyOn(client, 'listShelves').mockRejectedValue(new Error('boom'));
     vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);

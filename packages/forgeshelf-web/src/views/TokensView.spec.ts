@@ -59,6 +59,17 @@ describe('TokensView', () => {
     expect(wrapper.get('[data-test="token-past"]').text()).toContain('Expired');
   });
 
+  it('creates a token with Enter', async () => {
+    vi.spyOn(client, 'listReadTokens').mockResolvedValue([]);
+    const create = vi.spyOn(client, 'createReadToken').mockResolvedValue({ ...token('ci'), secret: 'fsr_x' });
+    const wrapper = await mountView();
+    await wrapper.get('[data-test="create-token"]').trigger('click');
+    await wrapper.get('[data-test="token-name"] input').setValue('ci');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith('ci', 90);
+  });
+
   it('shows a new token once, then revokes it after confirmation', async () => {
     const list = vi.spyOn(client, 'listReadTokens').mockResolvedValue([]);
     const create = vi
@@ -70,7 +81,7 @@ describe('TokensView', () => {
     await wrapper.get('[data-test="create-token"]').trigger('click');
     await wrapper.get('[data-test="token-name"] input').setValue(' ci ');
     list.mockResolvedValue([token('ci')]);
-    await wrapper.get('[data-test="save-token"]').trigger('click');
+    await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(create).toHaveBeenCalledWith('ci', 90);
     expect(wrapper.get('[data-test="token-secret"]').text()).toBe('fsr_secret');

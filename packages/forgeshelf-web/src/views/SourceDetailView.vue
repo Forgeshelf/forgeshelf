@@ -4,7 +4,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import SourceDialog from '@/components/SourceDialog.vue';
+import HintText from '@/components/HintText.vue';
 import { client } from '@/services/client';
+import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { formatBytes, intervalLabel, relativeTime } from '@/services/format';
 import { useAuth } from '@/store';
@@ -103,11 +105,32 @@ async function load() {
 }
 onMounted(load);
 
+/** After "Check now", watch for the poll to land (its date changes), then
+ *  show its result: new releases, or the error. */
+const POLL_WATCH_MS = 2000;
+const POLL_WATCH_MAX = 30;
+async function watchPoll(before: string | null, tries = 0) {
+  if (unmounted || tries >= POLL_WATCH_MAX) return;
+  await new Promise((resolve) => setTimeout(resolve, POLL_WATCH_MS));
+  if (unmounted) return;
+  try {
+    const fresh = await client.getSource(props.id);
+    if (unmounted) return;
+    if (fresh.lastPolledAt === before) return watchPoll(before, tries + 1);
+    source.value = fresh;
+    releases.value = await client.listReleases(props.id);
+    scheduleRefresh();
+  } catch {
+    // The next visit shows it.
+  }
+}
+
 async function poll() {
   if (!source.value) return;
   try {
     await client.pollSource(source.value.id);
     notify(t('sources.pollQueued', { name: `${source.value.owner}/${source.value.repo}` }));
+    void watchPoll(source.value.lastPolledAt);
   } catch (e) {
     notify(errorMessage(e, t), 'error');
   }
@@ -129,8 +152,8 @@ async function save(input: SourceInput) {
 }
 
 async function copy(text: string) {
-  await navigator.clipboard.writeText(text);
-  notify(t('detail.copied'));
+  if (await copyText(text)) notify(t('detail.copied'));
+  else notify(t('common.copyFailed'), 'warning');
 }
 
 function rules(s: Source): { label: string; value: string }[] {
@@ -203,8 +226,11 @@ function rules(s: Source): { label: string; value: string }[] {
           <v-card-text>
             <div class="text-body-2 mb-2">
               {{ t('detail.lastCheck') }}
-              <strong v-if="source.lastPolledAt" :title="new Date(source.lastPolledAt).toLocaleString(locale)">
-                {{ relativeTime(source.lastPolledAt, locale) }}
+              <strong v-if="source.lastPolledAt">
+                <HintText
+                  :text="relativeTime(source.lastPolledAt, locale)"
+                  :hint="new Date(source.lastPolledAt).toLocaleString(locale)"
+                />
               </strong>
               <strong v-else>{{ t('sources.never') }}</strong>
             </div>
@@ -252,8 +278,8 @@ function rules(s: Source): { label: string; value: string }[] {
             <span v-if="r.name && r.name !== r.tag" class="text-medium-emphasis">{{ r.name }}</span>
             <v-chip v-if="r.prerelease" size="x-small" color="warning">{{ t('detail.prerelease') }}</v-chip>
             <v-spacer />
-            <span class="text-body-2 text-medium-emphasis me-4" :title="new Date(r.publishedAt).toLocaleString(locale)">
-              {{ relativeTime(r.publishedAt, locale) }}
+            <span class="text-body-2 text-medium-emphasis me-4">
+              <HintText :text="relativeTime(r.publishedAt, locale)" :hint="new Date(r.publishedAt).toLocaleString(locale)" />
             </span>
             <v-chip size="small" variant="tonal" :color="r.assets.length ? 'accent-text' : undefined">
               {{ t('detail.packages', r.assets.length) }}
@@ -283,15 +309,20 @@ function rules(s: Source): { label: string; value: string }[] {
                 </td>
                 <td class="text-end text-body-2">{{ formatBytes(a.size, locale) }}</td>
                 <td data-test="index-status">
-                  <v-chip
-                    size="x-small"
-                    variant="tonal"
-                    :color="INDEX_COLORS[a.index.status]"
-                    :prepend-icon="a.index.status === 'pending' ? 'mdi-timer-sand' : undefined"
-                    :title="indexTitle(a.index)"
-                  >
-                    {{ t(`detail.index.${a.index.status}`) }}
-                  </v-chip>
+                  <v-tooltip :text="indexTitle(a.index)" location="top">
+                    <template #activator="{ props: tip }">
+                      <v-chip
+                        v-bind="tip"
+                        size="x-small"
+                        variant="tonal"
+                        tabindex="0"
+                        :color="INDEX_COLORS[a.index.status]"
+                        :prepend-icon="a.index.status === 'pending' ? 'mdi-timer-sand' : undefined"
+                      >
+                        {{ t(`detail.index.${a.index.status}`) }}
+                      </v-chip>
+                    </template>
+                  </v-tooltip>
                   <span v-if="a.index.status === 'indexed'" class="text-caption text-medium-emphasis ms-1">
                     {{ a.index.version }} · {{ a.index.arch }}
                   </span>

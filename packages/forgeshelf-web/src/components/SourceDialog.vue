@@ -54,7 +54,15 @@ const intervals = computed(() =>
     .map((value) => ({ value, title: intervalLabel(value, t) }))
 );
 
-const valid = computed(() => parsed.value !== null && formats.value.length > 0);
+/** Empty means "up to 1000"; anything else must be a whole number in range
+ *  (0 used to silently mean "no limit"). */
+const keepRule = (v: number | string | null) =>
+  v === null || v === '' || (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 1000)
+    ? true
+    : t('sources.keepReleasesRange');
+const valid = computed(
+  () => parsed.value !== null && formats.value.length > 0 && keepRule(keepReleases.value) === true
+);
 
 function submit() {
   if (!parsed.value) return;
@@ -65,7 +73,8 @@ function submit() {
     architectures: architectures.value,
     includePattern: includePattern.value.trim() || null,
     excludePattern: excludePattern.value.trim() || null,
-    keepReleases: keepReleases.value || null,
+    keepReleases:
+      keepReleases.value === null || (keepReleases.value as unknown) === '' ? null : Number(keepReleases.value),
     includePrereleases: includePrereleases.value,
     pollIntervalSecs: pollIntervalSecs.value,
   });
@@ -93,8 +102,16 @@ function submit() {
             data-test="repository"
           />
 
-          <div class="text-subtitle-2 mb-1">{{ t('sources.formats') }}</div>
-          <v-chip-group v-model="formats" multiple column selected-class="text-accent-text" class="mb-2">
+          <div id="source-formats-label" class="text-subtitle-2 mb-1">{{ t('sources.formats') }}</div>
+          <v-chip-group
+            v-model="formats"
+            multiple
+            column
+            selected-class="text-accent-text"
+            class="mb-2"
+            role="group"
+            aria-labelledby="source-formats-label"
+          >
             <v-chip
               v-for="f in FORMATS"
               :key="f.value"
@@ -143,6 +160,8 @@ function submit() {
             <v-col cols="12" sm="6">
               <v-text-field
                 v-model.number="keepReleases"
+                :rules="[keepRule]"
+                data-test="keep-releases"
                 :label="t('sources.keepReleases')"
                 :hint="t('sources.keepReleasesHint')"
                 persistent-hint

@@ -42,7 +42,8 @@
     "save": "Save",
     "delete": "Delete",
     "forbidden": "You do not have the rights for this action.",
-    "failed": "Something went wrong, try again."
+    "failed": "Something went wrong, try again.",
+    "copyFailed": "Copy failed: select the text and copy it by hand."
   },
   "sources": {
     "title": "Sources",
@@ -80,7 +81,8 @@
     "everyHour": "Every hour",
     "every6h": "Every 6 hours",
     "everyDay": "Every day",
-    "everyMinutes": "Every {n} minutes"
+    "everyMinutes": "Every {n} minutes",
+    "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000."
   },
   "detail": {
     "back": "Sources",
@@ -176,7 +178,9 @@
     "nowVisibility": {
       "private": "The repository is now private.",
       "public": "The repository is now public."
-    }
+    },
+    "sourceDisabled": "disabled",
+    "keyUnavailable": "The signing key could not be read: {error}"
   },
   "tokens": {
     "title": "Read tokens",
@@ -201,7 +205,7 @@
     "secretOnce": "Copy this token now: it is not shown again.",
     "copy": "Copy the token",
     "copied": "Copied to the clipboard.",
-    "usage": "apt: put it in /etc/apt/auth.conf.d/forgeshelf.conf (machine HOST login token password TOKEN). dnf: username=token and password=TOKEN in the .repo file.",
+    "usage": "apt: put it in /etc/apt/auth.conf.d/forgeshelf.conf (machine HOST login token password TOKEN; write machine http://HOST for a plain HTTP address). dnf: username=token and password=TOKEN in the .repo file.",
     "done": "Done",
     "revoke": "Revoke",
     "revokeTitle": "Revoke this token?",

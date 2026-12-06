@@ -42,7 +42,8 @@
     "save": "Enregistrer",
     "delete": "Supprimer",
     "forbidden": "Vous n'avez pas les droits pour cette action.",
-    "failed": "Une erreur est survenue, réessayez."
+    "failed": "Une erreur est survenue, réessayez.",
+    "copyFailed": "La copie a échoué : sélectionnez le texte et copiez-le à la main."
   },
   "sources": {
     "title": "Sources",
@@ -80,7 +81,8 @@
     "everyHour": "Toutes les heures",
     "every6h": "Toutes les 6 heures",
     "everyDay": "Tous les jours",
-    "everyMinutes": "Toutes les {n} minutes"
+    "everyMinutes": "Toutes les {n} minutes",
+    "keepReleasesRange": "Un nombre entier de 1 à 1000, ou vide pour jusqu'à 1000."
   },
   "detail": {
     "back": "Sources",
@@ -176,7 +178,9 @@
     "nowVisibility": {
       "private": "Le dépôt est maintenant privé.",
       "public": "Le dépôt est maintenant public."
-    }
+    },
+    "sourceDisabled": "désactivée",
+    "keyUnavailable": "La clé de signature n'a pas pu être lue : {error}"
   },
   "tokens": {
     "title": "Tokens de lecture",
@@ -201,7 +205,7 @@
     "secretOnce": "Copiez ce token maintenant : il ne sera plus affiché.",
     "copy": "Copier le token",
     "copied": "Copié dans le presse-papiers.",
-    "usage": "apt : dans /etc/apt/auth.conf.d/forgeshelf.conf (machine HÔTE login token password TOKEN). dnf : username=token et password=TOKEN dans le fichier .repo.",
+    "usage": "apt : dans /etc/apt/auth.conf.d/forgeshelf.conf (machine HÔTE login token password TOKEN ; écrivez machine http://HÔTE pour une adresse en HTTP simple). dnf : username=token et password=TOKEN dans le fichier .repo.",
     "done": "Terminé",
     "revoke": "Révoquer",
     "revokeTitle": "Révoquer ce token ?",

@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { client } from '@/services/client';
+import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
 
@@ -87,13 +88,9 @@ async function revoke() {
 }
 
 async function copy(text: string) {
-  try {
-    // Undefined outside a secure context (plain http): fall back to selecting.
-    await navigator.clipboard.writeText(text);
-    notify(t('tokens.copied'));
-  } catch {
-    notify(t('tokens.copyFailed'), 'warning');
-  }
+  // No clipboard outside a secure context (plain http): select it by hand.
+  if (await copyText(text)) notify(t('tokens.copied'));
+  else notify(t('tokens.copyFailed'), 'warning');
 }
 
 /** The secret is only in this dialog: it cannot be dismissed by accident, and is
@@ -170,6 +167,8 @@ function date(iso: string | null, fallback: string): string {
 
   <v-dialog v-model="createOpen" max-width="560" :persistent="!!created">
     <v-card :title="created ? t('tokens.createdTitle') : t('tokens.create')">
+      <!-- A form: Enter creates the token, like the other dialogs. -->
+      <v-form @submit.prevent="created || !name.trim() ? undefined : create()">
       <v-card-text v-if="!created">
         <v-alert v-if="createError" type="error" variant="tonal" class="mb-4" data-test="token-error">{{ createError }}</v-alert>
         <v-text-field
@@ -178,6 +177,8 @@ function date(iso: string | null, fallback: string): string {
           :hint="t('tokens.nameHint')"
           persistent-hint
           autofocus
+          counter="100"
+          maxlength="100"
           data-test="token-name"
           class="mb-4"
         />
@@ -200,12 +201,20 @@ function date(iso: string | null, fallback: string): string {
         <v-spacer />
         <template v-if="!created">
           <v-btn variant="text" @click="createOpen = false">{{ t('common.cancel') }}</v-btn>
-          <v-btn color="accent" variant="flat" :loading="creating" :disabled="!name.trim()" data-test="save-token" @click="create">
+          <v-btn
+            type="submit"
+            color="accent"
+            variant="flat"
+            :loading="creating"
+            :disabled="!name.trim()"
+            data-test="save-token"
+          >
             {{ t('tokens.create') }}
           </v-btn>
         </template>
         <v-btn v-else color="accent" variant="flat" data-test="close-token" @click="closeCreate">{{ t('tokens.done') }}</v-btn>
       </v-card-actions>
+      </v-form>
     </v-card>
   </v-dialog>
 
