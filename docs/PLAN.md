@@ -252,7 +252,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 6.2 Extraire l'icône (lazy, mise en cache)
 - [x] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
 - [x] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
-- [ ] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
+- [x] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
 - [ ] 6.6 Tester avec le client F-Droid ou Droid-ify sur un émulateur, en anonyme puis avec authentification
 - [ ] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
 

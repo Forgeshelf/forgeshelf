@@ -11,13 +11,14 @@
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
-use shelf_core::model::{Channel, GrantLevel, ShelfFormat};
+use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
 use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotRepository};
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
 
 use crate::cache::{CacheError, PackageCache};
 use crate::handlers::error::ApiError;
+use crate::icons::{IconCache, IconError};
 use crate::rbac::Rbac;
 use crate::signing::InstanceKey;
 
@@ -31,6 +32,7 @@ pub struct RepoContext {
     pub rbac: web::Data<Rbac>,
     pub key: web::Data<InstanceKey>,
     pub cache: web::Data<PackageCache>,
+    pub icons: web::Data<IconCache>,
 }
 
 /// `GET|HEAD /apt/{tail}`
@@ -41,12 +43,14 @@ pub async fn apt(
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
     cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
 ) -> Result<HttpResponse, ApiError> {
     let ctx = RepoContext {
         repo,
         rbac,
         key,
         cache,
+        icons,
     };
     serve(&req, &ctx, ShelfFormat::Apt, "default", &tail).await
 }
@@ -59,17 +63,39 @@ pub async fn rpm(
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
     cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
 ) -> Result<HttpResponse, ApiError> {
     let ctx = RepoContext {
         repo,
         rbac,
         key,
         cache,
+        icons,
     };
     serve(&req, &ctx, ShelfFormat::Rpm, "default", &tail).await
 }
 
-/// `GET|HEAD /s/{shelf}/{apt|rpm}/{tail}`
+/// `GET|HEAD /fdroid/{tail}`: `repo/…` (stable) and `prerelease/repo/…`.
+pub async fn fdroid(
+    req: HttpRequest,
+    tail: web::Path<String>,
+    repo: web::Data<SeaOrmRepository>,
+    rbac: web::Data<Rbac>,
+    key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
+) -> Result<HttpResponse, ApiError> {
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+        icons,
+    };
+    serve(&req, &ctx, ShelfFormat::Fdroid, "default", &tail).await
+}
+
+/// `GET|HEAD /s/{shelf}/{apt|rpm|fdroid}/{tail}`
 pub async fn shelf(
     req: HttpRequest,
     path: web::Path<(String, String, String)>,
@@ -77,11 +103,13 @@ pub async fn shelf(
     rbac: web::Data<Rbac>,
     key: web::Data<InstanceKey>,
     cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
 ) -> Result<HttpResponse, ApiError> {
     let (slug, format, tail) = path.into_inner();
     let format = match format.as_str() {
         "apt" => ShelfFormat::Apt,
         "rpm" => ShelfFormat::Rpm,
+        "fdroid" => ShelfFormat::Fdroid,
         _ => return Err(not_found()),
     };
     let ctx = RepoContext {
@@ -89,6 +117,7 @@ pub async fn shelf(
         rbac,
         key,
         cache,
+        icons,
     };
     serve(&req, &ctx, format, &slug, &tail).await
 }
@@ -135,7 +164,24 @@ async fn serve(
             }
             (channel, rest)
         }
-        ShelfFormat::Fdroid => return Err(not_found()),
+        // repo/… for stable, prerelease/repo/… (F-Droid wants a path
+        // ending in /repo); pool/ and icons/ below it.
+        ShelfFormat::Fdroid => {
+            let (channel, rest) = match tail.strip_prefix("repo/") {
+                Some(rest) => ("stable", rest),
+                None => {
+                    let (channel, rest) = tail.split_once("/repo/").ok_or_else(not_found)?;
+                    (channel, rest)
+                }
+            };
+            if let Some(rest) = rest.strip_prefix("pool/") {
+                return pool(req, ctx, format, rest).await;
+            }
+            if let Some(name) = rest.strip_prefix("icons/") {
+                return icon(ctx, name).await;
+            }
+            (channel, rest)
+        }
     };
     let channel: Channel = channel.parse().map_err(|_| not_found())?;
 
@@ -173,6 +219,29 @@ async fn serve(
     }
     let bytes = ctx.repo.blob(&sha).await?.ok_or_else(not_found)?;
     Ok(served.response(bytes))
+}
+
+/// `icons/<apk sha256>.png`: the launcher icon of an APK, extracted on
+/// its first request.
+async fn icon(ctx: &RepoContext, name: &str) -> Result<HttpResponse, ApiError> {
+    let sha = name.strip_suffix(".png").ok_or_else(not_found)?;
+    if !is_sha256(sha) {
+        return Err(not_found());
+    }
+    let asset = ctx
+        .repo
+        .find_asset_by_sha256(PackageFormat::Apk, sha)
+        .await?
+        .ok_or_else(not_found)?;
+    match ctx.icons.icon(&asset).await {
+        Ok(Some(icon)) => Ok(HttpResponse::Ok()
+            .content_type(icon.content_type)
+            .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
+            .body(icon.bytes)),
+        Ok(None) | Err(IconError::NotIndexed) => Err(not_found()),
+        Err(IconError::Format(e)) if e.is_transient() => Err(ApiError::BadGateway(e.to_string())),
+        Err(e) => Err(ApiError::Internal(e.to_string())),
+    }
 }
 
 /// Public shelves are open to anyone; private ones need a read token as
@@ -376,6 +445,10 @@ fn content_type(path: &str) -> &'static str {
         "application/xml"
     } else if name.ends_with(".asc") || name == "Release.gpg" {
         "application/pgp-signature"
+    } else if name.ends_with(".jar") {
+        "application/java-archive"
+    } else if name.ends_with(".json") {
+        "application/json"
     } else {
         "text/plain; charset=utf-8"
     }
