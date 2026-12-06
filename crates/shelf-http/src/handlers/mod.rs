@@ -4,6 +4,7 @@ pub mod error;
 pub mod events;
 pub mod forge;
 pub mod health;
+pub mod icons;
 pub mod repos;
 pub mod shelves;
 pub mod signing;

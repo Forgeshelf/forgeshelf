@@ -136,9 +136,10 @@
     "indexRetry": "{error} : nouvel essai {when}",
     "indexFinal": "{error} : pas de nouvel essai, le fichier n'est pas un paquet valide",
     "indexPendingHint": "L'en-tête est lu sur GitHub sans télécharger le paquet.",
-    "indexUnsupportedHint": "Les paquets Android seront lus dans une version ultérieure.",
+    "indexUnsupportedHint": "Ce format de paquet n’a pas de parser.",
     "storedReleases": "aucune release | 1 release | {n} releases",
-    "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés"
+    "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés",
+    "icon": "Icône de l’application"
   },
   "dashboard": {
     "title": "Tableau de bord",
@@ -176,7 +177,6 @@
     "sources": "Sources",
     "noSources": "Aucune source ne publie encore de fichiers {ext}.",
     "addSource": "Ajouter une source",
-    "fdroidLater": "Les paquets Android seront publiés dans une version ultérieure.",
     "signingKey": "Clé de signature",
     "createdOn": "créée le {date}",
     "signingKeyHint": "Les métadonnées des dépôts sont signées avec cette clé OpenPGP. Les clients importent la clé publique ; vérifiez son empreinte.",
@@ -204,8 +204,13 @@
       "withToken": "Avec un token de lecture",
       "tokenHint": "Remplacez {placeholder} par un token de lecture : un token n’est affiché qu’à sa création.",
       "createToken": "Créer un token",
-      "copy": "Copier les commandes"
-    }
+      "copy": "Copier les commandes",
+      "fdroidHint": "Dans le client F-Droid : Paramètres, Dépôts, ajouter un dépôt, puis collez cette adresse ou scannez le code. L’empreinte qu’elle contient permet au client de vérifier le dépôt.",
+      "fdroidTokenHint": "Le client demande les identifiants quand l’adresse n’en contient pas : utilisateur token, mot de passe le token de lecture.",
+      "qr": "QR code de l’adresse du dépôt"
+    },
+    "fdroidKey": "Empreinte du dépôt F-Droid",
+    "fdroidKeyHint": "SHA-256 du certificat qui signe les index F-Droid (RSA, signature JAR). Les clients F-Droid la vérifient à l’ajout du dépôt, puis à chaque mise à jour."
   },
   "tokens": {
     "title": "Tokens de lecture",

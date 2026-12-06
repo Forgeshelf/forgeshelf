@@ -61,6 +61,7 @@ impl std::fmt::Debug for Config {
             .field("trusted_proxy", &self.trusted_proxy)
             .field("storage", &self.storage)
             .field("cache_policy", &self.cache_policy)
+            .field("public_url", &self.public_url)
             .finish()
     }
 }
@@ -154,6 +155,9 @@ pub struct Config {
     /// (bytes, or with a K, M, G or T suffix, powers of 1024) and
     /// `FORGESHELF_CACHE_MAX_IDLE_DAYS`. Unlimited when unset.
     pub cache_policy: shelf_core::cache::CachePolicy,
+    /// `FORGESHELF_PUBLIC_URL`: where clients reach the server
+    /// (`https://packages.example.org`), announced by F-Droid indexes.
+    pub public_url: Option<String>,
 }
 
 impl Config {
@@ -270,6 +274,19 @@ impl Config {
                 .transpose()?,
         };
 
+        let public_url = match lookup("FORGESHELF_PUBLIC_URL").map(|v| v.trim().to_owned()) {
+            Some(url) if url.is_empty() => None,
+            Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                Some(url.trim_end_matches('/').to_owned())
+            }
+            Some(url) => {
+                return Err(format!(
+                    "FORGESHELF_PUBLIC_URL must start with http:// or https://, got {url:?}"
+                ));
+            }
+            None => None,
+        };
+
         let config = Self {
             bind_addr,
             database_url,
@@ -285,6 +302,7 @@ impl Config {
             trusted_proxy,
             storage,
             cache_policy,
+            public_url,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -358,6 +376,19 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn the_public_url_is_checked_and_trimmed() {
+        assert_eq!(config(&[DB, JWT]).unwrap().public_url, None);
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_PUBLIC_URL", "https://pkg.example.org/"),
+        ])
+        .unwrap();
+        assert_eq!(c.public_url.as_deref(), Some("https://pkg.example.org"));
+        assert!(config(&[DB, JWT, ("FORGESHELF_PUBLIC_URL", "pkg.example.org")]).is_err());
+    }
 
     #[test]
     fn cache_limits_are_read_with_units() {

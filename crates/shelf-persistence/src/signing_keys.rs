@@ -23,11 +23,14 @@ fn from_row(row: signing_key::Model) -> SigningKey {
     }
 }
 
-#[async_trait]
-impl SigningKeyRepository for SeaOrmRepository {
-    async fn instance_signing_key(&self) -> Result<Option<SigningKey>> {
+const OPENPGP: &str = "openpgp";
+const JAR: &str = "jar";
+
+impl SeaOrmRepository {
+    async fn instance_key(&self, kind: &str) -> Result<Option<SigningKey>> {
         Ok(signing_key::Entity::find()
             .filter(signing_key::Column::ShelfId.is_null())
+            .filter(signing_key::Column::Kind.eq(kind))
             .order_by_desc(signing_key::Column::CreatedAt)
             .one(self.connection())
             .await
@@ -35,16 +38,18 @@ impl SigningKeyRepository for SeaOrmRepository {
             .map(from_row))
     }
 
-    async fn save_instance_signing_key(&self, key: NewSigningKey) -> Result<SigningKey> {
+    async fn save_instance_key(&self, kind: &str, key: NewSigningKey) -> Result<SigningKey> {
         let txn = self.begin_write().await?;
         signing_key::Entity::delete_many()
             .filter(signing_key::Column::ShelfId.is_null())
+            .filter(signing_key::Column::Kind.eq(kind))
             .exec(&txn)
             .await
             .map_err(map_db_err)?;
         let row = signing_key::ActiveModel {
             id: Set(Uuid::now_v7()),
             shelf_id: Set(None),
+            kind: Set(kind.to_owned()),
             fingerprint: Set(key.fingerprint),
             algorithm: Set(key.algorithm),
             public_key: Set(key.public_key),
@@ -56,5 +61,24 @@ impl SigningKeyRepository for SeaOrmRepository {
         .map_err(map_db_err)?;
         txn.commit().await.map_err(map_db_err)?;
         Ok(from_row(row))
+    }
+}
+
+#[async_trait]
+impl SigningKeyRepository for SeaOrmRepository {
+    async fn instance_signing_key(&self) -> Result<Option<SigningKey>> {
+        self.instance_key(OPENPGP).await
+    }
+
+    async fn save_instance_signing_key(&self, key: NewSigningKey) -> Result<SigningKey> {
+        self.save_instance_key(OPENPGP, key).await
+    }
+
+    async fn instance_jar_signing_key(&self) -> Result<Option<SigningKey>> {
+        self.instance_key(JAR).await
+    }
+
+    async fn save_instance_jar_signing_key(&self, key: NewSigningKey) -> Result<SigningKey> {
+        self.save_instance_key(JAR, key).await
     }
 }

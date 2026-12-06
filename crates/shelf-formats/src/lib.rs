@@ -5,14 +5,18 @@
 //! only the bytes holding the package metadata are fetched, never the
 //! package payload.
 
+pub mod apk;
 pub mod apt;
 pub mod deb;
 mod error;
+pub mod fdroid;
 mod meta;
 mod output;
 pub mod rpm;
 pub mod rpm_repo;
 
 pub use error::FormatError;
-pub use meta::{DEB_PARSER_VERSION, RPM_PARSER_VERSION, parse_package, parser_versions};
+pub use meta::{
+    APK_PARSER_VERSION, DEB_PARSER_VERSION, RPM_PARSER_VERSION, parse_package, parser_versions,
+};
 pub use output::File;

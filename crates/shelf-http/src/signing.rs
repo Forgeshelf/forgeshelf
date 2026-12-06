@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use shelf_core::repository::SigningKeyRepository;
 use shelf_core::signing::NewSigningKey;
 use shelf_signing::Signer;
+use shelf_signing::jar::JarSigner;
 
 use crate::config::Config;
 
@@ -11,6 +12,9 @@ use crate::config::Config;
 pub struct InstanceKey {
     pub signer: Signer,
     pub created_at: DateTime<Utc>,
+    /// Signs F-Droid indexes; clients pin its certificate fingerprint.
+    pub jar: JarSigner,
+    pub jar_created_at: DateTime<Utc>,
 }
 
 const USER_ID: &str = "Forgeshelf repository signing key";
@@ -75,5 +79,53 @@ pub async fn load_instance_key(
             "FORGESHELF_SIGNING_KEY_PASSPHRASE not set: the signing key is stored unprotected"
         );
     }
-    Ok(InstanceKey { signer, created_at })
+    let (jar, jar_created_at) = load_jar_key(repo, passphrase).await?;
+    Ok(InstanceKey {
+        signer,
+        created_at,
+        jar,
+        jar_created_at,
+    })
+}
+
+const JAR_COMMON_NAME: &str = "Forgeshelf F-Droid repository";
+
+/// The stored F-Droid signing key, else a new one (stored). Like the
+/// OpenPGP key, protected by the passphrase when one is set.
+async fn load_jar_key(
+    repo: &dyn SigningKeyRepository,
+    passphrase: Option<&str>,
+) -> Result<(JarSigner, DateTime<Utc>), String> {
+    let stored = repo
+        .instance_jar_signing_key()
+        .await
+        .map_err(|e| format!("reading the F-Droid signing key failed: {e}"))?;
+    let (jar, created_at, fresh) = match stored {
+        Some(k) => {
+            let jar = JarSigner::import(&k.secret_key, passphrase)
+                .map_err(|e| format!("stored F-Droid signing key {}: {e}", k.fingerprint))?;
+            let unprotected =
+                passphrase.is_some() && !k.secret_key.contains("ENCRYPTED PRIVATE KEY");
+            (jar, k.created_at, unprotected)
+        }
+        None => {
+            let jar = JarSigner::generate(JAR_COMMON_NAME).map_err(|e| e.to_string())?;
+            log::info!("generated the F-Droid signing key {}", jar.fingerprint());
+            (jar, Utc::now(), true)
+        }
+    };
+    if !fresh {
+        return Ok((jar, created_at));
+    }
+    let saved = repo
+        .save_instance_jar_signing_key(NewSigningKey {
+            fingerprint: jar.fingerprint(),
+            algorithm: jar.algorithm(),
+            public_key: jar.certificate_pem(),
+            secret_key: jar.export(passphrase).map_err(|e| e.to_string())?,
+            created_at: Some(created_at),
+        })
+        .await
+        .map_err(|e| format!("storing the F-Droid signing key failed: {e}"))?;
+    Ok((jar, saved.created_at))
 }

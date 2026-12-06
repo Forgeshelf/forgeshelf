@@ -248,13 +248,14 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 5.6 Écrire la page Cache et Stats : taille, taux de hit, téléchargements par package
 
 ### Phase 6 — Android / F-Droid (≈ 6 j)
-- [ ] 6.1 Écrire le parser APK par Range : EOCD → central directory → `AndroidManifest.xml` → APK Signing Block (certificat signataire)
-- [ ] 6.2 Extraire l'icône (lazy, mise en cache)
-- [ ] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
-- [ ] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
-- [ ] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
-- [ ] 6.6 Tester avec le client F-Droid ou Droid-ify sur un émulateur, en anonyme puis avec authentification
-- [ ] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
+- [x] 6.1 Écrire le parser APK par Range : EOCD → central directory → `AndroidManifest.xml` → APK Signing Block (certificat signataire)
+- [x] 6.2 Extraire l'icône (lazy, mise en cache)
+- [x] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
+- [x] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
+- [x] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
+- [x] 6.6 Tester avec un vrai client F-Droid, en anonyme puis avec authentification : fdroidcl (index, fiche, téléchargement de l'APK vérifié) et vérification JAR de la JVM contre l'empreinte publiée, en podman (`task test:clients`)
+- [ ] 6.6b Tester le client F-Droid officiel ou Droid-ify sur un émulateur Android (ajout du dépôt par URL avec empreinte, installation), en anonyme puis avec authentification
+- [x] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
 
 ### Phase 7 — Exploitation (≈ 4 j)
 - [ ] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
@@ -269,6 +270,9 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [ ] 8.0c Ajouter la shelf automatique par source (`/gh/{owner}/{repo}/…`), désactivable
 - [ ] 8.0d Permettre de restreindre un token de lecture à certaines shelves
 - [ ] 8.0e Permettre en option une clé de signature par shelf
+
+### Phase 8b — Authentification externe (exploration, ≈ 2 j)
+- [ ] 8b.1 Explorer la connexion via LDAP, OIDC et OAuth2 : bibliothèques Rust disponibles, correspondance des groupes et claims avec les rôles et les grants casbin, création des comptes à la première connexion, cohabitation avec les comptes locaux, impact sur les tokens de lecture ; conclure par une recommandation et un découpage en tâches
 
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
 - [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)

@@ -89,6 +89,11 @@ async fn build(
     hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    let icons = shelf_http::icons::IconCache::new(
+        shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    );
     test::init_service(
         App::new()
             .app_data(web::Data::new(repo))
@@ -97,6 +102,7 @@ async fn build(
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(icons))
             .app_data(web::Data::new(shelf_core::cache::CachePolicy {
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),
@@ -127,11 +133,16 @@ pub fn token(user: &User) -> String {
 /// One key per test binary: generating is cheap, but keep tests fast.
 pub fn test_key() -> InstanceKey {
     static SIGNER: std::sync::OnceLock<shelf_signing::Signer> = std::sync::OnceLock::new();
+    static JAR: std::sync::OnceLock<shelf_signing::jar::JarSigner> = std::sync::OnceLock::new();
     InstanceKey {
         signer: SIGNER
             .get_or_init(|| shelf_signing::Signer::generate("test <test@example.test>").unwrap())
             .clone(),
         created_at: chrono::Utc::now(),
+        jar: JAR
+            .get_or_init(|| shelf_signing::jar::JarSigner::generate("test").unwrap())
+            .clone(),
+        jar_created_at: chrono::Utc::now(),
     }
 }
 
@@ -212,8 +223,15 @@ impl shelf_forge::Forge for FileForge {
             .collect())
     }
 
-    fn range_reader(&self, _: &str) -> Box<dyn shelf_core::range::RangeReader> {
-        unimplemented!("not indexed in these tests")
+    fn range_reader(&self, url: &str) -> Box<dyn shelf_core::range::RangeReader> {
+        Box::new(
+            self.files
+                .lock()
+                .unwrap()
+                .get(url)
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     async fn download(&self, url: &str) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {

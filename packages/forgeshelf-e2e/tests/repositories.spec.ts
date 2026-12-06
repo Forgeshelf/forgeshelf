@@ -55,6 +55,21 @@ test('installation commands point at the served repository and its key', async (
   await expect(snippet).toContainText('Suites: prerelease');
 });
 
+test('the F-Droid card gives an address that serves the signed index', async ({ page, request }) => {
+  await signIn(page);
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  const fdroid = page.getByTestId('install-fdroid');
+  await fdroid.getByRole('button', { name: 'Install' }).click();
+  await expect(page.getByTestId('fdroid-qr').locator('svg')).toBeVisible();
+  const address = (await page.getByTestId('snippet-fdroid').textContent()) ?? '';
+  const key = await (await request.get('/api/v1/signing-key')).json();
+  expect(address).toContain(`?fingerprint=${key.fdroid.fingerprint.toUpperCase()}`);
+  const repo = address.split('?')[0];
+  const entry = await request.get(`${repo}/entry.jar`);
+  expect(entry.status()).toBe(200);
+  expect(entry.headers()['content-type']).toBe('application/java-archive');
+});
+
 const REPOMD = '/rpm/stable/repodata/repomd.xml';
 
 function basic(token: string) {

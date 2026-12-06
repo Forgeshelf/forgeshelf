@@ -183,6 +183,22 @@ describe('SourceDetailView', () => {
     }
   });
 
+  it('shows the icon of indexed Android packages, and hides a missing one', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue(source);
+    const indexed: IndexStatus = { status: 'indexed', package: 'org.example', version: '1', arch: 'all' };
+    const r = release('v1', 2, false, indexed);
+    r.assets[0] = { ...r.assets[0], name: 'app.apk', format: 'apk', sha256: 'cd'.repeat(32) };
+    vi.spyOn(client, 'listReleases').mockResolvedValue([r]);
+    const wrapper = await mountDetail();
+    for (const title of wrapper.findAll('.v-expansion-panel-title')) await title.trigger('click');
+    await flushPromises();
+    const icons = wrapper.findAll('[data-test="apk-icon"]');
+    expect(icons).toHaveLength(1);
+    expect(icons[0].attributes('src')).toBe(`/api/v1/assets/${'cd'.repeat(32)}/icon`);
+    await icons[0].trigger('error');
+    expect(wrapper.find('[data-test="apk-icon"]').exists()).toBe(false);
+  });
+
   it('explains an empty list before the first check', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue({ ...source, lastPolledAt: null });
     vi.spyOn(client, 'listReleases').mockResolvedValue([]);

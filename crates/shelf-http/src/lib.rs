@@ -11,6 +11,7 @@ pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod handlers;
+pub mod icons;
 pub mod janitor;
 pub mod rbac;
 pub mod request_id;
@@ -57,6 +58,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route(web::head().to(handlers::repos::rpm)),
         )
         .service(
+            web::resource("/fdroid/{tail:.*}")
+                .route(web::get().to(handlers::repos::fdroid))
+                .route(web::head().to(handlers::repos::fdroid)),
+        )
+        .service(
             web::resource("/s/{shelf}/{format}/{tail:.*}")
                 .route(web::get().to(handlers::repos::shelf))
                 .route(web::head().to(handlers::repos::shelf)),
@@ -84,6 +90,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}", web::delete().to(handlers::tokens::revoke)),
                 )
                 .route("/cache", web::get().to(handlers::cache_stats::get))
+                .route("/assets/{sha256}/icon", web::get().to(handlers::icons::get))
                 .service(
                     web::scope("/tasks")
                         .route("", web::get().to(handlers::tasks::list))

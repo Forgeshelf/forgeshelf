@@ -136,9 +136,10 @@
     "indexRetry": "{error}: retried {when}",
     "indexFinal": "{error}: not retried, the file is not a valid package",
     "indexPendingHint": "The header is read from GitHub without downloading the package.",
-    "indexUnsupportedHint": "Android packages are parsed in a later version.",
+    "indexUnsupportedHint": "This package format has no parser.",
     "storedReleases": "no release | 1 release | {n} releases",
-    "storedPackages": "no package stored | 1 package stored | {n} packages stored"
+    "storedPackages": "no package stored | 1 package stored | {n} packages stored",
+    "icon": "Application icon"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -176,7 +177,6 @@
     "sources": "Sources",
     "noSources": "No source publishes {ext} files yet.",
     "addSource": "Add a source",
-    "fdroidLater": "Android packages are published in a later version.",
     "signingKey": "Signing key",
     "createdOn": "created on {date}",
     "signingKeyHint": "Repository metadata is signed with this OpenPGP key. Clients import the public key; check its fingerprint.",
@@ -204,8 +204,13 @@
       "withToken": "With a read token",
       "tokenHint": "Replace {placeholder} with a read token: tokens are shown only when created.",
       "createToken": "Create a token",
-      "copy": "Copy the commands"
-    }
+      "copy": "Copy the commands",
+      "fdroidHint": "In the F-Droid client: Settings, Repositories, add a repository, then paste this address or scan the code. The fingerprint in it lets the client check the repository.",
+      "fdroidTokenHint": "The client asks for credentials when the address holds none: user token, password the read token.",
+      "qr": "QR code of the repository address"
+    },
+    "fdroidKey": "F-Droid repository fingerprint",
+    "fdroidKeyHint": "SHA-256 of the certificate signing the F-Droid indexes (RSA, JAR signature). F-Droid clients check it when the repository is added, then on every update."
   },
   "tokens": {
     "title": "Read tokens",

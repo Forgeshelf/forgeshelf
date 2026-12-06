@@ -102,9 +102,20 @@ async fn main() -> std::io::Result<()> {
     let forge = Arc::new(
         shelf_forge::GitHub::new(&github.base_url, config.github_token.clone()).map_err(fatal)?,
     );
+    if config.public_url.is_none() {
+        log::warn!(
+            "FORGESHELF_PUBLIC_URL not set: F-Droid indexes announce a relative address, \
+             from which F-Droid clients cannot download"
+        );
+    }
     if config.github_token.is_none() {
         log::warn!("FORGESHELF_GITHUB_TOKEN not set: GitHub allows 60 requests per hour");
     }
+    let icons = web::Data::new(shelf_http::icons::IconCache::new(
+        store.clone(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
     let cache = Arc::new(shelf_http::cache::PackageCache::new(
         store,
         forge.clone(),
@@ -131,10 +142,11 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             forge.clone(),
         )),
-        Arc::new(shelf_sync::Publisher::new(
-            Arc::new(repo.clone()),
-            signing.signer.clone(),
-        )),
+        Arc::new(
+            shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
+                .with_public_url(config.public_url.clone())
+                .with_jar_signer(signing.jar.clone()),
+        ),
         janitor,
         index.clone(),
         hub.clone(),
@@ -191,6 +203,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(forge_data.clone())
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
+            .app_data(icons.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

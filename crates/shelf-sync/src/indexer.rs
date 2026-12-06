@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use shelf_core::package::{IndexJob, ParserVersions};
-use shelf_core::range::LadderReader;
 use shelf_core::repository::{PackageMetaRepository, PersistenceError};
 use shelf_forge::Forge;
 use tokio::task::JoinSet;
@@ -111,8 +110,12 @@ async fn index_one(
     forge: Arc<dyn Forge>,
     job: IndexJob,
 ) -> bool {
-    let mut reader = LadderReader::new(forge.range_reader(&job.download_url));
-    let outcome = shelf_formats::parse_package(job.key.format, &mut reader).await;
+    let (outcome, requests) = shelf_formats::parse_package(
+        job.key.format,
+        forge.range_reader(&job.download_url),
+        job.size,
+    )
+    .await;
     let stored = match outcome {
         Ok(meta) => {
             log::debug!(
@@ -121,7 +124,7 @@ async fn index_one(
                 meta.summary.name,
                 meta.summary.version,
                 meta.summary.arch,
-                reader.requests()
+                requests
             );
             match repo.store_package_meta(&job.key, meta).await {
                 Ok(()) => Ok(true),

@@ -19,6 +19,7 @@ use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
 use shelf_formats::apt::{self, AptPackage, Suite};
 use shelf_formats::deb::DebControl;
+use shelf_formats::fdroid::{self, FdroidPackage, FdroidRepo};
 use shelf_formats::rpm::RpmHeader;
 use shelf_formats::rpm_repo::{self, RpmPackage};
 use shelf_signing::{Signer, SigningError};
@@ -75,6 +76,12 @@ pub struct Publisher<R> {
     repo: Arc<R>,
     signer: Signer,
     versions: ParserVersions,
+    /// `https://packages.example.org`: F-Droid indexes announce their
+    /// address; relative without it.
+    public_url: Option<String>,
+    /// Signs `entry.jar` and `index-v1.jar`; without it (tests), only the
+    /// JSON files are published.
+    jar: Option<shelf_signing::jar::JarSigner>,
 }
 
 impl<R: PublishRepository> Publisher<R> {
@@ -83,7 +90,23 @@ impl<R: PublishRepository> Publisher<R> {
             repo,
             signer,
             versions: shelf_formats::parser_versions(),
+            public_url: None,
+            jar: None,
         }
+    }
+
+    /// The key signing F-Droid indexes.
+    #[must_use]
+    pub fn with_jar_signer(mut self, jar: shelf_signing::jar::JarSigner) -> Self {
+        self.jar = Some(jar);
+        self
+    }
+
+    /// The address clients reach the server at, without a trailing slash.
+    #[must_use]
+    pub fn with_public_url(mut self, url: Option<String>) -> Self {
+        self.public_url = url.map(|u| u.trim_end_matches('/').to_owned());
+        self
     }
 
     /// Every channel of every shelf. One channel failing (unreadable header,
@@ -108,9 +131,6 @@ impl<R: PublishRepository> Publisher<R> {
         channel: Channel,
         now: DateTime<Utc>,
     ) -> Result<PublishOutcome, PublishError> {
-        if shelf.format == ShelfFormat::Fdroid {
-            return Ok(PublishOutcome::Unsupported);
-        }
         let repo = &*self.repo;
         let content = shelf_content(shelf, channel, &self.versions, repo, repo, repo, repo).await?;
         if !content.is_complete() {
@@ -127,7 +147,7 @@ impl<R: PublishRepository> Publisher<R> {
         let files = match shelf.format {
             ShelfFormat::Apt => self.apt_files(channel, &content, now).await?,
             ShelfFormat::Rpm => self.rpm_files(&content, now).await?,
-            ShelfFormat::Fdroid => unreachable!("returned above"),
+            ShelfFormat::Fdroid => self.fdroid_files(shelf, channel, &content, now).await?,
         };
         let packages = content.packages.len();
         repo.publish_snapshot(NewSnapshot {
@@ -144,8 +164,10 @@ impl<R: PublishRepository> Publisher<R> {
     fn fingerprint(&self, shelf: &Shelf, channel: Channel, content: &ShelfContent) -> String {
         let mut h = Sha256::new();
         h.update(format!(
-            "generator {GENERATOR_VERSION}\nkey {}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
+            "generator {GENERATOR_VERSION}\nkey {}\njar {:?}\nurl {:?}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
             self.signer.fingerprint(),
+            self.jar.as_ref().map(shelf_signing::jar::JarSigner::fingerprint),
+            self.public_url,
             shelf.format.as_str(),
             shelf.slug,
             channel.as_str(),
@@ -213,6 +235,62 @@ impl<R: PublishRepository> Publisher<R> {
         Ok(apt::build_suite(&suite, &packages, &self.signer)?)
     }
 
+    async fn fdroid_files(
+        &self,
+        shelf: &Shelf,
+        channel: Channel,
+        content: &ShelfContent,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<shelf_formats::File>, PublishError> {
+        let manifests: Vec<shelf_formats::apk::ApkManifest> = self.meta(content).await?;
+        let packages: Vec<FdroidPackage> = content
+            .packages
+            .iter()
+            .zip(manifests)
+            .map(|(p, manifest)| FdroidPackage {
+                manifest,
+                path: fdroid::apk_path(&p.asset.sha256, &p.asset.name),
+                size: p.asset.size,
+                sha256: p.asset.sha256.clone(),
+                repo: p.repo.clone(),
+                published_at: p.published_at,
+            })
+            .collect();
+        let path = fdroid_repo_path(shelf, channel);
+        let repo = FdroidRepo {
+            name: match channel {
+                Channel::Stable => ORIGIN.to_owned(),
+                Channel::Prerelease => format!("{ORIGIN} (prereleases)"),
+            },
+            description: format!(
+                "{ORIGIN} {} Android packages from forge releases",
+                channel.as_str()
+            ),
+            address: format!("{}{path}", self.public_url.as_deref().unwrap_or("")),
+            timestamp: now,
+        };
+        let mut files = fdroid::build_index(&repo, &packages);
+        if let Some(jar) = &self.jar {
+            let mut jars = Vec::new();
+            for (json, jar_name) in [
+                ("entry.json", "entry.jar"),
+                ("index-v1.json", "index-v1.jar"),
+            ] {
+                let content = &files
+                    .iter()
+                    .find(|f| f.path == json)
+                    .expect("generated")
+                    .bytes;
+                jars.push(shelf_formats::File {
+                    path: jar_name.into(),
+                    bytes: jar.sign_jar(&[(json, content)])?,
+                });
+            }
+            files.extend(jars);
+        }
+        Ok(files)
+    }
+
     async fn rpm_files(
         &self,
         content: &ShelfContent,
@@ -231,5 +309,20 @@ impl<R: PublishRepository> Publisher<R> {
             })
             .collect();
         Ok(rpm_repo::build_repo(&packages, now, &self.signer)?)
+    }
+}
+
+/// Where an F-Droid shelf channel is served: `/fdroid/repo` for the
+/// default shelf's stable channel, `/fdroid/prerelease/repo` for its
+/// prereleases, under `/s/{slug}` for other shelves.
+pub fn fdroid_repo_path(shelf: &Shelf, channel: Channel) -> String {
+    let root = if shelf.slug == "default" {
+        "/fdroid".to_owned()
+    } else {
+        format!("/s/{}/fdroid", shelf.slug)
+    };
+    match channel {
+        Channel::Stable => format!("{root}/repo"),
+        Channel::Prerelease => format!("{root}/prerelease/repo"),
     }
 }

@@ -1,12 +1,15 @@
 // End-to-end check with the real package managers.
 //
-// Starts a Forgeshelf instance on a throw-away SQLite database, watches a
-// real GitHub repository (cli/cli: .deb and .rpm), waits until both
-// repositories are published, then installs the package with apt (Debian 13)
-// and dnf (Fedora 43) in podman containers: anonymously, then with a read
-// token once the repositories are private.
+// Starts a Forgeshelf instance on a throw-away SQLite database, watches real
+// GitHub repositories (cli/cli: .deb and .rpm; LibChecker: .apk), waits
+// until the repositories are published, then in podman containers:
+// installs the package with apt (Debian 13) and dnf (Fedora 43), reads the
+// F-Droid repository with fdroidcl (index, then the APK) and checks the JAR
+// signatures of the F-Droid index with the JVM against the published
+// fingerprint. Anonymously, then with a read token once the repositories
+// are private.
 //
-// Needs network access (GitHub, Debian and Fedora mirrors) and podman.
+// Needs network access (GitHub, Debian, Fedora and Go mirrors) and podman.
 // Run with `task test:clients`.
 
 import { spawn } from 'bun';
@@ -17,7 +20,10 @@ import { join } from 'node:path';
 const PORT = Number(process.env.CLIENT_E2E_PORT ?? 18090);
 const API = `http://127.0.0.1:${PORT}`;
 const REPO = { owner: 'cli', repo: 'cli', binary: 'gh' };
+const APK = { owner: 'LibChecker', repo: 'LibChecker', id: 'com.absinthe.libchecker' };
 const DEBIAN = 'docker.io/library/debian:13';
+const GOLANG = 'docker.io/library/golang:1-trixie';
+const JDK = 'docker.io/library/eclipse-temurin:25-jdk';
 const FEDORA = 'registry.fedoraproject.org/fedora:43';
 const PUBLISH_TIMEOUT_MS = 5 * 60_000;
 
@@ -90,14 +96,90 @@ function dnfScript(token?: string): string {
   `;
 }
 
+/** fdroidcl, a third-party F-Droid client: index, app details, download
+ *  (it checks the APK size and SHA-256 against the index). */
+function fdroidclScript(token?: string): string {
+  const url = token ? `http://token:${token}@127.0.0.1:${PORT}/fdroid/repo` : `${API}/fdroid/repo`;
+  return `
+    code=$(curl -s -o /dev/null -w '%{http_code}' ${API}/fdroid/repo/index-v1.jar)
+    echo "anonymous index-v1.jar: $code"
+    ${token ? '[ "$code" = 401 ]' : '[ "$code" = 200 ]'}
+    GOFLAGS=-buildvcs=false go install mvdan.cc/fdroidcl@latest 2>/dev/null
+    export PATH="$PATH:$(go env GOPATH)/bin" XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache
+    mkdir -p /tmp/cfg/fdroidcl
+    printf '[[repos]]\\nid = "forgeshelf"\\nurl = "${url}"\\nenabled = true\\n' > /tmp/cfg/fdroidcl/config.toml
+    fdroidcl update
+    fdroidcl show ${APK.id}
+    ${
+      token
+        ? `# fdroidcl downloads from the address the index announces, without
+    # the credentials of the repository URL (the F-Droid client sends them):
+    # download with the token, and check the APK against the index.
+    curl -fsS -u token:${token} ${API}/fdroid/repo/index-v1.json -o index.json
+    apk=$(grep -o '"apkName":"[^"]*"' index.json | head -1 | cut -d'"' -f4)
+    hash=$(grep -o '"hash":"[^"]*"' index.json | head -1 | cut -d'"' -f4)
+    curl -fsS -u token:${token} "${API}/fdroid/repo/$apk" -o app.apk
+    echo "$hash  app.apk" | sha256sum -c -`
+        : `fdroidcl download ${APK.id}
+    find /tmp/cache -name '*.apk' -exec ls -l {} +`
+    }
+  `;
+}
+
+/** The JVM's JAR verification (as Android's): every index entry signed
+ *  by the certificate whose SHA-256 the API publishes. The JVM fetches the
+ *  JARs itself (the image has no curl). */
+function jarScript(fingerprint: string, token?: string): string {
+  const auth = token ? `Basic ${Buffer.from(`token:${token}`).toString('base64')}` : '';
+  return `
+    cd /tmp
+    cat > Verify.java <<'JAVA'
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.jar.JarFile;
+public class Verify {
+  public static void main(String[] args) throws Exception {
+    var http = HttpClient.newHttpClient();
+    for (String name : new String[] {"entry.jar", "index-v1.jar"}) {
+      var req = HttpRequest.newBuilder(URI.create(args[1] + "/" + name));
+      if (args.length > 2) req.header("Authorization", args[2]);
+      var resp = http.send(req.build(), HttpResponse.BodyHandlers.ofFile(Path.of(name)));
+      if (resp.statusCode() != 200) throw new Exception(name + ": HTTP " + resp.statusCode());
+      try (JarFile jar = new JarFile(name, true)) {
+        var entries = jar.entries();
+        while (entries.hasMoreElements()) {
+          var e = entries.nextElement();
+          if (e.getName().startsWith("META-INF/")) continue;
+          jar.getInputStream(e).readAllBytes();
+          var certs = e.getCertificates();
+          if (certs == null) throw new Exception(name + ": " + e.getName() + " is not signed");
+          var fp = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certs[0].getEncoded()));
+          if (!fp.equals(args[0])) throw new Exception(name + ": signed by " + fp);
+          System.out.println(name + ": " + e.getName() + " signed by " + fp);
+        }
+      }
+    }
+  }
+}
+JAVA
+    java Verify.java ${fingerprint} ${API}/fdroid/repo ${auth ? `'${auth}'` : ''}
+  `;
+}
+
 async function waitForPublication(session: string) {
   const deadline = Date.now() + PUBLISH_TIMEOUT_MS;
   for (;;) {
     const shelves = await api<
       { format: string; channels: { stable: { published: { packages: number } | null; pending: number } } }[]
     >('/api/v1/shelves', { token: session });
-    const ready = ['apt', 'rpm'].map((f) => shelves.find((s) => s.format === f)!.channels.stable);
-    console.log(ready.map((c, i) => `${['apt', 'rpm'][i]}: ${c.published?.packages ?? 0} published, ${c.pending} pending`).join(' · '));
+    const formats = ['apt', 'rpm', 'fdroid'];
+    const ready = formats.map((f) => shelves.find((s) => s.format === f)!.channels.stable);
+    console.log(ready.map((c, i) => `${formats[i]}: ${c.published?.packages ?? 0} published, ${c.pending} pending`).join(' · '));
     if (ready.every((c) => (c.published?.packages ?? 0) > 0 && c.pending === 0)) return;
     if (Date.now() > deadline) throw new Error('repositories not published in time');
     await Bun.sleep(3000);
@@ -113,6 +195,8 @@ const backend = spawn(['cargo', 'run', '-q', '-p', 'shelf-http'], {
     BIND_ADDR: `127.0.0.1:${PORT}`,
     FORGESHELF_ADMIN_PASSWORD: 'admin',
     FORGESHELF_STORAGE_PATH: join(work, 'cache'),
+    // F-Droid clients download from the address the index announces.
+    FORGESHELF_PUBLIC_URL: API,
     RUST_LOG: process.env.RUST_LOG ?? 'info',
   },
   stdout: Bun.file(join(work, 'backend.log')),
@@ -150,16 +234,26 @@ try {
       keepReleases: 1,
     }),
   });
+  await api('/api/v1/sources', {
+    method: 'POST',
+    token: session,
+    body: JSON.stringify({ owner: APK.owner, repo: APK.repo, formats: ['apk'], keepReleases: 1 }),
+  });
   await waitForPublication(session);
+  const { fdroid } = await api<{ fdroid: { fingerprint: string } }>('/api/v1/signing-key');
 
   log('apt on Debian 13, anonymous');
   await container(DEBIAN, aptScript());
   log('dnf on Fedora 43, anonymous');
   await container(FEDORA, dnfScript());
+  log('fdroidcl, anonymous');
+  await container(GOLANG, fdroidclScript());
+  log('F-Droid index signatures (JVM), anonymous');
+  await container(JDK, jarScript(fdroid.fingerprint));
 
   log('private repositories, read token');
   const shelves = await api<{ id: string; format: string }[]>('/api/v1/shelves', { token: session });
-  for (const shelf of shelves.filter((s) => s.format !== 'fdroid')) {
+  for (const shelf of shelves) {
     await api(`/api/v1/shelves/${shelf.id}/visibility`, {
       method: 'PUT',
       token: session,
@@ -176,6 +270,10 @@ try {
   await container(DEBIAN, aptScript(secret));
   log('dnf on Fedora 43, with the token');
   await container(FEDORA, dnfScript(secret));
+  log('fdroidcl, with the token');
+  await container(GOLANG, fdroidclScript(secret));
+  log('F-Droid index signatures (JVM), with the token');
+  await container(JDK, jarScript(fdroid.fingerprint, secret));
 
   log('all clients installed the package');
 } catch (e) {

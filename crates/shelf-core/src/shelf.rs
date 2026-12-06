@@ -99,8 +99,8 @@ pub fn select<'a>(
 /// Debian and RPM names of the same architectures.
 const ARCH_ALIASES: &[&[&str]] = &[
     &["amd64", "x86_64", "x86-64"],
-    &["arm64", "aarch64"],
-    &["armhf", "armv7hl", "armv7l"],
+    &["arm64", "aarch64", "arm64-v8a"],
+    &["armhf", "armv7hl", "armv7l", "armeabi-v7a"],
     &["armel", "armv6hl", "armv6l"],
     &["i386", "i686", "i586", "x86"],
     &["ppc64el", "ppc64le"],
@@ -109,8 +109,12 @@ const ARCH_ALIASES: &[&[&str]] = &[
 
 /// Whether a package of architecture `arch` passes the source's
 /// `architectures` rule (empty: everything). Architecture-independent
-/// packages always pass.
+/// packages always pass; an Android package lists its ABIs
+/// (`arm64-v8a,armeabi-v7a`) and passes when one of them does.
 pub fn arch_matches(wanted: &[String], arch: &str) -> bool {
+    if arch.contains(',') {
+        return arch.split(',').any(|a| arch_matches(wanted, a.trim()));
+    }
     if wanted.is_empty() || matches!(arch, "all" | "noarch") {
         return true;
     }
@@ -129,6 +133,8 @@ pub struct ShelfPackage {
     pub source_id: Uuid,
     pub repo: String,
     pub tag: String,
+    /// When the release holding the package was published.
+    pub published_at: chrono::DateTime<chrono::Utc>,
     pub asset: Asset,
     pub summary: PackageSummary,
 }
@@ -158,6 +164,7 @@ impl ShelfContent {
                         source_id: selected.source.id,
                         repo: format!("{}/{}", selected.source.owner, selected.source.repo),
                         tag: selected.release.tag.clone(),
+                        published_at: selected.release.published_at,
                         asset: selected.asset.clone(),
                         summary,
                     });
@@ -399,6 +406,14 @@ mod tests {
         let mut src = source(rules());
         src.enabled = false;
         assert!(select(&src, &releases(), PackageFormat::Deb, Channel::Stable).is_empty());
+    }
+
+    #[test]
+    fn android_abi_lists_match_when_one_abi_does() {
+        let wanted = vec!["arm64".to_owned()];
+        assert!(arch_matches(&wanted, "arm64-v8a,armeabi-v7a"));
+        assert!(!arch_matches(&wanted, "x86,armeabi-v7a"));
+        assert!(arch_matches(&["armhf".to_owned()], "armeabi-v7a"));
     }
 
     #[test]

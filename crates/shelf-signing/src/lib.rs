@@ -4,6 +4,8 @@
 //! Signatures are made in Rust (rPGP): no `gpg` binary, no keyring on disk.
 //! Packages are never re-signed; only the repository metadata is.
 
+pub mod jar;
+
 use pgp::composed::{
     ArmorOptions, CleartextSignedMessage, Deserializable, DetachedSignature, EncryptionCaps,
     KeyType, SecretKeyParamsBuilder, SignedPublicKey, SignedSecretKey,
@@ -20,6 +22,8 @@ pub enum SigningError {
     Passphrase,
     #[error("signing failed: {0}")]
     Sign(String),
+    #[error("invalid F-Droid signing key: {0}")]
+    JarKey(String),
 }
 
 /// An OpenPGP key that signs repository metadata.
