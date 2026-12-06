@@ -231,3 +231,68 @@ async fn token_requests_are_validated_and_restricted() {
         404
     );
 }
+
+#[actix_web::test]
+async fn tokens_of_a_disabled_account_stop_working() {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, IntoActiveModel};
+
+    let repo = common::repo().await;
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let maintainer = common::create_user(&repo, "ops", Role::Admin).await;
+    let session = common::token(&maintainer);
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let app = common::app(repo.clone()).await;
+    test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &format!("/api/v1/shelves/{}/visibility", apt.id),
+            Some(&session),
+            Some(json!({"visibility": "private"})),
+        ),
+    )
+    .await;
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/read-tokens",
+            Some(&session),
+            Some(json!({"name": "ci"})),
+        ),
+    )
+    .await;
+    let secret = test::read_body_json::<Value, _>(resp).await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_release = "/apt/dists/stable/InRelease";
+    assert_eq!(
+        test::call_service(&app, basic(in_release, &secret))
+            .await
+            .status(),
+        200
+    );
+
+    let mut row = shelf_persistence::entity::user::Entity::find_by_id(maintainer.id)
+        .one(repo.connection())
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    row.disabled_at = Set(Some(Utc::now()));
+    row.update(repo.connection()).await.unwrap();
+    assert_eq!(
+        test::call_service(&app, basic(in_release, &secret))
+            .await
+            .status(),
+        401
+    );
+}

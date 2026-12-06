@@ -8,7 +8,7 @@ use chrono::{Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use shelf_core::access::Subject;
-use shelf_core::repository::{ReadTokenRepository, Result};
+use shelf_core::repository::{ReadTokenRepository, Result, UserRepository};
 use shelf_core::token::TOKEN_PREFIX;
 
 /// `last_used_at` is written at most this often per token.
@@ -49,11 +49,12 @@ fn basic_password(req: &HttpRequest) -> Option<String> {
 }
 
 /// The subject of a request to a package repository: the token's when
-/// valid Basic credentials carry one, anonymous otherwise.
-pub async fn repository_subject(
-    req: &HttpRequest,
-    repo: &dyn ReadTokenRepository,
-) -> Result<Subject> {
+/// valid Basic credentials carry one, anonymous otherwise. A token stops
+/// working when its creator's account is disabled.
+pub async fn repository_subject<R>(req: &HttpRequest, repo: &R) -> Result<Subject>
+where
+    R: ReadTokenRepository + UserRepository,
+{
     let Some(password) = basic_password(req) else {
         return Ok(Subject::Anonymous);
     };
@@ -62,6 +63,13 @@ pub async fn repository_subject(
         return Ok(Subject::Anonymous);
     };
     if !token.is_active(now) {
+        return Ok(Subject::Anonymous);
+    }
+    if repo
+        .find_user(token.created_by)
+        .await?
+        .is_none_or(|creator| creator.is_disabled())
+    {
         return Ok(Subject::Anonymous);
     }
     if token
