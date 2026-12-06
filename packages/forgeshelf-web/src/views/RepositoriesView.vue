@@ -8,6 +8,7 @@ import HintText from '@/components/HintText.vue';
 import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
+import { FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
 import { relativeTime } from '@/services/format';
 import { useAuth } from '@/store';
 
@@ -47,9 +48,9 @@ async function toggleVisibility() {
 }
 
 const FORMATS: Record<Shelf['format'], { title: string; icon: string; color: string; ext: string }> = {
-  apt: { title: 'APT', icon: 'mdi-debian', color: 'error', ext: '.deb' },
-  rpm: { title: 'RPM', icon: 'mdi-fedora', color: 'info', ext: '.rpm' },
-  fdroid: { title: 'F-Droid', icon: 'mdi-android', color: 'success', ext: '.apk' },
+  apt: { title: 'APT', icon: 'mdi-debian', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.apt], ext: '.deb' },
+  rpm: { title: 'RPM', icon: 'mdi-fedora', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.rpm], ext: '.rpm' },
+  fdroid: { title: 'F-Droid', icon: 'mdi-android', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.fdroid], ext: '.apk' },
 };
 
 const keyError = ref<string | null>(null);

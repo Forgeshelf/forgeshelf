@@ -1,7 +1,6 @@
 {
   "app": {
-    "name": "Forgeshelf",
-    "tagline": "Release-driven package proxy cache"
+    "name": "Forgeshelf"
   },
   "nav": {
     "home": "Dashboard",

@@ -8,6 +8,7 @@ import HintText from '@/components/HintText.vue';
 import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
+import { FORMAT_COLORS } from '@/services/formats';
 import { relativeTime } from '@/services/format';
 import { useAuth } from '@/store';
 
@@ -29,7 +30,6 @@ const deleting = ref(false);
 
 const snackbar = ref({ show: false, text: '', color: 'success' });
 
-const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 'success' };
 
 function message(e: unknown): string {
   return errorMessage(e, t);

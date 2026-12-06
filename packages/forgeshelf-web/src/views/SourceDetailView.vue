@@ -8,6 +8,7 @@ import HintText from '@/components/HintText.vue';
 import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
+import { FORMAT_COLORS } from '@/services/formats';
 import { formatBytes, intervalLabel, relativeTime } from '@/services/format';
 import { useAuth } from '@/store';
 
@@ -25,7 +26,6 @@ const saving = ref(false);
 const saveError = ref<string | null>(null);
 const snackbar = ref({ show: false, text: '', color: 'success' });
 
-const FORMAT_COLORS: Record<string, string> = { deb: 'error', rpm: 'info', apk: 'success' };
 
 const packageCount = computed(() => releases.value.reduce((n, r) => n + r.assets.length, 0));
 
