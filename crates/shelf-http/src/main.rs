@@ -136,10 +136,10 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             forge.clone(),
         )),
-        Arc::new(shelf_sync::Publisher::new(
-            Arc::new(repo.clone()),
-            signing.signer.clone(),
-        )),
+        Arc::new(
+            shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
+                .with_public_url(config.public_url.clone()),
+        ),
         janitor,
         index.clone(),
         hub.clone(),

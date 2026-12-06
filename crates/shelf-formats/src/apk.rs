@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shelf_core::range::{RangeError, RangeReader};
 
@@ -43,7 +43,7 @@ const ATTR_TARGET_SDK: u32 = 0x0101_0270;
 const ATTR_MAX_SDK: u32 = 0x0101_0271;
 
 /// What F-Droid needs from an APK.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApkManifest {
     /// Application id, e.g. `org.fdroid.fdroid`.

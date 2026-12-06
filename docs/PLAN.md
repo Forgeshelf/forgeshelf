@@ -250,7 +250,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 ### Phase 6 — Android / F-Droid (≈ 6 j)
 - [x] 6.1 Écrire le parser APK par Range : EOCD → central directory → `AndroidManifest.xml` → APK Signing Block (certificat signataire)
 - [x] 6.2 Extraire l'icône (lazy, mise en cache)
-- [ ] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
+- [x] 6.3 Écrire le générateur d'index F-Droid v2 (`index-v2.json`, `entry.json`) et v1 pour la compatibilité
 - [ ] 6.4 Signer l'index au format JAR (keystore de l'instance, empreinte affichée dans l'interface)
 - [ ] 6.5 Router `/fdroid/repo/...` vers la shelf `default` du format F-Droid
 - [ ] 6.6 Tester avec le client F-Droid ou Droid-ify sur un émulateur, en anonyme puis avec authentification

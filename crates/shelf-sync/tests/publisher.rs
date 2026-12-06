@@ -221,8 +221,16 @@ async fn every_shelf_and_channel_is_published() {
                 "prerelease",
                 PublishOutcome::Published { packages: 0 }
             ),
-            ("fdroid", "stable", PublishOutcome::Unsupported),
-            ("fdroid", "prerelease", PublishOutcome::Unsupported),
+            (
+                "fdroid",
+                "stable",
+                PublishOutcome::Published { packages: 0 }
+            ),
+            (
+                "fdroid",
+                "prerelease",
+                PublishOutcome::Published { packages: 0 }
+            ),
             ("rpm", "stable", PublishOutcome::Published { packages: 0 }),
             (
                 "rpm",
@@ -287,5 +295,148 @@ async fn a_failing_channel_does_not_stop_the_others() {
     assert_eq!(
         rpm_stable.2.as_ref().unwrap(),
         &PublishOutcome::Published { packages: 0 }
+    );
+}
+
+#[tokio::test]
+async fn android_packages_make_an_fdroid_index() {
+    let repo = Arc::new(repo().await);
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let src = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "org".into(),
+                repo: "app".into(),
+                enabled: true,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Apk],
+                    architectures: vec!["arm64".into()],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let apk = |tag: &str, sha: char| ReleaseData {
+        forge_release_id: tag.into(),
+        tag: tag.into(),
+        name: None,
+        prerelease: false,
+        published_at: Utc::now(),
+        assets: vec![AssetData {
+            forge_asset_id: tag.into(),
+            name: format!("app-{tag}.apk"),
+            size: 5000,
+            sha256: sha.to_string().repeat(64),
+            download_url: String::new(),
+            content_type: None,
+            format: PackageFormat::Apk,
+        }],
+    };
+    repo.sync_releases(src, vec![apk("v2", 'b'), apk("v1", 'a')])
+        .await
+        .unwrap();
+    for (sha, code, abi) in [('a', 1, "arm64-v8a"), ('b', 2, "arm64-v8a,x86_64")] {
+        let manifest = shelf_formats::apk::ApkManifest {
+            package_name: "org.example.app".into(),
+            version_code: code,
+            version_name: Some(format!("1.{code}")),
+            min_sdk: Some(24),
+            target_sdk: Some(35),
+            max_sdk: None,
+            label: None,
+            icon_resource: Some(0x7f08_0001),
+            permissions: vec!["android.permission.INTERNET".into()],
+            native_code: abi.split(',').map(str::to_owned).collect(),
+            signer_sha256: Some("c".repeat(64)),
+        };
+        let key = shelf_formats::parser_versions()
+            .key(PackageFormat::Apk, &sha.to_string().repeat(64))
+            .unwrap();
+        repo.store_package_meta(
+            &key,
+            ParsedMeta {
+                summary: PackageSummary {
+                    name: manifest.package_name.clone(),
+                    version: manifest.version(),
+                    arch: manifest.arch(),
+                },
+                data: serde_json::to_string(&manifest).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let publisher = Publisher::new(
+        repo.clone(),
+        Signer::generate("t <t@example.test>").unwrap(),
+    )
+    .with_public_url(Some("https://pkg.example.org/".into()));
+    let fdroid = repo
+        .find_shelf(ShelfFormat::Fdroid, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = publisher
+        .publish(&fdroid, Channel::Stable, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(outcome, PublishOutcome::Published { packages: 2 });
+
+    let snapshot = repo
+        .current_snapshot(fdroid.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    let v2_sha = snapshot.files["index-v2.json"].clone();
+    let v2: serde_json::Value =
+        serde_json::from_slice(&repo.blob(&v2_sha).await.unwrap().unwrap()).unwrap();
+    assert_eq!(v2["repo"]["address"], "https://pkg.example.org/fdroid/repo");
+    let app = &v2["packages"]["org.example.app"];
+    assert_eq!(app["metadata"]["name"]["en-US"], "app");
+    assert_eq!(app["metadata"]["sourceCode"], "https://github.com/org/app");
+    assert_eq!(
+        app["metadata"]["icon"]["en-US"]["name"],
+        format!("/icons/{}.png", "b".repeat(64))
+    );
+    let v = &app["versions"][&"b".repeat(64)];
+    assert_eq!(
+        v["file"]["name"],
+        format!("/pool/bb/{}/app-v2.apk", "b".repeat(64))
+    );
+    assert_eq!(v["manifest"]["versionCode"], 2);
+    assert_eq!(v["manifest"]["signer"]["sha256"][0], "c".repeat(64));
+    assert_eq!(
+        v["manifest"]["nativecode"],
+        serde_json::json!(["arm64-v8a", "x86_64"])
+    );
+
+    let entry_sha = snapshot.files["entry.json"].clone();
+    let entry: serde_json::Value =
+        serde_json::from_slice(&repo.blob(&entry_sha).await.unwrap().unwrap()).unwrap();
+    assert_eq!(entry["index"]["name"], "/index-v2.json");
+    assert_eq!(
+        entry["index"]["sha256"], v2_sha,
+        "entry.json points at the published index"
+    );
+    assert_eq!(entry["index"]["numPackages"], 1);
+
+    let v1_sha = snapshot.files["index-v1.json"].clone();
+    let v1: serde_json::Value =
+        serde_json::from_slice(&repo.blob(&v1_sha).await.unwrap().unwrap()).unwrap();
+    assert_eq!(v1["apps"][0]["suggestedVersionCode"], "2");
+    assert_eq!(
+        v1["packages"]["org.example.app"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        v1["packages"]["org.example.app"][0]["versionCode"], 2,
+        "newest first"
     );
 }

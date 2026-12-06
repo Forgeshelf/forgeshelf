@@ -9,6 +9,7 @@ pub mod apk;
 pub mod apt;
 pub mod deb;
 mod error;
+pub mod fdroid;
 mod meta;
 mod output;
 pub mod rpm;
