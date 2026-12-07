@@ -48,19 +48,31 @@ impl ReadTokenRepository for SeaOrmRepository {
         .await
         .map_err(map_db_err)?;
         let subject = Subject::Token(id);
-        grant::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            subject_kind: Set(subject.kind().as_str().into()),
-            subject_id: Set(subject.id()),
-            object_kind: Set(Object::Instance.kind().as_str().into()),
-            object_id: Set(Object::Instance.id()),
-            level: Set(GrantLevel::Read.as_str().into()),
-            created_by: Set(Some(new.created_by)),
-            created_at: Set(now),
+        let objects: Vec<Object> = if new.shelf_ids.is_empty() {
+            vec![Object::Instance]
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            new.shelf_ids
+                .iter()
+                .filter(|s| seen.insert(**s))
+                .map(|s| Object::Shelf(*s))
+                .collect()
+        };
+        for object in objects {
+            grant::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                subject_kind: Set(subject.kind().as_str().into()),
+                subject_id: Set(subject.id()),
+                object_kind: Set(object.kind().as_str().into()),
+                object_id: Set(object.id()),
+                level: Set(GrantLevel::Read.as_str().into()),
+                created_by: Set(Some(new.created_by)),
+                created_at: Set(now),
+            }
+            .insert(&txn)
+            .await
+            .map_err(map_db_err)?;
         }
-        .insert(&txn)
-        .await
-        .map_err(map_db_err)?;
         txn.commit().await.map_err(map_db_err)?;
         Ok(from_row(row))
     }
@@ -107,6 +119,20 @@ impl ReadTokenRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .map(from_row))
+    }
+
+    async fn read_token_shelves(&self) -> Result<std::collections::HashMap<Uuid, Vec<Uuid>>> {
+        let mut out: std::collections::HashMap<Uuid, Vec<Uuid>> = std::collections::HashMap::new();
+        for row in grant::Entity::find()
+            .filter(grant::Column::SubjectKind.eq(Subject::Token(Uuid::nil()).kind().as_str()))
+            .filter(grant::Column::ObjectKind.eq(Object::Shelf(Uuid::nil()).kind().as_str()))
+            .all(self.connection())
+            .await
+            .map_err(map_db_err)?
+        {
+            out.entry(row.subject_id).or_default().push(row.object_id);
+        }
+        Ok(out)
     }
 
     async fn touch_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<()> {

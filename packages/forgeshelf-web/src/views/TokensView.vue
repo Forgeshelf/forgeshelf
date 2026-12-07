@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CreatedReadToken, ReadToken } from '@forgeshelf/client';
+import type { CreatedReadToken, ReadToken, Shelf } from '@forgeshelf/client';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -19,6 +19,9 @@ const snackbar = ref({ show: false, text: '', color: 'success' });
 const createOpen = ref(false);
 const name = ref('');
 const expiry = ref<number | null>(90);
+/** Repositories the new token reads; empty: every repository. */
+const shelfIds = ref<string[]>([]);
+const shelves = ref<Shelf[]>([]);
 const creating = ref(false);
 const createError = ref<string | null>(null);
 const created = ref<CreatedReadToken | null>(null);
@@ -38,6 +41,7 @@ async function load() {
   loadError.value = null;
   try {
     tokens.value = await client.listReadTokens();
+    shelves.value = await client.listShelves().catch(() => []);
   } catch (e) {
     loadError.value = errorMessage(e, t);
   } finally {
@@ -49,6 +53,7 @@ onMounted(load);
 function openCreate() {
   name.value = '';
   expiry.value = 90;
+  shelfIds.value = [];
   createError.value = null;
   created.value = null;
   createOpen.value = true;
@@ -58,7 +63,7 @@ async function create() {
   creating.value = true;
   createError.value = null;
   try {
-    created.value = await client.createReadToken(name.value.trim(), expiry.value);
+    created.value = await client.createReadToken(name.value.trim(), expiry.value, shelfIds.value);
     await load();
   } catch (e) {
     createError.value = errorMessage(e, t);
@@ -106,6 +111,20 @@ function status(token: ReadToken): { label: string; color: string } {
   return { label: t('tokens.status.active'), color: 'success' };
 }
 
+function shelfLabel(shelf: Shelf): string {
+  return shelf.slug === 'default' ? `${shelf.format} (${shelf.name})` : `${shelf.format}/${shelf.slug}`;
+}
+
+function scope(token: ReadToken): string {
+  if (!token.shelfIds?.length) return t('tokens.everyRepository');
+  return token.shelfIds
+    .map((id) => {
+      const s = shelves.value.find((x) => x.id === id);
+      return s ? shelfLabel(s) : t('tokens.deletedRepository');
+    })
+    .join(', ');
+}
+
 function date(iso: string | null, fallback: string): string {
   return iso ? relativeTime(iso, locale.value) : fallback;
 }
@@ -133,6 +152,7 @@ function date(iso: string | null, fallback: string): string {
         <tr>
           <th>{{ t('tokens.name') }}</th>
           <th>{{ t('tokens.status.label') }}</th>
+          <th>{{ t('tokens.scope') }}</th>
           <th>{{ t('tokens.createdAt') }}</th>
           <th>{{ t('tokens.lastUsedAt') }}</th>
           <th>{{ t('tokens.expiresAt') }}</th>
@@ -145,6 +165,7 @@ function date(iso: string | null, fallback: string): string {
           <td>
             <v-chip size="small" variant="tonal" :color="status(token).color">{{ status(token).label }}</v-chip>
           </td>
+          <td class="text-body-2" data-test="token-scope">{{ scope(token) }}</td>
           <td class="text-body-2">{{ date(token.createdAt, '') }}</td>
           <td class="text-body-2">{{ date(token.lastUsedAt, t('tokens.never')) }}</td>
           <td class="text-body-2">{{ token.expiresAt ? date(token.expiresAt, '') : t('tokens.noExpiry') }}</td>
@@ -187,6 +208,18 @@ function date(iso: string | null, fallback: string): string {
           :items="EXPIRIES.map((d) => ({ value: d, title: d ? t('tokens.days', { n: d }) : t('tokens.noExpiry') }))"
           :label="t('tokens.expiresAt')"
           data-test="token-expiry"
+          class="mb-4"
+        />
+        <v-autocomplete
+          v-model="shelfIds"
+          :items="shelves.map((s) => ({ value: s.id, title: shelfLabel(s) }))"
+          :label="t('tokens.scope')"
+          :hint="t('tokens.scopeHint')"
+          persistent-hint
+          multiple
+          chips
+          closable-chips
+          data-test="token-shelves"
         />
       </v-card-text>
       <v-card-text v-else>

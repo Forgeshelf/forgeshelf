@@ -239,6 +239,9 @@ pub trait ReadTokenRepository: Send + Sync {
     async fn revoke_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<ReadToken>;
     async fn find_read_token_by_hash(&self, token_hash: &str) -> Result<Option<ReadToken>>;
     async fn touch_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<()>;
+    /// The shelves each token is limited to, by token id; tokens that read
+    /// every shelf are absent.
+    async fn read_token_shelves(&self) -> Result<std::collections::HashMap<Uuid, Vec<Uuid>>>;
 }
 
 #[async_trait]

@@ -242,7 +242,11 @@
     "revokeTitle": "Révoquer ce token ?",
     "revokeMessage": "Les clients qui utilisent « {name} » perdent aussitôt l'accès aux dépôts privés.",
     "revoked": "Token « {name} » révoqué.",
-    "copyFailed": "La copie a échoué : sélectionnez le token et copiez-le à la main."
+    "copyFailed": "La copie a échoué : sélectionnez le token et copiez-le à la main.",
+    "scope": "Dépôts",
+    "scopeHint": "Vide pour tous les dépôts.",
+    "everyRepository": "Tous les dépôts",
+    "deletedRepository": "dépôt supprimé"
   },
   "errors": {
     "server": {

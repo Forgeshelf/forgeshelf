@@ -34,6 +34,8 @@ pub struct NewReadToken {
     /// SHA-256 (hex) of the token.
     pub token_hash: String,
     pub expires_at: Option<DateTime<Utc>>,
+    /// Shelves it reads; empty: every shelf.
+    pub shelf_ids: Vec<Uuid>,
 }
 
 #[cfg(test)]

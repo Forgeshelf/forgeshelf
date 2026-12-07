@@ -121,7 +121,7 @@ Maintainers create read tokens on the **Read tokens** page (or `POST /api/v1/rea
 
 - is shown once, then only its SHA-256 is kept;
 - can expire, and can be revoked at any time;
-- reads every private shelf of the instance;
+- reads every private shelf of the instance, or only the shelves chosen at its creation;
 - stops working when the account that created it is disabled.
 
 Public shelves need no token. The public keys (`/apt/public.key`, `/rpm/public.key`) stay public even for private shelves, because dnf fetches them without credentials.

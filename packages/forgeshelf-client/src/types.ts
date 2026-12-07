@@ -198,6 +198,8 @@ export interface ReadToken {
   expiresAt: string | null;
   revokedAt: string | null;
   active: boolean;
+  /** Repositories it reads; empty: every repository. */
+  shelfIds: string[];
 }
 
 /** A new token, with its secret: shown this once. */

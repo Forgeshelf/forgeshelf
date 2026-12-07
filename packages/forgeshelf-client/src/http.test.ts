@@ -143,7 +143,7 @@ describe('ForgeshelfClient', () => {
     await client.setShelfVisibility('s1', 'private');
     const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
     expect(calls).toEqual([
-      ['/api/v1/read-tokens', 'POST', JSON.stringify({ name: 'ci', expiresInDays: 30 })],
+      ['/api/v1/read-tokens', 'POST', JSON.stringify({ name: 'ci', expiresInDays: 30, shelfIds: [] })],
       ['/api/v1/read-tokens', 'GET', undefined],
       ['/api/v1/read-tokens/t1', 'DELETE', undefined],
       ['/api/v1/shelves/s1/visibility', 'PUT', JSON.stringify({ visibility: 'private' })],

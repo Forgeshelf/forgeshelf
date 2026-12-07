@@ -1086,6 +1086,7 @@ mod read_tokens {
                 created_by: admin.id,
                 token_hash: "h1".into(),
                 expires_at: None,
+                shelf_ids: vec![],
             })
             .await
             .unwrap();

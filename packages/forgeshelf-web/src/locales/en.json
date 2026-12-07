@@ -242,7 +242,11 @@
     "revokeTitle": "Revoke this token?",
     "revokeMessage": "Clients using “{name}” lose access to private repositories at once.",
     "revoked": "Token “{name}” revoked.",
-    "copyFailed": "Copy failed: select the token and copy it by hand."
+    "copyFailed": "Copy failed: select the token and copy it by hand.",
+    "scope": "Repositories",
+    "scopeHint": "Leave empty for every repository.",
+    "everyRepository": "Every repository",
+    "deletedRepository": "deleted repository"
   },
   "errors": {
     "server": {

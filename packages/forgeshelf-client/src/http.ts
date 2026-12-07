@@ -195,10 +195,11 @@ export class ForgeshelfClient {
   }
 
   /** The secret of the new token is in the answer, and nowhere else. */
-  createReadToken(name: string, expiresInDays: number | null): Promise<CreatedReadToken> {
+  /** `shelfIds`: the repositories it reads; empty for every repository. */
+  createReadToken(name: string, expiresInDays: number | null, shelfIds: string[] = []): Promise<CreatedReadToken> {
     return this.request<CreatedReadToken>('/api/v1/read-tokens', {
       method: 'POST',
-      body: JSON.stringify({ name, expiresInDays }),
+      body: JSON.stringify({ name, expiresInDays, shelfIds }),
     });
   }
 

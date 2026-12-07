@@ -296,3 +296,85 @@ async fn tokens_of_a_disabled_account_stop_working() {
         401
     );
 }
+
+#[actix_web::test]
+async fn a_token_limited_to_shelves_reads_those_only() {
+    use shelf_core::model::Visibility;
+    use shelf_core::shelf::ShelfInput;
+    let repo = common::repo().await;
+    let team = repo
+        .create_shelf(
+            ShelfFormat::Apt,
+            "team",
+            ShelfInput {
+                name: "Team".into(),
+                visibility: Visibility::Private,
+                auto_include: true,
+                source_ids: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let default_apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    repo.set_shelf_visibility(default_apt.id, Visibility::Private)
+        .await
+        .unwrap();
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/read-tokens",
+            Some(&admin),
+            Some(json!({"name": "team-ci", "shelfIds": [team.id]})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(created["shelfIds"], json!([team.id]));
+    let secret = created["secret"].as_str().unwrap().to_owned();
+    assert_eq!(
+        test::call_service(&app, basic("/s/team/apt/dists/stable/InRelease", &secret))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        test::call_service(&app, basic("/apt/dists/stable/InRelease", &secret))
+            .await
+            .status(),
+        401
+    );
+
+    let list: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/read-tokens", Some(&admin), None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list[0]["shelfIds"], json!([team.id]));
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/read-tokens",
+            Some(&admin),
+            Some(json!({"name": "x", "shelfIds": [uuid::Uuid::now_v7()]})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+}
