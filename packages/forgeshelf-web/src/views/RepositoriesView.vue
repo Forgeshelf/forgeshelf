@@ -130,7 +130,7 @@ function snippet(shelf: Shelf): string {
     token: choice.withToken ? TOKEN_PLACEHOLDER : null,
   };
   if (shelf.format === 'fdroid') {
-    const fingerprint = signingKey.value?.fdroid.fingerprint ?? '';
+    const fingerprint = shelf.ownKey?.fingerprint ?? signingKey.value?.fdroid.fingerprint ?? '';
     return fdroidAddUrl(repositoryUrl(shelf, choice.channel), fingerprint, target.token);
   }
   return shelf.format === 'apt' ? aptSnippet(target) : rpmSnippet(target);
@@ -184,6 +184,30 @@ async function deleteShelf() {
     snackbar.value = { show: true, text: errorMessage(e, t), color: 'error' };
   } finally {
     deletingShelf.value = false;
+  }
+}
+
+const keyShelf = ref<Shelf | null>(null);
+const keyConfirmOpen = ref(false);
+const switchingKey = ref(false);
+
+async function toggleKey() {
+  const shelf = keyShelf.value;
+  if (!shelf) return;
+  switchingKey.value = true;
+  try {
+    const updated = shelf.ownKey ? await client.deleteShelfKey(shelf.id) : await client.createShelfKey(shelf.id);
+    shelves.value = shelves.value.map((s) => (s.id === updated.id ? updated : s));
+    keyConfirmOpen.value = false;
+    snackbar.value = {
+      show: true,
+      text: updated.ownKey ? t('shelves.ownKeySet', { name: updated.name }) : t('shelves.instanceKeySet', { name: updated.name }),
+      color: 'success',
+    };
+  } catch (e) {
+    snackbar.value = { show: true, text: errorMessage(e, t), color: 'error' };
+  } finally {
+    switchingKey.value = false;
   }
 }
 
@@ -384,6 +408,11 @@ function channelLabel(channel: ShelfChannel): string {
             {{ t('repositories.noSources', { ext: FORMATS[shelf.format].ext }) }}
             <router-link :to="{ name: 'sources' }">{{ t('repositories.addSource') }}</router-link>
           </div>
+          <div v-if="shelf.ownKey" class="text-caption mt-3" data-test="own-key">
+            <v-icon icon="mdi-key-variant" size="x-small" class="me-1" />
+            {{ t('shelves.ownKey', { algorithm: shelf.ownKey.algorithm }) }}
+            <code>{{ groupFingerprint(shelf.ownKey.fingerprint.toUpperCase()) }}</code>
+          </div>
           <ShelfEnvironments
             :shelf="shelf"
             :root="shelfRoot(shelf)"
@@ -403,6 +432,15 @@ function channelLabel(channel: ShelfChannel): string {
           </v-btn>
           <v-btn variant="text" size="small" prepend-icon="mdi-pencil" data-test="edit-shelf" @click="openShelf(shelf)">
             {{ t('shelves.editShort') }}
+          </v-btn>
+          <v-btn
+            variant="text"
+            size="small"
+            prepend-icon="mdi-key-variant"
+            data-test="toggle-key"
+            @click="(keyShelf = shelf), (keyConfirmOpen = true)"
+          >
+            {{ shelf.ownKey ? t('shelves.useInstanceKey') : t('shelves.useOwnKey') }}
           </v-btn>
           <v-spacer />
           <v-btn
@@ -497,6 +535,16 @@ function channelLabel(channel: ShelfChannel): string {
     :confirm-label="t('common.delete')"
     :loading="deletingShelf"
     @confirm="deleteShelf"
+  />
+
+  <ConfirmDialog
+    v-if="keyConfirmOpen"
+    v-model="keyConfirmOpen"
+    :title="keyShelf?.ownKey ? t('shelves.useInstanceKey') : t('shelves.useOwnKey')"
+    :message="t('shelves.keyWarning', { name: keyShelf?.name ?? '' })"
+    :confirm-label="t('repositories.confirmVisibility')"
+    :loading="switchingKey"
+    @confirm="toggleKey"
   />
 
   <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="3000" data-test="snackbar">{{ snackbar.text }}</v-snackbar>

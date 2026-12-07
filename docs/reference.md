@@ -34,6 +34,13 @@ Repository metadata is **signed with OpenPGP** in Rust (no `gpg` binary): one ke
 
 `entry.jar` and `index-v1.jar` carry these JSON files with a v1 JAR signature, made by a separate instance key: RSA 3072 with a self-signed certificate. It is generated at the first start, and stored like the OpenPGP key, protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when set. F-Droid clients pin the SHA-256 of that certificate: the Repositories page shows it, and so does `GET /api/v1/signing-key` under `fdroid`.
 
+A shelf can also **sign with a key of its own** instead of the instance's: OpenPGP for apt and rpm, RSA with a self-signed certificate for F-Droid.
+
+- **Switching**: shelf administrators use `POST /api/v1/shelves/{id}/signing-key` to generate the key, and `DELETE` to go back to the instance key. The Repositories page does the same.
+- **Publishing**: the shelf's channels are published again right away, and its `public.key` and F-Droid fingerprint change. Its clients must import the new key before their next update. Its environments switch at their next promotion.
+- **Storage**: the key is stored like the instance keys, protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE`.
+- **Where to find it**: `GET /api/v1/shelves` gives its fingerprint under `ownKey`.
+
 ## Shelves, channels and snapshots
 
 Instance administrators create more shelves with `POST /api/v1/shelves`, and delete them with `DELETE /api/v1/shelves/{id}`; the Repositories page does both.

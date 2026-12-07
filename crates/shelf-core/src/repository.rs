@@ -169,6 +169,19 @@ pub trait SigningKeyRepository: Send + Sync {
     async fn instance_jar_signing_key(&self) -> Result<Option<SigningKey>>;
     /// Replace the F-Droid signing key.
     async fn save_instance_jar_signing_key(&self, key: NewSigningKey) -> Result<SigningKey>;
+    /// The key of a shelf that signs with its own (OpenPGP for apt and rpm,
+    /// JAR for F-Droid).
+    async fn shelf_signing_key(&self, shelf_id: Uuid) -> Result<Option<SigningKey>>;
+    /// Gives a shelf its own key (`kind`: `openpgp` or `jar`), replacing
+    /// the previous one.
+    async fn save_shelf_signing_key(
+        &self,
+        shelf_id: Uuid,
+        kind: &str,
+        key: NewSigningKey,
+    ) -> Result<SigningKey>;
+    /// Back to the instance key; `NotFound` if the shelf had none of its own.
+    async fn delete_shelf_signing_key(&self, shelf_id: Uuid) -> Result<()>;
 }
 
 #[async_trait]

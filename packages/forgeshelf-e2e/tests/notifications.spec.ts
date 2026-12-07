@@ -10,7 +10,10 @@ test('a webhook channel is created, tested and deleted', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible();
 
   await page.getByTestId('create-channel').click();
-  await page.getByTestId('channel-name').getByRole('textbox').fill(name);
+  // Autofocus lands late: wait for it before filling the next field.
+  const first = page.getByTestId('channel-name').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(name);
   // The backend posts to itself: /health only answers GET, so the test
   // delivery reaches it and fails visibly.
   await page.getByTestId('channel-url').getByRole('textbox').fill(`http://127.0.0.1:${API_PORT}/health`);

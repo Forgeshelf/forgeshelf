@@ -269,7 +269,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 8.0b Ajouter les routes `/s/{shelf}/{apt|rpm|fdroid}`, en gardant `/apt`, `/rpm` et `/fdroid` comme alias de `default` — en place depuis les phases 3 et 6 ; vérifié pour les trois formats, les canaux, les clés publiques et les environnements
 - [x] 8.0c Ajouter la shelf automatique par source (`/gh/{owner}/{repo}/…`), désactivable
 - [x] 8.0d Permettre de restreindre un token de lecture à certaines shelves
-- [ ] 8.0e Permettre en option une clé de signature par shelf
+- [x] 8.0e Permettre en option une clé de signature par shelf
 
 ### Phase 8b — Authentification externe (≈ 2 j d'exploration, puis ≈ 8 j : OIDC 4 j, GitHub 2 j, LDAP 2 j)
 - [x] 8b.1 Explorer la connexion via LDAP, OIDC et OAuth2 : bibliothèques Rust disponibles, correspondance des groupes et claims avec les rôles et les grants casbin, création des comptes à la première connexion, cohabitation avec les comptes locaux, impact sur les tokens de lecture ; conclure par une recommandation et un découpage en tâches — voir [`external-auth.md`](external-auth.md) : OIDC d'abord, puis GitHub, LDAP direct à la demande

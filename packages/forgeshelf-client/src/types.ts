@@ -167,6 +167,8 @@ export interface Shelf {
   autoInclude: boolean;
   /** Set for the repository managed for one source (`/gh/{owner}/{repo}`). */
   sourceId: string | null;
+  /** Its own signing key, when it does not use the instance's. */
+  ownKey: { fingerprint: string; algorithm: string; createdAt: string } | null;
   sources: { id: string; owner: string; repo: string; enabled: boolean }[];
   channels: { stable: ShelfChannel; prerelease: ShelfChannel };
 }

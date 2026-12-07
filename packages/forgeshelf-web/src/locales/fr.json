@@ -459,6 +459,12 @@
     "deleteMessage": "Les clients de « {name} » le perdent, avec ses environnements et ses états publiés.",
     "perSource": "Aucune source n’a de dépôt propre. | Un dépôt de source : voir la page de la source. | {n} dépôts de source : voir la page de chaque source.",
     "ownRepositories": "Dépôts de cette source",
-    "ownRepositoriesHint": "Uniquement les paquets de cette source, à des adresses à eux."
+    "ownRepositoriesHint": "Uniquement les paquets de cette source, à des adresses à eux.",
+    "ownKey": "Signé par sa propre clé {algorithm} :",
+    "useOwnKey": "Clé de signature propre",
+    "useInstanceKey": "Clé de l’instance",
+    "keyWarning": "« {name} » est signé de nouveau avec une autre clé : ses clients doivent importer la nouvelle clé (ou la nouvelle empreinte F-Droid) avant leur prochaine mise à jour.",
+    "ownKeySet": "« {name} » signe maintenant avec sa propre clé.",
+    "instanceKeySet": "« {name} » signe de nouveau avec la clé de l’instance."
   }
 }

@@ -10,7 +10,10 @@ test('an administrator creates a maintainer, who sees only what they may use', a
   await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
 
   await page.getByTestId('create-user').click();
-  await page.getByTestId('user-username').getByRole('textbox').fill(username);
+  // Autofocus lands late: wait for it before filling the next field.
+  const first = page.getByTestId('user-username').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(username);
   await page.getByTestId('user-password').getByLabel('Password').fill(password);
   await page.getByTestId('save-user').click();
   await expect(page.getByTestId('snackbar')).toContainText(`User “${username}” created.`);

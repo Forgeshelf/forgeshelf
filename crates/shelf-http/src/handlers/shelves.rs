@@ -5,7 +5,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, ShelfFormat, Visibility};
-use shelf_core::repository::{ShelfRepository, SnapshotRepository, SourceRepository};
+use shelf_core::repository::{
+    ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
+};
 use shelf_core::shelf::{
     Shelf, ShelfContent, ShelfInput, shelf_content, shelf_sources, valid_slug,
 };
@@ -72,6 +74,15 @@ pub struct ChannelsView {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OwnKeyView {
+    /// OpenPGP fingerprint, or SHA-256 of the F-Droid certificate.
+    fingerprint: String,
+    algorithm: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShelfView {
     id: Uuid,
     format: &'static str,
@@ -82,6 +93,8 @@ pub struct ShelfView {
     auto_include: bool,
     /// Set for the shelf managed for one source (`/gh/{owner}/{repo}`).
     source_id: Option<Uuid>,
+    /// Its own signing key, when it does not use the instance's.
+    own_key: Option<OwnKeyView>,
     sources: Vec<ShelfSourceView>,
     channels: ChannelsView,
 }
@@ -103,6 +116,11 @@ async fn view(repo: &SeaOrmRepository, shelf: Shelf) -> Result<ShelfView, ApiErr
         visibility: shelf.visibility.as_str(),
         auto_include: shelf.auto_include,
         source_id: shelf.source_id,
+        own_key: repo.shelf_signing_key(shelf.id).await?.map(|k| OwnKeyView {
+            fingerprint: k.fingerprint,
+            algorithm: k.algorithm,
+            created_at: k.created_at,
+        }),
         sources: sources
             .into_iter()
             .map(|s| ShelfSourceView {
@@ -330,4 +348,98 @@ pub async fn delete(
     repo.delete_shelf(id).await?;
     tokens::reload(&rbac, &repo).await?;
     Ok(HttpResponse::NoContent().finish())
+}
+
+async fn shelf_by_id(repo: &SeaOrmRepository, id: Uuid) -> Result<Shelf, ApiError> {
+    repo.list_shelves()
+        .await?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| ApiError::not_found("shelf not found"))
+}
+
+/// `POST /api/v1/shelves/{id}/signing-key`: the shelf signs with a key of
+/// its own from now on (OpenPGP for apt and rpm, RSA for F-Droid); its
+/// channels are published again. Clients must import the new key.
+pub async fn create_signing_key(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    publisher: web::Data<Publisher<SeaOrmRepository>>,
+    instance: web::Data<crate::signing::InstanceKey>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<ShelfView>, ApiError> {
+    let id = id.into_inner();
+    auth.require(
+        &rbac,
+        &[Object::Shelf(id), Object::Instance],
+        GrantLevel::Admin,
+    )
+    .await?;
+    let shelf = shelf_by_id(&repo, id).await?;
+    let passphrase = instance.passphrase.clone();
+    let (format, slug) = (shelf.format, shelf.slug.clone());
+    // Key generation takes a moment (RSA): off the request threads.
+    let (kind, key) = web::block(move || -> Result<_, String> {
+        let pass = passphrase.as_deref();
+        if format == ShelfFormat::Fdroid {
+            let jar = shelf_signing::jar::JarSigner::generate(&format!(
+                "Forgeshelf {slug} F-Droid repository"
+            ))
+            .map_err(|e| e.to_string())?;
+            Ok((
+                "jar",
+                shelf_core::signing::NewSigningKey {
+                    fingerprint: jar.fingerprint(),
+                    algorithm: jar.algorithm(),
+                    public_key: jar.certificate_pem(),
+                    secret_key: jar.export(pass).map_err(|e| e.to_string())?,
+                    created_at: None,
+                },
+            ))
+        } else {
+            let signer = shelf_signing::Signer::generate(&format!(
+                "Forgeshelf {slug} repository signing key"
+            ))
+            .map_err(|e| e.to_string())?;
+            Ok((
+                "openpgp",
+                shelf_core::signing::NewSigningKey {
+                    fingerprint: signer.fingerprint(),
+                    algorithm: signer.algorithm(),
+                    public_key: signer.public_key_armored(),
+                    secret_key: signer.export_secret(pass).map_err(|e| e.to_string())?,
+                    created_at: None,
+                },
+            ))
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::Internal)?;
+    repo.save_shelf_signing_key(id, kind, key).await?;
+    publish_now(&publisher, &shelf).await;
+    Ok(web::Json(view(&repo, shelf).await?))
+}
+
+/// `DELETE /api/v1/shelves/{id}/signing-key`: back to the instance key;
+/// its channels are published again.
+pub async fn delete_signing_key(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    publisher: web::Data<Publisher<SeaOrmRepository>>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<ShelfView>, ApiError> {
+    let id = id.into_inner();
+    auth.require(
+        &rbac,
+        &[Object::Shelf(id), Object::Instance],
+        GrantLevel::Admin,
+    )
+    .await?;
+    let shelf = shelf_by_id(&repo, id).await?;
+    repo.delete_shelf_signing_key(id).await?;
+    publish_now(&publisher, &shelf).await;
+    Ok(web::Json(view(&repo, shelf).await?))
 }

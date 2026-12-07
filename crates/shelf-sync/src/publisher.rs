@@ -16,7 +16,7 @@ use shelf_core::model::{Channel, ShelfFormat};
 use shelf_core::package::ParserVersions;
 use shelf_core::repository::{
     EnvironmentRepository, PackageMetaRepository, PersistenceError, ReleaseRepository,
-    ShelfRepository, SnapshotRepository, SourceRepository,
+    ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
@@ -74,6 +74,7 @@ pub trait PublishRepository:
     + PackageMetaRepository
     + SnapshotRepository
     + EnvironmentRepository
+    + SigningKeyRepository
 {
 }
 
@@ -84,6 +85,7 @@ impl<T> PublishRepository for T where
         + PackageMetaRepository
         + SnapshotRepository
         + EnvironmentRepository
+        + SigningKeyRepository
 {
 }
 
@@ -102,6 +104,16 @@ pub struct Publisher<R> {
     jar: Option<shelf_signing::jar::JarSigner>,
     /// Shelves managed for each source (`/gh/{owner}/{repo}`).
     source_shelves: bool,
+    /// Unlocks the shelves' own keys.
+    passphrase: Option<String>,
+    shelf_keys: std::sync::Mutex<std::collections::HashMap<String, Keys>>,
+}
+
+/// The keys signing one shelf.
+#[derive(Clone)]
+struct Keys {
+    signer: Signer,
+    jar: Option<shelf_signing::jar::JarSigner>,
 }
 
 impl<R: PublishRepository> Publisher<R> {
@@ -113,7 +125,16 @@ impl<R: PublishRepository> Publisher<R> {
             public_url: None,
             jar: None,
             source_shelves: true,
+            passphrase: None,
+            shelf_keys: std::sync::Mutex::default(),
         }
+    }
+
+    /// Unlocks the keys shelves sign with (`FORGESHELF_SIGNING_KEY_PASSPHRASE`).
+    #[must_use]
+    pub fn with_passphrase(mut self, passphrase: Option<String>) -> Self {
+        self.passphrase = passphrase;
+        self
     }
 
     /// Turns the shelves managed for each source on or off.
@@ -193,16 +214,20 @@ impl<R: PublishRepository> Publisher<R> {
                 pending: content.pending,
             });
         }
-        let fingerprint = self.fingerprint(shelf, channel, &content);
+        let keys = self.keys_for(shelf).await?;
+        let fingerprint = self.fingerprint(shelf, channel, &content, &keys);
         let current = repo.current_snapshot(shelf.id, channel).await?;
         if current.is_some_and(|s| s.fingerprint == fingerprint) {
             return Ok(PublishOutcome::Unchanged);
         }
 
         let files = match shelf.format {
-            ShelfFormat::Apt => self.apt_files(channel, &content, now).await?,
-            ShelfFormat::Rpm => self.rpm_files(&content, now).await?,
-            ShelfFormat::Fdroid => self.fdroid_files(shelf, channel, &content, now).await?,
+            ShelfFormat::Apt => self.apt_files(channel, &content, now, &keys.signer).await?,
+            ShelfFormat::Rpm => self.rpm_files(&content, now, &keys.signer).await?,
+            ShelfFormat::Fdroid => {
+                self.fdroid_files(shelf, channel, &content, now, keys.jar.as_ref())
+                    .await?
+            }
         };
         let packages = content.packages.len();
         repo.publish_snapshot(NewSnapshot {
@@ -216,12 +241,18 @@ impl<R: PublishRepository> Publisher<R> {
         Ok(PublishOutcome::Published { packages })
     }
 
-    fn fingerprint(&self, shelf: &Shelf, channel: Channel, content: &ShelfContent) -> String {
+    fn fingerprint(
+        &self,
+        shelf: &Shelf,
+        channel: Channel,
+        content: &ShelfContent,
+        keys: &Keys,
+    ) -> String {
         let mut h = Sha256::new();
         h.update(format!(
             "generator {GENERATOR_VERSION}\nkey {}\njar {:?}\nurl {:?}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
-            self.signer.fingerprint(),
-            self.jar.as_ref().map(shelf_signing::jar::JarSigner::fingerprint),
+            keys.signer.fingerprint(),
+            keys.jar.as_ref().map(shelf_signing::jar::JarSigner::fingerprint),
             self.public_url,
             shelf.format.as_str(),
             shelf.slug,
@@ -266,6 +297,7 @@ impl<R: PublishRepository> Publisher<R> {
         channel: Channel,
         content: &ShelfContent,
         now: DateTime<Utc>,
+        signer: &Signer,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let controls: Vec<DebControl> = self.meta(content).await?;
         let packages: Vec<AptPackage> = content
@@ -287,7 +319,7 @@ impl<R: PublishRepository> Publisher<R> {
             description: format!("{ORIGIN} {} packages from forge releases", channel.as_str()),
             date: now,
         };
-        Ok(apt::build_suite(&suite, &packages, &self.signer)?)
+        Ok(apt::build_suite(&suite, &packages, signer)?)
     }
 
     async fn fdroid_files(
@@ -296,6 +328,7 @@ impl<R: PublishRepository> Publisher<R> {
         channel: Channel,
         content: &ShelfContent,
         now: DateTime<Utc>,
+        jar: Option<&shelf_signing::jar::JarSigner>,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let manifests: Vec<shelf_formats::apk::ApkManifest> = self.meta(content).await?;
         let packages: Vec<FdroidPackage> = content
@@ -325,7 +358,7 @@ impl<R: PublishRepository> Publisher<R> {
             timestamp: now,
         };
         let mut files = fdroid::build_index(&repo, &packages);
-        if let Some(jar) = &self.jar {
+        if let Some(jar) = jar {
             let mut jars = Vec::new();
             for (json, jar_name) in [
                 ("entry.json", "entry.jar"),
@@ -350,6 +383,7 @@ impl<R: PublishRepository> Publisher<R> {
         &self,
         content: &ShelfContent,
         now: DateTime<Utc>,
+        signer: &Signer,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let headers: Vec<RpmHeader> = self.meta(content).await?;
         let packages: Vec<RpmPackage> = content
@@ -363,7 +397,7 @@ impl<R: PublishRepository> Publisher<R> {
                 sha256: p.asset.sha256.clone(),
             })
             .collect();
-        Ok(rpm_repo::build_repo(&packages, now, &self.signer)?)
+        Ok(rpm_repo::build_repo(&packages, now, signer)?)
     }
 }
 
@@ -428,6 +462,46 @@ impl<R: PublishRepository> Publisher<R> {
             .await?)
     }
 
+    /// The keys signing `shelf`: its own when it has one, else the
+    /// instance's. Imported keys are kept, by fingerprint.
+    async fn keys_for(&self, shelf: &Shelf) -> Result<Keys, PublishError> {
+        let instance = Keys {
+            signer: self.signer.clone(),
+            jar: self.jar.clone(),
+        };
+        let Some(key) = self.repo.shelf_signing_key(shelf.id).await? else {
+            return Ok(instance);
+        };
+        if let Some(keys) = self
+            .shelf_keys
+            .lock()
+            .expect("keys lock")
+            .get(&key.fingerprint)
+        {
+            return Ok(keys.clone());
+        }
+        let passphrase = self.passphrase.as_deref();
+        let keys = if shelf.format == ShelfFormat::Fdroid {
+            Keys {
+                signer: self.signer.clone(),
+                jar: Some(shelf_signing::jar::JarSigner::import(
+                    &key.secret_key,
+                    passphrase,
+                )?),
+            }
+        } else {
+            Keys {
+                signer: Signer::import(&key.secret_key, passphrase)?,
+                jar: self.jar.clone(),
+            }
+        };
+        self.shelf_keys
+            .lock()
+            .expect("keys lock")
+            .insert(key.fingerprint, keys.clone());
+        Ok(keys)
+    }
+
     async fn fdroid_root(&self, shelf: &Shelf) -> Result<String, PublishError> {
         let source = match shelf.source_id {
             Some(id) => self.repo.find_source(id).await?,
@@ -466,16 +540,17 @@ impl<R: PublishRepository> Publisher<R> {
         now: DateTime<Utc>,
     ) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
         use shelf_formats::environment::{retarget_apt, retarget_fdroid, retarget_rpm};
+        let keys = self.keys_for(shelf).await?;
         let derived = match shelf.format {
-            ShelfFormat::Apt => retarget_apt(files, from, env, now, &self.signer)?,
-            ShelfFormat::Rpm => retarget_rpm(files, now, &self.signer)?,
+            ShelfFormat::Apt => retarget_apt(files, from, env, now, &keys.signer)?,
+            ShelfFormat::Rpm => retarget_rpm(files, now, &keys.signer)?,
             ShelfFormat::Fdroid => {
                 let address = format!(
                     "{}{}/{env}/repo",
                     self.public_url.as_deref().unwrap_or(""),
                     self.fdroid_root(shelf).await?
                 );
-                retarget_fdroid(files, &address, now, self.jar.as_ref())?
+                retarget_fdroid(files, &address, now, keys.jar.as_ref())?
             }
         };
         Ok(derived.into_iter().map(|f| (f.path, f.bytes)).collect())

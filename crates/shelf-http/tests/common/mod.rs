@@ -154,6 +154,7 @@ pub fn test_key() -> InstanceKey {
             .get_or_init(|| shelf_signing::jar::JarSigner::generate("test").unwrap())
             .clone(),
         jar_created_at: chrono::Utc::now(),
+        passphrase: None,
     }
 }
 

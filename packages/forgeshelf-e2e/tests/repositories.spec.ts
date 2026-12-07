@@ -101,7 +101,11 @@ test('a repository is created, served under /s/ and deleted', async ({ page, req
   await signIn(page);
   await page.getByRole('link', { name: 'Repositories' }).click();
   await page.getByTestId('create-shelf').click();
-  await page.getByTestId('shelf-slug').getByRole('textbox').fill(slug);
+  // The address field takes its autofocus late: typed earlier, the name
+  // could land in it.
+  const slugField = page.getByTestId('shelf-slug').getByRole('textbox');
+  await expect(slugField).toBeFocused();
+  await slugField.fill(slug);
   await page.getByTestId('shelf-name').getByRole('textbox').fill('Team');
   await page.getByTestId('shelf-auto').getByRole('checkbox').check();
   await page.getByTestId('save-shelf').click();

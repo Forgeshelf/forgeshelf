@@ -153,6 +153,16 @@ export class ForgeshelfClient {
     });
   }
 
+  /** The repository signs with a key of its own from now on. */
+  createShelfKey(id: string): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}/signing-key`, { method: 'POST' });
+  }
+
+  /** Back to the instance key. */
+  deleteShelfKey(id: string): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}/signing-key`, { method: 'DELETE' });
+  }
+
   deleteShelf(id: string): Promise<void> {
     return this.request<void>(`/api/v1/shelves/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }

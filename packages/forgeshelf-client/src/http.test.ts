@@ -207,11 +207,15 @@ describe('ForgeshelfClient', () => {
     await client.createShelf({ ...input, format: 'apt', slug: 'team' });
     await client.updateShelf('s1', input);
     await client.deleteShelf('s1');
+    await client.createShelfKey('s1');
+    await client.deleteShelfKey('s1');
     const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET']);
     expect(calls).toEqual([
       ['/api/v1/shelves', 'POST'],
       ['/api/v1/shelves/s1', 'PUT'],
       ['/api/v1/shelves/s1', 'DELETE'],
+      ['/api/v1/shelves/s1/signing-key', 'POST'],
+      ['/api/v1/shelves/s1/signing-key', 'DELETE'],
     ]);
   });
 

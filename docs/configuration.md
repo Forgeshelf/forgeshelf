@@ -39,4 +39,4 @@ Two keys are created at the first start and stored in the database:
 - an **OpenPGP** key (Ed25519) that signs the apt and rpm metadata, unless `FORGESHELF_SIGNING_KEY_FILE` provides one;
 - an **RSA 3072** key with a self-signed certificate that signs the F-Droid indexes.
 
-Both are protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when it is set. Setting the passphrase later protects the stored copies at the next start. Clients pin these keys: keep the database (or at least the `signing_keys` table) and the passphrase in your backups.
+A shelf can sign with keys of its own instead (see [reference.md](reference.md#signing)). All are protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when it is set. Setting the passphrase later protects the stored copies at the next start. Clients pin these keys: keep the database (or at least the `signing_keys` table) and the passphrase in your backups.

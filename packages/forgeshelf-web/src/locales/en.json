@@ -459,6 +459,12 @@
     "deleteMessage": "Clients of “{name}” lose it, with its environments and published states.",
     "perSource": "No source has a repository of its own. | One source repository: see its source page. | {n} source repositories: see each source page.",
     "ownRepositories": "Repositories of this source",
-    "ownRepositoriesHint": "Only this source's packages, at addresses of their own."
+    "ownRepositoriesHint": "Only this source's packages, at addresses of their own.",
+    "ownKey": "Signed with its own {algorithm} key:",
+    "useOwnKey": "Own signing key",
+    "useInstanceKey": "Instance signing key",
+    "keyWarning": "“{name}” is signed again with another key: its clients must import the new key (or the new F-Droid fingerprint) before their next update.",
+    "ownKeySet": "“{name}” now signs with its own key.",
+    "instanceKeySet": "“{name}” signs with the instance key again."
   }
 }

@@ -27,6 +27,7 @@ function shelf(format: Shelf['format'], overrides: Partial<Shelf> = {}): Shelf {
     visibility: 'public',
     autoInclude: true,
     sourceId: null,
+    ownKey: null,
     sources: [],
     channels: { stable: empty, prerelease: empty },
     ...overrides,
@@ -248,5 +249,24 @@ describe('RepositoriesView', () => {
     await wrapper.get('[data-test="confirm"]').trigger('click');
     await flushPromises();
     expect(remove).toHaveBeenCalledWith('team');
+  });
+
+  it('switches a repository to a key of its own', async () => {
+    signInAs({ instance: 'admin' });
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('fdroid')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const own = { fingerprint: 'cd'.repeat(32), algorithm: 'rsa3072', createdAt: new Date().toISOString() };
+    const createKey = vi.spyOn(client, 'createShelfKey').mockResolvedValue(shelf('fdroid', { ownKey: own }));
+    const wrapper = await mountView();
+    await wrapper.get('[data-test="shelf-fdroid"] [data-test="toggle-key"]').trigger('click');
+    expect(wrapper.text()).toContain('must import the new key');
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(createKey).toHaveBeenCalledWith('fdroid');
+    expect(wrapper.get('[data-test="own-key"]').text()).toContain('rsa3072');
+    // The F-Droid address carries the repository's own fingerprint.
+    await wrapper.get('[data-test="install-fdroid"] button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-test="snippet-fdroid"]').text()).toContain(`fingerprint=${'CD'.repeat(32)}`);
   });
 });

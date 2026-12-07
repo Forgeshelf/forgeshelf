@@ -13,7 +13,8 @@ use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
 use shelf_core::repository::{
-    EnvironmentRepository, ReleaseRepository, ShelfRepository, SnapshotRepository, SourceRepository,
+    EnvironmentRepository, ReleaseRepository, ShelfRepository, SigningKeyRepository,
+    SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
@@ -183,9 +184,18 @@ async fn serve(
     // The public key is public even for a private shelf: dnf fetches its
     // `gpgkey` without the repository credentials.
     if tail == "public.key" {
+        // The shelf's own key when it signs with one.
+        let own = match shelf.format {
+            ShelfFormat::Fdroid => None,
+            _ => ctx
+                .repo
+                .shelf_signing_key(shelf.id)
+                .await?
+                .map(|k| k.public_key),
+        };
         return Ok(HttpResponse::Ok()
             .content_type("application/pgp-keys")
-            .body(ctx.key.signer.public_key_armored()));
+            .body(own.unwrap_or_else(|| ctx.key.signer.public_key_armored())));
     }
     authorize(req, ctx, &shelf).await?;
     let (channel, path) = match format {

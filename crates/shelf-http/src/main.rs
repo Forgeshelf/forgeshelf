@@ -139,7 +139,8 @@ async fn main() -> std::io::Result<()> {
         shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
             .with_public_url(config.public_url.clone())
             .with_jar_signer(signing.jar.clone())
-            .with_source_shelves(config.source_shelves),
+            .with_source_shelves(config.source_shelves)
+            .with_passphrase(config.signing_key_passphrase.as_ref().map(|p| p.0.clone())),
     );
     let publisher_data = web::Data::from(publisher.clone());
 

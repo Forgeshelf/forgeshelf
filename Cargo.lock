@@ -5215,6 +5215,7 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "log",
+ "pgp",
  "rand 0.8.8",
  "reqwest",
  "sea-orm",
