@@ -13,7 +13,7 @@ use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
 use shelf_core::repository::{
-    EnvironmentRepository, ReleaseRepository, ShelfRepository, SnapshotRepository,
+    EnvironmentRepository, ReleaseRepository, ShelfRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
@@ -95,6 +95,46 @@ pub async fn fdroid(
         icons,
     };
     serve(&req, &ctx, ShelfFormat::Fdroid, "default", &tail).await
+}
+
+/// `GET|HEAD /gh/{owner}/{repo}/{apt|rpm|fdroid}/{tail}`: the shelf
+/// managed for one GitHub source.
+pub async fn source_shelf(
+    req: HttpRequest,
+    path: web::Path<(String, String, String, String)>,
+    repo: web::Data<SeaOrmRepository>,
+    rbac: web::Data<Rbac>,
+    key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
+) -> Result<HttpResponse, ApiError> {
+    let (owner, name, format, tail) = path.into_inner();
+    let format = match format.as_str() {
+        "apt" => ShelfFormat::Apt,
+        "rpm" => ShelfFormat::Rpm,
+        "fdroid" => ShelfFormat::Fdroid,
+        _ => return Err(not_found()),
+    };
+    let source = repo
+        .list_sources()
+        .await?
+        .into_iter()
+        .find(|s| s.owner.eq_ignore_ascii_case(&owner) && s.repo.eq_ignore_ascii_case(&name))
+        .ok_or_else(not_found)?;
+    let shelf = repo
+        .list_shelves()
+        .await?
+        .into_iter()
+        .find(|s| s.source_id == Some(source.id) && s.format == format)
+        .ok_or_else(not_found)?;
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+        icons,
+    };
+    serve(&req, &ctx, format, &shelf.slug, &tail).await
 }
 
 /// `GET|HEAD /s/{shelf}/{apt|rpm|fdroid}/{tail}`

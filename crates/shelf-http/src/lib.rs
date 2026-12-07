@@ -67,6 +67,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route(web::head().to(handlers::repos::fdroid)),
         )
         .service(
+            web::resource("/gh/{owner}/{repo}/{format}/{tail:.*}")
+                .route(web::get().to(handlers::repos::source_shelf))
+                .route(web::head().to(handlers::repos::source_shelf)),
+        )
+        .service(
             web::resource("/s/{shelf}/{format}/{tail:.*}")
                 .route(web::get().to(handlers::repos::shelf))
                 .route(web::head().to(handlers::repos::shelf)),

@@ -12,7 +12,7 @@ use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
 use crate::notify::{ChannelInput, NotificationChannel};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
-use crate::shelf::{Shelf, ShelfInput};
+use crate::shelf::{Shelf, ShelfInput, SourceShelf};
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
@@ -193,6 +193,14 @@ pub trait ShelfRepository: Send + Sync {
     /// signing key and grants; `NotFound` if gone. Reload the permissions
     /// afterwards.
     async fn delete_shelf(&self, shelf_id: Uuid) -> Result<()>;
+    /// Makes the managed per-source shelves match `wanted`: creates the
+    /// missing ones (with `visibility`), deletes those no longer wanted.
+    /// Returns how many were created and deleted.
+    async fn sync_source_shelves(
+        &self,
+        wanted: &[SourceShelf],
+        visibility: &(dyn Fn(ShelfFormat) -> Visibility + Send + Sync),
+    ) -> Result<(usize, usize)>;
 }
 
 #[async_trait]

@@ -207,7 +207,7 @@ function channelLabel(channel: ShelfChannel): string {
 
   <v-row v-if="!loading && !loadError">
     <!-- One repository per row: addresses and channels need the width. -->
-    <v-col v-for="shelf in shelves" :key="shelf.id" cols="12">
+    <v-col v-for="shelf in shelves.filter((x) => !x.sourceId)" :key="shelf.id" cols="12">
       <v-card variant="outlined" height="100%" :data-test="shelfTest(shelf)">
         <v-card-item>
           <template #prepend>
@@ -420,6 +420,11 @@ function channelLabel(channel: ShelfChannel): string {
       </v-card>
     </v-col>
 
+    <v-col v-if="shelves.some((x) => x.sourceId)" cols="12">
+      <v-alert type="info" variant="tonal" density="compact" data-test="source-shelves">
+        {{ t('shelves.perSource', shelves.filter((x) => x.sourceId).length) }}
+      </v-alert>
+    </v-col>
     <v-col v-if="keyError" cols="12">
       <v-alert type="warning" variant="tonal" data-test="key-error">{{ t('repositories.keyUnavailable', { error: keyError }) }}</v-alert>
     </v-col>

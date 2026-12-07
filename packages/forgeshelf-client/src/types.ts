@@ -165,6 +165,8 @@ export interface Shelf {
   visibility: 'public' | 'private';
   /** Aggregates every source that ticked the package format. */
   autoInclude: boolean;
+  /** Set for the repository managed for one source (`/gh/{owner}/{repo}`). */
+  sourceId: string | null;
   sources: { id: string; owner: string; repo: string; enabled: boolean }[];
   channels: { stable: ShelfChannel; prerelease: ShelfChannel };
 }

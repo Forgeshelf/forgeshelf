@@ -26,6 +26,7 @@ function shelf(format: Shelf['format'], overrides: Partial<Shelf> = {}): Shelf {
     name: 'Default',
     visibility: 'public',
     autoInclude: true,
+    sourceId: null,
     sources: [],
     channels: { stable: empty, prerelease: empty },
     ...overrides,

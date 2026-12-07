@@ -452,6 +452,9 @@
     "chosenSources": "aucune source | une source | {n} sources",
     "saved": "Dépôt « {name} » enregistré.",
     "deleteTitle": "Supprimer le dépôt",
-    "deleteMessage": "Les clients de « {name} » le perdent, avec ses environnements et ses états publiés."
+    "deleteMessage": "Les clients de « {name} » le perdent, avec ses environnements et ses états publiés.",
+    "perSource": "Aucune source n’a de dépôt propre. | Un dépôt de source : voir la page de la source. | {n} dépôts de source : voir la page de chaque source.",
+    "ownRepositories": "Dépôts de cette source",
+    "ownRepositoriesHint": "Uniquement les paquets de cette source, à des adresses à eux."
   }
 }

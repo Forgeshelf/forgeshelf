@@ -63,6 +63,7 @@ impl std::fmt::Debug for Config {
             .field("cache_policy", &self.cache_policy)
             .field("public_url", &self.public_url)
             .field("smtp", &self.smtp)
+            .field("source_shelves", &self.source_shelves)
             .finish()
     }
 }
@@ -162,6 +163,9 @@ pub struct Config {
     /// `FORGESHELF_SMTP_URL` (`smtp://user:pass@host:587`, `smtps://…`)
     /// and `FORGESHELF_SMTP_FROM`: email notifications; off without them.
     pub smtp: Option<SmtpConfig>,
+    /// `FORGESHELF_SOURCE_SHELVES`: one shelf per source at
+    /// `/gh/{owner}/{repo}/…` (on by default; `0` turns them off).
+    pub source_shelves: bool,
 }
 
 /// Where release emails leave from.
@@ -321,6 +325,13 @@ impl Config {
             }
         };
 
+        let source_shelves = lookup("FORGESHELF_SOURCE_SHELVES").is_none_or(|raw| {
+            !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        });
+
         let config = Self {
             bind_addr,
             database_url,
@@ -338,6 +349,7 @@ impl Config {
             cache_policy,
             public_url,
             smtp,
+            source_shelves,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)

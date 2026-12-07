@@ -43,6 +43,13 @@ Instance administrators create more shelves with `POST /api/v1/shelves`, and del
 - **Serving**: a new shelf is published at once, under `/s/{slug}/{format}/…`.
 - **Deleting**: it removes the shelf's snapshots, environments and grants. The `default` shelves cannot be deleted, because they serve `/apt`, `/rpm` and `/fdroid`.
 
+Each enabled source also gets **a repository of its own**, for each format it publishes, at `/gh/{owner}/{repo}/apt`, `/gh/{owner}/{repo}/rpm/stable` and `/gh/{owner}/{repo}/fdroid/repo`:
+
+- **Lifecycle**: it is created at the next publication round, takes the visibility of the default shelf of its format, and goes with the source, with one of its formats, or when the source is disabled.
+- **Editing**: only its visibility can change.
+- **Switch**: `FORGESHELF_SOURCE_SHELVES=0` turns these repositories off and deletes them.
+- **Where to find them**: the source page shows their addresses, and `GET /api/v1/shelves` marks them with `sourceId`.
+
 **Shelves** are the repositories clients see: one `default` shelf per format (APT, RPM, F-Droid) gathers every enabled source that ticked the format, with two channels: `stable` (releases) and `prerelease` (adding the prereleases of the sources that accept them). Each source's rules apply there: kept releases, include/exclude patterns, architectures (matched across Debian and RPM names). After each indexing round, every channel whose content changed is **published as an immutable snapshot**: metadata generated in Rust (`Packages`, `Release`, `InRelease`; `repomd.xml` and its hash-named `primary`, `filelists`, `other`), stored as content-addressed blobs, and switched to in a single transaction. A channel still waiting for package headers keeps serving its previous snapshot: an index is never partial. `GET /api/v1/shelves` lists the shelves with their sources and, per channel, the packages selected, pending or invalid, and the snapshot currently served.
 
 Clients use the **repositories** of the `default` shelves, or of any shelf under `/s/{shelf}/`:

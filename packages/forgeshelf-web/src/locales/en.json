@@ -452,6 +452,9 @@
     "chosenSources": "no source | one source | {n} sources",
     "saved": "Repository “{name}” saved.",
     "deleteTitle": "Delete the repository",
-    "deleteMessage": "Clients of “{name}” lose it, with its environments and published states."
+    "deleteMessage": "Clients of “{name}” lose it, with its environments and published states.",
+    "perSource": "No source has a repository of its own. | One source repository: see its source page. | {n} source repositories: see each source page.",
+    "ownRepositories": "Repositories of this source",
+    "ownRepositoriesHint": "Only this source's packages, at addresses of their own."
   }
 }

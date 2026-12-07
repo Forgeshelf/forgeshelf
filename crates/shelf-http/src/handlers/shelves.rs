@@ -80,6 +80,8 @@ pub struct ShelfView {
     name: String,
     visibility: &'static str,
     auto_include: bool,
+    /// Set for the shelf managed for one source (`/gh/{owner}/{repo}`).
+    source_id: Option<Uuid>,
     sources: Vec<ShelfSourceView>,
     channels: ChannelsView,
 }
@@ -100,6 +102,7 @@ async fn view(repo: &SeaOrmRepository, shelf: Shelf) -> Result<ShelfView, ApiErr
         name: shelf.name.clone(),
         visibility: shelf.visibility.as_str(),
         auto_include: shelf.auto_include,
+        source_id: shelf.source_id,
         sources: sources
             .into_iter()
             .map(|s| ShelfSourceView {
@@ -271,7 +274,26 @@ pub async fn update(
             "format and slug cannot change: clients' addresses contain them",
         ));
     }
-    let input = input(&repo, &body).await?;
+    let existing = repo
+        .list_shelves()
+        .await?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| ApiError::not_found("shelf not found"))?;
+    let input = if existing.source_id.is_some() {
+        // Managed for its source: only the visibility is the user's.
+        ShelfInput {
+            name: existing.name.clone(),
+            visibility: body
+                .visibility
+                .parse()
+                .map_err(|_| ApiError::bad_request("visibility must be public or private"))?,
+            auto_include: false,
+            source_ids: repo.shelf_source_ids(id).await?,
+        }
+    } else {
+        input(&repo, &body).await?
+    };
     let shelf = repo.update_shelf(id, input).await?;
     tokens::reload(&rbac, &repo).await?;
     publish_now(&publisher, &shelf).await;
@@ -298,6 +320,11 @@ pub async fn delete(
     if shelf.slug == "default" {
         return Err(ApiError::bad_request(
             "the default shelves serve /apt, /rpm and /fdroid: they cannot be deleted",
+        ));
+    }
+    if shelf.source_id.is_some() {
+        return Err(ApiError::bad_request(
+            "this shelf follows its source: it goes with the source, or with FORGESHELF_SOURCE_SHELVES=0",
         ));
     }
     repo.delete_shelf(id).await?;

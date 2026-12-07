@@ -1,0 +1,248 @@
+//! The shelf managed for each source, at /gh/{owner}/{repo}/{format}.
+
+mod common;
+
+use std::sync::Arc;
+
+use actix_web::http::Method;
+use actix_web::test;
+use chrono::Utc;
+use serde_json::{Value, json};
+use shelf_core::model::{ForgeKind, PackageFormat, Role, ShelfFormat, Visibility};
+use shelf_core::package::{PackageSummary, ParsedMeta};
+use shelf_core::release::{AssetData, ReleaseData};
+use shelf_core::repository::{
+    ForgeRepository, PackageMetaRepository, ReleaseRepository, ShelfRepository, SourceRepository,
+};
+use shelf_core::source::{SelectionRules, SourceInput};
+use shelf_persistence::SeaOrmRepository;
+use uuid::Uuid;
+
+fn rules(formats: Vec<PackageFormat>) -> SelectionRules {
+    SelectionRules {
+        formats,
+        architectures: vec![],
+        include_pattern: None,
+        exclude_pattern: None,
+        keep_releases: None,
+        include_prereleases: false,
+    }
+}
+
+async fn source(repo: &SeaOrmRepository) -> Uuid {
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "Cli".into(),
+                repo: "gh".into(),
+                enabled: true,
+                rules: rules(vec![PackageFormat::Deb, PackageFormat::Rpm]),
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    let sha = "a".repeat(64);
+    repo.sync_releases(
+        source.id,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "a".into(),
+                name: "gh_1_amd64.deb".into(),
+                size: 10,
+                sha256: sha.clone(),
+                download_url: String::new(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    let control = shelf_formats::deb::DebControl::parse(
+        "Package: gh\nVersion: 1\nArchitecture: amd64\nDescription: d\n",
+    )
+    .unwrap();
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Deb, &sha)
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "gh".into(),
+                version: "1".into(),
+                arch: "amd64".into(),
+            },
+            data: serde_json::to_string(&control).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    source.id
+}
+
+fn publisher(repo: &SeaOrmRepository, on: bool) -> shelf_sync::Publisher<SeaOrmRepository> {
+    let key = common::test_key();
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), key.signer)
+        .with_jar_signer(key.jar)
+        .with_public_url(Some("https://pkg.example".into()))
+        .with_source_shelves(on)
+}
+
+fn get(uri: &str) -> actix_http::Request {
+    test::TestRequest::get().uri(uri).to_request()
+}
+
+#[actix_web::test]
+async fn each_source_gets_its_own_shelves_that_follow_it() {
+    let repo = common::repo().await;
+    // New source shelves take the visibility of the default one.
+    let default_rpm = repo
+        .find_shelf(ShelfFormat::Rpm, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    repo.set_shelf_visibility(default_rpm.id, Visibility::Private)
+        .await
+        .unwrap();
+    let id = source(&repo).await;
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+
+    let managed: Vec<_> = repo
+        .list_shelves()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.source_id == Some(id))
+        .collect();
+    assert_eq!(managed.len(), 2, "apt and rpm, the formats it publishes");
+    assert!(managed.iter().all(|s| s.slug == "gh-cli-gh"));
+    assert_eq!(
+        managed
+            .iter()
+            .find(|s| s.format == ShelfFormat::Rpm)
+            .unwrap()
+            .visibility,
+        Visibility::Private
+    );
+
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        get("/gh/cli/gh/apt/dists/stable/main/binary-amd64/Packages"),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert!(String::from_utf8_lossy(&test::read_body(resp).await).contains("Package: gh"));
+    assert_eq!(
+        test::call_service(&app, get("/gh/cli/gh/rpm/stable/repodata/repomd.xml"))
+            .await
+            .status(),
+        401
+    );
+    assert_eq!(
+        test::call_service(&app, get("/gh/cli/gh/fdroid/repo/entry.jar"))
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        test::call_service(&app, get("/gh/cli/other/apt/dists/stable/InRelease"))
+            .await
+            .status(),
+        404
+    );
+
+    // Managed: the visibility may change, the rest follows the source.
+    let apt = managed
+        .iter()
+        .find(|s| s.format == ShelfFormat::Apt)
+        .unwrap();
+    let uri = format!("/api/v1/shelves/{}", apt.id);
+    let auth = ("Authorization", format!("Bearer {admin}"));
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::default()
+            .method(Method::PUT)
+            .uri(&uri)
+            .insert_header(auth.clone())
+            .set_json(json!({"name": "renamed", "visibility": "private", "autoInclude": true}))
+            .to_request(),
+    )
+    .await;
+    let edited: Value = test::read_body_json(resp).await;
+    assert_eq!(edited["visibility"], "private");
+    assert_eq!(edited["name"], "cli-gh");
+    assert_eq!(edited["sourceId"], id.to_string());
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::default()
+            .method(Method::DELETE)
+            .uri(&uri)
+            .insert_header(auth)
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+
+    // The source drops rpm: its rpm shelf goes; turned off: all go.
+    let source = repo.find_source(id).await.unwrap().unwrap();
+    let mut input = SourceInput {
+        owner: source.owner.clone(),
+        repo: source.repo.clone(),
+        enabled: true,
+        rules: rules(vec![PackageFormat::Deb]),
+        poll_interval_secs: 3600,
+    };
+    repo.update_source(id, input.clone()).await.unwrap();
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let count = |shelves: Vec<shelf_core::shelf::Shelf>| {
+        shelves.iter().filter(|s| s.source_id == Some(id)).count()
+    };
+    assert_eq!(count(repo.list_shelves().await.unwrap()), 1);
+    input.enabled = false;
+    repo.update_source(id, input).await.unwrap();
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        count(repo.list_shelves().await.unwrap()),
+        0,
+        "a disabled source has none"
+    );
+}
+
+#[actix_web::test]
+async fn source_shelves_can_be_turned_off() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let fdroid_free = |shelves: &[shelf_core::shelf::Shelf]| {
+        shelves.iter().filter(|s| s.source_id == Some(id)).count()
+    };
+    assert_eq!(fdroid_free(&repo.list_shelves().await.unwrap()), 2);
+    publisher(&repo, false)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(fdroid_free(&repo.list_shelves().await.unwrap()), 0);
+}

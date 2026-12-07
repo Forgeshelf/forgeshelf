@@ -8,7 +8,7 @@ use sea_orm::{
 };
 use shelf_core::model::{ObjectKind, ShelfFormat, Visibility};
 use shelf_core::repository::{PersistenceError, Result, ShelfRepository};
-use shelf_core::shelf::{Shelf, ShelfInput};
+use shelf_core::shelf::{Shelf, ShelfInput, SourceShelf};
 use uuid::Uuid;
 
 use crate::SeaOrmRepository;
@@ -25,6 +25,7 @@ fn from_row(row: shelf::Model) -> Result<Shelf> {
         name: row.name,
         visibility: parse_enum(&row.visibility)?,
         auto_include: row.auto_include,
+        source_id: row.source_id,
         created_at: row.created_at,
         updated_at: row.updated_at,
     })
@@ -93,6 +94,7 @@ impl ShelfRepository for SeaOrmRepository {
             name: Set(input.name),
             visibility: Set(input.visibility.as_str().to_owned()),
             auto_include: Set(input.auto_include),
+            source_id: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         }
@@ -120,6 +122,14 @@ impl ShelfRepository for SeaOrmRepository {
         set_sources(&txn, shelf_id, &input.source_ids).await?;
         txn.commit().await.map_err(map_db_err)?;
         from_row(row)
+    }
+
+    async fn sync_source_shelves(
+        &self,
+        wanted: &[SourceShelf],
+        visibility: &(dyn Fn(ShelfFormat) -> Visibility + Send + Sync),
+    ) -> Result<(usize, usize)> {
+        self.sync_source_shelves_impl(wanted, visibility).await
     }
 
     async fn delete_shelf(&self, shelf_id: Uuid) -> Result<()> {
@@ -171,6 +181,63 @@ impl ShelfRepository for SeaOrmRepository {
             return Err(PersistenceError::NotFound);
         }
         txn.commit().await.map_err(map_db_err)
+    }
+}
+
+impl SeaOrmRepository {
+    async fn sync_source_shelves_impl(
+        &self,
+        wanted: &[SourceShelf],
+        visibility: &(dyn Fn(ShelfFormat) -> Visibility + Send + Sync),
+    ) -> Result<(usize, usize)> {
+        let existing: Vec<shelf::Model> = shelf::Entity::find()
+            .filter(shelf::Column::SourceId.is_not_null())
+            .all(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        let key = |format: &str, source: Uuid| (format.to_owned(), source);
+        let wanted_keys: std::collections::HashSet<(String, Uuid)> = wanted
+            .iter()
+            .map(|w| key(w.format.as_str(), w.source_id))
+            .collect();
+        let mut deleted = 0;
+        for row in &existing {
+            let source = row.source_id.expect("filtered on source_id");
+            if !wanted_keys.contains(&key(&row.format, source)) {
+                self.delete_shelf(row.id).await?;
+                deleted += 1;
+            }
+        }
+        let existing_keys: std::collections::HashSet<(String, Uuid)> = existing
+            .iter()
+            .map(|r| key(&r.format, r.source_id.expect("filtered on source_id")))
+            .collect();
+        let mut created = 0;
+        for w in wanted
+            .iter()
+            .filter(|w| !existing_keys.contains(&key(w.format.as_str(), w.source_id)))
+        {
+            let now = Utc::now();
+            let txn = self.begin_write().await?;
+            let row = shelf::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                format: Set(w.format.as_str().to_owned()),
+                slug: Set(w.slug.clone()),
+                name: Set(w.slug.trim_start_matches("gh-").to_owned()),
+                visibility: Set(visibility(w.format).as_str().to_owned()),
+                auto_include: Set(false),
+                source_id: Set(Some(w.source_id)),
+                created_at: Set(now),
+                updated_at: Set(now),
+            }
+            .insert(&txn)
+            .await
+            .map_err(map_db_err)?;
+            set_sources(&txn, row.id, &[w.source_id]).await?;
+            txn.commit().await.map_err(map_db_err)?;
+            created += 1;
+        }
+        Ok((created, deleted))
     }
 }
 

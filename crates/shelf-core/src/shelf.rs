@@ -26,6 +26,9 @@ pub struct Shelf {
     /// Every enabled source with the shelf's package format, instead of an
     /// explicit list.
     pub auto_include: bool,
+    /// Set for the shelf managed for one source, served at
+    /// `/gh/{owner}/{repo}/{format}`; administrators manage the others.
+    pub source_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -39,6 +42,57 @@ pub struct ShelfInput {
     pub auto_include: bool,
     /// Sources it publishes when not `auto_include`.
     pub source_ids: Vec<Uuid>,
+}
+
+/// A shelf managed for one source: its format, slug and source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceShelf {
+    pub format: ShelfFormat,
+    pub slug: String,
+    pub source_id: Uuid,
+}
+
+/// Slug of the shelf managed for `owner/repo`: `gh-<owner>-<repo>`,
+/// lowercase, other characters as dashes; long names are cut and keep a
+/// hash suffix, so two sources never share one.
+pub fn source_shelf_slug(owner: &str, repo: &str) -> String {
+    let raw = format!("gh-{owner}-{repo}").to_ascii_lowercase();
+    let mut slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if slug.len() > 48 {
+        let hash = raw.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        slug.truncate(39);
+        slug.push_str(&format!("-{:08x}", hash as u32));
+    }
+    slug
+}
+
+/// The shelves to manage: one per enabled source and package format it
+/// publishes.
+pub fn source_shelves(sources: &[Source]) -> Vec<SourceShelf> {
+    let mut out = Vec::new();
+    for source in sources.iter().filter(|s| s.enabled) {
+        for format in [ShelfFormat::Apt, ShelfFormat::Rpm, ShelfFormat::Fdroid] {
+            if source.rules.formats.contains(&format.package_format()) {
+                out.push(SourceShelf {
+                    format,
+                    slug: source_shelf_slug(&source.owner, &source.repo),
+                    source_id: source.id,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Whether `slug` can name a shelf: 1 to 32 lowercase letters, digits and
@@ -427,6 +481,24 @@ mod tests {
         let mut src = source(rules());
         src.enabled = false;
         assert!(select(&src, &releases(), PackageFormat::Deb, Channel::Stable).is_empty());
+    }
+
+    #[test]
+    fn source_shelf_slugs_are_safe_and_distinct() {
+        assert_eq!(source_shelf_slug("cli", "cli"), "gh-cli-cli");
+        assert_eq!(
+            source_shelf_slug("Sharkdp", "bat.rs_x"),
+            "gh-sharkdp-bat-rs-x"
+        );
+        let a = source_shelf_slug(
+            "organization-with-a-long-name",
+            "project-with-a-long-name-a",
+        );
+        let b = source_shelf_slug(
+            "organization-with-a-long-name",
+            "project-with-a-long-name-b",
+        );
+        assert!(a.len() <= 48 && a != b, "{a} {b}");
     }
 
     #[test]
