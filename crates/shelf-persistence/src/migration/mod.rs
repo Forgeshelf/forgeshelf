@@ -7,6 +7,9 @@ mod m0004_signing_keys;
 mod m0005_blobs;
 mod m0006_package_meta_sha_index;
 mod m0007_signing_key_kind;
+mod m0008_notification_channels;
+mod m0009_environments;
+mod m0010_source_shelves;
 
 pub struct Migrator;
 
@@ -21,6 +24,9 @@ impl MigratorTrait for Migrator {
             Box::new(m0005_blobs::Migration),
             Box::new(m0006_package_meta_sha_index::Migration),
             Box::new(m0007_signing_key_kind::Migration),
+            Box::new(m0008_notification_channels::Migration),
+            Box::new(m0009_environments::Migration),
+            Box::new(m0010_source_shelves::Migration),
         ]
     }
 }

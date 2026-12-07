@@ -1,0 +1,350 @@
+//! Release notifications: channels through the API, deliveries.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use actix_web::http::Method;
+use actix_web::test;
+use chrono::Utc;
+use serde_json::{Value, json};
+use shelf_core::event::{Event, EventPayload, ReleasePublished};
+use shelf_core::model::Role;
+use shelf_core::notify::{ChannelInput, NotifyTarget};
+use shelf_core::repository::NotificationRepository;
+use shelf_http::notify::{Announcement, EmailSender, Notifier, signature};
+use shelf_http::task_hub::TaskHub;
+use uuid::Uuid;
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn req(method: Method, uri: &str, token: &str, body: Option<Value>) -> actix_http::Request {
+    let mut r = test::TestRequest::default()
+        .method(method)
+        .uri(uri)
+        .insert_header(("Authorization", format!("Bearer {token}")));
+    if let Some(body) = body {
+        r = r.set_json(body);
+    }
+    r.to_request()
+}
+
+#[actix_web::test]
+async fn channels_are_managed_without_ever_reading_secrets_back() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let viewer = common::token(&common::create_user(&repo, "viewer", Role::User).await);
+    let app = common::app(repo.clone()).await;
+
+    assert_eq!(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/notifications", &viewer, None)
+        )
+        .await
+        .status(),
+        403
+    );
+    let create = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": "whsec_1"}});
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/notifications", &admin, Some(create)),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        created["target"],
+        json!({"kind": "webhook", "url": "https://ci.example/hook", "hasSecret": true})
+    );
+    assert!(!created.to_string().contains("whsec_1"));
+    let uri = format!("/api/v1/notifications/{}", created["id"].as_str().unwrap());
+
+    // Absent: kept. Empty: removed.
+    let keep = json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://ci.example/hook2"}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(keep))).await;
+    let kept: Value = test::read_body_json(resp).await;
+    assert_eq!(kept["target"]["hasSecret"], true);
+    assert_eq!(kept["name"], "ci builds");
+    let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    match repo.find_channel(id).await.unwrap().unwrap().input.target {
+        NotifyTarget::Webhook { secret, .. } => assert_eq!(secret.as_deref(), Some("whsec_1")),
+        other => panic!("{other:?}"),
+    }
+    let clear = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": ""}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(clear))).await;
+    let cleared: Value = test::read_body_json(resp).await;
+    assert_eq!(cleared["target"]["hasSecret"], false);
+
+    for bad in [
+        json!({"name": "", "target": {"kind": "email", "to": ["a@example.org"]}}),
+        json!({"name": "x", "target": {"kind": "webhook", "url": "ftp://x"}}),
+        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://ntfy.sh", "topic": "a b"}}),
+        json!({"name": "x", "target": {"kind": "email", "to": ["not an address"]}}),
+        json!({"name": "x", "target": {"kind": "email", "to": []}}),
+        json!({"name": "x", "target": {"kind": "email", "to": ["a@example.org"]}, "sourceIds": [Uuid::now_v7()]}),
+    ] {
+        let resp = test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/notifications",
+                &admin,
+                Some(bad.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), 400, "{bad}");
+    }
+
+    let list: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/notifications", &admin, None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list["emailConfigured"], false);
+    assert_eq!(list["channels"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        test::call_service(&app, req(Method::DELETE, &uri, &admin, None))
+            .await
+            .status(),
+        204
+    );
+}
+
+#[actix_web::test]
+async fn test_deliveries_reach_webhooks_signed_and_ntfy_with_its_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/hook"))
+        .and(header("x-forgeshelf-event", "release.published"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/releases"))
+        .and(header("authorization", "Bearer tk_1"))
+        .and(header("tags", "package"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let create = |body: Value| req(Method::POST, "/api/v1/notifications", &admin, Some(body));
+    let hook: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            create(json!({"name": "hook", "target": {"kind": "webhook", "url": format!("{}/hook", server.uri()), "secret": "s3"}})),
+        )
+        .await,
+    )
+    .await;
+    let ntfy: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            create(json!({"name": "ntfy", "enabled": false, "target": {"kind": "ntfy", "server": server.uri(), "topic": "releases", "token": "tk_1"}})),
+        )
+        .await,
+    )
+    .await;
+
+    for channel in [&hook, &ntfy] {
+        let uri = format!(
+            "/api/v1/notifications/{}/test",
+            channel["id"].as_str().unwrap()
+        );
+        let resp = test::call_service(&app, req(Method::POST, &uri, &admin, None)).await;
+        let outcome: Value = test::read_body_json(resp).await;
+        assert_eq!(
+            outcome,
+            json!({"ok": true, "error": null}),
+            "{}",
+            channel["name"]
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    let webhook = requests.iter().find(|r| r.url.path() == "/hook").unwrap();
+    let body: Value = serde_json::from_slice(&webhook.body).unwrap();
+    assert_eq!(body["release"]["tag"], "v1.0.0");
+    assert_eq!(
+        webhook
+            .headers
+            .get("x-forgeshelf-signature")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        signature("s3", &webhook.body)
+    );
+    let push = requests
+        .iter()
+        .find(|r| r.url.path() == "/releases")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&push.body).contains("forgeshelf/test"));
+
+    // A failing endpoint: the error is reported and recorded.
+    let gone = json!({"name": "gone", "target": {"kind": "webhook", "url": format!("{}/missing", server.uri())}});
+    let gone: Value = test::read_body_json(test::call_service(&app, create(gone)).await).await;
+    let uri = format!(
+        "/api/v1/notifications/{}/test",
+        gone["id"].as_str().unwrap()
+    );
+    let outcome: Value =
+        test::read_body_json(test::call_service(&app, req(Method::POST, &uri, &admin, None)).await)
+            .await;
+    assert_eq!(outcome["ok"], false);
+    assert_eq!(outcome["error"], "HTTP 404");
+    let id: Uuid = gone["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        repo.find_channel(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_error
+            .as_deref(),
+        Some("HTTP 404")
+    );
+}
+
+#[derive(Default)]
+struct Outbox(Mutex<Vec<(Vec<String>, String, String)>>);
+
+#[async_trait::async_trait]
+impl EmailSender for Outbox {
+    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((to.to_vec(), subject.into(), body.into()));
+        Ok(())
+    }
+}
+
+fn input(
+    name: &str,
+    target: NotifyTarget,
+    source_ids: Vec<Uuid>,
+    include_prereleases: bool,
+) -> ChannelInput {
+    ChannelInput {
+        name: name.into(),
+        target,
+        enabled: true,
+        include_prereleases,
+        source_ids,
+    }
+}
+
+#[actix_web::test]
+async fn new_releases_on_the_bus_reach_the_channels_that_want_them() {
+    let repo = common::repo().await;
+    let source = Uuid::now_v7();
+    let other = Uuid::now_v7();
+    let email = |to: &str| NotifyTarget::Email {
+        to: vec![to.into()],
+    };
+    repo.create_channel(input("all", email("all@example.org"), vec![], false))
+        .await
+        .unwrap();
+    repo.create_channel(input("pre", email("pre@example.org"), vec![], true))
+        .await
+        .unwrap();
+    repo.create_channel(input(
+        "other",
+        email("other@example.org"),
+        vec![other],
+        true,
+    ))
+    .await
+    .unwrap();
+
+    let outbox = Arc::new(Outbox::default());
+    let notifier = Arc::new(Notifier::new(Arc::new(repo.clone()), Some(outbox.clone())));
+    let bus = shelf_sync::EventBus::default();
+    let hub = TaskHub::new(Arc::new(repo.clone()));
+    notifier.spawn(&bus, hub);
+
+    let release = |tag: &str, prerelease: bool| Event {
+        id: Uuid::now_v7(),
+        source_id: Some(source),
+        payload: EventPayload::ReleasePublished(ReleasePublished {
+            owner: "cli".into(),
+            repo: "cli".into(),
+            tag: tag.into(),
+            name: None,
+            prerelease,
+            published_at: Utc::now(),
+            packages: 3,
+        }),
+        created_at: Utc::now(),
+    };
+    bus.publish(release("v2.0.0", false));
+    bus.publish(release("v2.1.0-rc1", true));
+    let mut sent = Vec::new();
+    for _ in 0..100 {
+        sent = outbox.0.lock().unwrap().clone();
+        if sent.len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let summary: Vec<(String, String)> = sent
+        .iter()
+        .map(|(to, subject, _)| (to[0].clone(), subject.clone()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "all@example.org".to_owned(),
+                "cli/cli v2.0.0 (release)".to_owned()
+            ),
+            (
+                "pre@example.org".to_owned(),
+                "cli/cli v2.0.0 (release)".to_owned()
+            ),
+            (
+                "pre@example.org".to_owned(),
+                "cli/cli v2.1.0-rc1 (prerelease)".to_owned()
+            ),
+        ]
+    );
+    assert!(
+        sent[0]
+            .2
+            .contains("https://github.com/cli/cli/releases/tag/v2.0.0")
+    );
+    let _ = Announcement::sample();
+}
+
+/// Against a real SMTP server: `FORGESHELF_TEST_SMTP=smtp://127.0.0.1:1025`
+/// (e.g. Mailpit) and its API at `FORGESHELF_TEST_SMTP_API`.
+#[actix_web::test]
+#[ignore = "needs an SMTP server"]
+async fn emails_go_through_a_real_smtp_server() {
+    let url = std::env::var("FORGESHELF_TEST_SMTP").unwrap();
+    let api = std::env::var("FORGESHELF_TEST_SMTP_API").unwrap();
+    let sender = shelf_http::notify::SmtpSender::new(&url, "Forgeshelf <bot@example.org>").unwrap();
+    sender
+        .send(
+            &["ops@example.org".into()],
+            "cli/cli v2.0.0 (release)",
+            "Body",
+        )
+        .await
+        .unwrap();
+    let messages: Value = reqwest::get(format!("{api}/api/v1/messages"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let first = &messages["messages"][0];
+    assert_eq!(first["Subject"], "cli/cli v2.0.0 (release)");
+    assert_eq!(first["To"][0]["Address"], "ops@example.org");
+    assert_eq!(first["From"]["Address"], "bot@example.org");
+}

@@ -138,6 +138,15 @@ async fn shelves_list_their_sources_and_channel_contents() {
     let shelves = body.as_array().unwrap();
 
     // The rpm shelf has no source: cli only ticked deb.
-    assert_eq!(shelves[2]["format"], "rpm");
-    assert!(shelves[2]["sources"].as_array().unwrap().is_empty());
+    let rpm = shelves
+        .iter()
+        .find(|s| s["format"] == "rpm" && s["slug"] == "default")
+        .unwrap();
+    assert!(rpm["sources"].as_array().unwrap().is_empty());
+    // cli also got a shelf of its own for deb packages.
+    assert!(
+        shelves
+            .iter()
+            .any(|s| s["slug"] == "gh-cli-cli" && s["format"] == "apt")
+    );
 }

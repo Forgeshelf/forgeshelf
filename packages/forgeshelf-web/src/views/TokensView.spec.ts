@@ -23,6 +23,7 @@ function token(name: string, overrides: Partial<ReadToken> = {}): ReadToken {
     expiresAt: null,
     revokedAt: null,
     active: true,
+    shelfIds: [],
     ...overrides,
   };
 }
@@ -41,7 +42,20 @@ async function mountView() {
 }
 
 describe('TokensView', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(client, 'listShelves').mockResolvedValue([
+      { id: 'd', format: 'apt', slug: 'default', name: 'Default' } as never,
+      { id: 't', format: 'rpm', slug: 'team', name: 'Team' } as never,
+    ]);
+  });
+
+  it('shows what each token reads', async () => {
+    vi.spyOn(client, 'listReadTokens').mockResolvedValue([token('all'), token('team', { shelfIds: ['t'] })]);
+    const wrapper = await mountView();
+    expect(wrapper.get('[data-test="token-all"] [data-test="token-scope"]').text()).toBe('Every repository');
+    expect(wrapper.get('[data-test="token-team"] [data-test="token-scope"]').text()).toBe('rpm/team');
+  });
 
   it('lists tokens with their status', async () => {
     vi.spyOn(client, 'listReadTokens').mockResolvedValue([
@@ -67,7 +81,7 @@ describe('TokensView', () => {
     await wrapper.get('[data-test="token-name"] input').setValue('ci');
     await wrapper.get('form').trigger('submit');
     await flushPromises();
-    expect(create).toHaveBeenCalledWith('ci', 90);
+    expect(create).toHaveBeenCalledWith('ci', 90, []);
   });
 
   it('shows a new token once, then revokes it after confirmation', async () => {
@@ -83,7 +97,7 @@ describe('TokensView', () => {
     list.mockResolvedValue([token('ci')]);
     await wrapper.get('form').trigger('submit');
     await flushPromises();
-    expect(create).toHaveBeenCalledWith('ci', 90);
+    expect(create).toHaveBeenCalledWith('ci', 90, []);
     expect(wrapper.get('[data-test="token-secret"]').text()).toBe('fsr_secret');
     // Only the explicit button closes the dialog while the secret is shown.
     // (the dialog stub receives the prop as an attribute)

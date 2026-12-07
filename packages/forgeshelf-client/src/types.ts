@@ -165,6 +165,10 @@ export interface Shelf {
   visibility: 'public' | 'private';
   /** Aggregates every source that ticked the package format. */
   autoInclude: boolean;
+  /** Set for the repository managed for one source (`/gh/{owner}/{repo}`). */
+  sourceId: string | null;
+  /** Its own signing key, when it does not use the instance's. */
+  ownKey: { fingerprint: string; algorithm: string; createdAt: string } | null;
   sources: { id: string; owner: string; repo: string; enabled: boolean }[];
   channels: { stable: ShelfChannel; prerelease: ShelfChannel };
 }
@@ -196,6 +200,8 @@ export interface ReadToken {
   expiresAt: string | null;
   revokedAt: string | null;
   active: boolean;
+  /** Repositories it reads; empty: every repository. */
+  shelfIds: string[];
 }
 
 /** A new token, with its secret: shown this once. */
@@ -266,7 +272,7 @@ export interface ReleasePreview {
   }[];
 }
 
-export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor';
+export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor' | 'notify';
 export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
 export interface TaskLog {
@@ -328,4 +334,73 @@ export interface CacheStats {
     cachedAt: string;
     lastAccessAt: string;
   }[];
+}
+
+/** Where a notification channel delivers, as the API shows it. */
+export type NotificationTarget =
+  | { kind: 'webhook'; url: string; hasSecret: boolean }
+  | { kind: 'ntfy'; server: string; topic: string; hasToken: boolean }
+  | { kind: 'email'; to: string[] };
+
+/** A notification channel (`/api/v1/notifications`). */
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  target: NotificationTarget;
+  enabled: boolean;
+  includePrereleases: boolean;
+  /** Empty: every source. */
+  sourceIds: string[];
+  createdAt: string;
+  lastSentAt: string | null;
+  /** Error of the last delivery; null after a success. */
+  lastError: string | null;
+}
+
+/** Secrets: absent keeps the stored one, `''` removes it. */
+export type NotificationTargetInput =
+  | { kind: 'webhook'; url: string; secret?: string }
+  | { kind: 'ntfy'; server: string; topic: string; token?: string }
+  | { kind: 'email'; to: string[] };
+
+export interface NotificationChannelInput {
+  name: string;
+  target: NotificationTargetInput;
+  enabled: boolean;
+  includePrereleases: boolean;
+  sourceIds: string[];
+}
+
+/** One promotion of an environment. */
+export interface EnvironmentVersion {
+  id: string;
+  /** `snapshot`: a channel snapshot; `rollback`: an earlier version. */
+  source: 'snapshot' | 'rollback';
+  sourceId: string;
+  snapshotPublishedAt: string | null;
+  packages: number;
+  promotedAt: string;
+  promotedBy: string | null;
+}
+
+/** A shelf's published state pinned under a name (`prod`…). */
+export interface Environment {
+  id: string;
+  shelfId: string;
+  name: string;
+  channel: 'stable' | 'prerelease';
+  createdAt: string;
+  /** Newest first; the first one is served. */
+  versions: EnvironmentVersion[];
+}
+
+/** What `createShelf` and `updateShelf` take (format and slug at creation only). */
+export interface ShelfInput {
+  format?: ShelfFormat;
+  slug?: string;
+  name: string;
+  visibility: 'public' | 'private';
+  /** Every source of the package format, instead of `sourceIds`. */
+  autoInclude: boolean;
+  sourceIds: string[];
 }

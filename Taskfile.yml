@@ -6,6 +6,9 @@ vars:
   DOCKER_HTTP_IMAGE: "{{.DOCKER_HTTP_IMAGE | default \"git.plopoyop.me/clement/forgeshelf/forgeshelf-http\"}}"
   DOCKER_WEB_IMAGE: "{{.DOCKER_WEB_IMAGE | default \"git.plopoyop.me/clement/forgeshelf/forgeshelf-web\"}}"
   DOCKER_TAG: "{{.DOCKER_TAG | default \"local\"}}"
+  # Release version, from the workspace Cargo.toml.
+  VERSION:
+    sh: "grep -m1 '^version' Cargo.toml | cut -d'\"' -f2"
   # docker if installed, otherwise podman (built in docker format so that
   # HEALTHCHECK is kept).
   CONTAINER_CLI:
@@ -236,7 +239,7 @@ tasks:
   docker:build:http:
     desc: "Build l'image {{.DOCKER_HTTP_IMAGE}}:{{.DOCKER_TAG}}"
     cmds:
-      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} -f docker/http.Dockerfile -t {{.DOCKER_HTTP_IMAGE}}:{{.DOCKER_TAG}} ."
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} {{if .CARGO_BUILD_JOBS}}--build-arg CARGO_BUILD_JOBS={{.CARGO_BUILD_JOBS}}{{end}} -f docker/http.Dockerfile -t {{.DOCKER_HTTP_IMAGE}}:{{.DOCKER_TAG}} ."
 
   docker:build:web:
     desc: "Build l'image {{.DOCKER_WEB_IMAGE}}:{{.DOCKER_TAG}}"
@@ -247,7 +250,9 @@ tasks:
     desc: "Build les deux images"
     cmds:
       - task: "docker:build:http"
+        vars: { DOCKER_TAG: "{{.DOCKER_TAG}}" }
       - task: "docker:build:web"
+        vars: { DOCKER_TAG: "{{.DOCKER_TAG}}" }
 
   docker:push:
     desc: "Pousser les deux images vers le registry (build au prealable)"
@@ -256,10 +261,33 @@ tasks:
       - "{{.CONTAINER_CLI}} push {{.DOCKER_WEB_IMAGE}}:{{.DOCKER_TAG}}"
 
   docker:release:
-    desc: "Build + push (DOCKER_TAG=vX.Y.Z pour une release)"
+    desc: "Build + push des images v{{.VERSION}} et latest (version de Cargo.toml)"
     cmds:
       - task: "docker:build"
+        vars: { DOCKER_TAG: "v{{.VERSION}}" }
+      - "{{.CONTAINER_CLI}} tag {{.DOCKER_HTTP_IMAGE}}:v{{.VERSION}} {{.DOCKER_HTTP_IMAGE}}:latest"
+      - "{{.CONTAINER_CLI}} tag {{.DOCKER_WEB_IMAGE}}:v{{.VERSION}} {{.DOCKER_WEB_IMAGE}}:latest"
       - task: "docker:push"
+        vars: { DOCKER_TAG: "v{{.VERSION}}" }
+      - task: "docker:push"
+        vars: { DOCKER_TAG: "latest" }
+
+  docker:smoke:
+    desc: "Build les images puis demarre deploy/compose.sqlite.yml et verifie API, front et depots (podman-compose)"
+    vars:
+      SMOKE_PORT: "18181"
+    env:
+      FORGESHELF_VERSION: "smoke"
+      JWT_SECRET: "smoke-test-secret-smoke-test-secret-xx"
+      FORGESHELF_PUBLIC_URL: "http://127.0.0.1:{{.SMOKE_PORT}}"
+      FORGESHELF_ADMIN_PASSWORD: "smoke-admin"
+      WEB_HTTP_PORT: "{{.SMOKE_PORT}}"
+    cmds:
+      - task: "docker:build"
+        vars: { DOCKER_TAG: "smoke" }
+      - "podman-compose -p forgeshelf-smoke -f deploy/compose.sqlite.yml up -d"
+      - defer: "podman-compose -p forgeshelf-smoke -f deploy/compose.sqlite.yml down -v"
+      - "bash scripts/docker-smoke.sh http://127.0.0.1:{{.SMOKE_PORT}}"
 
   docker:up:
     desc: "Lancer la stack compose (rebuild si besoin)"

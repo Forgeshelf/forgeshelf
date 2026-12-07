@@ -4,7 +4,9 @@
 mod cache_entries;
 pub mod db;
 pub mod entity;
+mod environments;
 pub mod migration;
+mod notifications;
 mod package_index;
 mod read_tokens;
 mod repository;

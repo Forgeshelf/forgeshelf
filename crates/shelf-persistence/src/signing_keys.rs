@@ -81,4 +81,55 @@ impl SigningKeyRepository for SeaOrmRepository {
     async fn save_instance_jar_signing_key(&self, key: NewSigningKey) -> Result<SigningKey> {
         self.save_instance_key(JAR, key).await
     }
+
+    async fn shelf_signing_key(&self, shelf_id: Uuid) -> Result<Option<SigningKey>> {
+        Ok(signing_key::Entity::find()
+            .filter(signing_key::Column::ShelfId.eq(shelf_id))
+            .order_by_desc(signing_key::Column::CreatedAt)
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .map(from_row))
+    }
+
+    async fn save_shelf_signing_key(
+        &self,
+        shelf_id: Uuid,
+        kind: &str,
+        key: NewSigningKey,
+    ) -> Result<SigningKey> {
+        let txn = self.begin_write().await?;
+        signing_key::Entity::delete_many()
+            .filter(signing_key::Column::ShelfId.eq(shelf_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let row = signing_key::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            shelf_id: Set(Some(shelf_id)),
+            kind: Set(kind.to_owned()),
+            fingerprint: Set(key.fingerprint),
+            algorithm: Set(key.algorithm),
+            public_key: Set(key.public_key),
+            secret_key: Set(key.secret_key),
+            created_at: Set(key.created_at.unwrap_or_else(Utc::now)),
+        }
+        .insert(&txn)
+        .await
+        .map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(from_row(row))
+    }
+
+    async fn delete_shelf_signing_key(&self, shelf_id: Uuid) -> Result<()> {
+        let done = signing_key::Entity::delete_many()
+            .filter(signing_key::Column::ShelfId.eq(shelf_id))
+            .exec(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        if done.rows_affected == 0 {
+            return Err(shelf_core::repository::PersistenceError::NotFound);
+        }
+        Ok(())
+    }
 }

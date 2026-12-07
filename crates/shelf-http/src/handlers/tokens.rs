@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::model::GrantLevel;
-use shelf_core::repository::ReadTokenRepository;
+use shelf_core::repository::{ReadTokenRepository, ShelfRepository};
 use shelf_core::token::{NewReadToken, ReadToken};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
@@ -28,11 +28,14 @@ pub struct TokenView {
     expires_at: Option<DateTime<Utc>>,
     revoked_at: Option<DateTime<Utc>>,
     active: bool,
+    /// Shelves it reads; empty: every shelf.
+    shelf_ids: Vec<Uuid>,
 }
 
-impl From<ReadToken> for TokenView {
-    fn from(t: ReadToken) -> Self {
+impl TokenView {
+    fn new(t: ReadToken, shelf_ids: Vec<Uuid>) -> Self {
         Self {
+            shelf_ids,
             active: t.is_active(Utc::now()),
             id: t.id,
             name: t.name,
@@ -50,6 +53,9 @@ pub struct CreateRequest {
     name: String,
     /// None: never expires.
     expires_in_days: Option<u32>,
+    /// Shelves it reads; absent or empty: every shelf.
+    #[serde(default)]
+    shelf_ids: Vec<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -73,11 +79,15 @@ pub async fn list(
     repo: web::Data<SeaOrmRepository>,
 ) -> Result<web::Json<Vec<TokenView>>, ApiError> {
     require_maintain(&auth, &rbac).await?;
+    let mut scopes = repo.read_token_shelves().await?;
     Ok(web::Json(
         repo.list_read_tokens()
             .await?
             .into_iter()
-            .map(TokenView::from)
+            .map(|t| {
+                let shelves = scopes.remove(&t.id).unwrap_or_default();
+                TokenView::new(t, shelves)
+            })
             .collect(),
     ))
 }
@@ -105,6 +115,10 @@ pub async fn create(
         Some(days) => Some(Utc::now() + Duration::days(i64::from(days))),
         None => None,
     };
+    let shelves: Vec<Uuid> = repo.list_shelves().await?.iter().map(|s| s.id).collect();
+    if let Some(bad) = body.shelf_ids.iter().find(|id| !shelves.contains(id)) {
+        return Err(ApiError::bad_request(format!("unknown shelf {bad}")));
+    }
     let secret = crate::tokens::generate();
     let token = repo
         .create_read_token(NewReadToken {
@@ -112,11 +126,12 @@ pub async fn create(
             created_by: auth.0.id,
             token_hash: crate::tokens::hash(&secret),
             expires_at,
+            shelf_ids: body.shelf_ids.clone(),
         })
         .await?;
     reload(&rbac, &repo).await?;
     Ok(HttpResponse::Created().json(CreatedView {
-        token: token.into(),
+        token: TokenView::new(token, body.shelf_ids),
         secret,
     }))
 }

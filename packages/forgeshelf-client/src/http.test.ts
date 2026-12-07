@@ -143,7 +143,7 @@ describe('ForgeshelfClient', () => {
     await client.setShelfVisibility('s1', 'private');
     const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
     expect(calls).toEqual([
-      ['/api/v1/read-tokens', 'POST', JSON.stringify({ name: 'ci', expiresInDays: 30 })],
+      ['/api/v1/read-tokens', 'POST', JSON.stringify({ name: 'ci', expiresInDays: 30, shelfIds: [] })],
       ['/api/v1/read-tokens', 'GET', undefined],
       ['/api/v1/read-tokens/t1', 'DELETE', undefined],
       ['/api/v1/shelves/s1/visibility', 'PUT', JSON.stringify({ visibility: 'private' })],
@@ -173,6 +173,68 @@ describe('ForgeshelfClient', () => {
   it('builds icon addresses', () => {
     expect(new ForgeshelfClient({}).iconUrl('ab')).toBe('/api/v1/assets/ab/icon');
     expect(new ForgeshelfClient({ baseUrl: 'https://x/' }).iconUrl('ab')).toBe('https://x/api/v1/assets/ab/icon');
+  });
+
+  it('manages notification channels', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    const input = {
+      name: 'ci',
+      target: { kind: 'webhook' as const, url: 'https://ci.example' },
+      enabled: true,
+      includePrereleases: false,
+      sourceIds: [],
+    };
+    await client.listNotifications();
+    await client.createNotification(input);
+    await client.updateNotification('n1', input);
+    await client.testNotification('n1');
+    await client.deleteNotification('n1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET']);
+    expect(calls).toEqual([
+      ['/api/v1/notifications', 'GET'],
+      ['/api/v1/notifications', 'POST'],
+      ['/api/v1/notifications/n1', 'PUT'],
+      ['/api/v1/notifications/n1/test', 'POST'],
+      ['/api/v1/notifications/n1', 'DELETE'],
+    ]);
+  });
+
+  it('manages shelves', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    const input = { name: 'Team', visibility: 'public' as const, autoInclude: true, sourceIds: [] };
+    await client.createShelf({ ...input, format: 'apt', slug: 'team' });
+    await client.updateShelf('s1', input);
+    await client.deleteShelf('s1');
+    await client.createShelfKey('s1');
+    await client.deleteShelfKey('s1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET']);
+    expect(calls).toEqual([
+      ['/api/v1/shelves', 'POST'],
+      ['/api/v1/shelves/s1', 'PUT'],
+      ['/api/v1/shelves/s1', 'DELETE'],
+      ['/api/v1/shelves/s1/signing-key', 'POST'],
+      ['/api/v1/shelves/s1/signing-key', 'DELETE'],
+    ]);
+  });
+
+  it('manages environments', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listEnvironments('s1');
+    await client.createEnvironment('s1', 'prod', 'stable');
+    await client.promoteEnvironment('e1');
+    await client.rollbackEnvironment('e1');
+    await client.deleteEnvironment('e1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/shelves/s1/environments', 'GET', undefined],
+      ['/api/v1/shelves/s1/environments', 'POST', JSON.stringify({ name: 'prod', channel: 'stable' })],
+      ['/api/v1/environments/e1/promote', 'POST', undefined],
+      ['/api/v1/environments/e1/rollback', 'POST', undefined],
+      ['/api/v1/environments/e1', 'DELETE', undefined],
+    ]);
   });
 
   it('manages users and their grants', async () => {

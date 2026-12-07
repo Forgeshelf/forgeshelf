@@ -42,6 +42,13 @@ const allNav = [
     visible: () => auth.canMaintainInstance,
   },
   {
+    to: { name: 'notifications' },
+    icon: 'mdi-bell-outline',
+    label: 'nav.notifications',
+    exact: true,
+    visible: () => auth.canMaintainInstance,
+  },
+  {
     to: { name: 'users' },
     icon: 'mdi-account-multiple',
     label: 'nav.users',

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::SeaOrmRepository;
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{blob, snapshot};
+use crate::entity::{blob, environment_version, snapshot};
 
 fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
@@ -55,6 +55,49 @@ fn from_row(row: snapshot::Model) -> Result<Snapshot> {
     })
 }
 
+/// Stores the files' contents as blobs (each once; those already stored
+/// are kept) and returns the served path to blob SHA-256 map.
+pub(crate) async fn store_blobs(
+    txn: &sea_orm::DatabaseTransaction,
+    files: Vec<(String, Vec<u8>)>,
+    now: chrono::DateTime<Utc>,
+) -> Result<BTreeMap<String, String>> {
+    let mut paths = BTreeMap::new();
+    let mut blobs = Vec::new();
+    let mut seen = HashSet::new();
+    for (path, bytes) in files {
+        let sha = sha256_hex(&bytes);
+        if seen.insert(sha.clone()) {
+            blobs.push((sha.clone(), bytes));
+        }
+        paths.insert(path, sha);
+    }
+    let known: HashSet<String> = blob::Entity::find()
+        .select_only()
+        .column(blob::Column::Sha256)
+        .filter(blob::Column::Sha256.is_in(blobs.iter().map(|(s, _)| s.clone())))
+        .into_tuple::<String>()
+        .all(txn)
+        .await
+        .map_err(map_db_err)?
+        .into_iter()
+        .collect();
+    for (sha, bytes) in blobs.into_iter().filter(|(s, _)| !known.contains(s)) {
+        blob::Entity::insert(blob::ActiveModel {
+            sha256: Set(sha),
+            size: Set(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+            data: Set(bytes),
+            created_at: Set(now),
+        })
+        // A concurrent publication may have stored it meanwhile.
+        .on_conflict_do_nothing_on([blob::Column::Sha256])
+        .exec(txn)
+        .await
+        .map_err(map_db_err)?;
+    }
+    Ok(paths)
+}
+
 #[async_trait]
 impl SnapshotRepository for SeaOrmRepository {
     async fn current_snapshot(&self, shelf_id: Uuid, channel: Channel) -> Result<Option<Snapshot>> {
@@ -74,42 +117,8 @@ impl SnapshotRepository for SeaOrmRepository {
 
     async fn publish_snapshot(&self, new: NewSnapshot) -> Result<Snapshot> {
         let now = Utc::now();
-        let mut files = BTreeMap::new();
-        let mut blobs = Vec::new();
-        let mut seen = HashSet::new();
-        for (path, bytes) in new.files {
-            let sha = sha256_hex(&bytes);
-            if seen.insert(sha.clone()) {
-                blobs.push((sha.clone(), bytes));
-            }
-            files.insert(path, sha);
-        }
-
         let txn = self.begin_write().await?;
-        // Blobs already stored (by an earlier snapshot) are kept as is.
-        let known: HashSet<String> = blob::Entity::find()
-            .select_only()
-            .column(blob::Column::Sha256)
-            .filter(blob::Column::Sha256.is_in(blobs.iter().map(|(s, _)| s.clone())))
-            .into_tuple::<String>()
-            .all(&txn)
-            .await
-            .map_err(map_db_err)?
-            .into_iter()
-            .collect();
-        for (sha, bytes) in blobs.into_iter().filter(|(s, _)| !known.contains(s)) {
-            blob::Entity::insert(blob::ActiveModel {
-                sha256: Set(sha),
-                size: Set(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
-                data: Set(bytes),
-                created_at: Set(now),
-            })
-            // A concurrent publish may have stored it meanwhile.
-            .on_conflict_do_nothing_on([blob::Column::Sha256])
-            .exec(&txn)
-            .await
-            .map_err(map_db_err)?;
-        }
+        let files = store_blobs(&txn, new.files, now).await?;
         let manifest: Value = json!({
             "fingerprint": new.fingerprint,
             "packages": new.packages,
@@ -193,13 +202,52 @@ impl SnapshotRepository for SeaOrmRepository {
                 .rows_affected;
         }
 
-        let manifests: Vec<Value> = snapshot::Entity::find()
+        // Environment versions beyond the same window go too.
+        let versions: Vec<(Uuid, Uuid)> = environment_version::Entity::find()
+            .select_only()
+            .column(environment_version::Column::Id)
+            .column(environment_version::Column::EnvironmentId)
+            .order_by_asc(environment_version::Column::EnvironmentId)
+            .order_by_desc(environment_version::Column::PromotedAt)
+            .order_by_desc(environment_version::Column::Id)
+            .into_tuple()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let mut per_env: BTreeMap<Uuid, u64> = BTreeMap::new();
+        let old_versions: Vec<Uuid> = versions
+            .into_iter()
+            .filter_map(|(id, env)| {
+                let n = per_env.entry(env).or_default();
+                *n += 1;
+                (*n > keep).then_some(id)
+            })
+            .collect();
+        for ids in old_versions.chunks(500) {
+            environment_version::Entity::delete_many()
+                .filter(environment_version::Column::Id.is_in(ids.iter().copied()))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+        }
+
+        let mut manifests: Vec<Value> = snapshot::Entity::find()
             .select_only()
             .column(snapshot::Column::Manifest)
             .into_tuple()
             .all(&txn)
             .await
             .map_err(map_db_err)?;
+        // Blobs of environment versions are kept as well.
+        manifests.extend(
+            environment_version::Entity::find()
+                .select_only()
+                .column(environment_version::Column::Manifest)
+                .into_tuple::<Value>()
+                .all(&txn)
+                .await
+                .map_err(map_db_err)?,
+        );
         let listed: HashSet<&str> = manifests
             .iter()
             .filter_map(|m| m["files"].as_object())

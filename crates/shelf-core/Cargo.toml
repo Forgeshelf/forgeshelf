@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Forgeshelf domain: models, repository traits and business services"
 
 [dependencies]
+serde.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 regex.workspace = true

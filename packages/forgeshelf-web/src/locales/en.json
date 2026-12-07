@@ -11,7 +11,8 @@
     "settings": "Settings",
     "users": "Users",
     "tasks": "Tasks",
-    "cache": "Cache"
+    "cache": "Cache",
+    "notifications": "Notifications"
   },
   "home": {
     "apiUp": "Online (v{version})",
@@ -241,7 +242,11 @@
     "revokeTitle": "Revoke this token?",
     "revokeMessage": "Clients using “{name}” lose access to private repositories at once.",
     "revoked": "Token “{name}” revoked.",
-    "copyFailed": "Copy failed: select the token and copy it by hand."
+    "copyFailed": "Copy failed: select the token and copy it by hand.",
+    "scope": "Repositories",
+    "scopeHint": "Leave empty for every repository.",
+    "everyRepository": "Every repository",
+    "deletedRepository": "deleted repository"
   },
   "errors": {
     "server": {
@@ -338,7 +343,8 @@
       "poll": "Poll",
       "index": "Header indexing",
       "publish": "Publication",
-      "janitor": "Janitor"
+      "janitor": "Janitor",
+      "notify": "Notifications"
     },
     "statuses": {
       "queued": "Queued",
@@ -370,5 +376,95 @@
     "lastAccess": "Last request",
     "cachedAt": "Cached",
     "unknown": "No longer listed"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "intro": "New releases announced by webhook, ntfy or email, as soon as Forgeshelf stores them.",
+    "create": "New channel",
+    "edit": "Edit channel",
+    "empty": "No channel yet: new releases are not announced.",
+    "name": "Name",
+    "scope": "Announces",
+    "lastDelivery": "Last delivery",
+    "disabled": "disabled",
+    "never": "Never",
+    "sentAt": "Sent {when}",
+    "test": "Send a test",
+    "testSent": "Test sent to “{name}”.",
+    "testFailed": "Test failed: {error}",
+    "saved": "Channel “{name}” saved.",
+    "kind": "Kind",
+    "kinds": {
+      "webhook": "Webhook",
+      "ntfy": "ntfy",
+      "email": "Email"
+    },
+    "secret": "Secret (optional)",
+    "secretHint": "Signs each request with an HMAC-SHA256 of its body, in the X-Forgeshelf-Signature header (sha256=…).",
+    "secretKept": "Leave empty to keep the stored one.",
+    "clearSecret": "Remove the stored secret",
+    "server": "Server",
+    "topic": "Topic",
+    "token": "Access token (optional)",
+    "tokenHint": "For protected topics.",
+    "recipients": "Recipients",
+    "recipientsHint": "Addresses separated by commas.",
+    "emailOff": "Email is not configured on the server (FORGESHELF_SMTP_URL, FORGESHELF_SMTP_FROM): deliveries will fail.",
+    "sources": "Sources",
+    "sourcesHint": "Empty: every source.",
+    "includePrereleases": "Prereleases too",
+    "enabled": "Enabled",
+    "allSources": "Every source",
+    "withPrereleases": "releases and prereleases",
+    "releasesOnly": "releases",
+    "deleteTitle": "Delete the channel",
+    "deleteMessage": "“{name}” will no longer announce releases."
+  },
+  "environments": {
+    "title": "Environments",
+    "create": "New environment",
+    "empty": "No environment: clients follow the channels directly.",
+    "aptSuite": "suite {name} of {root}",
+    "from": "from {channel}",
+    "rolledBack": "rolled back",
+    "notPromoted": "Not promoted yet",
+    "promotedAt": "promoted {when}",
+    "promote": "Promote",
+    "rollback": "Roll back",
+    "promoted": "“{name}” now serves the current channel snapshot.",
+    "rollbackd": "“{name}” is back to its previous version.",
+    "created": "Environment “{name}” created.",
+    "name": "Name",
+    "nameHint": "Lowercase letters, digits and dashes, e.g. prod or staging.",
+    "channel": "Promoted from",
+    "deleteTitle": "Delete the environment",
+    "deleteMessage": "Clients pointing at “{name}” will get errors."
+  },
+  "shelves": {
+    "create": "New repository",
+    "edit": "Repository {name}",
+    "editShort": "Edit",
+    "format": "Format",
+    "slug": "Address",
+    "slugHint": "Served at /s/{slug}/… — it cannot change later.",
+    "name": "Name",
+    "visibility": "Visibility",
+    "autoInclude": "Every source of this format",
+    "sources": "Sources",
+    "sourcesHint": "Sources that publish this format.",
+    "everySource": "every source",
+    "chosenSources": "no source | one source | {n} sources",
+    "saved": "Repository “{name}” saved.",
+    "deleteTitle": "Delete the repository",
+    "deleteMessage": "Clients of “{name}” lose it, with its environments and published states.",
+    "perSource": "No source has a repository of its own. | One source repository: see its source page. | {n} source repositories: see each source page.",
+    "ownRepositories": "Repositories of this source",
+    "ownRepositoriesHint": "Only this source's packages, at addresses of their own.",
+    "ownKey": "Signed with its own {algorithm} key:",
+    "useOwnKey": "Own signing key",
+    "useInstanceKey": "Instance signing key",
+    "keyWarning": "“{name}” is signed again with another key: its clients must import the new key (or the new F-Droid fingerprint) before their next update.",
+    "ownKeySet": "“{name}” now signs with its own key.",
+    "instanceKeySet": "“{name}” signs with the instance key again."
   }
 }

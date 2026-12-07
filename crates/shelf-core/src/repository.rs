@@ -6,11 +6,13 @@ use uuid::Uuid;
 
 use crate::access::{Grant, Object, ShelfAccess};
 use crate::cache::CacheEntry;
+use crate::environment::{Environment, EnvironmentVersion, NewEnvironmentVersion};
 use crate::event::{Event, NewEvent};
 use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
+use crate::notify::{ChannelInput, NotificationChannel};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
-use crate::shelf::Shelf;
+use crate::shelf::{Shelf, ShelfInput, SourceShelf};
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
@@ -167,6 +169,19 @@ pub trait SigningKeyRepository: Send + Sync {
     async fn instance_jar_signing_key(&self) -> Result<Option<SigningKey>>;
     /// Replace the F-Droid signing key.
     async fn save_instance_jar_signing_key(&self, key: NewSigningKey) -> Result<SigningKey>;
+    /// The key of a shelf that signs with its own (OpenPGP for apt and rpm,
+    /// JAR for F-Droid).
+    async fn shelf_signing_key(&self, shelf_id: Uuid) -> Result<Option<SigningKey>>;
+    /// Gives a shelf its own key (`kind`: `openpgp` or `jar`), replacing
+    /// the previous one.
+    async fn save_shelf_signing_key(
+        &self,
+        shelf_id: Uuid,
+        kind: &str,
+        key: NewSigningKey,
+    ) -> Result<SigningKey>;
+    /// Back to the instance key; `NotFound` if the shelf had none of its own.
+    async fn delete_shelf_signing_key(&self, shelf_id: Uuid) -> Result<()>;
 }
 
 #[async_trait]
@@ -178,6 +193,27 @@ pub trait ShelfRepository: Send + Sync {
     async fn shelf_source_ids(&self, shelf_id: Uuid) -> Result<Vec<Uuid>>;
     /// `NotFound` if the shelf is gone. Reload the permissions afterwards.
     async fn set_shelf_visibility(&self, shelf_id: Uuid, visibility: Visibility) -> Result<Shelf>;
+    /// `UniqueViolation` when the format has a shelf with this slug.
+    async fn create_shelf(
+        &self,
+        format: ShelfFormat,
+        slug: &str,
+        input: ShelfInput,
+    ) -> Result<Shelf>;
+    /// Replaces the editable fields and the source list; `NotFound` if gone.
+    async fn update_shelf(&self, shelf_id: Uuid, input: ShelfInput) -> Result<Shelf>;
+    /// Deletes the shelf with its sources list, snapshots, environments,
+    /// signing key and grants; `NotFound` if gone. Reload the permissions
+    /// afterwards.
+    async fn delete_shelf(&self, shelf_id: Uuid) -> Result<()>;
+    /// Makes the managed per-source shelves match `wanted`: creates the
+    /// missing ones (with `visibility`), deletes those no longer wanted.
+    /// Returns how many were created and deleted.
+    async fn sync_source_shelves(
+        &self,
+        wanted: &[SourceShelf],
+        visibility: &(dyn Fn(ShelfFormat) -> Visibility + Send + Sync),
+    ) -> Result<(usize, usize)>;
 }
 
 #[async_trait]
@@ -216,6 +252,9 @@ pub trait ReadTokenRepository: Send + Sync {
     async fn revoke_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<ReadToken>;
     async fn find_read_token_by_hash(&self, token_hash: &str) -> Result<Option<ReadToken>>;
     async fn touch_read_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<()>;
+    /// The shelves each token is limited to, by token id; tokens that read
+    /// every shelf are absent.
+    async fn read_token_shelves(&self) -> Result<std::collections::HashMap<Uuid, Vec<Uuid>>>;
 }
 
 #[async_trait]
@@ -245,4 +284,63 @@ pub trait TaskRepository: Send + Sync {
     async fn find_task(&self, id: Uuid) -> Result<Option<Task>>;
     /// Delete the tasks started before `before`; returns how many.
     async fn prune_tasks(&self, before: DateTime<Utc>) -> Result<u64>;
+}
+
+#[async_trait]
+pub trait NotificationRepository: Send + Sync {
+    /// Every channel, by name.
+    async fn list_channels(&self) -> Result<Vec<NotificationChannel>>;
+    async fn find_channel(&self, id: Uuid) -> Result<Option<NotificationChannel>>;
+    async fn create_channel(&self, input: ChannelInput) -> Result<NotificationChannel>;
+    /// `NotFound` if the channel is gone.
+    async fn update_channel(&self, id: Uuid, input: ChannelInput) -> Result<NotificationChannel>;
+    /// `NotFound` if the channel is gone.
+    async fn delete_channel(&self, id: Uuid) -> Result<()>;
+    /// The outcome of a delivery: `error` None for a success.
+    async fn record_delivery(
+        &self,
+        id: Uuid,
+        at: DateTime<Utc>,
+        error: Option<String>,
+    ) -> Result<()>;
+}
+
+#[async_trait]
+pub trait EnvironmentRepository: Send + Sync {
+    /// Environments of a shelf, by name.
+    async fn list_environments(&self, shelf_id: Uuid) -> Result<Vec<Environment>>;
+    async fn find_environment(&self, id: Uuid) -> Result<Option<Environment>>;
+    async fn find_environment_by_name(
+        &self,
+        shelf_id: Uuid,
+        name: &str,
+    ) -> Result<Option<Environment>>;
+    /// `UniqueViolation` when the shelf has one with this name.
+    async fn create_environment(
+        &self,
+        shelf_id: Uuid,
+        name: &str,
+        channel: Channel,
+    ) -> Result<Environment>;
+    /// `NotFound` if gone; its versions go with it.
+    async fn delete_environment(&self, id: Uuid) -> Result<()>;
+    /// Store the blobs (each once) and the version in one transaction.
+    async fn promote_environment(
+        &self,
+        version: NewEnvironmentVersion,
+    ) -> Result<EnvironmentVersion>;
+    /// The `limit` latest versions, newest first; the first is current.
+    async fn environment_versions(
+        &self,
+        environment_id: Uuid,
+        limit: u64,
+    ) -> Result<Vec<EnvironmentVersion>>;
+    /// Whether one of the `recent` latest versions lists the blob: older
+    /// `by-hash` paths keep working after a promotion.
+    async fn environment_recently_listed(
+        &self,
+        environment_id: Uuid,
+        sha256: &str,
+        recent: u64,
+    ) -> Result<bool>;
 }

@@ -13,6 +13,8 @@ pub mod config;
 pub mod handlers;
 pub mod icons;
 pub mod janitor;
+pub mod metrics;
+pub mod notify;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
@@ -46,6 +48,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     }));
 
     cfg.route("/health", web::get().to(handlers::health::get))
+        .route("/ready", web::get().to(handlers::metrics::ready))
+        .route("/metrics", web::get().to(handlers::metrics::get))
         // Package repositories: GET and HEAD, as apt and dnf use both.
         .service(
             web::resource("/apt/{tail:.*}")
@@ -61,6 +65,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
             web::resource("/fdroid/{tail:.*}")
                 .route(web::get().to(handlers::repos::fdroid))
                 .route(web::head().to(handlers::repos::fdroid)),
+        )
+        .service(
+            web::resource("/gh/{owner}/{repo}/{format}/{tail:.*}")
+                .route(web::get().to(handlers::repos::source_shelf))
+                .route(web::head().to(handlers::repos::source_shelf)),
         )
         .service(
             web::resource("/s/{shelf}/{format}/{tail:.*}")
@@ -79,6 +88,37 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route("/events/summary", web::get().to(handlers::events::summary))
                 .route("/signing-key", web::get().to(handlers::signing::get))
                 .route("/shelves", web::get().to(handlers::shelves::list))
+                .route("/shelves", web::post().to(handlers::shelves::create))
+                .route("/shelves/{id}", web::put().to(handlers::shelves::update))
+                .route("/shelves/{id}", web::delete().to(handlers::shelves::delete))
+                .route(
+                    "/shelves/{id}/signing-key",
+                    web::post().to(handlers::shelves::create_signing_key),
+                )
+                .route(
+                    "/shelves/{id}/signing-key",
+                    web::delete().to(handlers::shelves::delete_signing_key),
+                )
+                .route(
+                    "/shelves/{id}/environments",
+                    web::get().to(handlers::environments::list),
+                )
+                .route(
+                    "/shelves/{id}/environments",
+                    web::post().to(handlers::environments::create),
+                )
+                .service(
+                    web::scope("/environments")
+                        .route(
+                            "/{id}/promote",
+                            web::post().to(handlers::environments::promote),
+                        )
+                        .route(
+                            "/{id}/rollback",
+                            web::post().to(handlers::environments::rollback),
+                        )
+                        .route("/{id}", web::delete().to(handlers::environments::delete)),
+                )
                 .route(
                     "/shelves/{id}/visibility",
                     web::put().to(handlers::shelves::set_visibility),
@@ -102,6 +142,14 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     web::get().to(handlers::forge::search),
                 )
                 .route("/forge/preview", web::get().to(handlers::forge::preview))
+                .service(
+                    web::scope("/notifications")
+                        .route("", web::get().to(handlers::notifications::list))
+                        .route("", web::post().to(handlers::notifications::create))
+                        .route("/{id}", web::put().to(handlers::notifications::update))
+                        .route("/{id}", web::delete().to(handlers::notifications::delete))
+                        .route("/{id}/test", web::post().to(handlers::notifications::test)),
+                )
                 .service(
                     web::scope("/users")
                         .route("", web::get().to(handlers::users::list))

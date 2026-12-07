@@ -1,0 +1,131 @@
+# Reference
+
+How Forgeshelf works, and its HTTP API. Every endpoint lives under `/api/v1` and answers JSON; the package repositories live at the root (`/apt`, `/rpm`, `/fdroid`, `/s/{shelf}/…`). For installing and configuring a server, see [install.md](install.md) and [configuration.md](configuration.md); for package clients, [clients.md](clients.md).
+
+## Authentication
+
+Authentication: `POST /api/v1/auth/login` with `{"username","password"}` opens a session: a JWT in the `forgeshelf_session` cookie (httpOnly, `SameSite=Strict`, scoped to `/api`, `Secure` over HTTPS), never readable by scripts; the body gives its expiry and the user. Requests that change data with that cookie must carry the `X-Forgeshelf-Csrf` header (any value), which a cross-site page cannot add. `POST /api/v1/auth/logout` clears the cookie; `GET /api/v1/auth/me` returns the signed-in user with their effective `permissions` (highest level on the instance, and per shelf and source), so clients show only the actions they may take. API clients may send the JWT as `Authorization: Bearer <jwt>` instead. After 5 failed attempts on an account (or 20 from one client address) within 15 minutes, sign-in answers `429` with `Retry-After`, before checking any password. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
+
+## Users and permissions
+
+Users: administrators manage accounts from the Users page or the API. `GET`/`POST /api/v1/users` list and create accounts (password of at least 8 characters, role `admin` or `user`). `PUT /api/v1/users/{id}` changes the display name, role, password and disabled state; a disabled user can no longer sign in, and their read tokens stop working. Administrators cannot demote or disable themselves, and the last active administrator stays. `PUT /api/v1/users/{id}/grants` replaces the user's grants: `read`, `maintain` or `admin` on the whole instance, a shelf or a source. A level includes the ones below it, and changes apply at once.
+
+## Sources and releases
+
+Sources: `GET`/`POST /api/v1/sources` and `GET`/`PUT`/`DELETE /api/v1/sources/{id}` manage the watched repositories and their selection rules (formats, architectures, include/exclude regexes, number of releases kept, prereleases, polling interval). Reading needs `read` on the instance or the source, writing needs `maintain`; administrators pass every check. A new source is polled right away; `POST /api/v1/sources/{id}/poll` queues a poll on demand. To help add a source, `GET /api/v1/forge/repositories?q=` searches GitHub repositories (`name`, or `owner/name` within one owner; suggested as you type) and `GET /api/v1/forge/preview?owner=&repo=` lists the assets of the latest release with their detected format, flagging packages without a published SHA-256, which are never served. Both need `maintain` on the instance. Polls send the last ETag (an unchanged repository costs no GitHub quota) and stop before the quota runs out, until it resets.
+
+Each poll stores the published releases (drafts excluded) and their **package assets**: `.deb`, `.rpm` (not `.src.rpm`) and `.apk` files with a SHA-256 published by the forge (GitHub publishes it for assets uploaded since June 2025). A release deleted upstream, or past the number of kept releases, is removed. `GET /api/v1/sources/{id}/releases` lists them.
+
+A new release of an already synchronized source becomes a `release_published` event (the first import of a source emits none): stored for the activity feed, `GET /api/v1/events?limit=50` (counts over a period: `GET /api/v1/events/summary?days=7`), and broadcast in-process for the upcoming notifications. The source rules (formats, patterns, prereleases) apply when repositories are published, so editing them takes effect without a new download.
+
+## Package headers
+
+After each poll, the **headers of new packages are indexed**: read by HTTP `Range` requests through the GitHub download redirect (usually a single request of 64 KiB, never the whole package), parsed in Rust (`.deb` control file, `.rpm` header) and stored once per `{format}/v{parser version}/{sha256}`. A file that is not a valid package is not retried; a network error is retried with a growing delay (up to 6 hours). Each package of `GET /api/v1/sources/{id}/releases` carries its `index` state: `pending`, `indexed` (name, version, architecture), `failed` (error, next retry) or `unsupported` (a package format without a parser).
+
+### Android packages
+
+Android packages (`.apk`) are read from their end: the ZIP central directory, the APK Signing Block (the SHA-256 of the signer certificate, as F-Droid shows it) and the binary `AndroidManifest.xml` (application id, version code and name, SDK levels, permissions), plus the ABIs of the native libraries. That takes a few requests of a few kilobytes, whatever the size of the APK.
+
+The **launcher icon** is extracted on its first request: the highest density PNG or WebP that `resources.arsc` lists for the manifest's icon, since adaptive XML icons cannot be shown as they are. It is then kept in the binary cache storage, and so is the fact that an APK has no bitmap icon. `GET /api/v1/assets/{sha256}/icon` serves it, with `read` on the instance; the source page shows it next to each indexed APK.
+
+## Signing
+
+Repository metadata is **signed with OpenPGP** in Rust (no `gpg` binary): one key per instance, imported from `FORGESHELF_SIGNING_KEY_FILE` or generated (Ed25519) and kept in the database. Clients import the public key from `/apt/public.key` or `/rpm/public.key`; `GET /api/v1/signing-key` gives its fingerprint, algorithm and creation date.
+
+`entry.jar` and `index-v1.jar` carry these JSON files with a v1 JAR signature, made by a separate instance key: RSA 3072 with a self-signed certificate. It is generated at the first start, and stored like the OpenPGP key, protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when set. F-Droid clients pin the SHA-256 of that certificate: the Repositories page shows it, and so does `GET /api/v1/signing-key` under `fdroid`.
+
+A shelf can also **sign with a key of its own** instead of the instance's: OpenPGP for apt and rpm, RSA with a self-signed certificate for F-Droid.
+
+- **Switching**: shelf administrators use `POST /api/v1/shelves/{id}/signing-key` to generate the key, and `DELETE` to go back to the instance key. The Repositories page does the same.
+- **Publishing**: the shelf's channels are published again right away, and its `public.key` and F-Droid fingerprint change. Its clients must import the new key before their next update. Its environments switch at their next promotion.
+- **Storage**: the key is stored like the instance keys, protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE`.
+- **Where to find it**: `GET /api/v1/shelves` gives its fingerprint under `ownKey`.
+
+## Shelves, channels and snapshots
+
+Instance administrators create more shelves with `POST /api/v1/shelves`, and delete them with `DELETE /api/v1/shelves/{id}`; the Repositories page does both.
+
+- **At creation**: a format (`apt`, `rpm`, `fdroid`), a slug, a name, a visibility, and either every source of the format (`autoInclude`) or a list of chosen sources (`sourceIds`).
+- **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. The format and the slug never change, since clients' addresses contain them.
+- **Serving**: a new shelf is published at once, under `/s/{slug}/{format}/…`.
+- **Deleting**: it removes the shelf's snapshots, environments and grants. The `default` shelves cannot be deleted, because they serve `/apt`, `/rpm` and `/fdroid`.
+
+Each enabled source also gets **a repository of its own**, for each format it publishes, at `/gh/{owner}/{repo}/apt`, `/gh/{owner}/{repo}/rpm/stable` and `/gh/{owner}/{repo}/fdroid/repo`:
+
+- **Lifecycle**: it is created at the next publication round, takes the visibility of the default shelf of its format, and goes with the source, with one of its formats, or when the source is disabled.
+- **Editing**: only its visibility can change.
+- **Switch**: `FORGESHELF_SOURCE_SHELVES=0` turns these repositories off and deletes them.
+- **Where to find them**: the source page shows their addresses, and `GET /api/v1/shelves` marks them with `sourceId`.
+
+**Shelves** are the repositories clients see: one `default` shelf per format (APT, RPM, F-Droid) gathers every enabled source that ticked the format, with two channels: `stable` (releases) and `prerelease` (adding the prereleases of the sources that accept them). Each source's rules apply there: kept releases, include/exclude patterns, architectures (matched across Debian and RPM names). After each indexing round, every channel whose content changed is **published as an immutable snapshot**: metadata generated in Rust (`Packages`, `Release`, `InRelease`; `repomd.xml` and its hash-named `primary`, `filelists`, `other`), stored as content-addressed blobs, and switched to in a single transaction. A channel still waiting for package headers keeps serving its previous snapshot: an index is never partial. `GET /api/v1/shelves` lists the shelves with their sources and, per channel, the packages selected, pending or invalid, and the snapshot currently served.
+
+Clients use the **repositories** of the `default` shelves, or of any shelf under `/s/{shelf}/`:
+
+| Format | Address | Client configuration |
+|---|---|---|
+| APT | `/apt` (suites `stable`, `prerelease`; component `main`) | `deb [signed-by=/etc/apt/keyrings/forgeshelf.asc] https://<host>/apt stable main` |
+| RPM | `/rpm/stable`, `/rpm/prerelease` | `baseurl=https://<host>/rpm/stable`, `repo_gpgcheck=1`, `gpgcheck=0`, `gpgkey=https://<host>/rpm/public.key` |
+| F-Droid | `/fdroid/repo`, `/fdroid/prerelease/repo` | Add `https://<host>/fdroid/repo?fingerprint=<F-Droid fingerprint>` in the F-Droid client; APKs are served from `pool/`, icons from `icons/` |
+
+Metadata is served from the current snapshot (`InRelease`, `repomd.xml`: one-minute client cache); content-addressed files (`by-hash`, `repodata/<sha256>-…`) are immutable and stay reachable after a republication. A channel not published yet answers `503` with `Retry-After`.
+
+### F-Droid index
+
+The F-Droid shelf publishes an **F-Droid index** for each channel: `index-v2.json` with its `entry.json` for current clients, and `index-v1.json` for older ones. Every version of an application is listed under its application id, with its file in `pool/`, its signer, SDK levels, permissions and native code. The name is the manifest label, or else the repository name. The application page links to the source repository, and the icon is that of its newest APK.
+
+## Binary cache
+
+Package files (`pool/…`) come from the **lazy binary cache**: the first request downloads the file from the forge once, even when many clients ask at the same time, and streams it while it is stored; the file is served from the cache only after its size and SHA-256 matched, so a partial or corrupt download is never kept (the client gets an error, the next request downloads again). `X-Cache: HIT|MISS` tells which. Package files answer `HEAD` without downloading, single byte ranges (`Range`, `If-Range`, `206`/`416`), and `If-None-Match` against their `ETag` (the SHA-256); `Last-Modified` is the date the file entered the cache. A file gone from the forge answers `502`.
+
+An hourly **janitor** keeps the cache within `FORGESHELF_CACHE_MAX_SIZE` and `FORGESHELF_CACHE_MAX_IDLE_DAYS` (an evicted file is downloaded again on its next request) and keeps the last 20 snapshots of each shelf channel, deleting older ones with the metadata files no remaining snapshot lists.
+
+Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files, total size, the configured limits, downloads in progress, and, since the server started, hits, downloads from the forge, requests that joined a download, and the hit rate. It also lists the 100 most requested packages, with their name, source, size, hits and last request. It needs `read` on the instance and backs the Cache page.
+
+## Private source repositories
+
+**Private repositories** need `FORGESHELF_GITHUB_TOKEN` (read access to their contents): their assets are fetched through the GitHub API with the token, then from the short-lived signed URL GitHub redirects to, without the token; clients are never redirected, neither to the forge nor to a signed URL, since the cache proxies the bytes.
+
+## Environments
+
+**Environments** pin a published state under a name, such as `prod` or `staging`, promoted from a channel:
+
+- **Addresses**: apt clients use the environment's name as suite (`deb … /apt prod main`), dnf uses `/rpm/prod`, and F-Droid uses `/fdroid/prod/repo`.
+- **Promotion** pins the current snapshot of the channel. **Rolling back** goes back to the previous version. Both copy the metadata under the environment's name with a fresh date and new signatures, because clients refuse metadata older than what they have already seen. Package files stay as they are.
+- **API**: shelf administrators use `GET`/`POST /api/v1/shelves/{id}/environments`, `POST /api/v1/environments/{id}/promote`, `POST /api/v1/environments/{id}/rollback` and `DELETE /api/v1/environments/{id}`, or the Repositories page. The last 20 versions of each environment are kept.
+
+## Visibility and read tokens
+
+**Visibility**: a shelf is `public` (anonymous clients) or `private`; administrators switch it with `PUT /api/v1/shelves/{id}/visibility` or from the Repositories page.
+
+Private shelves are read with a **read token** as HTTP Basic password (any user name): apt `/etc/apt/auth.conf.d/forgeshelf.conf` (`machine <host> login token password <token>`; apt sends these credentials over plain HTTP only if the line reads `machine http://<host>`), dnf `username=token` and `password=<token>` in the `.repo` file. Tokens are created (`POST /api/v1/read-tokens`, optional expiry, optional `shelfIds` to read only those shelves; the token is shown once and only its SHA-256 is stored), listed with their last use, and revoked (`DELETE /api/v1/read-tokens/{id}`) from the API or the Read tokens page; a token reads every shelf, or only those it was created for (`shelfIds` in the list), and stops working when the account that created it is disabled. Without valid credentials, a private shelf answers `401` with a Basic challenge; its `public.key` stays public, since dnf fetches `gpgkey` without credentials.
+
+The Repositories page also gives **installation commands** for each APT and RPM repository and channel, anonymous or with a read token: a deb822 `.sources` file with the key in `/etc/apt/keyrings`, or a dnf `.repo` file. For F-Droid, it gives the address to add, carrying the fingerprint, as text and as a QR code. With a token, the address carries the credentials and no QR code is shown.
+
+## Tasks
+
+Tasks: polls, header indexing, publications and the janitor run as **tasks**. `GET /api/v1/tasks` lists the running ones and the recent history, and `GET /api/v1/tasks/{id}` returns one with its log lines. `GET /api/v1/tasks/events` streams every change as server-sent events: a `task` event when a task starts or ends, and a `log` event for each log line. Behind a reverse proxy, the stream must not be buffered; the response says so with `X-Accel-Buffering: no`. Only rounds that did something, or failed, are kept, for 7 days. All of this needs `read` on the instance, and the Tasks page follows it live.
+
+## Notifications
+
+Notifications: every new release is announced to the channels that want it:
+
+- a **webhook**: a JSON `POST`, with `X-Forgeshelf-Event: release.published`, signed as `X-Forgeshelf-Signature: sha256=<HMAC-SHA256 of the body>` when a secret is set;
+- an **ntfy** topic, with an optional access token;
+- **email** through the configured SMTP server.
+
+A channel can be limited to some sources and to stable releases. Maintainers manage channels with `GET`/`POST /api/v1/notifications` and `PUT`/`DELETE /api/v1/notifications/{id}`, or from the Notifications page. `POST /api/v1/notifications/{id}/test` sends an example release. Secrets are never read back: leave them out of an update to keep them, send `""` to remove them. Each delivery is recorded on its channel (last delivery, last error), and each announcement appears on the Tasks page.
+
+## Health and metrics
+
+`GET /health` answers `{"status":"ok","version":"…","database":"up"}`, or 503 with `"status":"degraded"` when the database does not respond.
+
+Monitoring: the backend serves `GET /metrics` in the Prometheus text format. It covers:
+
+- HTTP requests by route pattern, method and status, with the time spent;
+- the binary cache: hits, downloads from the forges, downloads joined or in flight, files and bytes;
+- watched and failing sources;
+- running and finished tasks by kind and status;
+- the packages and the publication time of each shelf channel;
+- the version.
+
+`GET /ready` answers `200` once the database and the cache storage respond, `503` otherwise; `GET /health` stays the liveness probe. The web front does not proxy `/metrics` or `/ready`: scrape the `http` service on its internal network (port 8080).

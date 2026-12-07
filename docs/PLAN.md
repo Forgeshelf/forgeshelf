@@ -258,21 +258,28 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 6.7 Afficher sur la page Dépôts l'URL F-Droid avec son QR code, en anonyme ou avec token
 
 ### Phase 7 — Exploitation (≈ 4 j)
-- [ ] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
-- [ ] 7.2 Envoyer les notifications de nouvelle release : webhook, ntfy, email
-- [ ] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
-- [ ] 7.4 Ajouter les environnements (`prod` → snapshot X) avec promotion et rollback, en rafraîchissant `Date:`
-- [ ] 7.5 Écrire la documentation : README, guide d'installation, exemples client
+- [x] 7.1 Publier les images Docker `forgeshelf-http` et `forgeshelf-web` dans le registry, avec un `docker-compose` d'exemple en SQLite et un en PostgreSQL
+- [x] 7.2 Envoyer les notifications de nouvelle release : webhook, ntfy, email
+- [x] 7.3 Exposer les métriques Prometheus et un endpoint de readiness
+- [x] 7.4 Ajouter les environnements (`prod` → snapshot X) avec promotion et rollback, en rafraîchissant `Date:`
+- [x] 7.5 Écrire la documentation : README, guide d'installation, exemples client
 
 ### Phase 8 — Plusieurs shelves par format (≈ 4 j)
-- [ ] 8.0a Écrire l'API et l'interface de CRUD des shelves (nom, format, sources choisies, visibilité)
-- [ ] 8.0b Ajouter les routes `/s/{shelf}/{apt|rpm|fdroid}`, en gardant `/apt`, `/rpm` et `/fdroid` comme alias de `default`
-- [ ] 8.0c Ajouter la shelf automatique par source (`/gh/{owner}/{repo}/…`), désactivable
-- [ ] 8.0d Permettre de restreindre un token de lecture à certaines shelves
-- [ ] 8.0e Permettre en option une clé de signature par shelf
+- [x] 8.0a Écrire l'API et l'interface de CRUD des shelves (nom, format, sources choisies, visibilité)
+- [x] 8.0b Ajouter les routes `/s/{shelf}/{apt|rpm|fdroid}`, en gardant `/apt`, `/rpm` et `/fdroid` comme alias de `default` — en place depuis les phases 3 et 6 ; vérifié pour les trois formats, les canaux, les clés publiques et les environnements
+- [x] 8.0c Ajouter la shelf automatique par source (`/gh/{owner}/{repo}/…`), désactivable
+- [x] 8.0d Permettre de restreindre un token de lecture à certaines shelves
+- [x] 8.0e Permettre en option une clé de signature par shelf
 
-### Phase 8b — Authentification externe (exploration, ≈ 2 j)
-- [ ] 8b.1 Explorer la connexion via LDAP, OIDC et OAuth2 : bibliothèques Rust disponibles, correspondance des groupes et claims avec les rôles et les grants casbin, création des comptes à la première connexion, cohabitation avec les comptes locaux, impact sur les tokens de lecture ; conclure par une recommandation et un découpage en tâches
+### Phase 8b — Authentification externe (≈ 2 j d'exploration, puis ≈ 8 j : OIDC 4 j, GitHub 2 j, LDAP 2 j)
+- [x] 8b.1 Explorer la connexion via LDAP, OIDC et OAuth2 : bibliothèques Rust disponibles, correspondance des groupes et claims avec les rôles et les grants casbin, création des comptes à la première connexion, cohabitation avec les comptes locaux, impact sur les tokens de lecture ; conclure par une recommandation et un découpage en tâches — voir [`external-auth.md`](external-auth.md) : OIDC d'abord, puis GitHub, LDAP direct à la demande
+- [ ] 8b.2 Préparer le schéma : `users.provider` et `external_id`, mot de passe facultatif, `grants.origin` ; refuser la connexion locale aux comptes sans mot de passe
+- [ ] 8b.3 Implémenter la connexion OIDC (découverte, code + PKCE + nonce, contrôle de l'ID token, session habituelle), la création au premier login avec groupe requis facultatif, et les tests (fournisseur simulé, Dex en podman : `task test:oidc`)
+- [ ] 8b.4 Écrire les règles groupe → rôle et grants (API et page Utilisateurs), appliquées à chaque connexion avec l'origine des grants, et le rôle épinglé à la main
+- [ ] 8b.5 Adapter la page de connexion et les comptes : bouton du fournisseur, `FORGESHELF_LOCAL_LOGIN`, fournisseur affiché, liaison d'un compte local à une identité externe
+- [ ] 8b.6 Gérer les départs : durée de session des comptes externes, expiration obligatoire de leurs tokens de lecture
+- [ ] 8b.7 Ajouter la connexion GitHub (application OAuth, règles par organisation et équipe)
+- [ ] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
 
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
 - [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)

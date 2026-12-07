@@ -1,0 +1,108 @@
+import type { NotificationChannel } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { createVuetify } from 'vuetify';
+
+import i18n from '@/plugins/i18n';
+import { routes } from '@/router';
+import { client } from '@/services/client';
+import NotificationsView from '@/views/NotificationsView.vue';
+
+const Inline = defineComponent({
+  setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
+});
+
+function channel(name: string, overrides: Partial<NotificationChannel> = {}): NotificationChannel {
+  return {
+    id: name,
+    name,
+    target: { kind: 'webhook', url: 'https://ci.example/hook', hasSecret: true },
+    enabled: true,
+    includePrereleases: false,
+    sourceIds: [],
+    createdAt: new Date().toISOString(),
+    lastSentAt: null,
+    lastError: null,
+    ...overrides,
+  };
+}
+
+async function mountView(channels: NotificationChannel[], emailConfigured = true) {
+  vi.spyOn(client, 'listNotifications').mockResolvedValue({ emailConfigured, channels });
+  vi.spyOn(client, 'listSources').mockResolvedValue([{ id: 's1', owner: 'cli', repo: 'cli' } as never]);
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  await router.push('/notifications');
+  const wrapper = mount(NotificationsView, {
+    global: { plugins: [createVuetify(), i18n, router], stubs: { VDialog: Inline, VSnackbar: Inline } },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe('NotificationsView', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('lists channels with what they announce and their last delivery', async () => {
+    const wrapper = await mountView([
+      channel('ci', { lastSentAt: new Date(Date.now() - 60_000).toISOString() }),
+      channel('phones', {
+        target: { kind: 'ntfy', server: 'https://ntfy.sh', topic: 'releases', hasToken: false },
+        sourceIds: ['s1'],
+        includePrereleases: true,
+        lastSentAt: new Date().toISOString(),
+        lastError: 'HTTP 403',
+      }),
+    ]);
+    expect(wrapper.get('[data-test="channel-ci"]').text()).toContain('Every source · releases');
+    expect(wrapper.get('[data-test="channel-ci"] [data-test="last-delivery"]').text()).toBe('Sent 1 minute ago');
+    const phones = wrapper.get('[data-test="channel-phones"]').text();
+    expect(phones).toContain('https://ntfy.sh/releases');
+    expect(phones).toContain('cli/cli · releases and prereleases');
+    expect(phones).toContain('HTTP 403');
+  });
+
+  it('creates an ntfy channel', async () => {
+    const create = vi.spyOn(client, 'createNotification').mockResolvedValue(channel('x'));
+    const wrapper = await mountView([]);
+    await wrapper.get('[data-test="create-channel"]').trigger('click');
+    await wrapper.get('[data-test="channel-name"] input').setValue('phones');
+    await wrapper.get('[data-test="kind-ntfy"]').trigger('click');
+    await wrapper.get('[data-test="channel-topic"] input').setValue('releases');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith({
+      name: 'phones',
+      target: { kind: 'ntfy', server: 'https://ntfy.sh', topic: 'releases', token: undefined },
+      enabled: true,
+      includePrereleases: false,
+      sourceIds: [],
+    });
+  });
+
+  it('keeps a stored secret unless replaced', async () => {
+    const update = vi.spyOn(client, 'updateNotification').mockResolvedValue(channel('ci'));
+    const wrapper = await mountView([channel('ci')]);
+    await wrapper.get('[data-test="channel-ci"] [data-test="edit-channel"]').trigger('click');
+    expect(wrapper.text()).toContain('Leave empty to keep the stored one.');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: 'https://ci.example/hook', secret: undefined });
+  });
+
+  it('sends a test and says how it went', async () => {
+    vi.spyOn(client, 'testNotification').mockResolvedValue({ ok: false, error: 'HTTP 500' });
+    const wrapper = await mountView([channel('ci')]);
+    await wrapper.get('[data-test="test-channel"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Test failed: HTTP 500');
+  });
+
+  it('warns when email is not configured', async () => {
+    const wrapper = await mountView([], false);
+    await wrapper.get('[data-test="create-channel"]').trigger('click');
+    await wrapper.get('[data-test="kind-email"]').trigger('click');
+    expect(wrapper.find('[data-test="email-off"]').exists()).toBe(true);
+  });
+});

@@ -9,11 +9,14 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
+use shelf_core::environment::{
+    Environment, EnvironmentVersion, NewEnvironmentVersion, VersionSource,
+};
 use shelf_core::model::{Channel, ShelfFormat};
 use shelf_core::package::ParserVersions;
 use shelf_core::repository::{
-    PackageMetaRepository, PersistenceError, ReleaseRepository, ShelfRepository,
-    SnapshotRepository, SourceRepository,
+    EnvironmentRepository, PackageMetaRepository, PersistenceError, ReleaseRepository,
+    ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
@@ -23,6 +26,7 @@ use shelf_formats::fdroid::{self, FdroidPackage, FdroidRepo};
 use shelf_formats::rpm::RpmHeader;
 use shelf_formats::rpm_repo::{self, RpmPackage};
 use shelf_signing::{Signer, SigningError};
+use uuid::Uuid;
 
 /// Bump when generated files change for the same packages: every channel
 /// is republished.
@@ -38,6 +42,14 @@ pub enum PublishError {
     Signing(#[from] SigningError),
     #[error("stored header of {0} is unreadable: {1}")]
     Meta(String, String),
+    /// Promoting a channel that has no snapshot yet.
+    #[error("the {0} channel is not published yet")]
+    NotPublished(&'static str),
+    /// Rolling back an environment without an earlier version.
+    #[error("no earlier version to roll back to")]
+    NothingToRollBack,
+    #[error("blob {0} of the published files is missing")]
+    MissingBlob(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +68,13 @@ pub enum PublishOutcome {
 
 /// Every repository the publisher needs.
 pub trait PublishRepository:
-    ShelfRepository + SourceRepository + ReleaseRepository + PackageMetaRepository + SnapshotRepository
+    ShelfRepository
+    + SourceRepository
+    + ReleaseRepository
+    + PackageMetaRepository
+    + SnapshotRepository
+    + EnvironmentRepository
+    + SigningKeyRepository
 {
 }
 
@@ -66,6 +84,8 @@ impl<T> PublishRepository for T where
         + ReleaseRepository
         + PackageMetaRepository
         + SnapshotRepository
+        + EnvironmentRepository
+        + SigningKeyRepository
 {
 }
 
@@ -82,6 +102,18 @@ pub struct Publisher<R> {
     /// Signs `entry.jar` and `index-v1.jar`; without it (tests), only the
     /// JSON files are published.
     jar: Option<shelf_signing::jar::JarSigner>,
+    /// Shelves managed for each source (`/gh/{owner}/{repo}`).
+    source_shelves: bool,
+    /// Unlocks the shelves' own keys.
+    passphrase: Option<String>,
+    shelf_keys: std::sync::Mutex<std::collections::HashMap<String, Keys>>,
+}
+
+/// The keys signing one shelf.
+#[derive(Clone)]
+struct Keys {
+    signer: Signer,
+    jar: Option<shelf_signing::jar::JarSigner>,
 }
 
 impl<R: PublishRepository> Publisher<R> {
@@ -92,7 +124,24 @@ impl<R: PublishRepository> Publisher<R> {
             versions: shelf_formats::parser_versions(),
             public_url: None,
             jar: None,
+            source_shelves: true,
+            passphrase: None,
+            shelf_keys: std::sync::Mutex::default(),
         }
+    }
+
+    /// Unlocks the keys shelves sign with (`FORGESHELF_SIGNING_KEY_PASSPHRASE`).
+    #[must_use]
+    pub fn with_passphrase(mut self, passphrase: Option<String>) -> Self {
+        self.passphrase = passphrase;
+        self
+    }
+
+    /// Turns the shelves managed for each source on or off.
+    #[must_use]
+    pub fn with_source_shelves(mut self, on: bool) -> Self {
+        self.source_shelves = on;
+        self
     }
 
     /// The key signing F-Droid indexes.
@@ -115,6 +164,7 @@ impl<R: PublishRepository> Publisher<R> {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<ChannelOutcome>, PublishError> {
+        self.sync_source_shelves().await?;
         let mut outcomes = Vec::new();
         for shelf in self.repo.list_shelves().await? {
             for channel in Channel::ALL.iter().copied() {
@@ -123,6 +173,32 @@ impl<R: PublishRepository> Publisher<R> {
             }
         }
         Ok(outcomes)
+    }
+
+    /// Creates and deletes the shelves managed for each source (none when
+    /// they are turned off). New ones take the visibility of the default
+    /// shelf of their format.
+    pub async fn sync_source_shelves(&self) -> Result<(usize, usize), PublishError> {
+        let wanted = if self.source_shelves {
+            shelf_core::shelf::source_shelves(&self.repo.list_sources().await?)
+        } else {
+            Vec::new()
+        };
+        let defaults: Vec<(ShelfFormat, shelf_core::model::Visibility)> = self
+            .repo
+            .list_shelves()
+            .await?
+            .into_iter()
+            .filter(|s| s.slug == "default")
+            .map(|s| (s.format, s.visibility))
+            .collect();
+        let visibility = move |format: ShelfFormat| {
+            defaults
+                .iter()
+                .find(|(f, _)| *f == format)
+                .map_or(shelf_core::model::Visibility::Public, |(_, v)| *v)
+        };
+        Ok(self.repo.sync_source_shelves(&wanted, &visibility).await?)
     }
 
     pub async fn publish(
@@ -138,16 +214,20 @@ impl<R: PublishRepository> Publisher<R> {
                 pending: content.pending,
             });
         }
-        let fingerprint = self.fingerprint(shelf, channel, &content);
+        let keys = self.keys_for(shelf).await?;
+        let fingerprint = self.fingerprint(shelf, channel, &content, &keys);
         let current = repo.current_snapshot(shelf.id, channel).await?;
         if current.is_some_and(|s| s.fingerprint == fingerprint) {
             return Ok(PublishOutcome::Unchanged);
         }
 
         let files = match shelf.format {
-            ShelfFormat::Apt => self.apt_files(channel, &content, now).await?,
-            ShelfFormat::Rpm => self.rpm_files(&content, now).await?,
-            ShelfFormat::Fdroid => self.fdroid_files(shelf, channel, &content, now).await?,
+            ShelfFormat::Apt => self.apt_files(channel, &content, now, &keys.signer).await?,
+            ShelfFormat::Rpm => self.rpm_files(&content, now, &keys.signer).await?,
+            ShelfFormat::Fdroid => {
+                self.fdroid_files(shelf, channel, &content, now, keys.jar.as_ref())
+                    .await?
+            }
         };
         let packages = content.packages.len();
         repo.publish_snapshot(NewSnapshot {
@@ -161,12 +241,18 @@ impl<R: PublishRepository> Publisher<R> {
         Ok(PublishOutcome::Published { packages })
     }
 
-    fn fingerprint(&self, shelf: &Shelf, channel: Channel, content: &ShelfContent) -> String {
+    fn fingerprint(
+        &self,
+        shelf: &Shelf,
+        channel: Channel,
+        content: &ShelfContent,
+        keys: &Keys,
+    ) -> String {
         let mut h = Sha256::new();
         h.update(format!(
             "generator {GENERATOR_VERSION}\nkey {}\njar {:?}\nurl {:?}\nshelf {} {}\nchannel {}\nparsers {:?}\n",
-            self.signer.fingerprint(),
-            self.jar.as_ref().map(shelf_signing::jar::JarSigner::fingerprint),
+            keys.signer.fingerprint(),
+            keys.jar.as_ref().map(shelf_signing::jar::JarSigner::fingerprint),
             self.public_url,
             shelf.format.as_str(),
             shelf.slug,
@@ -211,6 +297,7 @@ impl<R: PublishRepository> Publisher<R> {
         channel: Channel,
         content: &ShelfContent,
         now: DateTime<Utc>,
+        signer: &Signer,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let controls: Vec<DebControl> = self.meta(content).await?;
         let packages: Vec<AptPackage> = content
@@ -232,7 +319,7 @@ impl<R: PublishRepository> Publisher<R> {
             description: format!("{ORIGIN} {} packages from forge releases", channel.as_str()),
             date: now,
         };
-        Ok(apt::build_suite(&suite, &packages, &self.signer)?)
+        Ok(apt::build_suite(&suite, &packages, signer)?)
     }
 
     async fn fdroid_files(
@@ -241,6 +328,7 @@ impl<R: PublishRepository> Publisher<R> {
         channel: Channel,
         content: &ShelfContent,
         now: DateTime<Utc>,
+        jar: Option<&shelf_signing::jar::JarSigner>,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let manifests: Vec<shelf_formats::apk::ApkManifest> = self.meta(content).await?;
         let packages: Vec<FdroidPackage> = content
@@ -256,7 +344,7 @@ impl<R: PublishRepository> Publisher<R> {
                 published_at: p.published_at,
             })
             .collect();
-        let path = fdroid_repo_path(shelf, channel);
+        let path = fdroid_repo_path(&self.fdroid_root(shelf).await?, channel);
         let repo = FdroidRepo {
             name: match channel {
                 Channel::Stable => ORIGIN.to_owned(),
@@ -270,7 +358,7 @@ impl<R: PublishRepository> Publisher<R> {
             timestamp: now,
         };
         let mut files = fdroid::build_index(&repo, &packages);
-        if let Some(jar) = &self.jar {
+        if let Some(jar) = jar {
             let mut jars = Vec::new();
             for (json, jar_name) in [
                 ("entry.json", "entry.jar"),
@@ -295,6 +383,7 @@ impl<R: PublishRepository> Publisher<R> {
         &self,
         content: &ShelfContent,
         now: DateTime<Utc>,
+        signer: &Signer,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let headers: Vec<RpmHeader> = self.meta(content).await?;
         let packages: Vec<RpmPackage> = content
@@ -308,19 +397,180 @@ impl<R: PublishRepository> Publisher<R> {
                 sha256: p.asset.sha256.clone(),
             })
             .collect();
-        Ok(rpm_repo::build_repo(&packages, now, &self.signer)?)
+        Ok(rpm_repo::build_repo(&packages, now, signer)?)
     }
 }
 
-/// Where an F-Droid shelf channel is served: `/fdroid/repo` for the
-/// default shelf's stable channel, `/fdroid/prerelease/repo` for its
-/// prereleases, under `/s/{slug}` for other shelves.
-pub fn fdroid_repo_path(shelf: &Shelf, channel: Channel) -> String {
-    let root = if shelf.slug == "default" {
-        "/fdroid".to_owned()
-    } else {
-        format!("/s/{}/fdroid", shelf.slug)
-    };
+impl<R: PublishRepository> Publisher<R> {
+    /// Pins `env` to the current snapshot of its channel.
+    pub async fn promote(
+        &self,
+        shelf: &Shelf,
+        env: &Environment,
+        by: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<EnvironmentVersion, PublishError> {
+        let snapshot = self
+            .repo
+            .current_snapshot(shelf.id, env.channel)
+            .await?
+            .ok_or(PublishError::NotPublished(env.channel.as_str()))?;
+        let files = self.read_files(&snapshot.files).await?;
+        let derived = self
+            .environment_files(shelf, env.channel.as_str(), &env.name, &files, now)
+            .await?;
+        Ok(self
+            .repo
+            .promote_environment(NewEnvironmentVersion {
+                environment_id: env.id,
+                source: VersionSource::Snapshot {
+                    id: snapshot.id,
+                    published_at: snapshot.published_at,
+                },
+                packages: snapshot.packages,
+                files: derived,
+                promoted_by: by,
+            })
+            .await?)
+    }
+
+    /// Pins `env` back to its previous version, dated again.
+    pub async fn rollback(
+        &self,
+        shelf: &Shelf,
+        env: &Environment,
+        by: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<EnvironmentVersion, PublishError> {
+        let versions = self.repo.environment_versions(env.id, 2).await?;
+        let previous = versions.get(1).ok_or(PublishError::NothingToRollBack)?;
+        let files = self.read_files(&previous.files).await?;
+        let derived = self
+            .environment_files(shelf, &env.name, &env.name, &files, now)
+            .await?;
+        Ok(self
+            .repo
+            .promote_environment(NewEnvironmentVersion {
+                environment_id: env.id,
+                source: VersionSource::Rollback {
+                    version_id: previous.id,
+                },
+                packages: previous.packages,
+                files: derived,
+                promoted_by: by,
+            })
+            .await?)
+    }
+
+    /// The keys signing `shelf`: its own when it has one, else the
+    /// instance's. Imported keys are kept, by fingerprint.
+    async fn keys_for(&self, shelf: &Shelf) -> Result<Keys, PublishError> {
+        let instance = Keys {
+            signer: self.signer.clone(),
+            jar: self.jar.clone(),
+        };
+        let Some(key) = self.repo.shelf_signing_key(shelf.id).await? else {
+            return Ok(instance);
+        };
+        if let Some(keys) = self
+            .shelf_keys
+            .lock()
+            .expect("keys lock")
+            .get(&key.fingerprint)
+        {
+            return Ok(keys.clone());
+        }
+        let passphrase = self.passphrase.as_deref();
+        let keys = if shelf.format == ShelfFormat::Fdroid {
+            Keys {
+                signer: self.signer.clone(),
+                jar: Some(shelf_signing::jar::JarSigner::import(
+                    &key.secret_key,
+                    passphrase,
+                )?),
+            }
+        } else {
+            Keys {
+                signer: Signer::import(&key.secret_key, passphrase)?,
+                jar: self.jar.clone(),
+            }
+        };
+        self.shelf_keys
+            .lock()
+            .expect("keys lock")
+            .insert(key.fingerprint, keys.clone());
+        Ok(keys)
+    }
+
+    async fn fdroid_root(&self, shelf: &Shelf) -> Result<String, PublishError> {
+        let source = match shelf.source_id {
+            Some(id) => self.repo.find_source(id).await?,
+            None => None,
+        };
+        Ok(fdroid_root(
+            shelf,
+            source.as_ref().map(|s| (s.owner.as_str(), s.repo.as_str())),
+        ))
+    }
+
+    async fn read_files(
+        &self,
+        files: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
+        let mut out = Vec::with_capacity(files.len());
+        for (path, sha) in files {
+            let bytes = self
+                .repo
+                .blob(sha)
+                .await?
+                .ok_or_else(|| PublishError::MissingBlob(sha.clone()))?;
+            out.push((path.clone(), bytes));
+        }
+        Ok(out)
+    }
+
+    /// The files of `env`, from files served under `from` (a channel, or
+    /// the environment itself), dated `now` and signed again.
+    async fn environment_files(
+        &self,
+        shelf: &Shelf,
+        from: &str,
+        env: &str,
+        files: &[(String, Vec<u8>)],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
+        use shelf_formats::environment::{retarget_apt, retarget_fdroid, retarget_rpm};
+        let keys = self.keys_for(shelf).await?;
+        let derived = match shelf.format {
+            ShelfFormat::Apt => retarget_apt(files, from, env, now, &keys.signer)?,
+            ShelfFormat::Rpm => retarget_rpm(files, now, &keys.signer)?,
+            ShelfFormat::Fdroid => {
+                let address = format!(
+                    "{}{}/{env}/repo",
+                    self.public_url.as_deref().unwrap_or(""),
+                    self.fdroid_root(shelf).await?
+                );
+                retarget_fdroid(files, &address, now, keys.jar.as_ref())?
+            }
+        };
+        Ok(derived.into_iter().map(|f| (f.path, f.bytes)).collect())
+    }
+}
+
+/// Where a shelf's F-Droid repositories live: `/fdroid` for the default
+/// shelf, `/gh/{owner}/{repo}/fdroid` for one managed for a source,
+/// `/s/{slug}/fdroid` otherwise.
+pub fn fdroid_root(shelf: &Shelf, source: Option<(&str, &str)>) -> String {
+    match source {
+        Some((owner, repo)) => format!("/gh/{owner}/{repo}/fdroid"),
+        None if shelf.slug == "default" => "/fdroid".to_owned(),
+        None => format!("/s/{}/fdroid", shelf.slug),
+    }
+}
+
+/// `<root>/repo` for the stable channel, `<root>/prerelease/repo` for the
+/// prereleases.
+pub fn fdroid_repo_path(root: &str, channel: Channel) -> String {
     match channel {
         Channel::Stable => format!("{root}/repo"),
         Channel::Prerelease => format!("{root}/prerelease/repo"),

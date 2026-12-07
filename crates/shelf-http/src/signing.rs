@@ -15,6 +15,8 @@ pub struct InstanceKey {
     /// Signs F-Droid indexes; clients pin its certificate fingerprint.
     pub jar: JarSigner,
     pub jar_created_at: DateTime<Utc>,
+    /// Protects the keys stored in the database, shelves' own included.
+    pub passphrase: Option<String>,
 }
 
 const USER_ID: &str = "Forgeshelf repository signing key";
@@ -85,6 +87,7 @@ pub async fn load_instance_key(
         created_at,
         jar,
         jar_created_at,
+        passphrase: passphrase.map(str::to_owned),
     })
 }
 

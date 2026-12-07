@@ -11,6 +11,8 @@ pub struct Model {
     pub name: String,
     pub visibility: String,
     pub auto_include: bool,
+    /// The source a managed shelf publishes alone (`/gh/{owner}/{repo}`).
+    pub source_id: Option<Uuid>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

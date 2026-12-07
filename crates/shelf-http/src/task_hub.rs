@@ -34,6 +34,8 @@ pub struct TaskHub {
 
 struct Inner {
     running: Mutex<BTreeMap<Uuid, Task>>,
+    /// Finished tasks since the start, by kind and status.
+    finished: Mutex<BTreeMap<(String, &'static str), u64>>,
     events: broadcast::Sender<TaskEvent>,
     store: Arc<dyn TaskRepository>,
 }
@@ -43,6 +45,7 @@ impl TaskHub {
         Self {
             inner: Arc::new(Inner {
                 running: Mutex::default(),
+                finished: Mutex::default(),
                 events: broadcast::channel(CHANNEL_CAPACITY).0,
                 store,
             }),
@@ -57,6 +60,21 @@ impl TaskHub {
     /// Tasks running right now, oldest first.
     pub fn running(&self) -> Vec<Task> {
         self.lock().values().cloned().collect()
+    }
+
+    /// Finished tasks since the start, by kind and status.
+    pub fn finished_counts(&self) -> BTreeMap<(String, &'static str), u64> {
+        self.inner.finished.lock().expect("task hub lock").clone()
+    }
+
+    fn count_finished(&self, task: &Task) {
+        *self
+            .inner
+            .finished
+            .lock()
+            .expect("task hub lock")
+            .entry((task.kind.clone(), task.status.as_str()))
+            .or_default() += 1;
     }
 
     /// A running task, logs included.
@@ -156,6 +174,7 @@ impl TaskHandle {
                 true
             }
         };
+        self.hub.count_finished(&task);
         if keep && let Err(e) = self.hub.inner.store.save_task(&task).await {
             log::error!("storing task {} failed: {e}", task.id);
         }
@@ -172,6 +191,7 @@ impl Drop for TaskHandle {
         task.status = TaskStatus::Failed;
         task.finished_at = Some(Utc::now());
         task.error = Some("interrupted".into());
+        self.hub.count_finished(&task);
         let _ = self.hub.inner.events.send(TaskEvent::Task(task));
     }
 }

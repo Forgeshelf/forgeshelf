@@ -70,6 +70,7 @@ async function mountDetail() {
 describe('SourceDetailView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(client, 'listShelves').mockResolvedValue([]);
     signInAs();
   });
 
@@ -197,6 +198,22 @@ describe('SourceDetailView', () => {
     expect(icons[0].attributes('src')).toBe(`/api/v1/assets/${'cd'.repeat(32)}/icon`);
     await icons[0].trigger('error');
     expect(wrapper.find('[data-test="apk-icon"]').exists()).toBe(false);
+  });
+
+  it("lists the source's own repositories", async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue(source);
+    vi.spyOn(client, 'listReleases').mockResolvedValue([]);
+    vi.spyOn(client, 'listShelves').mockResolvedValue([
+      { id: 'a', format: 'apt', slug: 'gh-sharkdp-bat', sourceId: 's1', visibility: 'public' } as never,
+      { id: 'r', format: 'rpm', slug: 'gh-sharkdp-bat', sourceId: 's1', visibility: 'private' } as never,
+      { id: 'd', format: 'apt', slug: 'default', sourceId: null, visibility: 'public' } as never,
+    ]);
+    const wrapper = await mountDetail();
+    expect(wrapper.get('[data-test="own-apt"]').text()).toContain(`${window.location.origin}/gh/sharkdp/bat/apt`);
+    expect(wrapper.get('[data-test="own-rpm"]').text()).toContain('/gh/sharkdp/bat/rpm/stable');
+    expect(wrapper.get('[data-test="own-rpm"]').text()).toContain('Private');
+    // The table and its two rows.
+    expect(wrapper.findAll('[data-test^="own-"]').length).toBe(3);
   });
 
   it('explains an empty list before the first check', async () => {

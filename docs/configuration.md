@@ -1,0 +1,42 @@
+# Configuration
+
+The `forgeshelf` binary reads its configuration from environment variables. [`.env.example`](../.env.example) lists them for development, and [`deploy/.env.example`](../deploy/.env.example) for a deployment with the published images.
+
+| Variable | Default | Description |
+|---|---|---|
+| `BIND_ADDR` | `127.0.0.1:8080` | Address the HTTP server listens on |
+| `DATABASE_URL` | *(required)* | `sqlite://forgeshelf.db?mode=rwc` or `postgres://…`; migrations run at startup. In dev mode, defaults to an in-memory SQLite database |
+| `JWT_SECRET` | *(required)* | Session signing key, at least 32 characters; dev mode falls back to a public key |
+| `JWT_TTL_HOURS` | `168` | Session lifetime |
+| `FORGESHELF_ADMIN_USERNAME` | `admin` | First administrator, created when the database has no user |
+| `FORGESHELF_ADMIN_PASSWORD` | *(unset)* | Password of that first administrator; nothing is created without it |
+| `FORGESHELF_GITHUB_TOKEN` | *(unset)* | GitHub token: 5000 API requests per hour instead of 60, and private repositories |
+| `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
+| `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
+| `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
+| `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
+| `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
+| `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from `X-Forwarded-For`/`Forwarded` (login throttling); only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
+| `FORGESHELF_STORAGE` | `fs` | Where package files are cached: `fs` (a directory) or `s3` (an S3-compatible bucket) |
+| `FORGESHELF_STORAGE_PATH` | `data/cache` | Cache directory with `fs` (`/app/data/cache` in the image) |
+| `FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` | *(prefix `forgeshelf`)* | Bucket with `s3`; the endpoint is for MinIO, Garage, SeaweedFS… |
+| `FORGESHELF_S3_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | *(unset)* | Credentials with `s3`; without them, the usual AWS environment and files apply |
+| `FORGESHELF_CACHE_MAX_SIZE` | *(unlimited)* | Cache size limit (`50G`, `512M`…, powers of 1024): the least recently used files go first |
+| `FORGESHELF_CACHE_MAX_IDLE_DAYS` | *(unlimited)* | Files not requested for this many days go |
+| `FORGESHELF_PUBLIC_URL` | *(unset)* | Address clients reach the server at (`https://packages.example.org`); F-Droid indexes announce their repository address from it, and stay relative without it |
+| `FORGESHELF_SMTP_URL`, `FORGESHELF_SMTP_FROM` | *(unset)* | Email notifications: `smtp://user:pass@host:587` (STARTTLS), `smtps://…:465` or `smtp://relay:25`, and the sender (`Forgeshelf <bot@example.org>`); both or neither |
+| `FORGESHELF_SOURCE_SHELVES` | on | One repository per source at `/gh/{owner}/{repo}/{apt,rpm,fdroid}`; `0` turns them off and deletes them |
+| `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
+
+## Secrets
+
+`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+
+## Signing keys
+
+Two keys are created at the first start and stored in the database:
+
+- an **OpenPGP** key (Ed25519) that signs the apt and rpm metadata, unless `FORGESHELF_SIGNING_KEY_FILE` provides one;
+- an **RSA 3072** key with a self-signed certificate that signs the F-Droid indexes.
+
+A shelf can sign with keys of its own instead (see [reference.md](reference.md#signing)). All are protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when it is set. Setting the passphrase later protects the stored copies at the next start. Clients pin these keys: keep the database (or at least the `signing_keys` table) and the passphrase in your backups.

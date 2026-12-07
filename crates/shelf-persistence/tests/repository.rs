@@ -1086,6 +1086,7 @@ mod read_tokens {
                 created_by: admin.id,
                 token_hash: "h1".into(),
                 expires_at: None,
+                shelf_ids: vec![],
             })
             .await
             .unwrap();
@@ -1303,5 +1304,315 @@ mod tasks {
 
         assert_eq!(repo.prune_tasks(now - Duration::days(7)).await.unwrap(), 1);
         assert!(repo.find_task(old.id).await.unwrap().is_none());
+    }
+}
+
+mod notifications {
+    use chrono::Utc;
+    use shelf_core::notify::{ChannelInput, NotifyTarget};
+    use shelf_core::repository::{NotificationRepository, PersistenceError};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn input(name: &str, target: NotifyTarget) -> ChannelInput {
+        ChannelInput {
+            name: name.into(),
+            target,
+            enabled: true,
+            include_prereleases: false,
+            source_ids: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn channels_are_stored_updated_and_record_deliveries() {
+        let repo = repo().await;
+        let ntfy = repo
+            .create_channel(input(
+                "phones",
+                NotifyTarget::Ntfy {
+                    server: "https://ntfy.sh".into(),
+                    topic: "releases".into(),
+                    token: Some("tk".into()),
+                },
+            ))
+            .await
+            .unwrap();
+        let source = Uuid::now_v7();
+        let mut hook = input(
+            "ci",
+            NotifyTarget::Webhook {
+                url: "https://ci.example/hook".into(),
+                secret: None,
+            },
+        );
+        hook.source_ids = vec![source];
+        let hook = repo.create_channel(hook).await.unwrap();
+
+        let names: Vec<_> = repo
+            .list_channels()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.input.name)
+            .collect();
+        assert_eq!(names, ["ci", "phones"]);
+        let found = repo.find_channel(hook.id).await.unwrap().unwrap();
+        assert_eq!(found.input.source_ids, [source]);
+
+        let mut changed = ntfy.input.clone();
+        changed.target = NotifyTarget::Email {
+            to: vec!["ops@example.org".into()],
+        };
+        changed.include_prereleases = true;
+        let updated = repo.update_channel(ntfy.id, changed.clone()).await.unwrap();
+        assert_eq!(updated.input, changed);
+
+        repo.record_delivery(hook.id, Utc::now(), Some("HTTP 500".into()))
+            .await
+            .unwrap();
+        let failed = repo.find_channel(hook.id).await.unwrap().unwrap();
+        assert_eq!(failed.last_error.as_deref(), Some("HTTP 500"));
+        assert!(failed.last_sent_at.is_some());
+        repo.record_delivery(hook.id, Utc::now(), None)
+            .await
+            .unwrap();
+        assert!(
+            repo.find_channel(hook.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+
+        repo.delete_channel(hook.id).await.unwrap();
+        assert!(repo.find_channel(hook.id).await.unwrap().is_none());
+        assert!(matches!(
+            repo.delete_channel(hook.id).await,
+            Err(PersistenceError::NotFound)
+        ));
+        assert!(matches!(
+            repo.update_channel(hook.id, changed).await,
+            Err(PersistenceError::NotFound)
+        ));
+    }
+}
+
+mod environments {
+    use chrono::Utc;
+    use shelf_core::environment::{NewEnvironmentVersion, VersionSource};
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{
+        EnvironmentRepository, PersistenceError, ShelfRepository, SnapshotRepository,
+    };
+    use uuid::Uuid;
+
+    use super::repo;
+
+    #[tokio::test]
+    async fn promotions_are_kept_in_order_and_their_blobs_survive_pruning() {
+        let repo = repo().await;
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let prod = repo
+            .create_environment(apt.id, "prod", Channel::Stable)
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.create_environment(apt.id, "prod", Channel::Stable)
+                .await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+        assert_eq!(
+            repo.find_environment_by_name(apt.id, "prod")
+                .await
+                .unwrap()
+                .unwrap(),
+            prod
+        );
+
+        let promote = |release: &'static str, source: VersionSource| NewEnvironmentVersion {
+            environment_id: prod.id,
+            source,
+            packages: 1,
+            files: vec![("dists/prod/Release".into(), release.as_bytes().to_vec())],
+            promoted_by: None,
+        };
+        let first = repo
+            .promote_environment(promote(
+                "Release one",
+                VersionSource::Snapshot {
+                    id: Uuid::now_v7(),
+                    published_at: Utc::now(),
+                },
+            ))
+            .await
+            .unwrap();
+        let second = repo
+            .promote_environment(promote(
+                "Release two",
+                VersionSource::Rollback {
+                    version_id: first.id,
+                },
+            ))
+            .await
+            .unwrap();
+        let versions = repo.environment_versions(prod.id, 10).await.unwrap();
+        assert_eq!(
+            versions.iter().map(|v| v.id).collect::<Vec<_>>(),
+            [second.id, first.id]
+        );
+        assert_eq!(
+            versions[0].source,
+            VersionSource::Rollback {
+                version_id: first.id
+            }
+        );
+        assert!(matches!(versions[1].source, VersionSource::Snapshot { .. }));
+        let first_sha = &first.files["dists/prod/Release"];
+        assert!(
+            repo.environment_recently_listed(prod.id, first_sha, 2)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .environment_recently_listed(prod.id, first_sha, 1)
+                .await
+                .unwrap()
+        );
+
+        // No snapshot lists these blobs: environments keep them.
+        repo.prune_snapshots(20).await.unwrap();
+        assert!(repo.blob(first_sha).await.unwrap().is_some());
+        // Beyond the window, old versions and their blobs go.
+        repo.prune_snapshots(1).await.unwrap();
+        assert_eq!(
+            repo.environment_versions(prod.id, 10).await.unwrap().len(),
+            1
+        );
+        assert!(repo.blob(first_sha).await.unwrap().is_none());
+
+        repo.delete_environment(prod.id).await.unwrap();
+        assert!(repo.find_environment(prod.id).await.unwrap().is_none());
+        assert!(
+            repo.environment_versions(prod.id, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+mod shelf_crud {
+    use shelf_core::model::{Channel, ShelfFormat, Visibility};
+    use shelf_core::repository::{
+        EnvironmentRepository, ForgeRepository, PersistenceError, ShelfRepository,
+        SnapshotRepository, SourceRepository,
+    };
+    use shelf_core::shelf::ShelfInput;
+    use shelf_core::snapshot::NewSnapshot;
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn input(name: &str, sources: Vec<Uuid>) -> ShelfInput {
+        ShelfInput {
+            name: name.into(),
+            visibility: Visibility::Private,
+            auto_include: sources.is_empty(),
+            source_ids: sources,
+        }
+    }
+
+    #[tokio::test]
+    async fn shelves_are_created_edited_and_deleted_with_what_they_hold() {
+        let repo = repo().await;
+        let team = repo
+            .create_shelf(ShelfFormat::Apt, "team", input("Team", vec![]))
+            .await
+            .unwrap();
+        assert!(team.auto_include);
+        assert_eq!(team.visibility, Visibility::Private);
+        assert!(matches!(
+            repo.create_shelf(ShelfFormat::Apt, "team", input("Again", vec![]))
+                .await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+        // Same slug, another format: fine.
+        repo.create_shelf(ShelfFormat::Rpm, "team", input("Team", vec![]))
+            .await
+            .unwrap();
+
+        let github = repo
+            .find_forge(shelf_core::model::ForgeKind::Github)
+            .await
+            .unwrap();
+        let source = repo
+            .create_source(
+                github.id,
+                shelf_core::source::SourceInput {
+                    owner: "cli".into(),
+                    repo: "cli".into(),
+                    enabled: true,
+                    rules: shelf_core::source::SelectionRules {
+                        formats: vec![shelf_core::model::PackageFormat::Deb],
+                        architectures: vec![],
+                        include_pattern: None,
+                        exclude_pattern: None,
+                        keep_releases: None,
+                        include_prereleases: false,
+                    },
+                    poll_interval_secs: 3600,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let edited = repo
+            .update_shelf(team.id, input("Team apps", vec![source, source]))
+            .await
+            .unwrap();
+        assert!(!edited.auto_include);
+        assert_eq!(edited.name, "Team apps");
+        assert_eq!(repo.shelf_source_ids(team.id).await.unwrap(), [source]);
+
+        repo.publish_snapshot(NewSnapshot {
+            shelf_id: team.id,
+            channel: Channel::Stable,
+            fingerprint: "f".into(),
+            packages: 0,
+            files: vec![("dists/stable/Release".into(), b"x".to_vec())],
+        })
+        .await
+        .unwrap();
+        repo.create_environment(team.id, "prod", Channel::Stable)
+            .await
+            .unwrap();
+
+        repo.delete_shelf(team.id).await.unwrap();
+        assert!(
+            repo.find_shelf(ShelfFormat::Apt, "team")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repo.current_snapshot(team.id, Channel::Stable)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(repo.list_environments(team.id).await.unwrap().is_empty());
+        assert!(repo.shelf_source_ids(team.id).await.unwrap().is_empty());
+        assert!(matches!(
+            repo.delete_shelf(team.id).await,
+            Err(PersistenceError::NotFound)
+        ));
     }
 }

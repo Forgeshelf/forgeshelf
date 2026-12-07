@@ -89,6 +89,8 @@ async fn build(
     hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    let repo_notify = repo.clone();
+    let repo_publish = repo.clone();
     let icons = shelf_http::icons::IconCache::new(
         shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap(),
         forge.clone(),
@@ -102,7 +104,16 @@ async fn build(
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(
+                shelf_sync::Publisher::new(Arc::new(repo_publish), test_key().signer)
+                    .with_jar_signer(test_key().jar),
+            ))
+            .app_data(web::Data::new(shelf_http::metrics::HttpMetrics::default()))
             .app_data(web::Data::new(icons))
+            .app_data(web::Data::new(shelf_http::notify::Notifier::new(
+                Arc::new(repo_notify),
+                None,
+            )))
             .app_data(web::Data::new(shelf_core::cache::CachePolicy {
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),
@@ -143,6 +154,7 @@ pub fn test_key() -> InstanceKey {
             .get_or_init(|| shelf_signing::jar::JarSigner::generate("test").unwrap())
             .clone(),
         jar_created_at: chrono::Utc::now(),
+        passphrase: None,
     }
 }
 

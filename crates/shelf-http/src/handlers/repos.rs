@@ -12,7 +12,10 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
-use shelf_core::repository::{ReleaseRepository, ShelfRepository, SnapshotRepository};
+use shelf_core::repository::{
+    EnvironmentRepository, ReleaseRepository, ShelfRepository, SigningKeyRepository,
+    SnapshotRepository, SourceRepository,
+};
 use shelf_core::shelf::Shelf;
 use shelf_persistence::SeaOrmRepository;
 
@@ -95,6 +98,46 @@ pub async fn fdroid(
     serve(&req, &ctx, ShelfFormat::Fdroid, "default", &tail).await
 }
 
+/// `GET|HEAD /gh/{owner}/{repo}/{apt|rpm|fdroid}/{tail}`: the shelf
+/// managed for one GitHub source.
+pub async fn source_shelf(
+    req: HttpRequest,
+    path: web::Path<(String, String, String, String)>,
+    repo: web::Data<SeaOrmRepository>,
+    rbac: web::Data<Rbac>,
+    key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
+) -> Result<HttpResponse, ApiError> {
+    let (owner, name, format, tail) = path.into_inner();
+    let format = match format.as_str() {
+        "apt" => ShelfFormat::Apt,
+        "rpm" => ShelfFormat::Rpm,
+        "fdroid" => ShelfFormat::Fdroid,
+        _ => return Err(not_found()),
+    };
+    let source = repo
+        .list_sources()
+        .await?
+        .into_iter()
+        .find(|s| s.owner.eq_ignore_ascii_case(&owner) && s.repo.eq_ignore_ascii_case(&name))
+        .ok_or_else(not_found)?;
+    let shelf = repo
+        .list_shelves()
+        .await?
+        .into_iter()
+        .find(|s| s.source_id == Some(source.id) && s.format == format)
+        .ok_or_else(not_found)?;
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+        icons,
+    };
+    serve(&req, &ctx, format, &shelf.slug, &tail).await
+}
+
 /// `GET|HEAD /s/{shelf}/{apt|rpm|fdroid}/{tail}`
 pub async fn shelf(
     req: HttpRequest,
@@ -141,9 +184,18 @@ async fn serve(
     // The public key is public even for a private shelf: dnf fetches its
     // `gpgkey` without the repository credentials.
     if tail == "public.key" {
+        // The shelf's own key when it signs with one.
+        let own = match shelf.format {
+            ShelfFormat::Fdroid => None,
+            _ => ctx
+                .repo
+                .shelf_signing_key(shelf.id)
+                .await?
+                .map(|k| k.public_key),
+        };
         return Ok(HttpResponse::Ok()
             .content_type("application/pgp-keys")
-            .body(ctx.key.signer.public_key_armored()));
+            .body(own.unwrap_or_else(|| ctx.key.signer.public_key_armored())));
     }
     authorize(req, ctx, &shelf).await?;
     let (channel, path) = match format {
@@ -192,24 +244,45 @@ async fn serve(
             (channel, rest)
         }
     };
-    let channel: Channel = channel.parse().map_err(|_| not_found())?;
-
-    let Some(snapshot) = ctx.repo.current_snapshot(shelf.id, channel).await? else {
-        return Ok(HttpResponse::ServiceUnavailable()
-            .insert_header((header::RETRY_AFTER, RETRY_AFTER_SECS.to_string()))
-            .content_type("text/plain; charset=utf-8")
-            .body("this repository is being prepared, retry shortly\n"));
+    // A channel, or else an environment of the shelf.
+    let (files, published_at, environment) = match channel.parse::<Channel>() {
+        Ok(channel) => {
+            let Some(snapshot) = ctx.repo.current_snapshot(shelf.id, channel).await? else {
+                return Ok(not_ready());
+            };
+            (snapshot.files, snapshot.published_at, Err(channel))
+        }
+        Err(_) => {
+            let env = ctx
+                .repo
+                .find_environment_by_name(shelf.id, channel)
+                .await?
+                .ok_or_else(not_found)?;
+            let Some(version) = ctx.repo.environment_versions(env.id, 1).await?.pop() else {
+                return Ok(not_ready());
+            };
+            (version.files, version.promoted_at, Ok(env.id))
+        }
     };
-    let (sha, immutable) = match snapshot.files.get(path) {
+    let (sha, immutable) = match files.get(path) {
         Some(sha) => (sha.clone(), content_addressed(path).is_some()),
         None => {
             // An older index of this very channel may still point there.
             let sha = content_addressed(path).ok_or_else(not_found)?;
-            if !ctx
-                .repo
-                .recently_published(shelf.id, channel, sha, shelf_core::snapshot::KEPT_SNAPSHOTS)
-                .await?
-            {
+            let recent = shelf_core::snapshot::KEPT_SNAPSHOTS;
+            let listed = match environment {
+                Err(channel) => {
+                    ctx.repo
+                        .recently_published(shelf.id, channel, sha, recent)
+                        .await?
+                }
+                Ok(env) => {
+                    ctx.repo
+                        .environment_recently_listed(env, sha, recent)
+                        .await?
+                }
+            };
+            if !listed {
                 return Err(not_found());
             }
             (sha.to_owned(), true)
@@ -219,7 +292,7 @@ async fn serve(
         path,
         sha: &sha,
         immutable,
-        modified: snapshot.published_at.into(),
+        modified: published_at.into(),
     };
     // Conditional requests are answered from the manifest alone, without
     // reading the blob.
@@ -251,6 +324,13 @@ async fn icon(ctx: &RepoContext, name: &str) -> Result<HttpResponse, ApiError> {
         Err(IconError::Format(e)) if e.is_transient() => Err(ApiError::BadGateway(e.to_string())),
         Err(e) => Err(ApiError::Internal(e.to_string())),
     }
+}
+
+fn not_ready() -> HttpResponse {
+    HttpResponse::ServiceUnavailable()
+        .insert_header((header::RETRY_AFTER, RETRY_AFTER_SECS.to_string()))
+        .content_type("text/plain; charset=utf-8")
+        .body("this repository is being prepared, retry shortly\n")
 }
 
 /// Public shelves are open to anyone; private ones need a read token as

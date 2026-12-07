@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { IndexStatus, Release, Source, SourceInput } from '@forgeshelf/client';
+import type { IndexStatus, Release, Shelf, Source, SourceInput } from '@forgeshelf/client';
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -105,8 +105,23 @@ async function load() {
     loading.value = false;
   }
   scheduleRefresh();
+  // Its own repositories, when the server manages them.
+  client.listShelves().then(
+    (list) => (ownShelves.value = list.filter((x) => x.sourceId === props.id)),
+    () => undefined
+  );
 }
 onMounted(load);
+
+const ownShelves = ref<Shelf[]>([]);
+/** Where clients point for this source's own repository. */
+const apiOrigin = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/$/, '');
+function ownAddress(shelf: Shelf): string {
+  const root = `${apiOrigin}/gh/${source.value?.owner}/${source.value?.repo}/${shelf.format}`;
+  if (shelf.format === 'rpm') return `${root}/stable`;
+  if (shelf.format === 'fdroid') return `${root}/repo`;
+  return root;
+}
 
 /** After "Check now", watch for the poll to land (its date changes), then
  *  show its result: new releases, or the error. */
@@ -268,6 +283,29 @@ function rules(s: Source): { label: string; value: string }[] {
         </v-card>
       </v-col>
     </v-row>
+
+    <template v-if="ownShelves.length">
+      <h2 class="text-h6 mt-6 mb-1">{{ t('shelves.ownRepositories') }}</h2>
+      <p class="text-body-2 text-medium-emphasis mb-3">{{ t('shelves.ownRepositoriesHint') }}</p>
+      <v-card variant="outlined" data-test="own-shelves">
+        <v-table density="compact">
+          <tbody>
+            <tr v-for="shelf in ownShelves" :key="shelf.id" :data-test="`own-${shelf.format}`">
+              <td class="text-uppercase font-weight-medium">{{ shelf.format }}</td>
+              <td><code class="text-body-2">{{ ownAddress(shelf) }}</code></td>
+              <td>
+                <v-chip size="small" variant="tonal" :color="shelf.visibility === 'public' ? 'success' : 'warning'">
+                  {{ t(`repositories.visibility.${shelf.visibility}`) }}
+                </v-chip>
+              </td>
+              <td class="text-end">
+                <v-btn icon="mdi-content-copy" size="small" variant="text" :aria-label="t('repositories.copyUrl')" @click="copy(ownAddress(shelf))" />
+              </td>
+            </tr>
+          </tbody>
+        </v-table>
+      </v-card>
+    </template>
 
     <h2 class="text-h6 mt-6 mb-3">{{ t('detail.releases') }}</h2>
     <v-card v-if="releases.length === 0" variant="outlined" class="pa-6 text-center text-medium-emphasis" data-test="no-releases">

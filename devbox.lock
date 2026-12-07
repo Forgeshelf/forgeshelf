@@ -452,6 +452,70 @@
         }
       }
     },
+    "podman-compose@1.6.0": {
+      "last_modified": "2026-12-03T14:10:04Z",
+      "resolved": "github:NixOS/nixpkgs/9166c1c574e359658c018c4a8a852ded7e553a18#podman-compose",
+      "source": "devbox-search",
+      "version": "1.6.0",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/ba18lgnvck5b09lhqxvpjci3c6qds4xl-podman-compose-1.6.0",
+              "default": true
+            },
+            {
+              "name": "dist",
+              "path": "/nix/store/pm7b65w0d9y3fkm66m1np6rcpjcd9xb9-podman-compose-1.6.0-dist"
+            }
+          ],
+          "store_path": "/nix/store/ba18lgnvck5b09lhqxvpjci3c6qds4xl-podman-compose-1.6.0"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/a9qzi0p333i2kz7mra7042g9qx6cm2k8-podman-compose-1.6.0",
+              "default": true
+            },
+            {
+              "name": "dist",
+              "path": "/nix/store/h6k36825js8jkslzh590kxmrgz4by5p1-podman-compose-1.6.0-dist"
+            }
+          ],
+          "store_path": "/nix/store/a9qzi0p333i2kz7mra7042g9qx6cm2k8-podman-compose-1.6.0"
+        },
+        "x86_64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/dhqpvsaxldjv72bgk7w6qy6v8b680gn7-podman-compose-1.6.0",
+              "default": true
+            },
+            {
+              "name": "dist",
+              "path": "/nix/store/q4pcvvakp645zirw5qxjngbb2dxsk3yz-podman-compose-1.6.0-dist"
+            }
+          ],
+          "store_path": "/nix/store/dhqpvsaxldjv72bgk7w6qy6v8b680gn7-podman-compose-1.6.0"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/lcn4gi4c9yi54qzjh4fw0wpk7kg8a2i8-podman-compose-1.6.0",
+              "default": true
+            },
+            {
+              "name": "dist",
+              "path": "/nix/store/z7j21zcm1sr879sn2068jijq4pmvdbcf-podman-compose-1.6.0-dist"
+            }
+          ],
+          "store_path": "/nix/store/lcn4gi4c9yi54qzjh4fw0wpk7kg8a2i8-podman-compose-1.6.0"
+        }
+      }
+    },
     "prek@0.5.11": {
       "last_modified": "2026-12-03T14:10:04Z",
       "resolved": "github:NixOS/nixpkgs/9166c1c574e359658c018c4a8a852ded7e553a18#prek",

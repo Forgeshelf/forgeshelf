@@ -3,9 +3,12 @@
 pub mod asset;
 pub mod blob;
 pub mod cache_entry;
+pub mod environment;
+pub mod environment_version;
 pub mod event;
 pub mod forge;
 pub mod grant;
+pub mod notification_channel;
 pub mod package_meta;
 pub mod read_token;
 pub mod release;

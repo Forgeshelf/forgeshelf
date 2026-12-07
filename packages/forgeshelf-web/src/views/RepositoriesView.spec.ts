@@ -26,6 +26,8 @@ function shelf(format: Shelf['format'], overrides: Partial<Shelf> = {}): Shelf {
     name: 'Default',
     visibility: 'public',
     autoInclude: true,
+    sourceId: null,
+    ownKey: null,
     sources: [],
     channels: { stable: empty, prerelease: empty },
     ...overrides,
@@ -58,6 +60,11 @@ async function mountView() {
 describe('RepositoriesView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(client, 'listEnvironments').mockResolvedValue([]);
+    vi.spyOn(client, 'listSources').mockResolvedValue([
+      { id: 's1', owner: 'cli', repo: 'cli', formats: ['deb'] } as never,
+      { id: 's2', owner: 'app', repo: 'app', formats: ['apk'] } as never,
+    ]);
     signInAs({ instance: 'read' });
   });
 
@@ -206,5 +213,60 @@ describe('RepositoriesView', () => {
     await wrapper.get('[data-test="install-fdroid"] [data-test="install-token"]').trigger('click');
     expect(url()).toContain('//token:<TOKEN>@');
     expect(wrapper.find('[data-test="fdroid-qr"]').exists()).toBe(false);
+  });
+
+  it('lets instance administrators create, edit and delete repositories', async () => {
+    signInAs({ instance: 'admin' });
+    const team = shelf('apt', { id: 'team', slug: 'team', name: 'Team', autoInclude: false });
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt'), team]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const create = vi.spyOn(client, 'createShelf').mockResolvedValue(team);
+    const remove = vi.spyOn(client, 'deleteShelf').mockResolvedValue();
+    const wrapper = await mountView();
+
+    const card = wrapper.get('[data-test="shelf-apt-team"]');
+    expect(card.text()).toContain('APT · Team');
+    expect(card.text()).toContain('/s/team/apt');
+    expect(wrapper.get('[data-test="shelf-apt"]').find('[data-test="delete-shelf"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="create-shelf"]').trigger('click');
+    await wrapper.get('[data-test="shelf-slug"] input').setValue('mobile');
+    await wrapper.get('[data-test="shelf-name"] input').setValue('Mobile');
+    await wrapper.get('[data-test="shelf-format-fdroid"]').trigger('click');
+    await wrapper.get('[data-test="shelf-auto"] input').setValue(true);
+    await wrapper.get('#shelf-form').trigger('submit');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith({
+      format: 'fdroid',
+      slug: 'mobile',
+      name: 'Mobile',
+      visibility: 'public',
+      autoInclude: true,
+      sourceIds: [],
+    });
+
+    await card.get('[data-test="delete-shelf"]').trigger('click');
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(remove).toHaveBeenCalledWith('team');
+  });
+
+  it('switches a repository to a key of its own', async () => {
+    signInAs({ instance: 'admin' });
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('fdroid')]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const own = { fingerprint: 'cd'.repeat(32), algorithm: 'rsa3072', createdAt: new Date().toISOString() };
+    const createKey = vi.spyOn(client, 'createShelfKey').mockResolvedValue(shelf('fdroid', { ownKey: own }));
+    const wrapper = await mountView();
+    await wrapper.get('[data-test="shelf-fdroid"] [data-test="toggle-key"]').trigger('click');
+    expect(wrapper.text()).toContain('must import the new key');
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(createKey).toHaveBeenCalledWith('fdroid');
+    expect(wrapper.get('[data-test="own-key"]').text()).toContain('rsa3072');
+    // The F-Droid address carries the repository's own fingerprint.
+    await wrapper.get('[data-test="install-fdroid"] button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-test="snippet-fdroid"]').text()).toContain(`fingerprint=${'CD'.repeat(32)}`);
   });
 });

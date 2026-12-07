@@ -11,7 +11,8 @@
     "settings": "Paramètres",
     "users": "Utilisateurs",
     "tasks": "Tâches",
-    "cache": "Cache"
+    "cache": "Cache",
+    "notifications": "Notifications"
   },
   "home": {
     "apiUp": "En ligne (v{version})",
@@ -241,7 +242,11 @@
     "revokeTitle": "Révoquer ce token ?",
     "revokeMessage": "Les clients qui utilisent « {name} » perdent aussitôt l'accès aux dépôts privés.",
     "revoked": "Token « {name} » révoqué.",
-    "copyFailed": "La copie a échoué : sélectionnez le token et copiez-le à la main."
+    "copyFailed": "La copie a échoué : sélectionnez le token et copiez-le à la main.",
+    "scope": "Dépôts",
+    "scopeHint": "Vide pour tous les dépôts.",
+    "everyRepository": "Tous les dépôts",
+    "deletedRepository": "dépôt supprimé"
   },
   "errors": {
     "server": {
@@ -338,7 +343,8 @@
       "poll": "Vérification",
       "index": "Indexation des en-têtes",
       "publish": "Publication",
-      "janitor": "Nettoyage"
+      "janitor": "Nettoyage",
+      "notify": "Notifications"
     },
     "statuses": {
       "queued": "En attente",
@@ -370,5 +376,95 @@
     "lastAccess": "Dernière requête",
     "cachedAt": "En cache depuis",
     "unknown": "Plus référencé"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "intro": "Nouvelles releases annoncées par webhook, ntfy ou email, dès que Forgeshelf les enregistre.",
+    "create": "Nouveau canal",
+    "edit": "Modifier le canal",
+    "empty": "Aucun canal : les nouvelles releases ne sont pas annoncées.",
+    "name": "Nom",
+    "scope": "Annonce",
+    "lastDelivery": "Dernier envoi",
+    "disabled": "désactivé",
+    "never": "Jamais",
+    "sentAt": "Envoyé {when}",
+    "test": "Envoyer un test",
+    "testSent": "Test envoyé à « {name} ».",
+    "testFailed": "Échec du test : {error}",
+    "saved": "Canal « {name} » enregistré.",
+    "kind": "Type",
+    "kinds": {
+      "webhook": "Webhook",
+      "ntfy": "ntfy",
+      "email": "Email"
+    },
+    "secret": "Secret (facultatif)",
+    "secretHint": "Signe chaque requête par un HMAC-SHA256 de son corps, dans l’en-tête X-Forgeshelf-Signature (sha256=…).",
+    "secretKept": "Laissez vide pour garder celui enregistré.",
+    "clearSecret": "Supprimer le secret enregistré",
+    "server": "Serveur",
+    "topic": "Topic",
+    "token": "Token d’accès (facultatif)",
+    "tokenHint": "Pour les topics protégés.",
+    "recipients": "Destinataires",
+    "recipientsHint": "Adresses séparées par des virgules.",
+    "emailOff": "L’email n’est pas configuré sur le serveur (FORGESHELF_SMTP_URL, FORGESHELF_SMTP_FROM) : les envois échoueront.",
+    "sources": "Sources",
+    "sourcesHint": "Vide : toutes les sources.",
+    "includePrereleases": "Prereleases aussi",
+    "enabled": "Activé",
+    "allSources": "Toutes les sources",
+    "withPrereleases": "releases et prereleases",
+    "releasesOnly": "releases",
+    "deleteTitle": "Supprimer le canal",
+    "deleteMessage": "« {name} » n’annoncera plus les releases."
+  },
+  "environments": {
+    "title": "Environnements",
+    "create": "Nouvel environnement",
+    "empty": "Aucun environnement : les clients suivent directement les canaux.",
+    "aptSuite": "suite {name} de {root}",
+    "from": "depuis {channel}",
+    "rolledBack": "retour arrière",
+    "notPromoted": "Pas encore promu",
+    "promotedAt": "promu {when}",
+    "promote": "Promouvoir",
+    "rollback": "Revenir en arrière",
+    "promoted": "« {name} » sert maintenant le snapshot courant du canal.",
+    "rollbackd": "« {name} » est revenu à sa version précédente.",
+    "created": "Environnement « {name} » créé.",
+    "name": "Nom",
+    "nameHint": "Minuscules, chiffres et tirets, par exemple prod ou staging.",
+    "channel": "Promu depuis",
+    "deleteTitle": "Supprimer l’environnement",
+    "deleteMessage": "Les clients qui pointent vers « {name} » recevront des erreurs."
+  },
+  "shelves": {
+    "create": "Nouveau dépôt",
+    "edit": "Dépôt {name}",
+    "editShort": "Modifier",
+    "format": "Format",
+    "slug": "Adresse",
+    "slugHint": "Servi sous /s/{slug}/… — elle ne pourra plus changer.",
+    "name": "Nom",
+    "visibility": "Visibilité",
+    "autoInclude": "Toutes les sources de ce format",
+    "sources": "Sources",
+    "sourcesHint": "Sources qui publient ce format.",
+    "everySource": "toutes les sources",
+    "chosenSources": "aucune source | une source | {n} sources",
+    "saved": "Dépôt « {name} » enregistré.",
+    "deleteTitle": "Supprimer le dépôt",
+    "deleteMessage": "Les clients de « {name} » le perdent, avec ses environnements et ses états publiés.",
+    "perSource": "Aucune source n’a de dépôt propre. | Un dépôt de source : voir la page de la source. | {n} dépôts de source : voir la page de chaque source.",
+    "ownRepositories": "Dépôts de cette source",
+    "ownRepositoriesHint": "Uniquement les paquets de cette source, à des adresses à eux.",
+    "ownKey": "Signé par sa propre clé {algorithm} :",
+    "useOwnKey": "Clé de signature propre",
+    "useInstanceKey": "Clé de l’instance",
+    "keyWarning": "« {name} » est signé de nouveau avec une autre clé : ses clients doivent importer la nouvelle clé (ou la nouvelle empreinte F-Droid) avant leur prochaine mise à jour.",
+    "ownKeySet": "« {name} » signe maintenant avec sa propre clé.",
+    "instanceKeySet": "« {name} » signe de nouveau avec la clé de l’instance."
   }
 }

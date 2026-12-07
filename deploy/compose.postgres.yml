@@ -1,0 +1,77 @@
+name: "forgeshelf"
+
+# Forgeshelf with PostgreSQL: the database, the backend and the web front
+# (Caddy). Copy this file and .env.example next to each other, fill .env:
+#   docker compose -f compose.postgres.yml up -d
+# Required: POSTGRES_PASSWORD, JWT_SECRET, FORGESHELF_PUBLIC_URL. First run:
+# FORGESHELF_ADMIN_PASSWORD.
+
+services:
+  db:
+    image: "docker.io/library/postgres:19-alpine"
+    restart: "unless-stopped"
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-forgeshelf}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      POSTGRES_DB: "${POSTGRES_DB:-forgeshelf}"
+    volumes:
+      - "forgeshelf-db:/var/lib/postgresql"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-forgeshelf} -d ${POSTGRES_DB:-forgeshelf}"]
+      interval: "10s"
+      timeout: "3s"
+      retries: 5
+    networks:
+      - "internal"
+
+  http:
+    image: "${FORGESHELF_HTTP_IMAGE:-git.plopoyop.me/clement/forgeshelf/forgeshelf-http}:${FORGESHELF_VERSION:-latest}"
+    restart: "unless-stopped"
+    depends_on:
+      db:
+        condition: "service_healthy"
+    environment:
+      DATABASE_URL: "postgres://${POSTGRES_USER:-forgeshelf}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-forgeshelf}"
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required}"
+      JWT_TTL_HOURS: "${JWT_TTL_HOURS:-168}"
+      FORGESHELF_PUBLIC_URL: "${FORGESHELF_PUBLIC_URL:?FORGESHELF_PUBLIC_URL is required}"
+      FORGESHELF_ADMIN_USERNAME: "${FORGESHELF_ADMIN_USERNAME:-admin}"
+      FORGESHELF_ADMIN_PASSWORD: "${FORGESHELF_ADMIN_PASSWORD:-}"
+      FORGESHELF_GITHUB_TOKEN: "${FORGESHELF_GITHUB_TOKEN:-}"
+      FORGESHELF_SIGNING_KEY_PASSPHRASE: "${FORGESHELF_SIGNING_KEY_PASSPHRASE:-}"
+      FORGESHELF_CACHE_MAX_SIZE: "${FORGESHELF_CACHE_MAX_SIZE:-}"
+      FORGESHELF_CACHE_MAX_IDLE_DAYS: "${FORGESHELF_CACHE_MAX_IDLE_DAYS:-}"
+      FORGESHELF_SMTP_URL: "${FORGESHELF_SMTP_URL:-}"
+      FORGESHELF_SMTP_FROM: "${FORGESHELF_SMTP_FROM:-}"
+      # Only Caddy reaches this service: trust its X-Forwarded-For.
+      FORGESHELF_TRUSTED_PROXY: "1"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      # Cache of package files and the spool of downloads in flight.
+      - "forgeshelf-data:/app/data"
+    networks:
+      - "internal"
+
+  web:
+    image: "${FORGESHELF_WEB_IMAGE:-git.plopoyop.me/clement/forgeshelf/forgeshelf-web}:${FORGESHELF_VERSION:-latest}"
+    restart: "unless-stopped"
+    depends_on:
+      - "http"
+    environment:
+      WEB_HTTP_PORT: "${WEB_HTTP_PORT:-8081}"
+      API_HOST: "http"
+      API_PORT: "8080"
+    ports:
+      - "${WEB_HTTP_PORT:-8081}:${WEB_HTTP_PORT:-8081}"
+    networks:
+      - "internal"
+
+networks:
+  internal:
+    driver: "bridge"
+
+volumes:
+  forgeshelf-db:
+    driver: "local"
+  forgeshelf-data:
+    driver: "local"

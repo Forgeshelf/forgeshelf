@@ -4,6 +4,7 @@ import type {
   ActivityEvent,
   CacheStats,
   CreatedReadToken,
+  Environment,
   Grant,
   ManagedUser,
   NewUserInput,
@@ -11,6 +12,8 @@ import type {
   EventsSummary,
   Health,
   LoginResponse,
+  NotificationChannel,
+  NotificationChannelInput,
   ReadToken,
   Task,
   TaskList,
@@ -18,6 +21,7 @@ import type {
   RepoSearchResult,
   Release,
   Shelf,
+  ShelfInput,
   SigningKey,
   Source,
   SourceInput,
@@ -136,6 +140,33 @@ export class ForgeshelfClient {
     return this.request<Shelf[]>('/api/v1/shelves');
   }
 
+  /** A new repository, published at once (instance administrators). */
+  createShelf(input: ShelfInput): Promise<Shelf> {
+    return this.request<Shelf>('/api/v1/shelves', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  /** Name, visibility and sources; format and slug never change. */
+  updateShelf(id: string, input: ShelfInput): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  }
+
+  /** The repository signs with a key of its own from now on. */
+  createShelfKey(id: string): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}/signing-key`, { method: 'POST' });
+  }
+
+  /** Back to the instance key. */
+  deleteShelfKey(id: string): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}/signing-key`, { method: 'DELETE' });
+  }
+
+  deleteShelf(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/shelves/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
   /** `public` (anonymous clients) or `private` (read tokens only). */
   setShelfVisibility(id: string, visibility: Shelf['visibility']): Promise<Shelf> {
     return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}/visibility`, {
@@ -144,15 +175,41 @@ export class ForgeshelfClient {
     });
   }
 
+  /** Environments of a shelf, with their latest promotions. */
+  listEnvironments(shelfId: string): Promise<Environment[]> {
+    return this.request<Environment[]>(`/api/v1/shelves/${encodeURIComponent(shelfId)}/environments`);
+  }
+
+  /** Created and promoted at once when the channel is published. */
+  createEnvironment(shelfId: string, name: string, channel: Environment['channel']): Promise<Environment> {
+    return this.request<Environment>(`/api/v1/shelves/${encodeURIComponent(shelfId)}/environments`, {
+      method: 'POST',
+      body: JSON.stringify({ name, channel }),
+    });
+  }
+
+  promoteEnvironment(id: string): Promise<Environment> {
+    return this.request<Environment>(`/api/v1/environments/${encodeURIComponent(id)}/promote`, { method: 'POST' });
+  }
+
+  rollbackEnvironment(id: string): Promise<Environment> {
+    return this.request<Environment>(`/api/v1/environments/${encodeURIComponent(id)}/rollback`, { method: 'POST' });
+  }
+
+  deleteEnvironment(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/environments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
   listReadTokens(): Promise<ReadToken[]> {
     return this.request<ReadToken[]>('/api/v1/read-tokens');
   }
 
   /** The secret of the new token is in the answer, and nowhere else. */
-  createReadToken(name: string, expiresInDays: number | null): Promise<CreatedReadToken> {
+  /** `shelfIds`: the repositories it reads; empty for every repository. */
+  createReadToken(name: string, expiresInDays: number | null, shelfIds: string[] = []): Promise<CreatedReadToken> {
     return this.request<CreatedReadToken>('/api/v1/read-tokens', {
       method: 'POST',
-      body: JSON.stringify({ name, expiresInDays }),
+      body: JSON.stringify({ name, expiresInDays, shelfIds }),
     });
   }
 
@@ -194,6 +251,34 @@ export class ForgeshelfClient {
   /** Live task events (`task`, `log`, `lagged`), over the session cookie. */
   taskEvents(): EventSource {
     return new EventSource(`${this.baseUrl}/api/v1/tasks/events`, { withCredentials: !!this.baseUrl });
+  }
+
+  /** Notification channels, and whether email can be sent. */
+  listNotifications(): Promise<{ emailConfigured: boolean; channels: NotificationChannel[] }> {
+    return this.request('/api/v1/notifications');
+  }
+
+  createNotification(input: NotificationChannelInput): Promise<NotificationChannel> {
+    return this.request<NotificationChannel>('/api/v1/notifications', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateNotification(id: string, input: NotificationChannelInput): Promise<NotificationChannel> {
+    return this.request<NotificationChannel>(`/api/v1/notifications/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteNotification(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Sends an example release now. */
+  testNotification(id: string): Promise<{ ok: boolean; error: string | null }> {
+    return this.request(`/api/v1/notifications/${encodeURIComponent(id)}/test`, { method: 'POST' });
   }
 
   /** Accounts and their grants (administrators). */

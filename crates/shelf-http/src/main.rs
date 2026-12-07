@@ -130,9 +130,19 @@ async fn main() -> std::io::Result<()> {
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
+    let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
     let policy_data = web::Data::new(config.cache_policy);
     let forge_data: web::Data<dyn shelf_forge::Forge> =
         web::Data::from(forge.clone() as Arc<dyn shelf_forge::Forge>);
+
+    let publisher = Arc::new(
+        shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
+            .with_public_url(config.public_url.clone())
+            .with_jar_signer(signing.jar.clone())
+            .with_source_shelves(config.source_shelves)
+            .with_passphrase(config.signing_key_passphrase.as_ref().map(|p| p.0.clone())),
+    );
+    let publisher_data = web::Data::from(publisher.clone());
 
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
@@ -142,11 +152,7 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             forge.clone(),
         )),
-        Arc::new(
-            shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
-                .with_public_url(config.public_url.clone())
-                .with_jar_signer(signing.jar.clone()),
-        ),
+        publisher.clone(),
         janitor,
         index.clone(),
         hub.clone(),
@@ -154,6 +160,18 @@ async fn main() -> std::io::Result<()> {
 
     // Live events (new releases); later consumed by notifications and SSE.
     let events = shelf_sync::EventBus::default();
+    let email: Option<Arc<dyn shelf_http::notify::EmailSender>> = match &config.smtp {
+        Some(smtp) => Some(Arc::new(
+            shelf_http::notify::SmtpSender::new(&smtp.url.0, &smtp.from).map_err(fatal)?,
+        )),
+        None => None,
+    };
+    let notifier = Arc::new(shelf_http::notify::Notifier::new(
+        Arc::new(repo.clone()),
+        email,
+    ));
+    notifier.clone().spawn(&events, hub.clone());
+    let notifier = web::Data::from(notifier);
     let trigger = if config.polling {
         let poller = shelf_sync::Poller::new(
             Arc::new(repo.clone()),
@@ -192,6 +210,7 @@ async fn main() -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .wrap(build_cors(&config))
+            .wrap(from_fn(shelf_http::metrics::track))
             .wrap(from_fn(request_id::assign))
             .wrap(Logger::new("%r %s %Dms %{x-request-id}o"))
             .app_data(repo.clone())
@@ -204,6 +223,9 @@ async fn main() -> std::io::Result<()> {
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
             .app_data(icons.clone())
+            .app_data(notifier.clone())
+            .app_data(http_metrics.clone())
+            .app_data(publisher_data.clone())
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

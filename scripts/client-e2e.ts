@@ -54,7 +54,7 @@ function container(image: string, script: string): Promise<void> {
   return run(['podman', 'run', '--rm', '--network', 'host', image, 'bash', '-euo', 'pipefail', '-c', script]);
 }
 
-function aptScript(token?: string): string {
+function aptScript(token?: string, suite = 'stable'): string {
   return `
     apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null
     code=$(curl -s -o /dev/null -w '%{http_code}' ${API}/apt/dists/stable/InRelease)
@@ -62,7 +62,7 @@ function aptScript(token?: string): string {
     ${token ? '[ "$code" = 401 ]' : '[ "$code" = 200 ]'}
     install -d /etc/apt/keyrings
     curl -fsS ${API}/apt/public.key -o /etc/apt/keyrings/forgeshelf.asc
-    echo "deb [signed-by=/etc/apt/keyrings/forgeshelf.asc] ${API}/apt stable main" > /etc/apt/sources.list.d/forgeshelf.list
+    echo "deb [signed-by=/etc/apt/keyrings/forgeshelf.asc] ${API}/apt ${suite} main" > /etc/apt/sources.list.d/forgeshelf.list
     ${
       token
         ? `# apt sends auth.conf credentials over plain http only when the machine
@@ -246,6 +246,15 @@ try {
   await container(DEBIAN, aptScript());
   log('dnf on Fedora 43, anonymous');
   await container(FEDORA, dnfScript());
+  log('apt on Debian 13, from a "prod" environment (re-signed suite)');
+  const allShelves = await api<{ id: string; format: string }[]>('/api/v1/shelves', { token: session });
+  const aptShelf = allShelves.find((s) => s.format === 'apt')!;
+  await api(`/api/v1/shelves/${aptShelf.id}/environments`, {
+    method: 'POST',
+    token: session,
+    body: JSON.stringify({ name: 'prod', channel: 'stable' }),
+  });
+  await container(DEBIAN, aptScript(undefined, 'prod'));
   log('fdroidcl, anonymous');
   await container(GOLANG, fdroidclScript());
   log('F-Droid index signatures (JVM), anonymous');
