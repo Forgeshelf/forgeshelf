@@ -265,7 +265,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 7.5 Écrire la documentation : README, guide d'installation, exemples client
 
 ### Phase 8 — Plusieurs shelves par format (≈ 4 j)
-- [ ] 8.0a Écrire l'API et l'interface de CRUD des shelves (nom, format, sources choisies, visibilité)
+- [x] 8.0a Écrire l'API et l'interface de CRUD des shelves (nom, format, sources choisies, visibilité)
 - [ ] 8.0b Ajouter les routes `/s/{shelf}/{apt|rpm|fdroid}`, en gardant `/apt`, `/rpm` et `/fdroid` comme alias de `default`
 - [ ] 8.0c Ajouter la shelf automatique par source (`/gh/{owner}/{repo}/…`), désactivable
 - [ ] 8.0d Permettre de restreindre un token de lecture à certaines shelves

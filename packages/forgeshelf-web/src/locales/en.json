@@ -435,5 +435,23 @@
     "channel": "Promoted from",
     "deleteTitle": "Delete the environment",
     "deleteMessage": "Clients pointing at “{name}” will get errors."
+  },
+  "shelves": {
+    "create": "New repository",
+    "edit": "Repository {name}",
+    "editShort": "Edit",
+    "format": "Format",
+    "slug": "Address",
+    "slugHint": "Served at /s/{slug}/… — it cannot change later.",
+    "name": "Name",
+    "visibility": "Visibility",
+    "autoInclude": "Every source of this format",
+    "sources": "Sources",
+    "sourcesHint": "Sources that publish this format.",
+    "everySource": "every source",
+    "chosenSources": "no source | one source | {n} sources",
+    "saved": "Repository “{name}” saved.",
+    "deleteTitle": "Delete the repository",
+    "deleteMessage": "Clients of “{name}” lose it, with its environments and published states."
   }
 }

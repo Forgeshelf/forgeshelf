@@ -36,6 +36,13 @@ Repository metadata is **signed with OpenPGP** in Rust (no `gpg` binary): one ke
 
 ## Shelves, channels and snapshots
 
+Instance administrators create more shelves with `POST /api/v1/shelves`, and delete them with `DELETE /api/v1/shelves/{id}`; the Repositories page does both.
+
+- **At creation**: a format (`apt`, `rpm`, `fdroid`), a slug, a name, a visibility, and either every source of the format (`autoInclude`) or a list of chosen sources (`sourceIds`).
+- **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. The format and the slug never change, since clients' addresses contain them.
+- **Serving**: a new shelf is published at once, under `/s/{slug}/{format}/…`.
+- **Deleting**: it removes the shelf's snapshots, environments and grants. The `default` shelves cannot be deleted, because they serve `/apt`, `/rpm` and `/fdroid`.
+
 **Shelves** are the repositories clients see: one `default` shelf per format (APT, RPM, F-Droid) gathers every enabled source that ticked the format, with two channels: `stable` (releases) and `prerelease` (adding the prereleases of the sources that accept them). Each source's rules apply there: kept releases, include/exclude patterns, architectures (matched across Debian and RPM names). After each indexing round, every channel whose content changed is **published as an immutable snapshot**: metadata generated in Rust (`Packages`, `Release`, `InRelease`; `repomd.xml` and its hash-named `primary`, `filelists`, `other`), stored as content-addressed blobs, and switched to in a single transaction. A channel still waiting for package headers keeps serving its previous snapshot: an index is never partial. `GET /api/v1/shelves` lists the shelves with their sources and, per channel, the packages selected, pending or invalid, and the snapshot currently served.
 
 Clients use the **repositories** of the `default` shelves, or of any shelf under `/s/{shelf}/`:

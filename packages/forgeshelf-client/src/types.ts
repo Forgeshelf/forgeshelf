@@ -387,3 +387,14 @@ export interface Environment {
   /** Newest first; the first one is served. */
   versions: EnvironmentVersion[];
 }
+
+/** What `createShelf` and `updateShelf` take (format and slug at creation only). */
+export interface ShelfInput {
+  format?: ShelfFormat;
+  slug?: string;
+  name: string;
+  visibility: 'public' | 'private';
+  /** Every source of the package format, instead of `sourceIds`. */
+  autoInclude: boolean;
+  sourceIds: string[];
+}

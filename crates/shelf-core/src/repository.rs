@@ -12,7 +12,7 @@ use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
 use crate::notify::{ChannelInput, NotificationChannel};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
 use crate::release::{Release, ReleaseData, SyncReport};
-use crate::shelf::Shelf;
+use crate::shelf::{Shelf, ShelfInput};
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
@@ -180,6 +180,19 @@ pub trait ShelfRepository: Send + Sync {
     async fn shelf_source_ids(&self, shelf_id: Uuid) -> Result<Vec<Uuid>>;
     /// `NotFound` if the shelf is gone. Reload the permissions afterwards.
     async fn set_shelf_visibility(&self, shelf_id: Uuid, visibility: Visibility) -> Result<Shelf>;
+    /// `UniqueViolation` when the format has a shelf with this slug.
+    async fn create_shelf(
+        &self,
+        format: ShelfFormat,
+        slug: &str,
+        input: ShelfInput,
+    ) -> Result<Shelf>;
+    /// Replaces the editable fields and the source list; `NotFound` if gone.
+    async fn update_shelf(&self, shelf_id: Uuid, input: ShelfInput) -> Result<Shelf>;
+    /// Deletes the shelf with its sources list, snapshots, environments,
+    /// signing key and grants; `NotFound` if gone. Reload the permissions
+    /// afterwards.
+    async fn delete_shelf(&self, shelf_id: Uuid) -> Result<()>;
 }
 
 #[async_trait]

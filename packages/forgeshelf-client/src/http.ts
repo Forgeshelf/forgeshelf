@@ -21,6 +21,7 @@ import type {
   RepoSearchResult,
   Release,
   Shelf,
+  ShelfInput,
   SigningKey,
   Source,
   SourceInput,
@@ -137,6 +138,23 @@ export class ForgeshelfClient {
   /** Published repositories, their sources and channel contents. */
   listShelves(): Promise<Shelf[]> {
     return this.request<Shelf[]>('/api/v1/shelves');
+  }
+
+  /** A new repository, published at once (instance administrators). */
+  createShelf(input: ShelfInput): Promise<Shelf> {
+    return this.request<Shelf>('/api/v1/shelves', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  /** Name, visibility and sources; format and slug never change. */
+  updateShelf(id: string, input: ShelfInput): Promise<Shelf> {
+    return this.request<Shelf>(`/api/v1/shelves/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteShelf(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/shelves/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   /** `public` (anonymous clients) or `private` (read tokens only). */

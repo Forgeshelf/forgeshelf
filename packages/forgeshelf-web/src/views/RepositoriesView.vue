@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import type { Shelf, ShelfChannel, SigningKey } from '@forgeshelf/client';
+import type { Shelf, ShelfChannel, ShelfInput, SigningKey, Source } from '@forgeshelf/client';
 import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import HintText from '@/components/HintText.vue';
+import ShelfDialog from '@/components/ShelfDialog.vue';
 import ShelfEnvironments from '@/components/ShelfEnvironments.vue';
 import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
@@ -18,6 +19,7 @@ import { useAuth } from '@/store';
 const { t, locale } = useI18n();
 
 const shelves = ref<Shelf[]>([]);
+const sources = ref<Source[]>([]);
 const signingKey = ref<SigningKey | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
@@ -69,6 +71,11 @@ async function load() {
   else loadError.value = errorMessage(list.reason, t);
   if (key.status === 'fulfilled') signingKey.value = key.value;
   else keyError.value = errorMessage(key.reason, t);
+  // For the repository dialog; the page works without them.
+  client.listSources().then(
+    (s) => (sources.value = s),
+    () => undefined
+  );
   loading.value = false;
 }
 
@@ -129,6 +136,57 @@ function snippet(shelf: Shelf): string {
   return shelf.format === 'apt' ? aptSnippet(target) : rpmSnippet(target);
 }
 
+/** `shelf-apt` for a default shelf, `shelf-apt-team` for the others. */
+function shelfTest(shelf: Shelf): string {
+  return shelf.slug === 'default' ? `shelf-${shelf.format}` : `shelf-${shelf.format}-${shelf.slug}`;
+}
+
+const shelfDialog = ref(false);
+const editingShelf = ref<Shelf | null>(null);
+const shelfError = ref<string | null>(null);
+const savingShelf = ref(false);
+
+function openShelf(shelf: Shelf | null) {
+  editingShelf.value = shelf;
+  shelfError.value = null;
+  shelfDialog.value = true;
+}
+
+async function saveShelf(input: ShelfInput) {
+  savingShelf.value = true;
+  shelfError.value = null;
+  try {
+    const saved = editingShelf.value
+      ? await client.updateShelf(editingShelf.value.id, input)
+      : await client.createShelf(input);
+    shelfDialog.value = false;
+    snackbar.value = { show: true, text: t('shelves.saved', { name: saved.name }), color: 'success' };
+    await load();
+  } catch (e) {
+    shelfError.value = errorMessage(e, t);
+  } finally {
+    savingShelf.value = false;
+  }
+}
+
+const toDeleteShelf = ref<Shelf | null>(null);
+const deleteShelfOpen = ref(false);
+const deletingShelf = ref(false);
+
+async function deleteShelf() {
+  if (!toDeleteShelf.value) return;
+  deletingShelf.value = true;
+  try {
+    await client.deleteShelf(toDeleteShelf.value.id);
+    deleteShelfOpen.value = false;
+    await load();
+  } catch (e) {
+    snackbar.value = { show: true, text: errorMessage(e, t), color: 'error' };
+  } finally {
+    deletingShelf.value = false;
+  }
+}
+
 function channelLabel(channel: ShelfChannel): string {
   return t('repositories.packages', channel.packages);
 }
@@ -137,6 +195,10 @@ function channelLabel(channel: ShelfChannel): string {
 <template>
   <div class="d-flex align-center flex-wrap ga-2 mb-2">
     <h1 class="text-h4">{{ t('repositories.title') }}</h1>
+    <v-spacer />
+    <v-btn v-if="auth.isAdmin" color="accent" prepend-icon="mdi-plus" data-test="create-shelf" @click="openShelf(null)">
+      {{ t('shelves.create') }}
+    </v-btn>
   </div>
   <p class="text-medium-emphasis mb-6">{{ t('repositories.intro') }}</p>
 
@@ -146,15 +208,22 @@ function channelLabel(channel: ShelfChannel): string {
   <v-row v-if="!loading && !loadError">
     <!-- One repository per row: addresses and channels need the width. -->
     <v-col v-for="shelf in shelves" :key="shelf.id" cols="12">
-      <v-card variant="outlined" height="100%" :data-test="`shelf-${shelf.format}`">
+      <v-card variant="outlined" height="100%" :data-test="shelfTest(shelf)">
         <v-card-item>
           <template #prepend>
             <v-avatar :color="FORMATS[shelf.format].color" variant="tonal" rounded="lg">
               <v-icon :icon="FORMATS[shelf.format].icon" />
             </v-avatar>
           </template>
-          <v-card-title>{{ FORMATS[shelf.format].title }}</v-card-title>
-          <v-card-subtitle>{{ shelf.name }} · {{ FORMATS[shelf.format].ext }}</v-card-subtitle>
+          <v-card-title>
+            {{ FORMATS[shelf.format].title }}<template v-if="shelf.slug !== 'default'"> · {{ shelf.name }}</template>
+          </v-card-title>
+          <v-card-subtitle>
+            <template v-if="shelf.slug === 'default'">{{ shelf.name }}</template>
+            <code v-else>/s/{{ shelf.slug }}/{{ shelf.format }}</code>
+            · {{ FORMATS[shelf.format].ext }}
+            · {{ shelf.autoInclude ? t('shelves.everySource') : t('shelves.chosenSources', shelf.sources.length) }}
+          </v-card-subtitle>
           <template #append>
             <v-chip
               size="small"
@@ -332,6 +401,21 @@ function channelLabel(channel: ShelfChannel): string {
           >
             {{ t(shelf.visibility === 'public' ? 'repositories.makePrivate' : 'repositories.makePublic') }}
           </v-btn>
+          <v-btn variant="text" size="small" prepend-icon="mdi-pencil" data-test="edit-shelf" @click="openShelf(shelf)">
+            {{ t('shelves.editShort') }}
+          </v-btn>
+          <v-spacer />
+          <v-btn
+            v-if="auth.isAdmin && shelf.slug !== 'default'"
+            variant="text"
+            size="small"
+            color="error"
+            prepend-icon="mdi-delete"
+            data-test="delete-shelf"
+            @click="(toDeleteShelf = shelf), (deleteShelfOpen = true)"
+          >
+            {{ t('common.delete') }}
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-col>
@@ -383,12 +467,31 @@ function channelLabel(channel: ShelfChannel): string {
   </v-row>
 
   <ConfirmDialog
+    v-if="confirmOpen"
     v-model="confirmOpen"
     :title="t(toToggle?.visibility === 'public' ? 'repositories.makePrivate' : 'repositories.makePublic')"
     :message="t(toToggle?.visibility === 'public' ? 'repositories.privateWarning' : 'repositories.publicWarning')"
     :confirm-label="t('repositories.confirmVisibility')"
     :loading="toggling"
     @confirm="toggleVisibility"
+  />
+
+  <ShelfDialog
+    v-model="shelfDialog"
+    :shelf="editingShelf"
+    :sources="sources"
+    :error="shelfError"
+    :saving="savingShelf"
+    @submit="saveShelf"
+  />
+  <ConfirmDialog
+    v-if="deleteShelfOpen"
+    v-model="deleteShelfOpen"
+    :title="t('shelves.deleteTitle')"
+    :message="t('shelves.deleteMessage', { name: toDeleteShelf?.name ?? '' })"
+    :confirm-label="t('common.delete')"
+    :loading="deletingShelf"
+    @confirm="deleteShelf"
   />
 
   <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="3000" data-test="snackbar">{{ snackbar.text }}</v-snackbar>

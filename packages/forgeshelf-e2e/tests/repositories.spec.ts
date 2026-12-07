@@ -96,6 +96,29 @@ test('an environment pins the apt repository under its own suite', async ({ page
   expect((await request.get(`/apt/dists/${name}/InRelease`)).status()).toBe(404);
 });
 
+test('a repository is created, served under /s/ and deleted', async ({ page, request }) => {
+  const slug = `team${Date.now() % 100000}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  await page.getByTestId('create-shelf').click();
+  await page.getByTestId('shelf-slug').getByRole('textbox').fill(slug);
+  await page.getByTestId('shelf-name').getByRole('textbox').fill('Team');
+  await page.getByTestId('shelf-auto').getByRole('checkbox').check();
+  await page.getByTestId('save-shelf').click();
+  await expect(page.getByTestId('snackbar')).toContainText('Repository “Team” saved.');
+  const card = page.getByTestId(`shelf-apt-${slug}`);
+  await expect(card).toContainText(`/s/${slug}/apt`);
+
+  const release = await request.get(`/s/${slug}/apt/dists/stable/InRelease`);
+  expect(release.status()).toBe(200);
+  expect(await release.text()).toContain('Suite: stable');
+
+  await card.getByTestId('delete-shelf').click();
+  await page.getByTestId('confirm').click();
+  await expect(card).toHaveCount(0);
+  expect((await request.get(`/s/${slug}/apt/dists/stable/InRelease`)).status()).toBe(404);
+});
+
 const REPOMD = '/rpm/stable/repodata/repomd.xml';
 
 function basic(token: string) {

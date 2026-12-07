@@ -34,6 +34,7 @@ export type {
   ReleasePublishedEvent,
   Role,
   Shelf,
+  ShelfInput,
   ShelfChannel,
   ShelfFormat,
   SigningKey,

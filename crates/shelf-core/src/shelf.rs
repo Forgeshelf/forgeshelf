@@ -30,6 +30,27 @@ pub struct Shelf {
     pub updated_at: DateTime<Utc>,
 }
 
+/// The editable fields of a shelf. Format and slug are set at creation
+/// and never change: clients' addresses contain them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShelfInput {
+    pub name: String,
+    pub visibility: Visibility,
+    pub auto_include: bool,
+    /// Sources it publishes when not `auto_include`.
+    pub source_ids: Vec<Uuid>,
+}
+
+/// Whether `slug` can name a shelf: 1 to 32 lowercase letters, digits and
+/// dashes, starting with a letter.
+pub fn valid_slug(slug: &str) -> bool {
+    (1..=32).contains(&slug.len())
+        && slug.starts_with(|c: char| c.is_ascii_lowercase())
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// An asset a shelf channel publishes, before its header is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selected<'a> {
@@ -406,6 +427,16 @@ mod tests {
         let mut src = source(rules());
         src.enabled = false;
         assert!(select(&src, &releases(), PackageFormat::Deb, Channel::Stable).is_empty());
+    }
+
+    #[test]
+    fn slugs_are_short_lowercase_words() {
+        for ok in ["team", "mobile-apps", "x2"] {
+            assert!(valid_slug(ok), "{ok}");
+        }
+        for bad in ["", "Team", "2x", "a_b", "a/b", &"x".repeat(33)] {
+            assert!(!valid_slug(bad), "{bad}");
+        }
     }
 
     #[test]

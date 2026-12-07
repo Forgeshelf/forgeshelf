@@ -200,6 +200,21 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('manages shelves', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    const input = { name: 'Team', visibility: 'public' as const, autoInclude: true, sourceIds: [] };
+    await client.createShelf({ ...input, format: 'apt', slug: 'team' });
+    await client.updateShelf('s1', input);
+    await client.deleteShelf('s1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET']);
+    expect(calls).toEqual([
+      ['/api/v1/shelves', 'POST'],
+      ['/api/v1/shelves/s1', 'PUT'],
+      ['/api/v1/shelves/s1', 'DELETE'],
+    ]);
+  });
+
   it('manages environments', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

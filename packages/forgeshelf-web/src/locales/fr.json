@@ -435,5 +435,23 @@
     "channel": "Promu depuis",
     "deleteTitle": "Supprimer l’environnement",
     "deleteMessage": "Les clients qui pointent vers « {name} » recevront des erreurs."
+  },
+  "shelves": {
+    "create": "Nouveau dépôt",
+    "edit": "Dépôt {name}",
+    "editShort": "Modifier",
+    "format": "Format",
+    "slug": "Adresse",
+    "slugHint": "Servi sous /s/{slug}/… — elle ne pourra plus changer.",
+    "name": "Nom",
+    "visibility": "Visibilité",
+    "autoInclude": "Toutes les sources de ce format",
+    "sources": "Sources",
+    "sourcesHint": "Sources qui publient ce format.",
+    "everySource": "toutes les sources",
+    "chosenSources": "aucune source | une source | {n} sources",
+    "saved": "Dépôt « {name} » enregistré.",
+    "deleteTitle": "Supprimer le dépôt",
+    "deleteMessage": "Les clients de « {name} » le perdent, avec ses environnements et ses états publiés."
   }
 }

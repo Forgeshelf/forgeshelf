@@ -83,6 +83,9 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route("/events/summary", web::get().to(handlers::events::summary))
                 .route("/signing-key", web::get().to(handlers::signing::get))
                 .route("/shelves", web::get().to(handlers::shelves::list))
+                .route("/shelves", web::post().to(handlers::shelves::create))
+                .route("/shelves/{id}", web::put().to(handlers::shelves::update))
+                .route("/shelves/{id}", web::delete().to(handlers::shelves::delete))
                 .route(
                     "/shelves/{id}/environments",
                     web::get().to(handlers::environments::list),
