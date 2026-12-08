@@ -130,6 +130,16 @@ async fn main() -> std::io::Result<()> {
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
+    let oidc_data = config.oidc.clone().map(|oidc| {
+        log::info!("sign-in with {} ({})", oidc.name, oidc.issuer);
+        web::Data::new(shelf_http::oidc::OidcService::new(
+            oidc,
+            config
+                .public_url
+                .clone()
+                .expect("checked with the configuration"),
+        ))
+    });
     let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
     let policy_data = web::Data::new(config.cache_policy);
     let forge_data: web::Data<dyn shelf_forge::Forge> =
@@ -226,6 +236,11 @@ async fn main() -> std::io::Result<()> {
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())
             .app_data(publisher_data.clone())
+            .configure(|cfg| {
+                if let Some(oidc) = &oidc_data {
+                    cfg.app_data(oidc.clone());
+                }
+            })
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

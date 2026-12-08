@@ -15,6 +15,7 @@ pub mod icons;
 pub mod janitor;
 pub mod metrics;
 pub mod notify;
+pub mod oidc;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
@@ -82,7 +83,10 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     web::scope("/auth")
                         .route("/login", web::post().to(handlers::auth::login))
                         .route("/logout", web::post().to(handlers::auth::logout))
-                        .route("/me", web::get().to(handlers::auth::me)),
+                        .route("/me", web::get().to(handlers::auth::me))
+                        .route("/providers", web::get().to(handlers::oidc::providers))
+                        .route("/oidc/start", web::get().to(handlers::oidc::start))
+                        .route("/oidc/callback", web::get().to(handlers::oidc::callback)),
                 )
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))

@@ -8,6 +8,7 @@ pub mod health;
 pub mod icons;
 pub mod metrics;
 pub mod notifications;
+pub mod oidc;
 pub mod repos;
 pub mod shelves;
 pub mod signing;

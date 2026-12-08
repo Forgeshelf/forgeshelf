@@ -26,11 +26,17 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_PUBLIC_URL` | *(unset)* | Address clients reach the server at (`https://packages.example.org`); F-Droid indexes announce their repository address from it, and stay relative without it |
 | `FORGESHELF_SMTP_URL`, `FORGESHELF_SMTP_FROM` | *(unset)* | Email notifications: `smtp://user:pass@host:587` (STARTTLS), `smtps://…:465` or `smtp://relay:25`, and the sender (`Forgeshelf <bot@example.org>`); both or neither |
 | `FORGESHELF_SOURCE_SHELVES` | on | One repository per source at `/gh/{owner}/{repo}/{apt,rpm,fdroid}`; `0` turns them off and deletes them |
+| `FORGESHELF_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | *(unset)* | Sign-in with an OpenID Connect provider (Keycloak, Authentik, Dex…); all three or none, and `FORGESHELF_PUBLIC_URL` is required. Register `${FORGESHELF_PUBLIC_URL}/api/v1/auth/oidc/callback` as redirect URI |
+| `FORGESHELF_OIDC_NAME` | `SSO` | Label of the sign-in button |
+| `FORGESHELF_OIDC_SCOPES` | `profile email` | Scopes besides `openid` (add `groups` where the provider needs it) |
+| `FORGESHELF_OIDC_GROUPS_CLAIM` | `groups` | Claim holding the user's groups (ID token, else userinfo) |
+| `FORGESHELF_OIDC_AUTO_CREATE` | off | Create an account (role `user`, no grant) at first sign-in; off: only accounts linked by an administrator may sign in |
+| `FORGESHELF_OIDC_REQUIRED_GROUP` | *(unset)* | Only members of this group may sign in |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 ## Secrets
 
-`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_OIDC_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
 
 ## Signing keys
 

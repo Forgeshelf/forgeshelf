@@ -81,7 +81,11 @@ pub struct LoginResponse {
 /// The session cookie: httpOnly, same-site only, scoped to the API, and
 /// `Secure` when the request came over HTTPS (directly or through the
 /// trusted proxy).
-fn session_cookie(req: &HttpRequest, value: String, max_age: chrono::Duration) -> Cookie<'static> {
+pub(crate) fn session_cookie(
+    req: &HttpRequest,
+    value: String,
+    max_age: chrono::Duration,
+) -> Cookie<'static> {
     let secure = req.connection_info().scheme() == "https";
     Cookie::build(SESSION_COOKIE, value)
         .path("/api")

@@ -64,6 +64,7 @@ impl std::fmt::Debug for Config {
             .field("public_url", &self.public_url)
             .field("smtp", &self.smtp)
             .field("source_shelves", &self.source_shelves)
+            .field("oidc", &self.oidc)
             .finish()
     }
 }
@@ -166,6 +167,8 @@ pub struct Config {
     /// `FORGESHELF_SOURCE_SHELVES`: one shelf per source at
     /// `/gh/{owner}/{repo}/…` (on by default; `0` turns them off).
     pub source_shelves: bool,
+    /// `FORGESHELF_OIDC_*`: sign-in with an OpenID Connect provider.
+    pub oidc: Option<crate::oidc::OidcConfig>,
 }
 
 /// Where release emails leave from.
@@ -332,6 +335,8 @@ impl Config {
             )
         });
 
+        let oidc = oidc_config(&lookup, public_url.as_deref())?;
+
         let config = Self {
             bind_addr,
             database_url,
@@ -350,6 +355,7 @@ impl Config {
             public_url,
             smtp,
             source_shelves,
+            oidc,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -374,6 +380,53 @@ impl Config {
             ))
         }
     }
+}
+
+/// `FORGESHELF_OIDC_ISSUER`, `_CLIENT_ID` and `_CLIENT_SECRET` together, plus
+/// `_NAME`, `_GROUPS_CLAIM`, `_AUTO_CREATE`, `_REQUIRED_GROUP`, `_SCOPES`.
+fn oidc_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+    public_url: Option<&str>,
+) -> Result<Option<crate::oidc::OidcConfig>, String> {
+    let get = |key: &str| {
+        lookup(&format!("FORGESHELF_OIDC_{key}"))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let (issuer, client_id, client_secret) = match (
+        get("ISSUER"),
+        get("CLIENT_ID"),
+        get("CLIENT_SECRET"),
+    ) {
+        (None, None, None) => return Ok(None),
+        (Some(i), Some(c), Some(s)) => (i, c, s),
+        _ => {
+            return Err(
+                "FORGESHELF_OIDC_ISSUER, FORGESHELF_OIDC_CLIENT_ID and FORGESHELF_OIDC_CLIENT_SECRET go together"
+                    .to_owned(),
+            );
+        }
+    };
+    if public_url.is_none() {
+        return Err(
+            "FORGESHELF_OIDC_* needs FORGESHELF_PUBLIC_URL: the provider sends users back to it"
+                .to_owned(),
+        );
+    }
+    Ok(Some(crate::oidc::OidcConfig {
+        issuer,
+        client_id,
+        client_secret,
+        name: get("NAME").unwrap_or_else(|| "SSO".to_owned()),
+        groups_claim: get("GROUPS_CLAIM").unwrap_or_else(|| "groups".to_owned()),
+        auto_create: parse_flag(get("AUTO_CREATE").as_deref()),
+        required_group: get("REQUIRED_GROUP"),
+        scopes: get("SCOPES")
+            .unwrap_or_else(|| "profile email".to_owned())
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    }))
 }
 
 /// `1234`, `512M`, `50G`, `1T` (powers of 1024; an optional `B` or `iB`).
@@ -423,6 +476,33 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn oidc_settings_go_together_and_need_the_public_url() {
+        assert!(config(&[DB, JWT]).unwrap().oidc.is_none());
+        let oidc = [
+            ("FORGESHELF_OIDC_ISSUER", "https://sso.example/realms/main"),
+            ("FORGESHELF_OIDC_CLIENT_ID", "forgeshelf"),
+            ("FORGESHELF_OIDC_CLIENT_SECRET", "cl1ent-s3cret"),
+            ("FORGESHELF_OIDC_AUTO_CREATE", "1"),
+        ];
+        let mut vars = vec![DB, JWT, ("FORGESHELF_PUBLIC_URL", "https://pkg.example")];
+        vars.extend(oidc);
+        let c = config(&vars).unwrap();
+        let o = c.oidc.as_ref().unwrap();
+        assert!(o.auto_create);
+        assert_eq!(o.groups_claim, "groups");
+        assert_eq!(o.scopes, ["profile", "email"]);
+        assert!(!format!("{c:?}").contains("cl1ent-s3cret"));
+        let mut without_url = vec![DB, JWT];
+        without_url.extend(oidc);
+        assert!(
+            config(&without_url)
+                .unwrap_err()
+                .contains("FORGESHELF_PUBLIC_URL")
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_OIDC_ISSUER", "https://x")]).is_err());
+    }
 
     #[test]
     fn smtp_settings_go_together_and_hide_their_password() {
