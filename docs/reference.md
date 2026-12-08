@@ -10,7 +10,11 @@ Authentication: `POST /api/v1/auth/login` with `{"username","password"}` opens a
 
 Users: administrators manage accounts from the Users page or the API. `GET`/`POST /api/v1/users` list and create accounts (password of at least 8 characters, role `admin` or `user`). `PUT /api/v1/users/{id}` changes the display name, role, password and disabled state; a disabled user can no longer sign in, and their read tokens stop working. Administrators cannot demote or disable themselves, and the last active administrator stays. `PUT /api/v1/users/{id}/grants` replaces the user's grants: `read`, `maintain` or `admin` on the whole instance, a shelf or a source. A level includes the ones below it, and changes apply at once.
 
-Accounts can also come from an identity provider (see [external-auth.md](external-auth.md)). Such an account is linked to the provider's stable subject, has no password, and cannot sign in locally. `GET /api/v1/users` shows `provider` and `hasPassword`. Grants carry an origin: those given by hand are `local`, and `PUT /api/v1/users/{id}/grants` replaces only these. Grants from a provider follow its rules.
+Accounts can also come from an identity provider (see [external-auth.md](external-auth.md)). Such an account is linked to the provider's stable subject, has no password, and cannot sign in locally. `GET /api/v1/users` shows `provider` and `hasPassword`. Grants carry an origin: those given by hand are `local`, and `PUT /api/v1/users/{id}/grants` replaces only these. Grants from a provider follow its group rules:
+
+- `GET`, `POST /api/v1/group-rules` and `DELETE /api/v1/group-rules/{id}` (administrators) list, add and remove rules. A rule names a provider (`oidc` or `github`) and a group as the provider sends it, and gives either the `admin` role (`{"role": "admin"}`) or a grant (`{"object": "shelf", "id": "…", "level": "maintain"}`).
+- At each sign-in through a provider, the account gets `admin` when one of its groups gives it, else `user`, and its grants from that provider are replaced by those of the rules. Grants given by hand stay.
+- `PUT /api/v1/users/{id}` with `"rolePinned": true` fixes the role by hand: sign-ins leave it alone. The last active administrator never loses the role through rules.
 
 ## Sources and releases
 

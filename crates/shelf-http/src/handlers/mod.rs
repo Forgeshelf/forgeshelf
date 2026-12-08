@@ -4,6 +4,7 @@ pub mod environments;
 pub mod error;
 pub mod events;
 pub mod forge;
+pub mod group_rules;
 pub mod health;
 pub mod icons;
 pub mod metrics;

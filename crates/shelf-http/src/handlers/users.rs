@@ -30,6 +30,10 @@ pub struct GrantView {
     id: Option<Uuid>,
     /// `read`, `maintain` or `admin`.
     level: String,
+    /// `local` (given by hand) or the provider whose rules gave it. Grants
+    /// sent back with another origin than `local` are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -46,22 +50,26 @@ pub struct UserAdminView {
     provider: Option<String>,
     /// False for external accounts: they cannot sign in with a password.
     has_password: bool,
+    /// The role was set by hand: provider rules leave it alone.
+    role_pinned: bool,
 }
 
-fn view(user: User, grants: &[Grant]) -> UserAdminView {
+fn view(user: User, grants: &[(Grant, String)]) -> UserAdminView {
     let subject = Subject::User(user.id);
     UserAdminView {
         grants: grants
             .iter()
-            .filter(|g| g.subject == subject)
-            .map(|g| GrantView {
+            .filter(|(g, _)| g.subject == subject)
+            .map(|(g, origin)| GrantView {
                 object: g.object.kind().as_str().to_owned(),
                 id: (g.object != Object::Instance).then(|| g.object.id()),
                 level: g.level.as_str().to_owned(),
+                origin: Some(origin.clone()),
             })
             .collect(),
         provider: user.external.as_ref().map(|e| e.provider.clone()),
         has_password: user.has_password(),
+        role_pinned: user.role_pinned,
         id: user.id,
         username: user.username,
         display_name: user.display_name,
@@ -88,6 +96,9 @@ pub struct UpdateRequest {
     disabled: bool,
     /// A new password; absent keeps the current one.
     password: Option<String>,
+    /// Pins the role against provider rules; absent keeps the current state.
+    #[serde(default)]
+    role_pinned: Option<bool>,
 }
 
 async fn require_admin(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> {
@@ -143,7 +154,7 @@ pub async fn list(
     repo: web::Data<SeaOrmRepository>,
 ) -> Result<web::Json<Vec<UserAdminView>>, ApiError> {
     require_admin(&auth, &rbac).await?;
-    let grants = repo.list_grants().await?;
+    let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(
         repo.list_users()
             .await?
@@ -232,17 +243,19 @@ pub async fn update(
                 role,
                 disabled: body.disabled,
                 password_hash,
+                role_pinned: body.role_pinned,
             },
             Utc::now(),
         )
         .await?;
     // A disabled user's read tokens stop working: permissions change.
     reload(&rbac, &repo).await?;
-    let grants = repo.list_grants().await?;
+    let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
 }
 
-/// `PUT /api/v1/users/{id}/grants`: replaces every grant of the user.
+/// `PUT /api/v1/users/{id}/grants`: replaces the grants given by hand;
+/// those from a provider's rules stay.
 /// Several grants on one object keep the highest level.
 pub async fn set_grants(
     auth: AuthUser,
@@ -259,7 +272,11 @@ pub async fn set_grants(
         .ok_or_else(|| ApiError::not_found("user not found"))?;
     let shelves: Vec<Uuid> = repo.list_shelves().await?.iter().map(|s| s.id).collect();
     let mut wanted: BTreeMap<(&'static str, Uuid), (Object, GrantLevel)> = BTreeMap::new();
-    for g in body.into_inner() {
+    for g in body
+        .into_inner()
+        .into_iter()
+        .filter(|g| g.origin.as_deref().is_none_or(|o| o == "local"))
+    {
         let kind: ObjectKind = g
             .object
             .parse()
@@ -294,6 +311,6 @@ pub async fn set_grants(
     let grants = wanted.into_values().collect();
     repo.replace_user_grants(id, grants, auth.0.id).await?;
     reload(&rbac, &repo).await?;
-    let grants = repo.list_grants().await?;
+    let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
 }

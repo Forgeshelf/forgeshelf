@@ -53,7 +53,7 @@ impl SeaOrmRepository {
     }
 }
 
-fn user_from_row(row: user::Model) -> Result<User> {
+pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
     Ok(User {
         id: row.id,
         username: row.username,
@@ -67,6 +67,7 @@ fn user_from_row(row: user::Model) -> Result<User> {
             (Some(provider), Some(subject)) => Some(ExternalIdentity { provider, subject }),
             _ => None,
         },
+        role_pinned: row.role_pinned,
     })
 }
 
@@ -111,6 +112,7 @@ impl UserRepository for SeaOrmRepository {
             disabled_at: Set(None),
             provider: sea_orm::ActiveValue::Set(None),
             external_id: sea_orm::ActiveValue::Set(None),
+            role_pinned: sea_orm::ActiveValue::Set(false),
         }
         .insert(&self.conn)
         .await
@@ -154,6 +156,7 @@ impl UserRepository for SeaOrmRepository {
             disabled_at: Set(None),
             provider: Set(Some(new.identity.provider)),
             external_id: Set(Some(new.identity.subject)),
+            role_pinned: Set(false),
         }
         .insert(&self.conn)
         .await
@@ -201,6 +204,9 @@ impl UserRepository for SeaOrmRepository {
         active.updated_at = Set(at);
         if let Some(hash) = update.password_hash {
             active.password_hash = Set(hash);
+        }
+        if let Some(pinned) = update.role_pinned {
+            active.role_pinned = Set(pinned);
         }
         user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
     }

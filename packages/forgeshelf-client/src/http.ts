@@ -6,6 +6,8 @@ import type {
   CreatedReadToken,
   Environment,
   Grant,
+  GroupRule,
+  GroupRuleInput,
   ManagedUser,
   NewUserInput,
   UserUpdate,
@@ -297,7 +299,20 @@ export class ForgeshelfClient {
     });
   }
 
-  /** Replaces every grant of the user. */
+  /** Rules from identity provider groups to a role or grants (administrators). */
+  listGroupRules(): Promise<GroupRule[]> {
+    return this.request<GroupRule[]>('/api/v1/group-rules');
+  }
+
+  createGroupRule(input: GroupRuleInput): Promise<GroupRule> {
+    return this.request<GroupRule>('/api/v1/group-rules', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  deleteGroupRule(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/group-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Replaces the grants given by hand; those from provider rules stay. */
   setUserGrants(id: string, grants: Grant[]): Promise<ManagedUser> {
     return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/grants`, {
       method: 'PUT',

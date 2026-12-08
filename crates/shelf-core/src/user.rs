@@ -17,6 +17,8 @@ pub struct User {
     pub disabled_at: Option<DateTime<Utc>>,
     /// The identity provider of an external account, and its subject there.
     pub external: Option<ExternalIdentity>,
+    /// The role was set by hand: provider rules leave it alone.
+    pub role_pinned: bool,
 }
 
 /// Who an external account is at its provider: never matched by user name
@@ -61,6 +63,8 @@ pub struct UserUpdate {
     pub disabled: bool,
     /// A new password (Argon2id PHC string); None keeps the current one.
     pub password_hash: Option<String>,
+    /// Pins the role against provider rules; None keeps the current state.
+    pub role_pinned: Option<bool>,
 }
 
 /// Input of `UserRepository::create_external_user`.

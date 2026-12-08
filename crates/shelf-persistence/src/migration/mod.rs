@@ -11,6 +11,7 @@ mod m0008_notification_channels;
 mod m0009_environments;
 mod m0010_source_shelves;
 mod m0011_external_accounts;
+mod m0012_group_rules;
 
 pub struct Migrator;
 
@@ -29,6 +30,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0009_environments::Migration),
             Box::new(m0010_source_shelves::Migration),
             Box::new(m0011_external_accounts::Migration),
+            Box::new(m0012_group_rules::Migration),
         ]
     }
 }

@@ -18,6 +18,8 @@ pub struct Model {
     pub provider: Option<String>,
     /// The provider's stable subject for the account.
     pub external_id: Option<String>,
+    /// A role set by hand, which sign-ins through a provider leave alone.
+    pub role_pinned: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

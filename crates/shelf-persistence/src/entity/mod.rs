@@ -8,6 +8,7 @@ pub mod environment_version;
 pub mod event;
 pub mod forge;
 pub mod grant;
+pub mod group_rule;
 pub mod notification_channel;
 pub mod package_meta;
 pub mod read_token;

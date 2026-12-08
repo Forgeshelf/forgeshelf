@@ -322,6 +322,30 @@
       "read": "Read",
       "maintain": "Maintain",
       "admin": "Admin"
+    },
+    "rolePinned": "Role set by hand",
+    "rolePinnedHint": "Sign-ins through the provider leave this role alone instead of setting it from group rules.",
+    "providerGrants": "From the identity provider’s group rules (updated at each sign-in):"
+  },
+  "groupRules": {
+    "title": "Group rules",
+    "intro": "People signing in through an identity provider get the role and permissions their groups give, updated at each sign-in. Permissions given by hand add to them.",
+    "create": "New rule",
+    "provider": "Provider",
+    "group": "Group",
+    "groupHint": "As the provider sends it: group name, or organization/team with GitHub",
+    "gives": "Gives",
+    "givesAdmin": "Administrator role",
+    "kindGrant": "A permission",
+    "none": "No rule: accounts from a provider get no permission by themselves.",
+    "created": "Rule for {group} added",
+    "deleted": "Rule for {group} deleted",
+    "deleteTitle": "Delete this rule?",
+    "deleteMessage": "Members of {group} lose what it gives at their next sign-in.",
+    "providers": {
+      "oidc": "OpenID Connect",
+      "github": "GitHub",
+      "local": "by hand"
     }
   },
   "tasks": {

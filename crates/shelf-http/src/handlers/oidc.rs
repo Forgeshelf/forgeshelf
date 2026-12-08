@@ -4,6 +4,7 @@ use actix_web::cookie::{Cookie, SameSite};
 use actix_web::http::header;
 use actix_web::{HttpRequest, HttpResponse, web};
 use serde::{Deserialize, Serialize};
+use shelf_core::group_rule::access_from;
 use shelf_core::model::Role;
 use shelf_core::repository::UserRepository;
 use shelf_core::user::{ExternalIdentity, NewExternalUser, User};
@@ -12,7 +13,9 @@ use shelf_persistence::SeaOrmRepository;
 use crate::auth::AuthSettings;
 use crate::handlers::auth::session_cookie;
 use crate::handlers::error::ApiError;
+use crate::handlers::tokens::reload;
 use crate::oidc::{OidcIdentity, OidcService, safe_redirect};
+use crate::rbac::Rbac;
 
 /// Binds a started sign-in to the browser that started it.
 const STATE_COOKIE: &str = "forgeshelf_oidc_state";
@@ -112,6 +115,7 @@ pub async fn callback(
     oidc: Option<web::Data<OidcService>>,
     repo: web::Data<SeaOrmRepository>,
     settings: web::Data<AuthSettings>,
+    rbac: web::Data<Rbac>,
     query: web::Query<CallbackQuery>,
 ) -> HttpResponse {
     let Some(oidc) = oidc else {
@@ -159,6 +163,13 @@ pub async fn callback(
         Ok(None) => return fail("sso_no_account"),
         Err(e) => {
             log::error!("OIDC account: {e}");
+            return fail("sso_failed");
+        }
+    };
+    let user = match apply_rules(&repo, &rbac, &user, &identity.groups).await {
+        Ok(user) => user,
+        Err(e) => {
+            log::error!("OIDC group rules: {e}");
             return fail("sso_failed");
         }
     };
@@ -222,6 +233,44 @@ pub async fn account(
         None => return Ok(None),
     };
     Ok((!user.is_disabled()).then_some(user))
+}
+
+/// The provider's group rules applied to `user`: role (unless pinned) and
+/// grants with the provider as origin, then the permissions reloaded. The
+/// last active administrator keeps the role.
+pub async fn apply_rules(
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+    user: &User,
+    groups: &[String],
+) -> Result<User, ApiError> {
+    let provider = user
+        .external
+        .as_ref()
+        .map_or(PROVIDER, |e| e.provider.as_str())
+        .to_owned();
+    let rules = repo.list_group_rules().await?;
+    let mut access = access_from(&rules, &provider, groups);
+    if user.is_admin() && access.role != Role::Admin && !user.role_pinned {
+        let others = repo
+            .list_users()
+            .await?
+            .iter()
+            .filter(|u| u.id != user.id && u.is_admin() && !u.is_disabled())
+            .count();
+        if others == 0 {
+            log::warn!(
+                "{provider} rules would remove the last administrator ({}): kept",
+                user.username
+            );
+            access.role = Role::Admin;
+        }
+    }
+    let user = repo
+        .apply_provider_access(user.id, &provider, &access)
+        .await?;
+    reload(rbac, repo).await?;
+    Ok(user)
 }
 
 /// A user name from the provider's claims: the preferred user name, else

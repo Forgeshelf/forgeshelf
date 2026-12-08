@@ -1,6 +1,6 @@
 # External sign-in: LDAP, OIDC and OAuth2
 
-> **Status**: OIDC sign-in is available (settings in [configuration.md](configuration.md)); `task test:oidc` runs it end to end against Dex in podman.
+> **Status**: OIDC sign-in is available (settings in [configuration.md](configuration.md)); `task test:oidc` runs it end to end against Dex in podman. Group rules are edited on the Users page (API in [reference.md](reference.md)).
 
 Exploration for phase 8b: can Forgeshelf accounts come from an identity provider, and how? This document covers what exists today, the options, how identities would map to roles and grants, the security points, and closes with a recommendation and its tasks.
 

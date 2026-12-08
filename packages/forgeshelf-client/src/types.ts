@@ -217,6 +217,8 @@ export interface Grant {
   /** The shelf or source; absent for `instance`. */
   id?: string;
   level: GrantLevel;
+  /** `local` (given by hand) or the provider whose group rules gave it. */
+  origin?: string;
 }
 
 /** An account, as administrators see it (`/api/v1/users`). */
@@ -228,6 +230,12 @@ export interface ManagedUser {
   disabledAt: string | null;
   createdAt: string;
   grants: Grant[];
+  /** Identity provider of an external account; null for local ones. */
+  provider: string | null;
+  /** False for external accounts: no password sign-in. */
+  hasPassword: boolean;
+  /** The role was set by hand: provider rules leave it alone. */
+  rolePinned: boolean;
 }
 
 export interface NewUserInput {
@@ -244,6 +252,35 @@ export interface UserUpdate {
   disabled: boolean;
   /** A new password; absent keeps the current one. */
   password?: string;
+  /** Pins the role against provider rules; absent keeps the current state. */
+  rolePinned?: boolean;
+}
+
+/** Identity providers group rules may name. */
+export type RuleProvider = 'oidc' | 'github';
+
+/** A rule from a provider's group to the admin role or to a grant. */
+export interface GroupRule {
+  id: string;
+  provider: RuleProvider;
+  group: string;
+  /** `admin` for a role rule. */
+  role?: 'admin';
+  /** With a grant rule. */
+  object?: GrantObject;
+  objectId?: string;
+  level?: GrantLevel;
+  createdAt: string;
+}
+
+/** Either `role: 'admin'`, or `object` (with `id` but for the instance) and `level`. */
+export interface GroupRuleInput {
+  provider: RuleProvider;
+  group: string;
+  role?: 'admin';
+  object?: GrantObject;
+  id?: string;
+  level?: GrantLevel;
 }
 
 /** A repository found by `/api/v1/forge/repositories`. */

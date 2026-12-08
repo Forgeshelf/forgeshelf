@@ -324,3 +324,79 @@ async fn sign_ins_are_refused_when_they_should_be() {
     let providers: Value = test::read_body_json(resp).await;
     assert_eq!(providers["providers"][0]["name"], "Example SSO");
 }
+
+#[actix_web::test]
+async fn group_rules_apply_at_each_sign_in() {
+    use shelf_core::access::Object;
+    use shelf_core::group_rule::RuleGives;
+    use shelf_core::model::{GrantLevel, Role};
+    let server = provider().await;
+    let repo = common::repo().await;
+    // Another administrator, so the rules may demote.
+    common::create_user(&repo, "root", Role::Admin).await;
+    repo.create_group_rule("oidc", "admins", RuleGives::Admin)
+        .await
+        .unwrap();
+    repo.create_group_rule(
+        "oidc",
+        "ops",
+        RuleGives::Grant(Object::Instance, GrantLevel::Maintain),
+    )
+    .await
+    .unwrap();
+    let app = app_with!(repo, config(&server, true, None));
+    let subject = ExternalIdentity {
+        provider: "oidc".into(),
+        subject: "sub-7".into(),
+    };
+    let grants = |repo: shelf_persistence::SeaOrmRepository| async move {
+        repo.list_grants_with_origin()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(g, o)| format!("{o}:{}", g.level.as_str()))
+            .collect::<Vec<_>>()
+    };
+
+    let started = start(&app).await;
+    issue(&server, &started.nonce, "sub-7", &["admins", "ops"]).await;
+    assert!(callback(&app, &started, true).await.1.is_some());
+    let user = repo.find_user_by_external(&subject).await.unwrap().unwrap();
+    assert_eq!(user.role, Role::Admin);
+    assert_eq!(grants(repo.clone()).await, ["oidc:maintain"]);
+
+    // Out of both groups: back to user, the provider's grant gone.
+    let started = start(&app).await;
+    issue(&server, &started.nonce, "sub-7", &["dev"]).await;
+    assert!(callback(&app, &started, true).await.1.is_some());
+    let user = repo.find_user_by_external(&subject).await.unwrap().unwrap();
+    assert_eq!(user.role, Role::User);
+    assert!(grants(repo.clone()).await.is_empty());
+}
+
+#[actix_web::test]
+async fn rules_never_remove_the_last_administrator() {
+    use shelf_core::model::Role;
+    let server = provider().await;
+    let repo = common::repo().await;
+    let user = repo
+        .create_external_user(shelf_core::user::NewExternalUser {
+            username: "alice".into(),
+            display_name: "Alice".into(),
+            role: Role::Admin,
+            identity: ExternalIdentity {
+                provider: "oidc".into(),
+                subject: "sub-8".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let app = app_with!(repo, config(&server, false, None));
+    let started = start(&app).await;
+    issue(&server, &started.nonce, "sub-8", &[]).await;
+    assert!(callback(&app, &started, true).await.1.is_some());
+    assert_eq!(
+        repo.find_user(user.id).await.unwrap().unwrap().role,
+        Role::Admin
+    );
+}

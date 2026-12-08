@@ -1731,3 +1731,98 @@ mod external_accounts {
         assert_eq!(levels, ["maintain", "read"]);
     }
 }
+
+mod group_rules {
+    use shelf_core::access::Object;
+    use shelf_core::group_rule::{ProviderAccess, RuleGives};
+    use shelf_core::model::{GrantLevel, Role};
+    use shelf_core::repository::{AccessRepository, UserRepository};
+    use shelf_core::user::UserUpdate;
+
+    use super::{admin, repo};
+
+    #[tokio::test]
+    async fn rules_are_kept_and_removed() {
+        let repo = repo().await;
+        let admin_rule = repo
+            .create_group_rule("oidc", "admins", RuleGives::Admin)
+            .await
+            .unwrap();
+        repo.create_group_rule(
+            "oidc",
+            "dev",
+            RuleGives::Grant(Object::Instance, GrantLevel::Read),
+        )
+        .await
+        .unwrap();
+        let rules = repo.list_group_rules().await.unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].group, "admins");
+        assert_eq!(
+            rules[1].gives,
+            RuleGives::Grant(Object::Instance, GrantLevel::Read)
+        );
+        assert!(repo.delete_group_rule(admin_rule.id).await.unwrap());
+        assert!(!repo.delete_group_rule(admin_rule.id).await.unwrap());
+        assert_eq!(repo.list_group_rules().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn provider_access_replaces_its_own_grants_and_respects_a_pinned_role() {
+        let repo = repo().await;
+        let mut new = admin();
+        new.role = Role::User;
+        let user = repo.create_user(new).await.unwrap();
+        repo.replace_user_grants(user.id, vec![(Object::Instance, GrantLevel::Read)], user.id)
+            .await
+            .unwrap();
+
+        let access = ProviderAccess {
+            role: Role::Admin,
+            grants: vec![(Object::Instance, GrantLevel::Maintain)],
+        };
+        let updated = repo
+            .apply_provider_access(user.id, "oidc", &access)
+            .await
+            .unwrap();
+        assert_eq!(updated.role, Role::Admin);
+        let origins = |grants: Vec<(shelf_core::access::Grant, String)>| {
+            let mut out: Vec<_> = grants
+                .into_iter()
+                .map(|(g, o)| format!("{o}:{}", g.level.as_str()))
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(
+            origins(repo.list_grants_with_origin().await.unwrap()),
+            ["local:read", "oidc:maintain"]
+        );
+
+        // Next sign-in: no group any more; the role pinned by hand stays.
+        repo.update_user(
+            user.id,
+            UserUpdate {
+                display_name: updated.display_name.clone(),
+                role: Role::Admin,
+                disabled: false,
+                password_hash: None,
+                role_pinned: Some(true),
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let again = repo
+            .apply_provider_access(user.id, "oidc", &ProviderAccess::default())
+            .await
+            .unwrap();
+        assert_eq!(again.role, Role::Admin);
+        assert!(again.role_pinned);
+        assert_eq!(
+            origins(repo.list_grants_with_origin().await.unwrap()),
+            ["local:read"]
+        );
+        assert_eq!(repo.list_grants().await.unwrap().len(), 1);
+    }
+}

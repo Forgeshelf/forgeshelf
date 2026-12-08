@@ -71,6 +71,7 @@ async fn insert_user(conn: &DatabaseConnection) -> user::Model {
         disabled_at: Set(None),
         provider: sea_orm::ActiveValue::Set(None),
         external_id: sea_orm::ActiveValue::Set(None),
+        role_pinned: sea_orm::ActiveValue::Set(false),
     }
     .insert(conn)
     .await

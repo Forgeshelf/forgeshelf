@@ -155,6 +155,12 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}/test", web::post().to(handlers::notifications::test)),
                 )
                 .service(
+                    web::scope("/group-rules")
+                        .route("", web::get().to(handlers::group_rules::list))
+                        .route("", web::post().to(handlers::group_rules::create))
+                        .route("/{id}", web::delete().to(handlers::group_rules::delete)),
+                )
+                .service(
                     web::scope("/users")
                         .route("", web::get().to(handlers::users::list))
                         .route("", web::post().to(handlers::users::create))

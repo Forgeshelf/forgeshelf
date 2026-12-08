@@ -322,6 +322,30 @@
       "read": "Lecture",
       "maintain": "Maintenance",
       "admin": "Admin"
+    },
+    "rolePinned": "Rôle fixé à la main",
+    "rolePinnedHint": "Les connexions par le fournisseur ne changent plus ce rôle d’après les règles de groupes.",
+    "providerGrants": "Venues des règles de groupes du fournisseur d’identité (mises à jour à chaque connexion) :"
+  },
+  "groupRules": {
+    "title": "Règles de groupes",
+    "intro": "Les personnes qui se connectent par un fournisseur d’identité reçoivent le rôle et les permissions que donnent leurs groupes, mis à jour à chaque connexion. Les permissions données à la main s’y ajoutent.",
+    "create": "Nouvelle règle",
+    "provider": "Fournisseur",
+    "group": "Groupe",
+    "groupHint": "Tel que le fournisseur l’envoie : nom du groupe, ou organisation/équipe avec GitHub",
+    "gives": "Donne",
+    "givesAdmin": "Rôle administrateur",
+    "kindGrant": "Une permission",
+    "none": "Aucune règle : les comptes d’un fournisseur n’ont aucune permission par eux-mêmes.",
+    "created": "Règle pour {group} ajoutée",
+    "deleted": "Règle pour {group} supprimée",
+    "deleteTitle": "Supprimer cette règle ?",
+    "deleteMessage": "Les membres de {group} perdent ce qu’elle donne à leur prochaine connexion.",
+    "providers": {
+      "oidc": "OpenID Connect",
+      "github": "GitHub",
+      "local": "à la main"
     }
   },
   "tasks": {
