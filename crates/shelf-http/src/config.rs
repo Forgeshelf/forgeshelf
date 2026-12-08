@@ -65,6 +65,7 @@ impl std::fmt::Debug for Config {
             .field("smtp", &self.smtp)
             .field("source_shelves", &self.source_shelves)
             .field("oidc", &self.oidc)
+            .field("local_login_admins_only", &self.local_login_admins_only)
             .finish()
     }
 }
@@ -169,6 +170,9 @@ pub struct Config {
     pub source_shelves: bool,
     /// `FORGESHELF_OIDC_*`: sign-in with an OpenID Connect provider.
     pub oidc: Option<crate::oidc::OidcConfig>,
+    /// `FORGESHELF_LOCAL_LOGIN=admins`: only administrators sign in with a
+    /// password (`all` by default).
+    pub local_login_admins_only: bool,
 }
 
 /// Where release emails leave from.
@@ -336,6 +340,18 @@ impl Config {
         });
 
         let oidc = oidc_config(&lookup, public_url.as_deref())?;
+        let local_login_admins_only = match lookup("FORGESHELF_LOCAL_LOGIN")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("" | "all") => false,
+            Some("admins") => true,
+            Some(other) => {
+                return Err(format!(
+                    "FORGESHELF_LOCAL_LOGIN must be all or admins, not {other:?}"
+                ));
+            }
+        };
 
         let config = Self {
             bind_addr,
@@ -356,6 +372,7 @@ impl Config {
             smtp,
             source_shelves,
             oidc,
+            local_login_admins_only,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -476,6 +493,22 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn local_login_is_all_or_admins() {
+        assert!(!config(&[DB, JWT]).unwrap().local_login_admins_only);
+        assert!(
+            config(&[DB, JWT, ("FORGESHELF_LOCAL_LOGIN", "Admins")])
+                .unwrap()
+                .local_login_admins_only
+        );
+        assert!(
+            !config(&[DB, JWT, ("FORGESHELF_LOCAL_LOGIN", "all")])
+                .unwrap()
+                .local_login_admins_only
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_LOCAL_LOGIN", "none")]).is_err());
+    }
 
     #[test]
     fn oidc_settings_go_together_and_need_the_public_url() {

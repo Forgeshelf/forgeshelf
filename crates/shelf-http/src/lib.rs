@@ -84,6 +84,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/login", web::post().to(handlers::auth::login))
                         .route("/logout", web::post().to(handlers::auth::logout))
                         .route("/me", web::get().to(handlers::auth::me))
+                        .route("/session", web::get().to(handlers::auth::session))
                         .route("/providers", web::get().to(handlers::oidc::providers))
                         .route("/oidc/start", web::get().to(handlers::oidc::start))
                         .route("/oidc/callback", web::get().to(handlers::oidc::callback)),
@@ -165,7 +166,15 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("", web::get().to(handlers::users::list))
                         .route("", web::post().to(handlers::users::create))
                         .route("/{id}", web::put().to(handlers::users::update))
-                        .route("/{id}/grants", web::put().to(handlers::users::set_grants)),
+                        .route("/{id}/grants", web::put().to(handlers::users::set_grants))
+                        .route(
+                            "/{id}/identity",
+                            web::put().to(handlers::users::link_identity),
+                        )
+                        .route(
+                            "/{id}/identity",
+                            web::delete().to(handlers::users::unlink_identity),
+                        ),
                 )
                 .service(
                     web::scope("/sources")

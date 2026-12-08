@@ -36,7 +36,14 @@
     "password": "Password",
     "submit": "Sign in",
     "invalid": "Invalid username or password.",
-    "failed": "Sign-in failed, try again."
+    "failed": "Sign-in failed, try again.",
+    "with": "Sign in with {name}",
+    "orPassword": "or with a password",
+    "adminsOnly": "administrators: password",
+    "sso_denied": "Sign-in was cancelled at the identity provider.",
+    "sso_failed": "Sign-in through the identity provider failed, try again.",
+    "sso_no_account": "No account here for this identity. Ask an administrator.",
+    "sso_unavailable": "The identity provider cannot be reached right now."
   },
   "user": {
     "menu": "Account",
@@ -325,7 +332,17 @@
     },
     "rolePinned": "Role set by hand",
     "rolePinnedHint": "Sign-ins through the provider leave this role alone instead of setting it from group rules.",
-    "providerGrants": "From the identity provider’s group rules (updated at each sign-in):"
+    "providerGrants": "From the identity provider’s group rules (updated at each sign-in):",
+    "provider": "Signs in with {name}",
+    "identity": "External identity",
+    "identityHint": "The provider’s stable identifier: the OpenID Connect subject (sub), or the numeric GitHub id. Never the email.",
+    "subject": "Subject",
+    "link": "Link",
+    "unlink": "Unlink",
+    "linked": "“{name}” linked to {provider}.",
+    "unlinked": "“{name}” unlinked.",
+    "linkedTo": "Linked to {provider}: {subject}",
+    "noPasswordUnlink": "Set a password before unlinking: nobody could sign in otherwise."
   },
   "groupRules": {
     "title": "Group rules",

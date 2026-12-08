@@ -10,6 +10,7 @@ const user = {
   displayName: 'Alice',
   role: 'admin' as const,
   permissions: { instance: 'admin' as const, shelves: {}, sources: {} },
+  provider: null,
 };
 
 function inHours(h: number): string {
@@ -29,6 +30,14 @@ describe('AuthStore', () => {
     expect(client.login).toHaveBeenCalledWith('alice', 'pw');
     expect(auth.isAuthenticated).toBe(true);
     expect(auth.isAdmin).toBe(true);
+  });
+
+  it('takes up a session opened through a provider', async () => {
+    vi.spyOn(client, 'session').mockResolvedValue({ expiresAt: inHours(8), user: { ...user, provider: 'oidc' } });
+    const auth = useAuth();
+    await auth.resume();
+    expect(auth.isAuthenticated).toBe(true);
+    expect(auth.user?.provider).toBe('oidc');
   });
 
   it('treats an expired token as signed out', () => {

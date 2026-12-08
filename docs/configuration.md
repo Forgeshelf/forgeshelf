@@ -32,6 +32,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_OIDC_GROUPS_CLAIM` | `groups` | Claim holding the user's groups (ID token, else userinfo) |
 | `FORGESHELF_OIDC_AUTO_CREATE` | off | Create an account (role `user`, no grant) at first sign-in; off: only accounts linked by an administrator may sign in |
 | `FORGESHELF_OIDC_REQUIRED_GROUP` | *(unset)* | Only members of this group may sign in |
+| `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 ## Secrets

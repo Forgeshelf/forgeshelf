@@ -30,6 +30,8 @@ pub struct AuthSettings {
     /// Take the client address from the reverse proxy's headers (login
     /// throttling).
     pub trust_proxy: bool,
+    /// Only administrators sign in with a password (`FORGESHELF_LOCAL_LOGIN`).
+    pub local_login_admins_only: bool,
 }
 
 impl AuthSettings {
@@ -40,6 +42,7 @@ impl AuthSettings {
             decoding: DecodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             ttl: Duration::hours(ttl_hours),
             trust_proxy: false,
+            local_login_admins_only: false,
         })
     }
 
@@ -62,6 +65,13 @@ impl AuthSettings {
     }
 
     /// The user id of a valid, unexpired token.
+    /// When a valid session token expires.
+    pub fn expiry(&self, token: &str) -> Option<DateTime<Utc>> {
+        let validation = Validation::new(Algorithm::HS256);
+        let data = decode::<Claims>(token, &self.decoding, &validation).ok()?;
+        DateTime::from_timestamp(data.claims.exp, 0)
+    }
+
     pub fn verify(&self, token: &str) -> Option<Uuid> {
         let validation = Validation::new(Algorithm::HS256);
         let data = decode::<Claims>(token, &self.decoding, &validation).ok()?;
@@ -170,6 +180,11 @@ impl FromRequest for AuthUser {
             Ok(AuthUser(user))
         })
     }
+}
+
+/// The session token of a request: bearer, else cookie.
+pub fn session_token(req: &HttpRequest) -> Option<String> {
+    bearer_token(req).or_else(|| req.cookie(SESSION_COOKIE).map(|c| c.value().to_owned()))
 }
 
 fn bearer_token(req: &HttpRequest) -> Option<String> {

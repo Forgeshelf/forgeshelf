@@ -84,6 +84,7 @@ async fn main() -> std::io::Result<()> {
         .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
     let mut auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
     auth.trust_proxy = config.trusted_proxy;
+    auth.local_login_admins_only = config.local_login_admins_only;
 
     let store = shelf_storage::BlobStore::open(&config.storage)
         .map_err(|e| fatal(format!("binary cache storage: {e}")))?;

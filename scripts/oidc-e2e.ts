@@ -162,10 +162,12 @@ try {
   if (!back.url.startsWith(`${API}/login?sso=done&redirect=/sources`)) throw new Error(`callback: ${back.url}`);
 
   log('session');
-  const me = await request(`${API}/api/v1/auth/me`);
-  const user = await me.json();
-  console.log(JSON.stringify(user));
-  if (me.status !== 200 || user.username !== 'alice') throw new Error('no session after sign-in');
+  const resp = await request(`${API}/api/v1/auth/session`);
+  const session = await resp.json();
+  console.log(JSON.stringify(session));
+  if (resp.status !== 200 || session.user?.username !== 'alice' || session.user?.provider !== 'oidc') {
+    throw new Error('no session after sign-in');
+  }
 
   log('signed in through Dex');
 } catch (e) {

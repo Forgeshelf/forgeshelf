@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use shelf_core::access::{Grant, Object, Subject};
 use shelf_core::model::{GrantLevel, ObjectKind, Role};
 use shelf_core::repository::{AccessRepository, ShelfRepository, SourceRepository, UserRepository};
-use shelf_core::user::{NewUser, User, UserUpdate};
+use shelf_core::user::{ExternalIdentity, NewUser, User, UserUpdate};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
@@ -52,6 +52,8 @@ pub struct UserAdminView {
     has_password: bool,
     /// The role was set by hand: provider rules leave it alone.
     role_pinned: bool,
+    /// The provider's subject for an external account.
+    external_subject: Option<String>,
 }
 
 fn view(user: User, grants: &[(Grant, String)]) -> UserAdminView {
@@ -70,6 +72,7 @@ fn view(user: User, grants: &[(Grant, String)]) -> UserAdminView {
         provider: user.external.as_ref().map(|e| e.provider.clone()),
         has_password: user.has_password(),
         role_pinned: user.role_pinned,
+        external_subject: user.external.as_ref().map(|e| e.subject.clone()),
         id: user.id,
         username: user.username,
         display_name: user.display_name,
@@ -311,6 +314,67 @@ pub async fn set_grants(
     let grants = wanted.into_values().collect();
     repo.replace_user_grants(id, grants, auth.0.id).await?;
     reload(&rbac, &repo).await?;
+    let grants = repo.list_grants_with_origin().await?;
+    Ok(web::Json(view(user, &grants)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentityRequest {
+    /// `oidc` or `github`.
+    provider: String,
+    /// The provider's stable subject: `sub`, or the numeric GitHub id.
+    subject: String,
+}
+
+/// `PUT /api/v1/users/{id}/identity`: links the account to an external
+/// identity, which then signs in to it; 409 when another account has it.
+pub async fn link_identity(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+    body: web::Json<IdentityRequest>,
+) -> Result<web::Json<UserAdminView>, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let IdentityRequest { provider, subject } = body.into_inner();
+    if !crate::handlers::group_rules::PROVIDERS.contains(&provider.as_str()) {
+        return Err(ApiError::bad_request("provider must be oidc or github"));
+    }
+    let subject = subject.trim().to_owned();
+    if !(1..=255).contains(&subject.chars().count()) {
+        return Err(ApiError::bad_request("subject must be 1 to 255 characters"));
+    }
+    let user = repo
+        .link_external_identity(
+            id.into_inner(),
+            Some(ExternalIdentity { provider, subject }),
+        )
+        .await?;
+    let grants = repo.list_grants_with_origin().await?;
+    Ok(web::Json(view(user, &grants)))
+}
+
+/// `DELETE /api/v1/users/{id}/identity`: unlinks; refused for an account
+/// without password, which nobody could sign in to any more.
+pub async fn unlink_identity(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<UserAdminView>, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let id = id.into_inner();
+    let user = repo
+        .find_user(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    if !user.has_password() {
+        return Err(ApiError::bad_request(
+            "set a password first: without one, nobody could sign in to this account",
+        ));
+    }
+    let user = repo.link_external_identity(id, None).await?;
     let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
 }

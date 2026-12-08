@@ -5,10 +5,12 @@ import type {
   CacheStats,
   CreatedReadToken,
   Environment,
+  AuthProviders,
   Grant,
   GroupRule,
   GroupRuleInput,
   ManagedUser,
+  RuleProvider,
   NewUserInput,
   UserUpdate,
   EventsSummary,
@@ -77,6 +79,16 @@ export class ForgeshelfClient {
   /** The signed-in user. 401 without a valid session. */
   me(): Promise<User> {
     return this.request<User>('/api/v1/auth/me');
+  }
+
+  /** The current session, as `login` returns it: picks up a session opened through a provider. */
+  session(): Promise<LoginResponse> {
+    return this.request<LoginResponse>('/api/v1/auth/session');
+  }
+
+  /** The sign-in buttons to show, and whether everyone may sign in with a password (public). */
+  authProviders(): Promise<AuthProviders> {
+    return this.request<AuthProviders>('/api/v1/auth/providers');
   }
 
   /** Close the session: the server clears its cookie. */
@@ -310,6 +322,18 @@ export class ForgeshelfClient {
 
   deleteGroupRule(id: string): Promise<void> {
     return this.request<void>(`/api/v1/group-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Links an account to an external identity, which then signs in to it. */
+  linkIdentity(id: string, provider: RuleProvider, subject: string): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/identity`, {
+      method: 'PUT',
+      body: JSON.stringify({ provider, subject }),
+    });
+  }
+
+  unlinkIdentity(id: string): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/identity`, { method: 'DELETE' });
   }
 
   /** Replaces the grants given by hand; those from provider rules stay. */

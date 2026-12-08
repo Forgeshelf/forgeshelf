@@ -2,6 +2,8 @@ export type {
   ActivityEvent,
   CacheStats,
   CreatedReadToken,
+  AuthProvider,
+  AuthProviders,
   Grant,
   GroupRule,
   GroupRuleInput,

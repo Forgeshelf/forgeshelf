@@ -57,6 +57,8 @@ pub struct UserView {
     display_name: String,
     role: &'static str,
     permissions: PermissionsView,
+    /// Identity provider of an external account; null for local ones.
+    provider: Option<String>,
 }
 
 async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, ApiError> {
@@ -67,6 +69,7 @@ async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, Api
         display_name: user.display_name.clone(),
         role: user.role.as_str(),
         permissions: Permissions::of(Subject::User(user.id), user.is_admin(), &grants).into(),
+        provider: user.external.as_ref().map(|e| e.provider.clone()),
     })
 }
 
@@ -143,7 +146,15 @@ pub async fn login(
         .map_err(|e| ApiError::Internal(format!("password check: {e}")))?;
 
     let user = match user {
-        Some(user) if valid && user.has_password() && !user.is_disabled() => user,
+        // FORGESHELF_LOCAL_LOGIN=admins: the same answer as a wrong password.
+        Some(user)
+            if valid
+                && user.has_password()
+                && !user.is_disabled()
+                && (user.is_admin() || !settings.local_login_admins_only) =>
+        {
+            user
+        }
         _ => {
             throttle.record_failure(&username, &address);
             return Err(ApiError::unauthorized(BAD_CREDENTIALS));
@@ -168,6 +179,23 @@ pub async fn logout(req: HttpRequest) -> HttpResponse {
             chrono::Duration::zero(),
         ))
         .finish()
+}
+
+/// `GET /api/v1/auth/session`: the current session, as `login` answers;
+/// the sign-in page picks up a session opened through a provider with it.
+pub async fn session(
+    req: HttpRequest,
+    auth: AuthUser,
+    repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
+) -> Result<web::Json<LoginResponse>, ApiError> {
+    let expires_at = crate::auth::session_token(&req)
+        .and_then(|t| settings.expiry(&t))
+        .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
+    Ok(web::Json(LoginResponse {
+        expires_at,
+        user: user_view(&repo, &auth.0).await?,
+    }))
 }
 
 /// `GET /api/v1/auth/me`: the user and their permissions.

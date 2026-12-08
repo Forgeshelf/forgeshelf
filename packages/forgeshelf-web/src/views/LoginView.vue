@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { isUnauthorizedError } from '@forgeshelf/client';
-import { ref } from 'vue';
+import { type AuthProvider, isUnauthorizedError } from '@forgeshelf/client';
+import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 
 import AppLogo from '@/components/AppLogo.vue';
+import { client } from '@/services/client';
 import { useAuth } from '@/store';
 
 const { t } = useI18n();
@@ -25,6 +26,41 @@ function target(): string {
     ? redirect
     : '/';
 }
+
+const providers = ref<AuthProvider[]>([]);
+const adminsOnly = ref(false);
+
+/** Codes the provider callback sends back in `?error=`. */
+const SSO_ERRORS = ['sso_denied', 'sso_failed', 'sso_no_account', 'sso_unavailable'];
+
+function providerUrl(provider: AuthProvider): string {
+  return `${provider.startUrl}?redirect=${encodeURIComponent(target())}`;
+}
+
+onMounted(async () => {
+  const code = route.query.error;
+  if (typeof code === 'string' && SSO_ERRORS.includes(code)) error.value = t(`login.${code}`);
+  if (route.query.sso === 'done') {
+    // Back from the provider with a session cookie: take it up.
+    loading.value = true;
+    try {
+      await auth.resume();
+      await router.replace(target());
+      return;
+    } catch {
+      error.value = t('login.sso_failed');
+    } finally {
+      loading.value = false;
+    }
+  }
+  try {
+    const answer = await client.authProviders();
+    providers.value = answer.providers;
+    adminsOnly.value = answer.localLogin === 'admins';
+  } catch {
+    // No buttons: the password form still works.
+  }
+});
 
 async function submit() {
   if (!username.value || !password.value) return;
@@ -50,6 +86,27 @@ async function submit() {
         <v-card-subtitle>{{ t('login.subtitle') }}</v-card-subtitle>
       </v-card-item>
       <v-card-text>
+        <div v-if="providers.length" class="mb-4">
+          <v-btn
+            v-for="provider in providers"
+            :key="provider.id"
+            :href="providerUrl(provider)"
+            color="accent"
+            variant="flat"
+            block
+            size="large"
+            prepend-icon="mdi-login"
+            class="mb-2"
+            :data-test="`provider-${provider.id}`"
+          >
+            {{ t('login.with', { name: provider.name }) }}
+          </v-btn>
+          <div class="d-flex align-center ga-2 text-medium-emphasis text-body-2 mt-4">
+            <v-divider />
+            <span class="text-no-wrap" data-test="local-label">{{ adminsOnly ? t('login.adminsOnly') : t('login.orPassword') }}</span>
+            <v-divider />
+          </div>
+        </div>
         <v-form @submit.prevent="submit">
           <v-text-field
             v-model="username"
@@ -83,7 +140,8 @@ async function submit() {
           </v-alert>
           <v-btn
             type="submit"
-            color="accent"
+            :color="providers.length ? undefined : 'accent'"
+            :variant="providers.length ? 'tonal' : 'elevated'"
             block
             size="large"
             :loading="loading"

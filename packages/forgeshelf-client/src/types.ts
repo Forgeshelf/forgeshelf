@@ -26,6 +26,23 @@ export interface User {
   displayName: string;
   role: Role;
   permissions: Permissions;
+  /** Identity provider of an external account; null for local ones. */
+  provider: string | null;
+}
+
+/** A sign-in button (`/api/v1/auth/providers`). */
+export interface AuthProvider {
+  id: string;
+  /** Button label. */
+  name: string;
+  /** Where the browser goes to sign in; takes `?redirect=/path`. */
+  startUrl: string;
+}
+
+export interface AuthProviders {
+  providers: AuthProvider[];
+  /** `admins`: only administrators sign in with a password. */
+  localLogin: 'all' | 'admins';
 }
 
 export type PackageFormat = 'deb' | 'rpm' | 'apk';
@@ -236,6 +253,8 @@ export interface ManagedUser {
   hasPassword: boolean;
   /** The role was set by hand: provider rules leave it alone. */
   rolePinned: boolean;
+  /** The provider's subject, for an account linked to one. */
+  externalSubject: string | null;
 }
 
 export interface NewUserInput {

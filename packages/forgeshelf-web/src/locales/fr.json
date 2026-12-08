@@ -36,7 +36,14 @@
     "password": "Mot de passe",
     "submit": "Se connecter",
     "invalid": "Nom d'utilisateur ou mot de passe invalide.",
-    "failed": "La connexion a échoué, réessayez."
+    "failed": "La connexion a échoué, réessayez.",
+    "with": "Se connecter avec {name}",
+    "orPassword": "ou avec un mot de passe",
+    "adminsOnly": "administrateurs : mot de passe",
+    "sso_denied": "La connexion a été annulée chez le fournisseur d’identité.",
+    "sso_failed": "La connexion par le fournisseur d’identité a échoué, réessayez.",
+    "sso_no_account": "Aucun compte ici pour cette identité. Demandez à un administrateur.",
+    "sso_unavailable": "Le fournisseur d’identité est injoignable pour le moment."
   },
   "user": {
     "menu": "Compte",
@@ -325,7 +332,17 @@
     },
     "rolePinned": "Rôle fixé à la main",
     "rolePinnedHint": "Les connexions par le fournisseur ne changent plus ce rôle d’après les règles de groupes.",
-    "providerGrants": "Venues des règles de groupes du fournisseur d’identité (mises à jour à chaque connexion) :"
+    "providerGrants": "Venues des règles de groupes du fournisseur d’identité (mises à jour à chaque connexion) :",
+    "provider": "Se connecte avec {name}",
+    "identity": "Identité externe",
+    "identityHint": "L’identifiant stable du fournisseur : le sujet OpenID Connect (sub), ou l’identifiant numérique GitHub. Jamais l’email.",
+    "subject": "Sujet",
+    "link": "Lier",
+    "unlink": "Délier",
+    "linked": "« {name} » lié à {provider}.",
+    "unlinked": "« {name} » délié.",
+    "linkedTo": "Lié à {provider} : {subject}",
+    "noPasswordUnlink": "Définissez un mot de passe avant de délier : sinon personne ne pourrait plus se connecter."
   },
   "groupRules": {
     "title": "Règles de groupes",

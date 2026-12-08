@@ -27,6 +27,7 @@ function user(username: string, overrides: Partial<ManagedUser> = {}): ManagedUs
     provider: null,
     hasPassword: true,
     rolePinned: false,
+    externalSubject: null,
     ...overrides,
   };
 }
@@ -143,5 +144,30 @@ describe('UsersView', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(update).toHaveBeenCalledWith('carol', { displayName: 'CAROL', role: 'user', disabled: false, rolePinned: true });
+  });
+
+  it('shows the provider of an account and links or unlinks an identity', async () => {
+    const link = vi
+      .spyOn(client, 'linkIdentity')
+      .mockResolvedValue(user('bob', { provider: 'oidc', externalSubject: 'sub-1' }));
+    const unlink = vi.spyOn(client, 'unlinkIdentity').mockResolvedValue(user('bob'));
+    const wrapper = await mountView([user('bob'), user('carol', { provider: 'oidc', hasPassword: false, externalSubject: 'c' })]);
+    expect(wrapper.get('[data-test="user-carol"] [data-test="user-provider"]').text()).toContain('OpenID Connect');
+    expect(wrapper.find('[data-test="user-bob"] [data-test="user-provider"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.get('[data-test="link-identity"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="identity-subject"] input').setValue(' sub-1 ');
+    await wrapper.get('[data-test="link-identity"]').trigger('click');
+    await flushPromises();
+    expect(link).toHaveBeenCalledWith('bob', 'oidc', 'sub-1');
+    expect(wrapper.get('[data-test="identity-linked"]').text()).toContain('sub-1');
+    await wrapper.get('[data-test="unlink-identity"]').trigger('click');
+    await flushPromises();
+    expect(unlink).toHaveBeenCalledWith('bob');
+
+    // Without a password, unlinking is not offered.
+    await wrapper.get('[data-test="user-carol"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.get('[data-test="unlink-identity"]').attributes('disabled')).toBeDefined();
   });
 });

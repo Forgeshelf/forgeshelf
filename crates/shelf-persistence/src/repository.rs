@@ -8,8 +8,8 @@ use sea_orm::{
 use serde_json::{Value, json};
 use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
 use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
-use shelf_core::model::GrantLevel;
 use shelf_core::model::{ForgeKind, PackageFormat};
+use shelf_core::model::{GrantLevel, SubjectKind};
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
@@ -174,11 +174,26 @@ impl UserRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        let txn = self.begin_write().await?;
+        // Unlinked or linked elsewhere: the old provider's grants go.
+        if let Some(old) = row.provider.clone()
+            && identity.as_ref().is_none_or(|i| i.provider != old)
+        {
+            grant::Entity::delete_many()
+                .filter(grant::Column::SubjectKind.eq(SubjectKind::User.as_str()))
+                .filter(grant::Column::SubjectId.eq(user_id))
+                .filter(grant::Column::Origin.eq(old))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+        }
         let mut active: user::ActiveModel = row.into();
         active.provider = Set(identity.as_ref().map(|i| i.provider.clone()));
         active.external_id = Set(identity.map(|i| i.subject));
         active.updated_at = Set(Utc::now());
-        user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
+        let row = active.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        user_from_row(row)
     }
 
     async fn update_user(

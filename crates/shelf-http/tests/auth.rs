@@ -246,3 +246,73 @@ async fn accounts_without_password_cannot_sign_in_locally() {
         assert_eq!(resp.status(), 401, "{password:?}");
     }
 }
+
+#[actix_web::test]
+async fn the_session_endpoint_returns_the_session_of_the_cookie() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+    let cookie = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/session")
+            .cookie(cookie)
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["user"]["username"], "alice");
+    assert_eq!(body["user"]["provider"], Value::Null);
+    let expires: chrono::DateTime<Utc> = body["expiresAt"].as_str().unwrap().parse().unwrap();
+    assert!(expires > Utc::now() + chrono::Duration::minutes(50));
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/session")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 401);
+}
+
+#[actix_web::test]
+async fn local_login_may_be_kept_for_administrators() {
+    use actix_web::web;
+    let repo = common::repo().await;
+    common::create_user(&repo, "root", Role::Admin).await;
+    common::create_user(&repo, "bob", Role::User).await;
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap();
+    settings.local_login_admins_only = true;
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    assert_eq!(
+        test::call_service(&app, login("root", common::PASSWORD))
+            .await
+            .status(),
+        200
+    );
+    let resp = test::call_service(&app, login("bob", common::PASSWORD)).await;
+    assert_eq!(resp.status(), 401, "the same answer as a wrong password");
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/providers")
+            .to_request(),
+    )
+    .await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body, json!({"providers": [], "localLogin": "admins"}));
+}

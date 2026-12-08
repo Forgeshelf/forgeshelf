@@ -34,10 +34,15 @@ pub struct ProviderView {
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersView {
     providers: Vec<ProviderView>,
+    /// `all`, or `admins` when only administrators sign in with a password.
+    local_login: &'static str,
 }
 
 /// `GET /api/v1/auth/providers`: the sign-in buttons to show. Public.
-pub async fn providers(oidc: Option<web::Data<OidcService>>) -> web::Json<ProvidersView> {
+pub async fn providers(
+    oidc: Option<web::Data<OidcService>>,
+    settings: web::Data<AuthSettings>,
+) -> web::Json<ProvidersView> {
     let providers = oidc
         .map(|o| ProviderView {
             id: PROVIDER,
@@ -46,7 +51,14 @@ pub async fn providers(oidc: Option<web::Data<OidcService>>) -> web::Json<Provid
         })
         .into_iter()
         .collect();
-    web::Json(ProvidersView { providers })
+    web::Json(ProvidersView {
+        providers,
+        local_login: if settings.local_login_admins_only {
+            "admins"
+        } else {
+            "all"
+        },
+    })
 }
 
 #[derive(Deserialize)]
@@ -230,7 +242,15 @@ pub async fn account(
             })
             .await?
         }
-        None => return Ok(None),
+        None => {
+            // For an administrator to link the account by hand.
+            log::info!(
+                "OIDC: no account for subject {:?} ({}); link one on the Users page",
+                identity.subject,
+                identity.username.as_deref().unwrap_or("no user name")
+            );
+            return Ok(None);
+        }
     };
     Ok((!user.is_disabled()).then_some(user))
 }
