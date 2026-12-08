@@ -133,6 +133,19 @@ async fn main() -> std::io::Result<()> {
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
+    let github_data = match config.github_login.clone() {
+        Some(github) => {
+            log::info!("sign-in with GitHub ({})", github.web_url);
+            let public_url = config
+                .public_url
+                .clone()
+                .expect("checked with the configuration");
+            Some(web::Data::new(
+                shelf_http::github_login::GithubLogin::new(github, &public_url).map_err(fatal)?,
+            ))
+        }
+        None => None,
+    };
     let oidc_data = config.oidc.clone().map(|oidc| {
         log::info!("sign-in with {} ({})", oidc.name, oidc.issuer);
         web::Data::new(shelf_http::oidc::OidcService::new(
@@ -242,6 +255,9 @@ async fn main() -> std::io::Result<()> {
             .configure(|cfg| {
                 if let Some(oidc) = &oidc_data {
                     cfg.app_data(oidc.clone());
+                }
+                if let Some(github) = &github_data {
+                    cfg.app_data(github.clone());
                 }
             })
             .configure(|cfg| {

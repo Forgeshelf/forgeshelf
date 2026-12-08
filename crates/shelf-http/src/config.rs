@@ -66,6 +66,7 @@ impl std::fmt::Debug for Config {
             .field("source_shelves", &self.source_shelves)
             .field("oidc", &self.oidc)
             .field("local_login_admins_only", &self.local_login_admins_only)
+            .field("github_login", &self.github_login)
             .field("external_session_hours", &self.external_session_hours)
             .field("external_token_max_days", &self.external_token_max_days)
             .finish()
@@ -175,6 +176,8 @@ pub struct Config {
     /// `FORGESHELF_LOCAL_LOGIN=admins`: only administrators sign in with a
     /// password (`all` by default).
     pub local_login_admins_only: bool,
+    /// `FORGESHELF_GITHUB_LOGIN_*`: sign-in with GitHub (OAuth app).
+    pub github_login: Option<crate::github_login::GithubLoginConfig>,
     /// `FORGESHELF_EXTERNAL_SESSION_HOURS`: session lifetime of accounts
     /// linked to an identity provider (8 by default).
     pub external_session_hours: i64,
@@ -348,6 +351,7 @@ impl Config {
         });
 
         let oidc = oidc_config(&lookup, public_url.as_deref())?;
+        let github_login = github_login_config(&lookup, public_url.as_deref())?;
         let local_login_admins_only = match lookup("FORGESHELF_LOCAL_LOGIN")
             .map(|v| v.trim().to_ascii_lowercase())
             .as_deref()
@@ -361,7 +365,7 @@ impl Config {
             }
         };
 
-        let external_session_hours = match lookup("FORGESHELF_EXTERNAL_SESSION_HOURS") {
+        let external_session_hours = match lookup("FORGESHELF_EXTERNAL_SESSION_HOURS").filter(|v| !v.trim().is_empty()) {
             None => 8,
             Some(raw) => raw
                 .trim()
@@ -374,7 +378,9 @@ impl Config {
                     )
                 })?,
         };
-        let external_token_max_days = match lookup("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS") {
+        let external_token_max_days = match lookup("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS")
+            .filter(|v| !v.trim().is_empty())
+        {
             None => 90,
             Some(raw) => raw
                 .trim()
@@ -408,6 +414,7 @@ impl Config {
             source_shelves,
             oidc,
             local_login_admins_only,
+            github_login,
             external_session_hours,
             external_token_max_days,
         };
@@ -483,6 +490,47 @@ fn oidc_config(
     }))
 }
 
+/// `FORGESHELF_GITHUB_LOGIN_CLIENT_ID` and `_CLIENT_SECRET` together, plus
+/// `_AUTO_CREATE`, `_REQUIRED_GROUP`, `_URL` and `_API_URL` (Enterprise).
+fn github_login_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+    public_url: Option<&str>,
+) -> Result<Option<crate::github_login::GithubLoginConfig>, String> {
+    let get = |key: &str| {
+        lookup(&format!("FORGESHELF_GITHUB_LOGIN_{key}"))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let (client_id, client_secret) = match (get("CLIENT_ID"), get("CLIENT_SECRET")) {
+        (None, None) => return Ok(None),
+        (Some(id), Some(secret)) => (id, secret),
+        _ => {
+            return Err(
+                "FORGESHELF_GITHUB_LOGIN_CLIENT_ID and FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET go together".to_owned(),
+            );
+        }
+    };
+    if public_url.is_none() {
+        return Err(
+            "FORGESHELF_GITHUB_LOGIN_* needs FORGESHELF_PUBLIC_URL: GitHub sends users back to it"
+                .to_owned(),
+        );
+    }
+    let url = |key: &str, default: &str| -> Result<String, String> {
+        let value = get(key).unwrap_or_else(|| default.to_owned());
+        reqwest::Url::parse(&value).map_err(|e| format!("FORGESHELF_GITHUB_LOGIN_{key}: {e}"))?;
+        Ok(value.trim_end_matches('/').to_owned())
+    };
+    Ok(Some(crate::github_login::GithubLoginConfig {
+        client_id,
+        client_secret,
+        auto_create: parse_flag(get("AUTO_CREATE").as_deref()),
+        required_group: get("REQUIRED_GROUP"),
+        web_url: url("URL", "https://github.com")?,
+        api_url: url("API_URL", "https://api.github.com")?,
+    }))
+}
+
 /// `1234`, `512M`, `50G`, `1T` (powers of 1024; an optional `B` or `iB`).
 fn parse_size(raw: &str) -> Option<u64> {
     let raw = raw.trim().to_ascii_uppercase();
@@ -550,7 +598,39 @@ mod tests {
             (2, 30)
         );
         assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_SESSION_HOURS", "0")]).is_err());
+        // Compose passes unset variables as empty strings.
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_EXTERNAL_SESSION_HOURS", "")])
+                .unwrap()
+                .external_session_hours,
+            8
+        );
         assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS", "forever")]).is_err());
+    }
+
+    #[test]
+    fn github_login_settings_go_together_and_hide_the_secret() {
+        assert!(config(&[DB, JWT]).unwrap().github_login.is_none());
+        let gh = [
+            ("FORGESHELF_GITHUB_LOGIN_CLIENT_ID", "Iv1.abc"),
+            ("FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET", "gh-s3cret"),
+            ("FORGESHELF_GITHUB_LOGIN_REQUIRED_GROUP", "acme/ops"),
+        ];
+        let mut vars = vec![DB, JWT, ("FORGESHELF_PUBLIC_URL", "https://pkg.example")];
+        vars.extend(gh);
+        let c = config(&vars).unwrap();
+        let g = c.github_login.as_ref().unwrap();
+        assert_eq!(
+            (g.web_url.as_str(), g.api_url.as_str()),
+            ("https://github.com", "https://api.github.com")
+        );
+        assert_eq!(g.required_group.as_deref(), Some("acme/ops"));
+        assert!(!g.auto_create);
+        assert!(!format!("{c:?}").contains("gh-s3cret"));
+        let mut without_url = vec![DB, JWT];
+        without_url.extend(gh);
+        assert!(config(&without_url).is_err());
+        assert!(config(&[DB, JWT, ("FORGESHELF_GITHUB_LOGIN_CLIENT_ID", "x")]).is_err());
     }
 
     #[test]

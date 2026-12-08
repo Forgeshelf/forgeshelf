@@ -71,7 +71,7 @@ pub enum OidcError {
 
 /// Who signed in, as the provider says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcIdentity {
+pub struct ProviderIdentity {
     /// The stable subject (`sub`).
     pub subject: String,
     pub username: Option<String>,
@@ -180,7 +180,7 @@ impl Oidc {
         &self,
         state: &str,
         code: &str,
-    ) -> Result<(OidcIdentity, String), OidcError> {
+    ) -> Result<(ProviderIdentity, String), OidcError> {
         let pending = {
             let mut map = self.pending.lock().expect("pending lock");
             map.remove(state)
@@ -230,7 +230,7 @@ impl Oidc {
                 groups = groups_from(&json, &self.config.groups_claim);
             }
         }
-        let identity = OidcIdentity {
+        let identity = ProviderIdentity {
             subject: claims.subject().to_string(),
             username: claims.preferred_username().map(|u| u.to_string()),
             name: claims

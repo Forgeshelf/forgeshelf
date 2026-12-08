@@ -95,7 +95,7 @@ async function submit() {
             variant="flat"
             block
             size="large"
-            prepend-icon="mdi-login"
+            :prepend-icon="provider.id === 'github' ? 'mdi-github' : 'mdi-login'"
             class="mb-2"
             :data-test="`provider-${provider.id}`"
           >

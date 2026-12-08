@@ -1,4 +1,6 @@
-//! Sign-in with the configured OpenID Connect provider.
+//! Sign-in with the configured OpenID Connect provider, and what every
+//! provider sign-in shares: the state cookie, finding or creating the
+//! account, group rules, the session.
 
 use actix_web::cookie::{Cookie, SameSite};
 use actix_web::http::header;
@@ -14,12 +16,19 @@ use crate::auth::AuthSettings;
 use crate::handlers::auth::session_cookie;
 use crate::handlers::error::ApiError;
 use crate::handlers::tokens::reload;
-use crate::oidc::{OidcIdentity, OidcService, safe_redirect};
+use crate::oidc::{OidcService, ProviderIdentity, safe_redirect};
 use crate::rbac::Rbac;
 
-/// Binds a started sign-in to the browser that started it.
-const STATE_COOKIE: &str = "forgeshelf_oidc_state";
 pub const PROVIDER: &str = "oidc";
+
+/// How a provider lets people in.
+pub struct Policy<'a> {
+    pub provider: &'static str,
+    /// Create an account at first sign-in.
+    pub auto_create: bool,
+    /// Only members of this group may sign in.
+    pub required_group: Option<&'a str>,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +50,10 @@ pub struct ProvidersView {
 /// `GET /api/v1/auth/providers`: the sign-in buttons to show. Public.
 pub async fn providers(
     oidc: Option<web::Data<OidcService>>,
+    github: Option<web::Data<crate::github_login::GithubLogin>>,
     settings: web::Data<AuthSettings>,
 ) -> web::Json<ProvidersView> {
-    let providers = oidc
+    let mut providers: Vec<ProviderView> = oidc
         .map(|o| ProviderView {
             id: PROVIDER,
             name: o.config().name.clone(),
@@ -51,6 +61,13 @@ pub async fn providers(
         })
         .into_iter()
         .collect();
+    if github.is_some() {
+        providers.push(ProviderView {
+            id: crate::github_login::PROVIDER,
+            name: "GitHub".to_owned(),
+            start_url: "/api/v1/auth/github/start",
+        });
+    }
     web::Json(ProvidersView {
         providers,
         local_login: if settings.local_login_admins_only {
@@ -63,12 +80,18 @@ pub async fn providers(
 
 #[derive(Deserialize)]
 pub struct StartQuery {
-    redirect: Option<String>,
+    pub redirect: Option<String>,
 }
 
-fn state_cookie(req: &HttpRequest, value: String, max_age_secs: i64) -> Cookie<'static> {
-    Cookie::build(STATE_COOKIE, value)
-        .path("/api/v1/auth/oidc")
+/// Binds a started sign-in to the browser that started it.
+pub(crate) fn state_cookie(
+    req: &HttpRequest,
+    provider: &str,
+    value: String,
+    max_age_secs: i64,
+) -> Cookie<'static> {
+    Cookie::build(format!("forgeshelf_{provider}_state"), value)
+        .path(format!("/api/v1/auth/{provider}"))
         .http_only(true)
         // Lax: sent back on the provider's top-level redirect.
         .same_site(SameSite::Lax)
@@ -78,10 +101,67 @@ fn state_cookie(req: &HttpRequest, value: String, max_age_secs: i64) -> Cookie<'
 }
 
 /// The login page shows `error`.
-fn back_to_login(code: &str) -> HttpResponse {
+pub(crate) fn back_to_login(code: &str) -> HttpResponse {
     HttpResponse::Found()
         .insert_header((header::LOCATION, format!("/login?error={code}")))
         .finish()
+}
+
+/// Back to the login page with `code`, the state cookie cleared.
+pub(crate) fn fail(req: &HttpRequest, provider: &str, code: &str) -> HttpResponse {
+    let mut resp = back_to_login(code);
+    let _ = resp.add_cookie(&state_cookie(req, provider, String::new(), 0));
+    resp
+}
+
+/// The `state` came back to the browser that started the sign-in.
+pub(crate) fn state_matches(req: &HttpRequest, provider: &str, state: &str) -> bool {
+    req.cookie(&format!("forgeshelf_{provider}_state"))
+        .is_some_and(|c| c.value() == state)
+}
+
+/// Ends a provider sign-in: the account (found or created), its group
+/// rules, then the session cookie and the way back through the login page.
+pub(crate) async fn finish(
+    req: &HttpRequest,
+    repo: &SeaOrmRepository,
+    settings: &AuthSettings,
+    rbac: &Rbac,
+    policy: &Policy<'_>,
+    identity: &ProviderIdentity,
+    redirect: &str,
+) -> HttpResponse {
+    let provider = policy.provider;
+    let user = match account(repo, policy, identity).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return fail(req, provider, "sso_no_account"),
+        Err(e) => {
+            log::error!("{provider} account: {e}");
+            return fail(req, provider, "sso_failed");
+        }
+    };
+    let user = match apply_rules(repo, rbac, &user, &identity.groups).await {
+        Ok(user) => user,
+        Err(e) => {
+            log::error!("{provider} group rules: {e}");
+            return fail(req, provider, "sso_failed");
+        }
+    };
+    let Ok((token, _)) = settings.issue_for(&user) else {
+        return fail(req, provider, "sso_failed");
+    };
+    let mut resp = HttpResponse::Found()
+        .cookie(session_cookie(req, token, settings.ttl_for(&user)))
+        .insert_header((
+            header::LOCATION,
+            format!(
+                "/login?sso=done&redirect={}",
+                urlencode(&safe_redirect(redirect))
+            ),
+        ))
+        .finish();
+    let _ = resp.add_cookie(&state_cookie(req, provider, String::new(), 0));
+    resp
 }
 
 /// `GET /api/v1/auth/oidc/start?redirect=/path`: to the provider.
@@ -102,7 +182,7 @@ pub async fn start(
     };
     match provider.start(query.redirect.as_deref().unwrap_or("/")) {
         Ok((url, state)) => HttpResponse::Found()
-            .cookie(state_cookie(&req, state, 600))
+            .cookie(state_cookie(&req, PROVIDER, state, 600))
             .insert_header((header::LOCATION, url))
             .finish(),
         Err(e) => {
@@ -114,9 +194,9 @@ pub async fn start(
 
 #[derive(Deserialize)]
 pub struct CallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
 }
 
 /// `GET /api/v1/auth/oidc/callback`: back from the provider; on success the
@@ -133,73 +213,38 @@ pub async fn callback(
     let Some(oidc) = oidc else {
         return back_to_login("sso_unavailable");
     };
-    let clear = state_cookie(&req, String::new(), 0);
-    let fail = |code: &str| {
-        let mut resp = back_to_login(code);
-        let _ = resp.add_cookie(&clear);
-        resp
-    };
     if let Some(error) = &query.error {
         log::info!("OIDC sign-in refused by the provider: {error}");
-        return fail("sso_denied");
+        return fail(&req, PROVIDER, "sso_denied");
     }
     let (Some(code), Some(state)) = (&query.code, &query.state) else {
-        return fail("sso_failed");
+        return fail(&req, PROVIDER, "sso_failed");
     };
-    // The state must be the one this browser started.
-    if req
-        .cookie(STATE_COOKIE)
-        .map(|c| c.value().to_owned())
-        .as_deref()
-        != Some(state.as_str())
-    {
+    if !state_matches(&req, PROVIDER, state) {
         log::warn!("OIDC callback without the matching state cookie");
-        return fail("sso_failed");
+        return fail(&req, PROVIDER, "sso_failed");
     }
     let provider = match oidc.provider().await {
         Ok(p) => p,
         Err(e) => {
             log::error!("OIDC: {e}");
-            return fail("sso_unavailable");
+            return fail(&req, PROVIDER, "sso_unavailable");
         }
     };
     let (identity, redirect) = match provider.complete(state, code).await {
         Ok(done) => done,
         Err(e) => {
             log::warn!("OIDC sign-in failed: {e}");
-            return fail("sso_failed");
+            return fail(&req, PROVIDER, "sso_failed");
         }
     };
-    let user = match account(&repo, oidc.config(), &identity).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return fail("sso_no_account"),
-        Err(e) => {
-            log::error!("OIDC account: {e}");
-            return fail("sso_failed");
-        }
+    let config = oidc.config();
+    let policy = Policy {
+        provider: PROVIDER,
+        auto_create: config.auto_create,
+        required_group: config.required_group.as_deref(),
     };
-    let user = match apply_rules(&repo, &rbac, &user, &identity.groups).await {
-        Ok(user) => user,
-        Err(e) => {
-            log::error!("OIDC group rules: {e}");
-            return fail("sso_failed");
-        }
-    };
-    let Ok((token, _)) = settings.issue_for(&user) else {
-        return fail("sso_failed");
-    };
-    let mut resp = HttpResponse::Found()
-        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
-        .insert_header((
-            header::LOCATION,
-            format!(
-                "/login?sso=done&redirect={}",
-                urlencode(&safe_redirect(&redirect))
-            ),
-        ))
-        .finish();
-    let _ = resp.add_cookie(&clear);
-    resp
+    finish(&req, &repo, &settings, &rbac, &policy, &identity, &redirect).await
 }
 
 /// The account of `identity`: found by its subject, else created when the
@@ -207,22 +252,23 @@ pub async fn callback(
 /// required group, or disabled).
 pub async fn account(
     repo: &SeaOrmRepository,
-    config: &crate::oidc::OidcConfig,
-    identity: &OidcIdentity,
+    policy: &Policy<'_>,
+    identity: &ProviderIdentity,
 ) -> Result<Option<User>, ApiError> {
-    if let Some(group) = &config.required_group
+    let provider = policy.provider;
+    if let Some(group) = policy.required_group
         && !identity.groups.iter().any(|g| g == group)
     {
-        log::info!("OIDC: {} is not in {group}", identity.subject);
+        log::info!("{provider}: {} is not in {group}", identity.subject);
         return Ok(None);
     }
     let external = ExternalIdentity {
-        provider: PROVIDER.into(),
+        provider: provider.into(),
         subject: identity.subject.clone(),
     };
     let user = match repo.find_user_by_external(&external).await? {
         Some(user) => user,
-        None if config.auto_create => {
+        None if policy.auto_create => {
             let base = username_from(identity);
             let mut username = base.clone();
             let mut n = 2;
@@ -231,7 +277,7 @@ pub async fn account(
                 n += 1;
             }
             log::info!(
-                "OIDC: creating the account {username} for {}",
+                "{provider}: creating the account {username} for {}",
                 identity.subject
             );
             repo.create_external_user(NewExternalUser {
@@ -245,7 +291,7 @@ pub async fn account(
         None => {
             // For an administrator to link the account by hand.
             log::info!(
-                "OIDC: no account for subject {:?} ({}); link one on the Users page",
+                "{provider}: no account for subject {:?} ({}); link one on the Users page",
                 identity.subject,
                 identity.username.as_deref().unwrap_or("no user name")
             );
@@ -296,7 +342,7 @@ pub async fn apply_rules(
 /// A user name from the provider's claims: the preferred user name, else
 /// the email's local part, else the subject; letters, digits, dots,
 /// dashes and underscores only.
-fn username_from(identity: &OidcIdentity) -> String {
+fn username_from(identity: &ProviderIdentity) -> String {
     let raw = identity
         .username
         .clone()
@@ -334,8 +380,8 @@ fn urlencode(s: &str) -> String {
 mod tests {
     use super::*;
 
-    fn identity(username: Option<&str>, email: Option<&str>) -> OidcIdentity {
-        OidcIdentity {
+    fn identity(username: Option<&str>, email: Option<&str>) -> ProviderIdentity {
+        ProviderIdentity {
             subject: "4f2a-sub".into(),
             username: username.map(Into::into),
             name: None,

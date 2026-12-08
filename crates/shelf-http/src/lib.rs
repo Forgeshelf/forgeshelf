@@ -10,6 +10,7 @@ use crate::handlers::error::ApiError;
 pub mod auth;
 pub mod cache;
 pub mod config;
+pub mod github_login;
 pub mod handlers;
 pub mod icons;
 pub mod janitor;
@@ -87,7 +88,15 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/session", web::get().to(handlers::auth::session))
                         .route("/providers", web::get().to(handlers::oidc::providers))
                         .route("/oidc/start", web::get().to(handlers::oidc::start))
-                        .route("/oidc/callback", web::get().to(handlers::oidc::callback)),
+                        .route("/oidc/callback", web::get().to(handlers::oidc::callback))
+                        .route(
+                            "/github/start",
+                            web::get().to(handlers::github_login::start),
+                        )
+                        .route(
+                            "/github/callback",
+                            web::get().to(handlers::github_login::callback),
+                        ),
                 )
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))

@@ -32,6 +32,10 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_OIDC_GROUPS_CLAIM` | `groups` | Claim holding the user's groups (ID token, else userinfo) |
 | `FORGESHELF_OIDC_AUTO_CREATE` | off | Create an account (role `user`, no grant) at first sign-in; off: only accounts linked by an administrator may sign in |
 | `FORGESHELF_OIDC_REQUIRED_GROUP` | *(unset)* | Only members of this group may sign in |
+| `FORGESHELF_GITHUB_LOGIN_CLIENT_ID`, `_CLIENT_SECRET` | *(unset)* | Sign-in with GitHub through an OAuth app; both or neither, and `FORGESHELF_PUBLIC_URL` is required. Set the app's callback to `${FORGESHELF_PUBLIC_URL}/api/v1/auth/github/callback`. Separate from `FORGESHELF_GITHUB_TOKEN`, which reads releases |
+| `FORGESHELF_GITHUB_LOGIN_AUTO_CREATE` | off | Create an account at first GitHub sign-in |
+| `FORGESHELF_GITHUB_LOGIN_REQUIRED_GROUP` | *(unset)* | Only members of this organization (`acme`) or team (`acme/ops`) may sign in |
+| `FORGESHELF_GITHUB_LOGIN_URL`, `_API_URL` | `https://github.com`, `https://api.github.com` | For GitHub Enterprise Server |
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
 | `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
 | `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read tokens created by such accounts must expire within this many days |
@@ -39,7 +43,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 
 ## Secrets
 
-`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_OIDC_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
 
 ## Signing keys
 
