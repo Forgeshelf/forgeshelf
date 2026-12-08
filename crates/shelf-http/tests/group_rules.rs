@@ -53,7 +53,7 @@ async fn administrators_manage_group_rules() {
     }
     for (body, why) in [
         (
-            json!({"provider": "ldap", "group": "g", "role": "admin"}),
+            json!({"provider": "saml", "group": "g", "role": "admin"}),
             "unknown provider",
         ),
         (

@@ -12,7 +12,7 @@ import { routes } from '@/router';
 import { client } from '@/services/client';
 import LoginView from '@/views/LoginView.vue';
 
-async function mountLogin(path = '/login', providers: AuthProviders = { providers: [], localLogin: 'all' }) {
+async function mountLogin(path = '/login', providers: AuthProviders = { providers: [], localLogin: 'all', directory: null }) {
   vi.spyOn(client, 'authProviders').mockResolvedValue(providers);
   const router = createRouter({ history: createMemoryHistory(), routes });
   await router.push(path);
@@ -84,6 +84,7 @@ describe('LoginView', () => {
     const { wrapper } = await mountLogin('/login?redirect=%2Fsources', {
       providers: [{ id: 'oidc', name: 'Example SSO', startUrl: '/api/v1/auth/oidc/start' }],
       localLogin: 'admins',
+      directory: null,
     });
     await flushPromises();
     const button = wrapper.get('[data-test="provider-oidc"]');
@@ -114,5 +115,11 @@ describe('LoginView', () => {
     const { router } = await mountLogin('/login?sso=done&redirect=%2F%3Ftab%3Dreleases');
     await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/?tab=releases'));
     expect(resume).toHaveBeenCalled();
+  });
+
+  it('tells directory accounts to use the password form', async () => {
+    const { wrapper } = await mountLogin('/login', { providers: [], localLogin: 'all', directory: 'Corp LDAP' });
+    await flushPromises();
+    expect(wrapper.get('[data-test="directory-hint"]').text()).toBe('Sign in with your Corp LDAP account.');
   });
 });

@@ -43,7 +43,9 @@
     "sso_denied": "Sign-in was cancelled at the identity provider.",
     "sso_failed": "Sign-in through the identity provider failed, try again.",
     "sso_no_account": "No account here for this identity. Ask an administrator.",
-    "sso_unavailable": "The identity provider cannot be reached right now."
+    "sso_unavailable": "The identity provider cannot be reached right now.",
+    "orDirectory": "or with your {name} account",
+    "directoryHint": "Sign in with your {name} account."
   },
   "user": {
     "menu": "Account",
@@ -351,7 +353,7 @@
     "create": "New rule",
     "provider": "Provider",
     "group": "Group",
-    "groupHint": "As the provider sends it: group name, or organization/team with GitHub",
+    "groupHint": "As the provider sends it: group name (LDAP: its cn or full DN), or organization/team with GitHub",
     "gives": "Gives",
     "givesAdmin": "Administrator role",
     "kindGrant": "A permission",
@@ -363,7 +365,8 @@
     "providers": {
       "oidc": "OpenID Connect",
       "github": "GitHub",
-      "local": "by hand"
+      "local": "by hand",
+      "ldap": "LDAP"
     }
   },
   "tasks": {

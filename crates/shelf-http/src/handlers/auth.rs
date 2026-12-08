@@ -133,6 +133,8 @@ pub async fn login(
     repo: web::Data<SeaOrmRepository>,
     settings: web::Data<AuthSettings>,
     throttle: web::Data<LoginThrottle>,
+    rbac: web::Data<crate::rbac::Rbac>,
+    ldap: Option<web::Data<crate::ldap::LdapAuth>>,
     body: web::Json<LoginRequest>,
 ) -> Result<HttpResponse, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
@@ -144,6 +146,31 @@ pub async fn login(
         ));
     }
     let user = repo.find_user_by_username(username.trim()).await?;
+
+    // Unknown here, or an account of the directory: the directory decides.
+    // Local accounts keep precedence over a namesake in the directory.
+    if let Some(ldap) = &ldap
+        && user.as_ref().is_none_or(|u| {
+            u.external
+                .as_ref()
+                .is_some_and(|e| e.provider == crate::ldap::PROVIDER)
+        })
+    {
+        let signed_in =
+            crate::handlers::ldap::sign_in(ldap, &repo, &rbac, username.trim(), &password).await?;
+        let Some(user) = signed_in.filter(|u| !u.is_disabled()) else {
+            throttle.record_failure(&username, &address);
+            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+        };
+        throttle.record_success(&username);
+        let (token, expires_at) = settings.issue_for(&user)?;
+        return Ok(HttpResponse::Ok()
+            .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
+            .json(LoginResponse {
+                expires_at,
+                user: user_view(&repo, &settings, &user).await?,
+            }));
+    }
 
     // Hash on blocking threads: argon2 takes tens of milliseconds by design.
     // Unknown user, or external account without password: the dummy hash,

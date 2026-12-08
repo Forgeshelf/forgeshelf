@@ -45,12 +45,16 @@ pub struct ProvidersView {
     providers: Vec<ProviderView>,
     /// `all`, or `admins` when only administrators sign in with a password.
     local_login: &'static str,
+    /// Name of the LDAP directory whose accounts sign in with the password
+    /// form; null without one.
+    directory: Option<String>,
 }
 
 /// `GET /api/v1/auth/providers`: the sign-in buttons to show. Public.
 pub async fn providers(
     oidc: Option<web::Data<OidcService>>,
     github: Option<web::Data<crate::github_login::GithubLogin>>,
+    ldap: Option<web::Data<crate::ldap::LdapAuth>>,
     settings: web::Data<AuthSettings>,
 ) -> web::Json<ProvidersView> {
     let mut providers: Vec<ProviderView> = oidc
@@ -70,6 +74,7 @@ pub async fn providers(
     }
     web::Json(ProvidersView {
         providers,
+        directory: ldap.map(|l| l.config().name.clone()),
         local_login: if settings.local_login_admins_only {
             "admins"
         } else {

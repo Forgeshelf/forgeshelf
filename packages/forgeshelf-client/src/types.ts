@@ -43,8 +43,10 @@ export interface AuthProvider {
 
 export interface AuthProviders {
   providers: AuthProvider[];
-  /** `admins`: only administrators sign in with a password. */
+  /** `admins`: only administrators sign in with a password (local accounts). */
   localLogin: 'all' | 'admins';
+  /** Name of the LDAP directory whose accounts use the password form; null without one. */
+  directory: string | null;
 }
 
 export type PackageFormat = 'deb' | 'rpm' | 'apk';
@@ -278,7 +280,7 @@ export interface UserUpdate {
 }
 
 /** Identity providers group rules may name. */
-export type RuleProvider = 'oidc' | 'github';
+export type RuleProvider = 'oidc' | 'github' | 'ldap';
 
 /** A rule from a provider's group to the admin role or to a grant. */
 export interface GroupRule {

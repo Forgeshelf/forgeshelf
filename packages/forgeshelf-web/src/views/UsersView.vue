@@ -406,7 +406,7 @@ function grantLabel(g: Grant): string {
             <div v-if="!editing.provider" class="d-flex ga-2 align-start">
               <v-select
                 v-model="identity.provider"
-                :items="(['oidc', 'github'] as RuleProvider[]).map((p) => ({ value: p, title: providerName(p) }))"
+                :items="(['oidc', 'github', 'ldap'] as RuleProvider[]).map((p) => ({ value: p, title: providerName(p) }))"
                 :label="t('groupRules.provider')"
                 style="max-width: 11rem"
                 data-test="identity-provider"

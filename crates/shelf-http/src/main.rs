@@ -133,6 +133,15 @@ async fn main() -> std::io::Result<()> {
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
+    let ldap_data = config.ldap.clone().map(|ldap| {
+        if ldap.insecure {
+            log::warn!(
+                "LDAP without TLS (FORGESHELF_LDAP_INSECURE): passwords cross the network in clear"
+            );
+        }
+        log::info!("sign-in against {} ({})", ldap.name, ldap.url);
+        web::Data::new(shelf_http::ldap::LdapAuth::new(ldap))
+    });
     let github_data = match config.github_login.clone() {
         Some(github) => {
             log::info!("sign-in with GitHub ({})", github.web_url);
@@ -224,6 +233,13 @@ async fn main() -> std::io::Result<()> {
 
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
+    if let Some(ldap) = &ldap_data {
+        shelf_http::handlers::ldap::spawn_daily_check(
+            ldap.clone(),
+            repo.get_ref().clone(),
+            rbac.clone(),
+        );
+    }
     let auth = web::Data::new(auth);
     let throttle = web::Data::new(shelf_http::throttle::LoginThrottle::default());
 
@@ -258,6 +274,9 @@ async fn main() -> std::io::Result<()> {
                 }
                 if let Some(github) = &github_data {
                     cfg.app_data(github.clone());
+                }
+                if let Some(ldap) = &ldap_data {
+                    cfg.app_data(ldap.clone());
                 }
             })
             .configure(|cfg| {

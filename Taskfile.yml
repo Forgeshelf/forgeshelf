@@ -183,6 +183,11 @@ tasks:
     cmds:
       - "bun scripts/oidc-e2e.ts"
 
+  test:ldap:
+    desc: "Connexion LDAP de bout en bout contre un vrai lldap (podman)"
+    cmds:
+      - "bun scripts/ldap-e2e.ts"
+
   test:e2e:
     desc: "Tests end-to-end Playwright (task test:e2e -- <filtre>)"
     deps: ["deps:web"]

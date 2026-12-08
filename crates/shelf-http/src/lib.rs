@@ -14,6 +14,7 @@ pub mod github_login;
 pub mod handlers;
 pub mod icons;
 pub mod janitor;
+pub mod ldap;
 pub mod metrics;
 pub mod notify;
 pub mod oidc;
@@ -96,7 +97,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route(
                             "/github/callback",
                             web::get().to(handlers::github_login::callback),
-                        ),
+                        )
+                        .route("/ldap/check", web::post().to(handlers::ldap::check)),
                 )
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))

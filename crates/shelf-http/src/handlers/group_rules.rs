@@ -16,7 +16,7 @@ use crate::handlers::error::ApiError;
 use crate::rbac::Rbac;
 
 /// Providers rules may name.
-pub const PROVIDERS: &[&str] = &["oidc", "github"];
+pub const PROVIDERS: &[&str] = &["oidc", "github", "ldap"];
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -107,7 +107,9 @@ pub async fn create(
     require_admin(&auth, &rbac).await?;
     let body = body.into_inner();
     if !PROVIDERS.contains(&body.provider.as_str()) {
-        return Err(ApiError::bad_request("provider must be oidc or github"));
+        return Err(ApiError::bad_request(
+            "provider must be oidc, github or ldap",
+        ));
     }
     let group = body.group.trim();
     if !(1..=200).contains(&group.chars().count()) {

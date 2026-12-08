@@ -321,7 +321,7 @@ pub async fn set_grants(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdentityRequest {
-    /// `oidc` or `github`.
+    /// `oidc`, `github` or `ldap`.
     provider: String,
     /// The provider's stable subject: `sub`, or the numeric GitHub id.
     subject: String,
@@ -339,7 +339,9 @@ pub async fn link_identity(
     require_admin(&auth, &rbac).await?;
     let IdentityRequest { provider, subject } = body.into_inner();
     if !crate::handlers::group_rules::PROVIDERS.contains(&provider.as_str()) {
-        return Err(ApiError::bad_request("provider must be oidc or github"));
+        return Err(ApiError::bad_request(
+            "provider must be oidc, github or ldap",
+        ));
     }
     let subject = subject.trim().to_owned();
     if !(1..=255).contains(&subject.chars().count()) {

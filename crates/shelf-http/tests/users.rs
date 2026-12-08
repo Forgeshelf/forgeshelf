@@ -253,7 +253,7 @@ async fn administrators_link_and_unlink_external_identities() {
     for (body, status) in [
         (link("taken"), 409),
         (link(""), 400),
-        (json!({"provider": "ldap", "subject": "x"}), 400),
+        (json!({"provider": "saml", "subject": "x"}), 400),
     ] {
         let resp =
             test::call_service(&app, req(Method::PUT, &uri, &admin_t, Some(body.clone()))).await;

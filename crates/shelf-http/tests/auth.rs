@@ -314,7 +314,10 @@ async fn local_login_may_be_kept_for_administrators() {
     )
     .await;
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body, json!({"providers": [], "localLogin": "admins"}));
+    assert_eq!(
+        body,
+        json!({"providers": [], "localLogin": "admins", "directory": null})
+    );
 }
 
 #[actix_web::test]
@@ -384,4 +387,78 @@ async fn accounts_from_a_provider_get_shorter_sessions_and_expiring_tokens() {
         test::call_service(&app, token(json!(30))).await.status(),
         201
     );
+}
+
+#[actix_web::test]
+async fn local_accounts_go_first_and_an_unreachable_directory_says_so() {
+    use actix_web::web;
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let ldap = shelf_http::ldap::LdapAuth::new(shelf_http::ldap::LdapConfig {
+        // Nothing listens there.
+        url: "ldap://127.0.0.1:9".into(),
+        insecure: true,
+        bind_dn: "cn=svc".into(),
+        bind_password: "x".into(),
+        user_base: "dc=example".into(),
+        user_filter: "(uid={username})".into(),
+        subject_attribute: "entryUUID".into(),
+        username_attribute: "uid".into(),
+        name_attribute: "cn".into(),
+        email_attribute: "mail".into(),
+        group_attribute: "memberOf".into(),
+        name: "Corp".into(),
+        auto_create: true,
+        required_group: None,
+    });
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(
+                shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .app_data(web::Data::new(ldap))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    // A local account never asks the directory.
+    assert_eq!(
+        test::call_service(&app, login("alice", common::PASSWORD))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        test::call_service(&app, login("alice", "wrong"))
+            .await
+            .status(),
+        401
+    );
+    // Unknown here: the directory decides, and it is down.
+    assert_eq!(
+        test::call_service(&app, login("bob", "secret"))
+            .await
+            .status(),
+        503
+    );
+    // An empty password never reaches it.
+    assert_eq!(
+        test::call_service(&app, login("bob", "")).await.status(),
+        401
+    );
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/providers")
+            .to_request(),
+    )
+    .await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["directory"], "Corp");
 }

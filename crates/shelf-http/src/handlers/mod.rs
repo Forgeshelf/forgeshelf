@@ -8,6 +8,7 @@ pub mod github_login;
 pub mod group_rules;
 pub mod health;
 pub mod icons;
+pub mod ldap;
 pub mod metrics;
 pub mod notifications;
 pub mod oidc;

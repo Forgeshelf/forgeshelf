@@ -13,7 +13,7 @@ const emit = defineEmits<{ notify: [text: string, color?: string] }>();
 
 const { t } = useI18n();
 
-const PROVIDERS: RuleProvider[] = ['oidc', 'github'];
+const PROVIDERS: RuleProvider[] = ['oidc', 'github', 'ldap'];
 const LEVELS: GrantLevel[] = ['read', 'maintain', 'admin'];
 
 const rules = ref<GroupRule[]>([]);

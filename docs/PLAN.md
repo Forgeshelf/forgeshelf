@@ -279,7 +279,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 8b.5 Adapter la page de connexion et les comptes : bouton du fournisseur, `FORGESHELF_LOCAL_LOGIN`, fournisseur affiché, liaison d'un compte local à une identité externe
 - [x] 8b.6 Gérer les départs : durée de session des comptes externes, expiration obligatoire de leurs tokens de lecture
 - [x] 8b.7 Ajouter la connexion GitHub (application OAuth, règles par organisation et équipe)
-- [ ] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
+- [x] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
 
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
 - [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)

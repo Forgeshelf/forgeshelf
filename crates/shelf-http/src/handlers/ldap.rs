@@ -1,0 +1,136 @@
+//! LDAP accounts: sign-in through the password form, and the check that
+//! disables accounts gone from the directory.
+
+use actix_web::web;
+use chrono::Utc;
+use shelf_core::access::Object;
+use shelf_core::model::GrantLevel;
+use shelf_core::repository::UserRepository;
+use shelf_core::user::{User, UserUpdate};
+use shelf_persistence::SeaOrmRepository;
+
+use crate::auth::AuthUser;
+use crate::handlers::error::ApiError;
+use crate::handlers::oidc::{Policy, account, apply_rules};
+use crate::handlers::tokens::reload;
+use crate::ldap::{CheckReport, LdapAuth, PROVIDER};
+use crate::rbac::Rbac;
+
+/// Signs `username` in through the directory. None: unknown, wrong
+/// password, not in the required group, or no account may be created.
+pub async fn sign_in(
+    ldap: &LdapAuth,
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+    username: &str,
+    password: &str,
+) -> Result<Option<User>, ApiError> {
+    let identity = match ldap.authenticate(username, password).await {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            log::error!("{e}");
+            return Err(ApiError::Unavailable(
+                "the directory cannot be reached".into(),
+            ));
+        }
+    };
+    let config = ldap.config();
+    let policy = Policy {
+        provider: PROVIDER,
+        auto_create: config.auto_create,
+        required_group: config.required_group.as_deref(),
+    };
+    let Some(user) = account(repo, &policy, &identity).await? else {
+        return Ok(None);
+    };
+    apply_rules(repo, rbac, &user, &identity.groups)
+        .await
+        .map(Some)
+}
+
+/// Looks up every active LDAP account: those gone from the directory or
+/// out of the required group are disabled, the others get their group
+/// rules again. A directory that cannot be reached changes nothing.
+pub async fn check_accounts(
+    ldap: &LdapAuth,
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+) -> Result<CheckReport, ApiError> {
+    let mut report = CheckReport::default();
+    let users: Vec<User> = repo
+        .list_users()
+        .await?
+        .into_iter()
+        .filter(|u| !u.is_disabled() && u.external.as_ref().is_some_and(|e| e.provider == PROVIDER))
+        .collect();
+    let required = ldap.config().required_group.as_deref();
+    for user in users {
+        let subject = &user.external.as_ref().expect("filtered").subject;
+        let found = ldap.lookup(subject).await.map_err(|e| {
+            log::error!("{e}");
+            ApiError::Unavailable("the directory cannot be reached".into())
+        })?;
+        report.checked += 1;
+        match found {
+            Some(identity) if required.is_none_or(|g| identity.groups.iter().any(|x| x == g)) => {
+                apply_rules(repo, rbac, &user, &identity.groups).await?;
+            }
+            _ => {
+                log::info!(
+                    "LDAP: disabling {}, gone from the directory or its group",
+                    user.username
+                );
+                repo.update_user(
+                    user.id,
+                    UserUpdate {
+                        display_name: user.display_name.clone(),
+                        role: user.role,
+                        disabled: true,
+                        password_hash: None,
+                        role_pinned: None,
+                    },
+                    Utc::now(),
+                )
+                .await?;
+                report.disabled.push(user.username.clone());
+            }
+        }
+    }
+    if !report.disabled.is_empty() {
+        reload(rbac, repo).await?;
+    }
+    Ok(report)
+}
+
+/// `POST /api/v1/auth/ldap/check` (administrators): the daily check, now.
+pub async fn check(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    ldap: Option<web::Data<LdapAuth>>,
+) -> Result<web::Json<CheckReport>, ApiError> {
+    auth.require(&rbac, &[Object::Instance], GrantLevel::Admin)
+        .await?;
+    let ldap = ldap.ok_or_else(|| ApiError::Unavailable("LDAP is not configured".into()))?;
+    Ok(web::Json(check_accounts(&ldap, &repo, &rbac).await?))
+}
+
+/// Runs the check every day, the first time a minute after startup.
+pub fn spawn_daily_check(ldap: web::Data<LdapAuth>, repo: SeaOrmRepository, rbac: web::Data<Rbac>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        loop {
+            every.tick().await;
+            match check_accounts(&ldap, &repo, &rbac).await {
+                Ok(report) => log::info!(
+                    "LDAP check: {} accounts, {} disabled",
+                    report.checked,
+                    report.disabled.len()
+                ),
+                Err(e) => log::warn!("LDAP check skipped: {e:?}"),
+            }
+        }
+    });
+}
