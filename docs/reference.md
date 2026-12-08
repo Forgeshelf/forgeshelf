@@ -17,6 +17,7 @@ Accounts can also come from an identity provider (see [external-auth.md](externa
 - `GET`, `POST /api/v1/group-rules` and `DELETE /api/v1/group-rules/{id}` (administrators) list, add and remove rules. A rule names a provider (`oidc` or `github`) and a group as the provider sends it, and gives either the `admin` role (`{"role": "admin"}`) or a grant (`{"object": "shelf", "id": "…", "level": "maintain"}`).
 - At each sign-in through a provider, the account gets `admin` when one of its groups gives it, else `user`, and its grants from that provider are replaced by those of the rules. Grants given by hand stay.
 - `PUT /api/v1/users/{id}/identity` with `{"provider": "oidc", "subject": "…"}` links an existing account to an external identity (the OpenID Connect `sub`, never the email); `DELETE` unlinks it, which is refused for an account without password. When creation at first sign-in is off, the server log names the subject of each refused sign-in, ready to link.
+- Accounts linked to a provider get shorter sessions (`FORGESHELF_EXTERNAL_SESSION_HOURS`), and their read tokens must expire within `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` (`/api/v1/auth/me` shows the limit as `tokenMaxDays`). Disabling an account on the Users page ends its sessions and tokens at once.
 - `PUT /api/v1/users/{id}` with `"rolePinned": true` fixes the role by hand: sign-ins leave it alone. The last active administrator never loses the role through rules.
 
 ## Sources and releases

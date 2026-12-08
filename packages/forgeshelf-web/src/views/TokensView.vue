@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CreatedReadToken, ReadToken, Shelf } from '@forgeshelf/client';
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
@@ -8,8 +8,10 @@ import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
+import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
+const auth = useAuth();
 
 const tokens = ref<ReadToken[]>([]);
 const loading = ref(true);
@@ -18,7 +20,7 @@ const snackbar = ref({ show: false, text: '', color: 'success' });
 
 const createOpen = ref(false);
 const name = ref('');
-const expiry = ref<number | null>(90);
+const expiry = ref<number | null>(null);
 /** Repositories the new token reads; empty: every repository. */
 const shelfIds = ref<string[]>([]);
 const shelves = ref<Shelf[]>([]);
@@ -30,7 +32,19 @@ const toRevoke = ref<ReadToken | null>(null);
 const confirmOpen = ref(false);
 const revoking = ref(false);
 
-const EXPIRIES = [30, 90, 365, null] as const;
+const EXPIRIES: (number | null)[] = [30, 90, 365, null];
+
+/** Accounts from an identity provider: tokens must expire within a limit. */
+const maxDays = computed(() => auth.user?.tokenMaxDays ?? null);
+const expiries = computed(() => {
+  const max = maxDays.value;
+  if (max === null) return EXPIRIES;
+  const within = EXPIRIES.filter((d): d is number => d !== null && d < max);
+  return [...within, max];
+});
+function defaultExpiry(): number | null {
+  return maxDays.value === null ? 90 : Math.min(90, maxDays.value);
+}
 
 function notify(text: string, color = 'success') {
   snackbar.value = { show: true, text, color };
@@ -52,7 +66,7 @@ onMounted(load);
 
 function openCreate() {
   name.value = '';
-  expiry.value = 90;
+  expiry.value = defaultExpiry();
   shelfIds.value = [];
   createError.value = null;
   created.value = null;
@@ -205,8 +219,10 @@ function date(iso: string | null, fallback: string): string {
         />
         <v-select
           v-model="expiry"
-          :items="EXPIRIES.map((d) => ({ value: d, title: d ? t('tokens.days', { n: d }) : t('tokens.noExpiry') }))"
+          :items="expiries.map((d) => ({ value: d, title: d ? t('tokens.days', { n: d }) : t('tokens.noExpiry') }))"
           :label="t('tokens.expiresAt')"
+          :hint="maxDays !== null ? t('tokens.externalLimit', { n: maxDays }) : undefined"
+          :persistent-hint="maxDays !== null"
           data-test="token-expiry"
           class="mb-4"
         />

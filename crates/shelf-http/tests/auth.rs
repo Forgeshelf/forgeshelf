@@ -316,3 +316,72 @@ async fn local_login_may_be_kept_for_administrators() {
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body, json!({"providers": [], "localLogin": "admins"}));
 }
+
+#[actix_web::test]
+async fn accounts_from_a_provider_get_shorter_sessions_and_expiring_tokens() {
+    use actix_web::web;
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::ExternalIdentity;
+    let repo = common::repo().await;
+    common::create_user(&repo, "local", Role::Admin).await;
+    let linked = common::create_user(&repo, "linked", Role::Admin).await;
+    repo.link_external_identity(
+        linked.id,
+        Some(ExternalIdentity {
+            provider: "oidc".into(),
+            subject: "s".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 24).unwrap();
+    settings.external_ttl = chrono::Duration::hours(2);
+    settings.external_token_max_days = 30;
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+
+    let max_age = |resp: &actix_web::dev::ServiceResponse| {
+        session_cookie(resp).max_age().unwrap().whole_hours()
+    };
+    let resp = test::call_service(&app, login("local", common::PASSWORD)).await;
+    assert_eq!(max_age(&resp), 24);
+    let resp = test::call_service(&app, login("linked", common::PASSWORD)).await;
+    assert_eq!(max_age(&resp), 2);
+    let cookie = session_cookie(&resp);
+    let body: Value = test::read_body_json(resp).await;
+    let expires: chrono::DateTime<Utc> = body["expiresAt"].as_str().unwrap().parse().unwrap();
+    assert!(expires < Utc::now() + chrono::Duration::hours(3));
+    assert_eq!(body["user"]["tokenMaxDays"], 30);
+
+    let token = |days: Value| {
+        test::TestRequest::post()
+            .uri("/api/v1/read-tokens")
+            .cookie(cookie.clone())
+            .insert_header(("X-Forgeshelf-Csrf", "1"))
+            .set_json(json!({"name": "ci", "expiresInDays": days}))
+            .to_request()
+    };
+    assert_eq!(
+        test::call_service(&app, token(Value::Null)).await.status(),
+        400
+    );
+    assert_eq!(
+        test::call_service(&app, token(json!(31))).await.status(),
+        400
+    );
+    assert_eq!(
+        test::call_service(&app, token(json!(30))).await.status(),
+        201
+    );
+}

@@ -97,6 +97,7 @@ pub async fn create(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<crate::auth::AuthSettings>,
     body: web::Json<CreateRequest>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
@@ -104,6 +105,14 @@ pub async fn create(
     let name = body.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(ApiError::bad_request("name must be 1 to 100 characters"));
+    }
+    // Package clients outlive the session: tokens of accounts from a
+    // provider must expire, since removal there does not reach us.
+    let max = settings.external_token_max_days;
+    if auth.0.external.is_some() && body.expires_in_days.is_none_or(|d| d > max) {
+        return Err(ApiError::bad_request(format!(
+            "accounts from an identity provider create tokens expiring within {max} days"
+        )));
     }
     let expires_at = match body.expires_in_days {
         Some(0) => return Err(ApiError::bad_request("expiresInDays must be at least 1")),

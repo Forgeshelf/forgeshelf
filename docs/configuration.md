@@ -33,6 +33,8 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_OIDC_AUTO_CREATE` | off | Create an account (role `user`, no grant) at first sign-in; off: only accounts linked by an administrator may sign in |
 | `FORGESHELF_OIDC_REQUIRED_GROUP` | *(unset)* | Only members of this group may sign in |
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
+| `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
+| `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read tokens created by such accounts must expire within this many days |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 ## Secrets

@@ -277,7 +277,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 8b.3 Implémenter la connexion OIDC (découverte, code + PKCE + nonce, contrôle de l'ID token, session habituelle), la création au premier login avec groupe requis facultatif, et les tests (fournisseur simulé, Dex en podman : `task test:oidc`)
 - [x] 8b.4 Écrire les règles groupe → rôle et grants (API et page Utilisateurs), appliquées à chaque connexion avec l'origine des grants, et le rôle épinglé à la main
 - [x] 8b.5 Adapter la page de connexion et les comptes : bouton du fournisseur, `FORGESHELF_LOCAL_LOGIN`, fournisseur affiché, liaison d'un compte local à une identité externe
-- [ ] 8b.6 Gérer les départs : durée de session des comptes externes, expiration obligatoire de leurs tokens de lecture
+- [x] 8b.6 Gérer les départs : durée de session des comptes externes, expiration obligatoire de leurs tokens de lecture
 - [ ] 8b.7 Ajouter la connexion GitHub (application OAuth, règles par organisation et équipe)
 - [ ] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
 

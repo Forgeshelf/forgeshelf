@@ -11,6 +11,7 @@ const user = {
   role: 'admin' as const,
   permissions: { instance: 'admin' as const, shelves: {}, sources: {} },
   provider: null,
+  tokenMaxDays: null,
 };
 
 function inHours(h: number): string {

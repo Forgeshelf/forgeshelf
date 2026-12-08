@@ -185,11 +185,11 @@ pub async fn callback(
             return fail("sso_failed");
         }
     };
-    let Ok((token, _)) = settings.issue(user.id) else {
+    let Ok((token, _)) = settings.issue_for(&user) else {
         return fail("sso_failed");
     };
     let mut resp = HttpResponse::Found()
-        .cookie(session_cookie(&req, token, settings.ttl()))
+        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
         .insert_header((
             header::LOCATION,
             format!(

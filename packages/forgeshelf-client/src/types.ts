@@ -28,6 +28,8 @@ export interface User {
   permissions: Permissions;
   /** Identity provider of an external account; null for local ones. */
   provider: string | null;
+  /** Read tokens this user creates must expire within this many days; null: no limit. */
+  tokenMaxDays: number | null;
 }
 
 /** A sign-in button (`/api/v1/auth/providers`). */

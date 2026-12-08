@@ -66,6 +66,8 @@ impl std::fmt::Debug for Config {
             .field("source_shelves", &self.source_shelves)
             .field("oidc", &self.oidc)
             .field("local_login_admins_only", &self.local_login_admins_only)
+            .field("external_session_hours", &self.external_session_hours)
+            .field("external_token_max_days", &self.external_token_max_days)
             .finish()
     }
 }
@@ -173,6 +175,12 @@ pub struct Config {
     /// `FORGESHELF_LOCAL_LOGIN=admins`: only administrators sign in with a
     /// password (`all` by default).
     pub local_login_admins_only: bool,
+    /// `FORGESHELF_EXTERNAL_SESSION_HOURS`: session lifetime of accounts
+    /// linked to an identity provider (8 by default).
+    pub external_session_hours: i64,
+    /// `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS`: read tokens of such accounts
+    /// must expire within this many days (90 by default).
+    pub external_token_max_days: u32,
 }
 
 /// Where release emails leave from.
@@ -353,6 +361,33 @@ impl Config {
             }
         };
 
+        let external_session_hours = match lookup("FORGESHELF_EXTERNAL_SESSION_HOURS") {
+            None => 8,
+            Some(raw) => raw
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|h| (1..=MAX_JWT_TTL_HOURS).contains(h))
+                .ok_or_else(|| {
+                    format!(
+                        "FORGESHELF_EXTERNAL_SESSION_HOURS must be between 1 and {MAX_JWT_TTL_HOURS}, got {raw:?}"
+                    )
+                })?,
+        };
+        let external_token_max_days = match lookup("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS") {
+            None => 90,
+            Some(raw) => raw
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|d| (1..=3650).contains(d))
+                .ok_or_else(|| {
+                    format!(
+                        "FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS must be between 1 and 3650, got {raw:?}"
+                    )
+                })?,
+        };
+
         let config = Self {
             bind_addr,
             database_url,
@@ -373,6 +408,8 @@ impl Config {
             source_shelves,
             oidc,
             local_login_admins_only,
+            external_session_hours,
+            external_token_max_days,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -493,6 +530,28 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn external_accounts_get_short_sessions_and_tokens() {
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(
+            (c.external_session_hours, c.external_token_max_days),
+            (8, 90)
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_EXTERNAL_SESSION_HOURS", "2"),
+            ("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS", "30"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (c.external_session_hours, c.external_token_max_days),
+            (2, 30)
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_SESSION_HOURS", "0")]).is_err());
+        assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS", "forever")]).is_err());
+    }
 
     #[test]
     fn local_login_is_all_or_admins() {

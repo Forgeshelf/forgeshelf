@@ -59,9 +59,16 @@ pub struct UserView {
     permissions: PermissionsView,
     /// Identity provider of an external account; null for local ones.
     provider: Option<String>,
+    /// Read tokens this user creates must expire within this many days;
+    /// null: no limit.
+    token_max_days: Option<u32>,
 }
 
-async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, ApiError> {
+async fn user_view(
+    repo: &SeaOrmRepository,
+    settings: &AuthSettings,
+    user: &User,
+) -> Result<UserView, ApiError> {
     let grants = repo.list_grants().await?;
     Ok(UserView {
         id: user.id,
@@ -70,6 +77,10 @@ async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, Api
         role: user.role.as_str(),
         permissions: Permissions::of(Subject::User(user.id), user.is_admin(), &grants).into(),
         provider: user.external.as_ref().map(|e| e.provider.clone()),
+        token_max_days: user
+            .external
+            .is_some()
+            .then_some(settings.external_token_max_days),
     })
 }
 
@@ -161,12 +172,12 @@ pub async fn login(
         }
     };
     throttle.record_success(&username);
-    let (token, expires_at) = settings.issue(user.id)?;
+    let (token, expires_at) = settings.issue_for(&user)?;
     Ok(HttpResponse::Ok()
-        .cookie(session_cookie(&req, token, settings.ttl()))
+        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
         .json(LoginResponse {
             expires_at,
-            user: user_view(&repo, &user).await?,
+            user: user_view(&repo, &settings, &user).await?,
         }))
 }
 
@@ -194,7 +205,7 @@ pub async fn session(
         .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
     Ok(web::Json(LoginResponse {
         expires_at,
-        user: user_view(&repo, &auth.0).await?,
+        user: user_view(&repo, &settings, &auth.0).await?,
     }))
 }
 
@@ -202,6 +213,7 @@ pub async fn session(
 pub async fn me(
     auth: AuthUser,
     repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
 ) -> Result<web::Json<UserView>, ApiError> {
-    Ok(web::Json(user_view(&repo, &auth.0).await?))
+    Ok(web::Json(user_view(&repo, &settings, &auth.0).await?))
 }

@@ -53,6 +53,7 @@ describe('LoginView', () => {
         role: 'user',
         permissions: { instance: 'read', shelves: {}, sources: {} },
         provider: null,
+        tokenMaxDays: null,
       },
     });
     const { wrapper, router } = await mountLogin('/login?redirect=%2F%3Ftab%3Dreleases');
@@ -71,6 +72,7 @@ describe('LoginView', () => {
         role: 'user',
         permissions: { instance: 'read', shelves: {}, sources: {} },
         provider: null,
+        tokenMaxDays: null,
       },
     });
     const { wrapper, router } = await mountLogin('/login?redirect=//evil.example');
@@ -106,6 +108,7 @@ describe('LoginView', () => {
         role: 'user',
         permissions: { instance: 'read', shelves: {}, sources: {} },
         provider: 'oidc',
+        tokenMaxDays: 90,
       },
     });
     const { router } = await mountLogin('/login?sso=done&redirect=%2F%3Ftab%3Dreleases');

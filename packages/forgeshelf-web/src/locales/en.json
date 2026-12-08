@@ -253,7 +253,8 @@
     "scope": "Repositories",
     "scopeHint": "Leave empty for every repository.",
     "everyRepository": "Every repository",
-    "deletedRepository": "deleted repository"
+    "deletedRepository": "deleted repository",
+    "externalLimit": "Your account comes from an identity provider: its tokens expire within {n} days."
   },
   "errors": {
     "server": {
