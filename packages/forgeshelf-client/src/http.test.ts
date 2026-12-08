@@ -253,6 +253,36 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('reads the session and the sign-in providers, and links identities', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.session();
+    await client.authProviders();
+    await client.linkIdentity('u1', 'oidc', 'sub-1');
+    await client.unlinkIdentity('u1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/auth/session', 'GET', undefined],
+      ['/api/v1/auth/providers', 'GET', undefined],
+      ['/api/v1/users/u1/identity', 'PUT', JSON.stringify({ provider: 'oidc', subject: 'sub-1' })],
+      ['/api/v1/users/u1/identity', 'DELETE', undefined],
+    ]);
+  });
+
+  it('manages group rules', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    await client.listGroupRules();
+    await client.createGroupRule({ provider: 'oidc', group: 'admins', role: 'admin' });
+    await client.deleteGroupRule('r1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      ['/api/v1/group-rules', 'GET', undefined],
+      ['/api/v1/group-rules', 'POST', JSON.stringify({ provider: 'oidc', group: 'admins', role: 'admin' })],
+      ['/api/v1/group-rules/r1', 'DELETE', undefined],
+    ]);
+  });
+
   it('returns the health of a degraded backend instead of failing', async () => {
     const degraded = { status: 'degraded', version: '0.1.0', database: 'down' };
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(degraded, 503));

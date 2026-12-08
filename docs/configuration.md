@@ -26,11 +26,30 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_PUBLIC_URL` | *(unset)* | Address clients reach the server at (`https://packages.example.org`); F-Droid indexes announce their repository address from it, and stay relative without it |
 | `FORGESHELF_SMTP_URL`, `FORGESHELF_SMTP_FROM` | *(unset)* | Email notifications: `smtp://user:pass@host:587` (STARTTLS), `smtps://…:465` or `smtp://relay:25`, and the sender (`Forgeshelf <bot@example.org>`); both or neither |
 | `FORGESHELF_SOURCE_SHELVES` | on | One repository per source at `/gh/{owner}/{repo}/{apt,rpm,fdroid}`; `0` turns them off and deletes them |
+| `FORGESHELF_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | *(unset)* | Sign-in with an OpenID Connect provider (Keycloak, Authentik, Dex…); all three or none, and `FORGESHELF_PUBLIC_URL` is required. Register `${FORGESHELF_PUBLIC_URL}/api/v1/auth/oidc/callback` as redirect URI |
+| `FORGESHELF_OIDC_NAME` | `SSO` | Label of the sign-in button |
+| `FORGESHELF_OIDC_SCOPES` | `profile email` | Scopes besides `openid` (add `groups` where the provider needs it) |
+| `FORGESHELF_OIDC_GROUPS_CLAIM` | `groups` | Claim holding the user's groups (ID token, else userinfo) |
+| `FORGESHELF_OIDC_AUTO_CREATE` | off | Create an account (role `user`, no grant) at first sign-in; off: only accounts linked by an administrator may sign in |
+| `FORGESHELF_OIDC_REQUIRED_GROUP` | *(unset)* | Only members of this group may sign in |
+| `FORGESHELF_GITHUB_LOGIN_CLIENT_ID`, `_CLIENT_SECRET` | *(unset)* | Sign-in with GitHub through an OAuth app; both or neither, and `FORGESHELF_PUBLIC_URL` is required. Set the app's callback to `${FORGESHELF_PUBLIC_URL}/api/v1/auth/github/callback`. Separate from `FORGESHELF_GITHUB_TOKEN`, which reads releases |
+| `FORGESHELF_GITHUB_LOGIN_AUTO_CREATE` | off | Create an account at first GitHub sign-in |
+| `FORGESHELF_GITHUB_LOGIN_REQUIRED_GROUP` | *(unset)* | Only members of this organization (`acme`) or team (`acme/ops`) may sign in |
+| `FORGESHELF_GITHUB_LOGIN_URL`, `_API_URL` | `https://github.com`, `https://api.github.com` | For GitHub Enterprise Server |
+| `FORGESHELF_LDAP_URL`, `_BIND_DN`, `_BIND_PASSWORD`, `_USER_BASE` | *(unset)* | Sign-in against an LDAP directory, all four or none: `ldaps://host:636`, or `ldap://host:389` with StartTLS; a service account that searches users under the base. Directory accounts use the password form; a local account with the same name goes first |
+| `FORGESHELF_LDAP_USER_FILTER` | `(&(objectClass=person)(uid={username}))` | How users are found; `{username}` is escaped |
+| `FORGESHELF_LDAP_SUBJECT_ATTRIBUTE`, `_USERNAME_ATTRIBUTE`, `_NAME_ATTRIBUTE`, `_EMAIL_ATTRIBUTE`, `_GROUP_ATTRIBUTE` | `entryUUID`, `uid`, `cn`, `mail`, `memberOf` | Attributes read; the subject must never change (`objectGUID` with Active Directory) |
+| `FORGESHELF_LDAP_NAME` | `LDAP` | Name of the directory on the sign-in page |
+| `FORGESHELF_LDAP_AUTO_CREATE`, `_REQUIRED_GROUP` | off, *(unset)* | Create an account at first sign-in; only members of this group (its `cn` or full DN). A daily check disables accounts gone from the directory or out of the group |
+| `FORGESHELF_LDAP_INSECURE` | off | Plain `ldap://` without TLS: tests only, passwords would cross the network in clear |
+| `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
+| `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
+| `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read tokens created by such accounts must expire within this many days |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 ## Secrets
 
-`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
 
 ## Signing keys
 

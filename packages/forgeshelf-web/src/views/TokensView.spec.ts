@@ -8,6 +8,7 @@ import { createVuetify } from 'vuetify';
 import i18n from '@/plugins/i18n';
 import { routes } from '@/router';
 import { client } from '@/services/client';
+import { signInAs } from '@/test/session';
 import TokensView from '@/views/TokensView.vue';
 
 const Inline = defineComponent({
@@ -28,7 +29,9 @@ function token(name: string, overrides: Partial<ReadToken> = {}): ReadToken {
   };
 }
 
-async function mountView() {
+async function mountView(tokenMaxDays: number | null = null) {
+  const auth = signInAs({ instance: 'maintain' });
+  auth.$patch({ user: { ...auth.user!, tokenMaxDays } });
   const router = createRouter({ history: createMemoryHistory(), routes });
   await router.push('/tokens');
   const wrapper = mount(TokensView, {
@@ -82,6 +85,17 @@ describe('TokensView', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(create).toHaveBeenCalledWith('ci', 90, []);
+  });
+
+  it('keeps tokens of accounts from a provider within their limit', async () => {
+    vi.spyOn(client, 'listReadTokens').mockResolvedValue([]);
+    const create = vi.spyOn(client, 'createReadToken').mockResolvedValue({ ...token('ci'), secret: 'fsr_x' });
+    const wrapper = await mountView(30);
+    await wrapper.get('[data-test="create-token"]').trigger('click');
+    await wrapper.get('[data-test="token-name"] input').setValue('ci');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith('ci', 30, []);
   });
 
   it('shows a new token once, then revokes it after confirmation', async () => {

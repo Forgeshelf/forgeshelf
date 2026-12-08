@@ -30,6 +30,12 @@ pub struct AuthSettings {
     /// Take the client address from the reverse proxy's headers (login
     /// throttling).
     pub trust_proxy: bool,
+    /// Only administrators sign in with a password (`FORGESHELF_LOCAL_LOGIN`).
+    pub local_login_admins_only: bool,
+    /// Session lifetime of accounts linked to an identity provider.
+    pub external_ttl: Duration,
+    /// Read tokens of such accounts expire within this many days.
+    pub external_token_max_days: u32,
 }
 
 impl AuthSettings {
@@ -40,6 +46,9 @@ impl AuthSettings {
             decoding: DecodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             ttl: Duration::hours(ttl_hours),
             trust_proxy: false,
+            local_login_admins_only: false,
+            external_ttl: Duration::hours(8),
+            external_token_max_days: 90,
         })
     }
 
@@ -47,10 +56,33 @@ impl AuthSettings {
         self.ttl
     }
 
+    /// Session lifetime of `user`: shorter for accounts from a provider,
+    /// whose removal there does not reach Forgeshelf.
+    pub fn ttl_for(&self, user: &User) -> Duration {
+        if user.external.is_some() {
+            self.external_ttl.min(self.ttl)
+        } else {
+            self.ttl
+        }
+    }
+
+    /// Issue a session token for `user`, with its lifetime.
+    pub fn issue_for(&self, user: &User) -> Result<(String, DateTime<Utc>), ApiError> {
+        self.issue_with(user.id, self.ttl_for(user))
+    }
+
     /// Issue a session token for `user_id`.
     pub fn issue(&self, user_id: Uuid) -> Result<(String, DateTime<Utc>), ApiError> {
+        self.issue_with(user_id, self.ttl)
+    }
+
+    fn issue_with(
+        &self,
+        user_id: Uuid,
+        ttl: Duration,
+    ) -> Result<(String, DateTime<Utc>), ApiError> {
         let now = Utc::now();
-        let expires_at = now + self.ttl;
+        let expires_at = now + ttl;
         let claims = Claims {
             sub: user_id.to_string(),
             iat: now.timestamp(),
@@ -62,6 +94,13 @@ impl AuthSettings {
     }
 
     /// The user id of a valid, unexpired token.
+    /// When a valid session token expires.
+    pub fn expiry(&self, token: &str) -> Option<DateTime<Utc>> {
+        let validation = Validation::new(Algorithm::HS256);
+        let data = decode::<Claims>(token, &self.decoding, &validation).ok()?;
+        DateTime::from_timestamp(data.claims.exp, 0)
+    }
+
     pub fn verify(&self, token: &str) -> Option<Uuid> {
         let validation = Validation::new(Algorithm::HS256);
         let data = decode::<Claims>(token, &self.decoding, &validation).ok()?;
@@ -170,6 +209,11 @@ impl FromRequest for AuthUser {
             Ok(AuthUser(user))
         })
     }
+}
+
+/// The session token of a request: bearer, else cookie.
+pub fn session_token(req: &HttpRequest) -> Option<String> {
+    bearer_token(req).or_else(|| req.cookie(SESSION_COOKIE).map(|c| c.value().to_owned()))
 }
 
 fn bearer_token(req: &HttpRequest) -> Option<String> {

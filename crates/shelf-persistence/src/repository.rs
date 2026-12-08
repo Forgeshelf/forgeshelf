@@ -8,15 +8,15 @@ use sea_orm::{
 use serde_json::{Value, json};
 use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
 use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
-use shelf_core::model::GrantLevel;
 use shelf_core::model::{ForgeKind, PackageFormat};
+use shelf_core::model::{GrantLevel, SubjectKind};
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
     ReleaseRepository, Result, SourceRepository, UserRepository,
 };
 use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
-use shelf_core::user::{NewUser, User, UserUpdate};
+use shelf_core::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpdate};
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
@@ -53,7 +53,7 @@ impl SeaOrmRepository {
     }
 }
 
-fn user_from_row(row: user::Model) -> Result<User> {
+pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
     Ok(User {
         id: row.id,
         username: row.username,
@@ -63,6 +63,11 @@ fn user_from_row(row: user::Model) -> Result<User> {
         created_at: row.created_at,
         updated_at: row.updated_at,
         disabled_at: row.disabled_at,
+        external: match (row.provider, row.external_id) {
+            (Some(provider), Some(subject)) => Some(ExternalIdentity { provider, subject }),
+            _ => None,
+        },
+        role_pinned: row.role_pinned,
     })
 }
 
@@ -105,6 +110,9 @@ impl UserRepository for SeaOrmRepository {
             created_at: Set(now),
             updated_at: Set(now),
             disabled_at: Set(None),
+            provider: sea_orm::ActiveValue::Set(None),
+            external_id: sea_orm::ActiveValue::Set(None),
+            role_pinned: sea_orm::ActiveValue::Set(false),
         }
         .insert(&self.conn)
         .await
@@ -121,6 +129,71 @@ impl UserRepository for SeaOrmRepository {
             .into_iter()
             .map(user_from_row)
             .collect()
+    }
+
+    async fn find_user_by_external(&self, identity: &ExternalIdentity) -> Result<Option<User>> {
+        user::Entity::find()
+            .filter(user::Column::Provider.eq(identity.provider.as_str()))
+            .filter(user::Column::ExternalId.eq(identity.subject.as_str()))
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .map(user_from_row)
+            .transpose()
+    }
+
+    async fn create_external_user(&self, new: NewExternalUser) -> Result<User> {
+        let now = Utc::now();
+        let row = user::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            username: Set(new.username),
+            display_name: Set(new.display_name),
+            // No password: no hash matches the empty string.
+            password_hash: Set(String::new()),
+            role: Set(new.role.as_str().to_owned()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            disabled_at: Set(None),
+            provider: Set(Some(new.identity.provider)),
+            external_id: Set(Some(new.identity.subject)),
+            role_pinned: Set(false),
+        }
+        .insert(&self.conn)
+        .await
+        .map_err(map_db_err)?;
+        user_from_row(row)
+    }
+
+    async fn link_external_identity(
+        &self,
+        user_id: Uuid,
+        identity: Option<ExternalIdentity>,
+    ) -> Result<User> {
+        let row = user::Entity::find_by_id(user_id)
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let txn = self.begin_write().await?;
+        // Unlinked or linked elsewhere: the old provider's grants go.
+        if let Some(old) = row.provider.clone()
+            && identity.as_ref().is_none_or(|i| i.provider != old)
+        {
+            grant::Entity::delete_many()
+                .filter(grant::Column::SubjectKind.eq(SubjectKind::User.as_str()))
+                .filter(grant::Column::SubjectId.eq(user_id))
+                .filter(grant::Column::Origin.eq(old))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+        }
+        let mut active: user::ActiveModel = row.into();
+        active.provider = Set(identity.as_ref().map(|i| i.provider.clone()));
+        active.external_id = Set(identity.map(|i| i.subject));
+        active.updated_at = Set(Utc::now());
+        let row = active.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        user_from_row(row)
     }
 
     async fn update_user(
@@ -146,6 +219,9 @@ impl UserRepository for SeaOrmRepository {
         active.updated_at = Set(at);
         if let Some(hash) = update.password_hash {
             active.password_hash = Set(hash);
+        }
+        if let Some(pinned) = update.role_pinned {
+            active.role_pinned = Set(pinned);
         }
         user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
     }
@@ -177,9 +253,11 @@ impl AccessRepository for SeaOrmRepository {
     ) -> Result<()> {
         let subject = Subject::User(user);
         let txn = self.begin_write().await?;
+        // Grants given by hand only: those from a provider follow its rules.
         grant::Entity::delete_many()
             .filter(grant::Column::SubjectKind.eq(subject.kind().as_str()))
             .filter(grant::Column::SubjectId.eq(user))
+            .filter(grant::Column::Origin.eq("local"))
             .exec(&txn)
             .await
             .map_err(map_db_err)?;
@@ -193,6 +271,7 @@ impl AccessRepository for SeaOrmRepository {
                 object_id: Set(object.id()),
                 level: Set(level.as_str().to_owned()),
                 created_by: Set(Some(by)),
+                origin: sea_orm::ActiveValue::Set("local".into()),
                 created_at: Set(now),
             }
             .insert(&txn)

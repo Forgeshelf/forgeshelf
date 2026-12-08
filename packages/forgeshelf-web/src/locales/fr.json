@@ -36,7 +36,16 @@
     "password": "Mot de passe",
     "submit": "Se connecter",
     "invalid": "Nom d'utilisateur ou mot de passe invalide.",
-    "failed": "La connexion a échoué, réessayez."
+    "failed": "La connexion a échoué, réessayez.",
+    "with": "Se connecter avec {name}",
+    "orPassword": "ou avec un mot de passe",
+    "adminsOnly": "administrateurs : mot de passe",
+    "sso_denied": "La connexion a été annulée chez le fournisseur d’identité.",
+    "sso_failed": "La connexion par le fournisseur d’identité a échoué, réessayez.",
+    "sso_no_account": "Aucun compte ici pour cette identité. Demandez à un administrateur.",
+    "sso_unavailable": "Le fournisseur d’identité est injoignable pour le moment.",
+    "orDirectory": "ou avec votre compte {name}",
+    "directoryHint": "Connectez-vous avec votre compte {name}."
   },
   "user": {
     "menu": "Compte",
@@ -246,7 +255,8 @@
     "scope": "Dépôts",
     "scopeHint": "Vide pour tous les dépôts.",
     "everyRepository": "Tous les dépôts",
-    "deletedRepository": "dépôt supprimé"
+    "deletedRepository": "dépôt supprimé",
+    "externalLimit": "Votre compte vient d’un fournisseur d’identité : ses tokens expirent sous {n} jours."
   },
   "errors": {
     "server": {
@@ -322,6 +332,41 @@
       "read": "Lecture",
       "maintain": "Maintenance",
       "admin": "Admin"
+    },
+    "rolePinned": "Rôle fixé à la main",
+    "rolePinnedHint": "Les connexions par le fournisseur ne changent plus ce rôle d’après les règles de groupes.",
+    "providerGrants": "Venues des règles de groupes du fournisseur d’identité (mises à jour à chaque connexion) :",
+    "provider": "Se connecte avec {name}",
+    "identity": "Identité externe",
+    "identityHint": "L’identifiant stable du fournisseur : le sujet OpenID Connect (sub), ou l’identifiant numérique GitHub. Jamais l’email.",
+    "subject": "Sujet",
+    "link": "Lier",
+    "unlink": "Délier",
+    "linked": "« {name} » lié à {provider}.",
+    "unlinked": "« {name} » délié.",
+    "linkedTo": "Lié à {provider} : {subject}",
+    "noPasswordUnlink": "Définissez un mot de passe avant de délier : sinon personne ne pourrait plus se connecter."
+  },
+  "groupRules": {
+    "title": "Règles de groupes",
+    "intro": "Les personnes qui se connectent par un fournisseur d’identité reçoivent le rôle et les permissions que donnent leurs groupes, mis à jour à chaque connexion. Les permissions données à la main s’y ajoutent.",
+    "create": "Nouvelle règle",
+    "provider": "Fournisseur",
+    "group": "Groupe",
+    "groupHint": "Tel que le fournisseur l’envoie : nom du groupe (LDAP : son cn ou son DN complet), ou organisation/équipe avec GitHub",
+    "gives": "Donne",
+    "givesAdmin": "Rôle administrateur",
+    "kindGrant": "Une permission",
+    "none": "Aucune règle : les comptes d’un fournisseur n’ont aucune permission par eux-mêmes.",
+    "created": "Règle pour {group} ajoutée",
+    "deleted": "Règle pour {group} supprimée",
+    "deleteTitle": "Supprimer cette règle ?",
+    "deleteMessage": "Les membres de {group} perdent ce qu’elle donne à leur prochaine connexion.",
+    "providers": {
+      "oidc": "OpenID Connect",
+      "github": "GitHub",
+      "local": "à la main",
+      "ldap": "LDAP"
     }
   },
   "tasks": {

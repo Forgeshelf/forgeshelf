@@ -200,6 +200,7 @@ async fn me_lists_the_permissions_of_the_user() {
         object_id: Set(source),
         level: Set(GrantLevel::Maintain.as_str().into()),
         created_by: Set(None),
+        origin: sea_orm::ActiveValue::Set("local".into()),
         created_at: Set(Utc::now()),
     }
     .insert(repo.connection())
@@ -214,4 +215,250 @@ async fn me_lists_the_permissions_of_the_user() {
         "maintain"
     );
     assert_eq!(body["permissions"]["shelves"], json!({}));
+}
+
+#[actix_web::test]
+async fn accounts_without_password_cannot_sign_in_locally() {
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::{ExternalIdentity, NewExternalUser};
+    let repo = common::repo().await;
+    repo.create_external_user(NewExternalUser {
+        username: "sso".into(),
+        display_name: "SSO".into(),
+        role: shelf_core::model::Role::Admin,
+        identity: ExternalIdentity {
+            provider: "oidc".into(),
+            subject: "s".into(),
+        },
+    })
+    .await
+    .unwrap();
+    let app = common::app(repo).await;
+    for password in ["", "anything"] {
+        let resp = actix_web::test::call_service(
+            &app,
+            actix_web::test::TestRequest::post()
+                .uri("/api/v1/auth/login")
+                .set_json(serde_json::json!({"username": "sso", "password": password}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 401, "{password:?}");
+    }
+}
+
+#[actix_web::test]
+async fn the_session_endpoint_returns_the_session_of_the_cookie() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+    let cookie = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/session")
+            .cookie(cookie)
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["user"]["username"], "alice");
+    assert_eq!(body["user"]["provider"], Value::Null);
+    let expires: chrono::DateTime<Utc> = body["expiresAt"].as_str().unwrap().parse().unwrap();
+    assert!(expires > Utc::now() + chrono::Duration::minutes(50));
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/session")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 401);
+}
+
+#[actix_web::test]
+async fn local_login_may_be_kept_for_administrators() {
+    use actix_web::web;
+    let repo = common::repo().await;
+    common::create_user(&repo, "root", Role::Admin).await;
+    common::create_user(&repo, "bob", Role::User).await;
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap();
+    settings.local_login_admins_only = true;
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    assert_eq!(
+        test::call_service(&app, login("root", common::PASSWORD))
+            .await
+            .status(),
+        200
+    );
+    let resp = test::call_service(&app, login("bob", common::PASSWORD)).await;
+    assert_eq!(resp.status(), 401, "the same answer as a wrong password");
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/providers")
+            .to_request(),
+    )
+    .await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body,
+        json!({"providers": [], "localLogin": "admins", "directory": null})
+    );
+}
+
+#[actix_web::test]
+async fn accounts_from_a_provider_get_shorter_sessions_and_expiring_tokens() {
+    use actix_web::web;
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::ExternalIdentity;
+    let repo = common::repo().await;
+    common::create_user(&repo, "local", Role::Admin).await;
+    let linked = common::create_user(&repo, "linked", Role::Admin).await;
+    repo.link_external_identity(
+        linked.id,
+        Some(ExternalIdentity {
+            provider: "oidc".into(),
+            subject: "s".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 24).unwrap();
+    settings.external_ttl = chrono::Duration::hours(2);
+    settings.external_token_max_days = 30;
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+
+    let max_age = |resp: &actix_web::dev::ServiceResponse| {
+        session_cookie(resp).max_age().unwrap().whole_hours()
+    };
+    let resp = test::call_service(&app, login("local", common::PASSWORD)).await;
+    assert_eq!(max_age(&resp), 24);
+    let resp = test::call_service(&app, login("linked", common::PASSWORD)).await;
+    assert_eq!(max_age(&resp), 2);
+    let cookie = session_cookie(&resp);
+    let body: Value = test::read_body_json(resp).await;
+    let expires: chrono::DateTime<Utc> = body["expiresAt"].as_str().unwrap().parse().unwrap();
+    assert!(expires < Utc::now() + chrono::Duration::hours(3));
+    assert_eq!(body["user"]["tokenMaxDays"], 30);
+
+    let token = |days: Value| {
+        test::TestRequest::post()
+            .uri("/api/v1/read-tokens")
+            .cookie(cookie.clone())
+            .insert_header(("X-Forgeshelf-Csrf", "1"))
+            .set_json(json!({"name": "ci", "expiresInDays": days}))
+            .to_request()
+    };
+    assert_eq!(
+        test::call_service(&app, token(Value::Null)).await.status(),
+        400
+    );
+    assert_eq!(
+        test::call_service(&app, token(json!(31))).await.status(),
+        400
+    );
+    assert_eq!(
+        test::call_service(&app, token(json!(30))).await.status(),
+        201
+    );
+}
+
+#[actix_web::test]
+async fn local_accounts_go_first_and_an_unreachable_directory_says_so() {
+    use actix_web::web;
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let ldap = shelf_http::ldap::LdapAuth::new(shelf_http::ldap::LdapConfig {
+        // Nothing listens there.
+        url: "ldap://127.0.0.1:9".into(),
+        insecure: true,
+        bind_dn: "cn=svc".into(),
+        bind_password: "x".into(),
+        user_base: "dc=example".into(),
+        user_filter: "(uid={username})".into(),
+        subject_attribute: "entryUUID".into(),
+        username_attribute: "uid".into(),
+        name_attribute: "cn".into(),
+        email_attribute: "mail".into(),
+        group_attribute: "memberOf".into(),
+        name: "Corp".into(),
+        auto_create: true,
+        required_group: None,
+    });
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(
+                shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .app_data(web::Data::new(ldap))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    // A local account never asks the directory.
+    assert_eq!(
+        test::call_service(&app, login("alice", common::PASSWORD))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        test::call_service(&app, login("alice", "wrong"))
+            .await
+            .status(),
+        401
+    );
+    // Unknown here: the directory decides, and it is down.
+    assert_eq!(
+        test::call_service(&app, login("bob", "secret"))
+            .await
+            .status(),
+        503
+    );
+    // An empty password never reaches it.
+    assert_eq!(
+        test::call_service(&app, login("bob", "")).await.status(),
+        401
+    );
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/auth/providers")
+            .to_request(),
+    )
+    .await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["directory"], "Corp");
 }

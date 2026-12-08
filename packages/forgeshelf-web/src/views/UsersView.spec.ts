@@ -24,6 +24,10 @@ function user(username: string, overrides: Partial<ManagedUser> = {}): ManagedUs
     disabledAt: null,
     createdAt: new Date(Date.now() - 3_600_000).toISOString(),
     grants: [],
+    provider: null,
+    hasPassword: true,
+    rolePinned: false,
+    externalSubject: null,
     ...overrides,
   };
 }
@@ -36,6 +40,7 @@ async function mountView(users: ManagedUser[]) {
   vi.spyOn(client, 'listUsers').mockResolvedValue(users);
   vi.spyOn(client, 'listSources').mockResolvedValue([source]);
   vi.spyOn(client, 'listShelves').mockResolvedValue([shelf]);
+  vi.spyOn(client, 'listGroupRules').mockResolvedValue([]);
   const router = createRouter({ history: createMemoryHistory(), routes });
   await router.push('/users');
   const wrapper = mount(UsersView, {
@@ -106,5 +111,63 @@ describe('UsersView', () => {
     await flushPromises();
     expect(set).toHaveBeenCalledWith('bob', [{ object: 'shelf', id: 'sh1', level: 'read' }]);
     expect(wrapper.text()).toContain('Permissions of “bob” saved.');
+  });
+
+  it('keeps grants from a provider out of the editor and shows where they come from', async () => {
+    const set = vi.spyOn(client, 'setUserGrants').mockResolvedValue(user('carol'));
+    const wrapper = await mountView([
+      user('carol', {
+        provider: 'oidc',
+        hasPassword: false,
+        grants: [
+          { object: 'instance', level: 'maintain', origin: 'oidc' },
+          { object: 'shelf', id: 'sh1', level: 'read', origin: 'local' },
+        ],
+      }),
+    ]);
+    expect(wrapper.get('[data-test="user-carol"] [data-test="grants-summary"]').text()).toContain('(OpenID Connect)');
+    await wrapper.get('[data-test="user-carol"] [data-test="edit-grants"]').trigger('click');
+    expect(wrapper.get('[data-test="provider-grants"]').text()).toContain('OpenID Connect');
+    expect(wrapper.find('[data-test="grant-row-1"]').exists()).toBe(false);
+    await wrapper.get('[data-test="save-grants"]').trigger('click');
+    await flushPromises();
+    expect(set).toHaveBeenCalledWith('carol', [{ object: 'shelf', id: 'sh1', level: 'read' }]);
+  });
+
+  it('pins the role of an account from a provider', async () => {
+    const update = vi.spyOn(client, 'updateUser').mockResolvedValue(user('carol'));
+    const wrapper = await mountView([user('bob'), user('carol', { provider: 'oidc', hasPassword: false })]);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.find('[data-test="user-role-pinned"]').exists()).toBe(false);
+    await wrapper.get('[data-test="user-carol"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="user-role-pinned"] input').setValue(true);
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(update).toHaveBeenCalledWith('carol', { displayName: 'CAROL', role: 'user', disabled: false, rolePinned: true });
+  });
+
+  it('shows the provider of an account and links or unlinks an identity', async () => {
+    const link = vi
+      .spyOn(client, 'linkIdentity')
+      .mockResolvedValue(user('bob', { provider: 'oidc', externalSubject: 'sub-1' }));
+    const unlink = vi.spyOn(client, 'unlinkIdentity').mockResolvedValue(user('bob'));
+    const wrapper = await mountView([user('bob'), user('carol', { provider: 'oidc', hasPassword: false, externalSubject: 'c' })]);
+    expect(wrapper.get('[data-test="user-carol"] [data-test="user-provider"]').text()).toContain('OpenID Connect');
+    expect(wrapper.find('[data-test="user-bob"] [data-test="user-provider"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.get('[data-test="link-identity"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="identity-subject"] input').setValue(' sub-1 ');
+    await wrapper.get('[data-test="link-identity"]').trigger('click');
+    await flushPromises();
+    expect(link).toHaveBeenCalledWith('bob', 'oidc', 'sub-1');
+    expect(wrapper.get('[data-test="identity-linked"]').text()).toContain('sub-1');
+    await wrapper.get('[data-test="unlink-identity"]').trigger('click');
+    await flushPromises();
+    expect(unlink).toHaveBeenCalledWith('bob');
+
+    // Without a password, unlinking is not offered.
+    await wrapper.get('[data-test="user-carol"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.get('[data-test="unlink-identity"]').attributes('disabled')).toBeDefined();
   });
 });

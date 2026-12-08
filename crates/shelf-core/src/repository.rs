@@ -18,7 +18,7 @@ use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
 use crate::source::{PollRecord, Source, SourceInput};
 use crate::task::Task;
 use crate::token::{NewReadToken, ReadToken};
-use crate::user::{NewUser, User, UserUpdate};
+use crate::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpdate};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PersistenceError {
@@ -49,6 +49,18 @@ pub trait UserRepository: Send + Sync {
     async fn list_users(&self) -> Result<Vec<User>>;
     /// `NotFound` if the user is gone. Disabling keeps the first date.
     async fn update_user(&self, id: Uuid, update: UserUpdate, at: DateTime<Utc>) -> Result<User>;
+    /// The account linked to this external identity.
+    async fn find_user_by_external(&self, identity: &ExternalIdentity) -> Result<Option<User>>;
+    /// An account without password, linked to `identity`; `UniqueViolation`
+    /// when the user name or the identity is taken.
+    async fn create_external_user(&self, user: NewExternalUser) -> Result<User>;
+    /// Links an existing account to an external identity (`None` unlinks);
+    /// `UniqueViolation` when another account has it.
+    async fn link_external_identity(
+        &self,
+        user_id: Uuid,
+        identity: Option<ExternalIdentity>,
+    ) -> Result<User>;
 }
 
 /// Everything the permission layer loads into casbin.

@@ -84,6 +84,9 @@ async fn main() -> std::io::Result<()> {
         .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
     let mut auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
     auth.trust_proxy = config.trusted_proxy;
+    auth.local_login_admins_only = config.local_login_admins_only;
+    auth.external_ttl = chrono::Duration::hours(config.external_session_hours);
+    auth.external_token_max_days = config.external_token_max_days;
 
     let store = shelf_storage::BlobStore::open(&config.storage)
         .map_err(|e| fatal(format!("binary cache storage: {e}")))?;
@@ -130,6 +133,38 @@ async fn main() -> std::io::Result<()> {
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
+    let ldap_data = config.ldap.clone().map(|ldap| {
+        if ldap.insecure {
+            log::warn!(
+                "LDAP without TLS (FORGESHELF_LDAP_INSECURE): passwords cross the network in clear"
+            );
+        }
+        log::info!("sign-in against {} ({})", ldap.name, ldap.url);
+        web::Data::new(shelf_http::ldap::LdapAuth::new(ldap))
+    });
+    let github_data = match config.github_login.clone() {
+        Some(github) => {
+            log::info!("sign-in with GitHub ({})", github.web_url);
+            let public_url = config
+                .public_url
+                .clone()
+                .expect("checked with the configuration");
+            Some(web::Data::new(
+                shelf_http::github_login::GithubLogin::new(github, &public_url).map_err(fatal)?,
+            ))
+        }
+        None => None,
+    };
+    let oidc_data = config.oidc.clone().map(|oidc| {
+        log::info!("sign-in with {} ({})", oidc.name, oidc.issuer);
+        web::Data::new(shelf_http::oidc::OidcService::new(
+            oidc,
+            config
+                .public_url
+                .clone()
+                .expect("checked with the configuration"),
+        ))
+    });
     let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
     let policy_data = web::Data::new(config.cache_policy);
     let forge_data: web::Data<dyn shelf_forge::Forge> =
@@ -198,6 +233,13 @@ async fn main() -> std::io::Result<()> {
 
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
+    if let Some(ldap) = &ldap_data {
+        shelf_http::handlers::ldap::spawn_daily_check(
+            ldap.clone(),
+            repo.get_ref().clone(),
+            rbac.clone(),
+        );
+    }
     let auth = web::Data::new(auth);
     let throttle = web::Data::new(shelf_http::throttle::LoginThrottle::default());
 
@@ -226,6 +268,17 @@ async fn main() -> std::io::Result<()> {
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())
             .app_data(publisher_data.clone())
+            .configure(|cfg| {
+                if let Some(oidc) = &oidc_data {
+                    cfg.app_data(oidc.clone());
+                }
+                if let Some(github) = &github_data {
+                    cfg.app_data(github.clone());
+                }
+                if let Some(ldap) = &ldap_data {
+                    cfg.app_data(ldap.clone());
+                }
+            })
             .configure(|cfg| {
                 // Registered only when polling is on: handlers take an
                 // `Option<Data<PollTrigger>>`.

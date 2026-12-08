@@ -5,8 +5,12 @@ import type {
   CacheStats,
   CreatedReadToken,
   Environment,
+  AuthProviders,
   Grant,
+  GroupRule,
+  GroupRuleInput,
   ManagedUser,
+  RuleProvider,
   NewUserInput,
   UserUpdate,
   EventsSummary,
@@ -75,6 +79,16 @@ export class ForgeshelfClient {
   /** The signed-in user. 401 without a valid session. */
   me(): Promise<User> {
     return this.request<User>('/api/v1/auth/me');
+  }
+
+  /** The current session, as `login` returns it: picks up a session opened through a provider. */
+  session(): Promise<LoginResponse> {
+    return this.request<LoginResponse>('/api/v1/auth/session');
+  }
+
+  /** The sign-in buttons to show, and whether everyone may sign in with a password (public). */
+  authProviders(): Promise<AuthProviders> {
+    return this.request<AuthProviders>('/api/v1/auth/providers');
   }
 
   /** Close the session: the server clears its cookie. */
@@ -297,7 +311,32 @@ export class ForgeshelfClient {
     });
   }
 
-  /** Replaces every grant of the user. */
+  /** Rules from identity provider groups to a role or grants (administrators). */
+  listGroupRules(): Promise<GroupRule[]> {
+    return this.request<GroupRule[]>('/api/v1/group-rules');
+  }
+
+  createGroupRule(input: GroupRuleInput): Promise<GroupRule> {
+    return this.request<GroupRule>('/api/v1/group-rules', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  deleteGroupRule(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/group-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Links an account to an external identity, which then signs in to it. */
+  linkIdentity(id: string, provider: RuleProvider, subject: string): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/identity`, {
+      method: 'PUT',
+      body: JSON.stringify({ provider, subject }),
+    });
+  }
+
+  unlinkIdentity(id: string): Promise<ManagedUser> {
+    return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/identity`, { method: 'DELETE' });
+  }
+
+  /** Replaces the grants given by hand; those from provider rules stay. */
   setUserGrants(id: string, grants: Grant[]): Promise<ManagedUser> {
     return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/grants`, {
       method: 'PUT',

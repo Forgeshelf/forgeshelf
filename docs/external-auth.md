@@ -1,5 +1,7 @@
 # External sign-in: LDAP, OIDC and OAuth2
 
+> **Status**: OIDC, GitHub and direct LDAP sign-in are available (settings in [configuration.md](configuration.md)); `task test:oidc` runs OIDC end to end against Dex, `task test:ldap` LDAP against lldap, both in podman. Group rules are edited on the Users page (API in [reference.md](reference.md)); with GitHub, groups are organizations (`acme`) and teams (`acme/ops`).
+
 Exploration for phase 8b: can Forgeshelf accounts come from an identity provider, and how? This document covers what exists today, the options, how identities would map to roles and grants, the security points, and closes with a recommendation and its tasks.
 
 ## Today

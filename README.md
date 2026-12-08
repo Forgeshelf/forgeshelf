@@ -9,7 +9,7 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
 - **Environments**: pin a state as `prod`, promote it or roll it back, with metadata dated and signed again.
-- **Web interface**: sources with GitHub search, repositories with copy-ready install commands and QR codes, users and permissions, read tokens, live tasks, cache statistics, notifications.
+- **Web interface**: sources with GitHub search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, live tasks, cache statistics, notifications.
 - **Operations**: webhook, ntfy and email notifications; Prometheus metrics and readiness probe; Docker images; SQLite or PostgreSQL.
 
 ## Quick start
@@ -32,7 +32,7 @@ Then sign in as `admin`, add a source such as `cli/cli`, and copy the install co
 | [docs/clients.md](docs/clients.md) | apt, dnf and F-Droid configuration, anonymous or with a read token; channels and environments |
 | [docs/configuration.md](docs/configuration.md) | Every setting, secrets and signing keys |
 | [docs/reference.md](docs/reference.md) | How it works, and the HTTP API |
-| [docs/external-auth.md](docs/external-auth.md) | Exploration: LDAP, OIDC and OAuth2 sign-in |
+| [docs/external-auth.md](docs/external-auth.md) | Sign-in with OIDC, GitHub and LDAP: design, group rules, security |
 | [docs/PLAN.md](docs/PLAN.md) | Design plan and task list (French) |
 
 ## Repository layout
@@ -62,6 +62,8 @@ task lint             # cargo fmt --check, clippy, type-check, taplo
 task test             # cargo test (SQLite) + vitest
 task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
+task test:oidc        # OIDC sign-in end to end against Dex (podman)
+task test:ldap        # LDAP sign-in end to end against lldap (podman)
 task audit            # cargo audit + bun audit
 task                  # list every task
 ```

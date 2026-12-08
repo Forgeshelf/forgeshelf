@@ -38,3 +38,27 @@ test('an administrator creates a maintainer, who sees only what they may use', a
   await expect(page.getByRole('link', { name: 'Read tokens' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0);
 });
+
+test('an administrator links an account to an identity provider subject', async ({ page }) => {
+  const username = `linked-${Date.now()}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Users' }).click();
+  await page.getByTestId('create-user').click();
+  const first = page.getByTestId('user-username').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(username);
+  await page.getByTestId('user-password').getByLabel('Password').fill('e2e password');
+  await page.getByTestId('save-user').click();
+  const row = page.getByTestId(`user-${username}`);
+  await expect(row).toBeVisible();
+
+  await row.getByTestId('edit-user').click();
+  await page.getByTestId('identity-subject').getByRole('textbox').fill(`sub-${username}`);
+  await page.getByTestId('link-identity').click();
+  await expect(page.getByTestId('identity-linked')).toContainText(`sub-${username}`);
+  await expect(row.getByTestId('user-provider')).toContainText('OpenID Connect');
+
+  await page.getByTestId('unlink-identity').click();
+  await expect(page.getByTestId('link-identity')).toBeVisible();
+  await expect(row.getByTestId('user-provider')).toHaveCount(0);
+});

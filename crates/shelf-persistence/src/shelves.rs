@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::SeaOrmRepository;
 use crate::db::{map_db_err, parse_enum};
 use crate::entity::{
-    environment, environment_version, grant, shelf, shelf_source, signing_key, snapshot,
+    environment, environment_version, grant, group_rule, shelf, shelf_source, signing_key, snapshot,
 };
 
 fn from_row(row: shelf::Model) -> Result<Shelf> {
@@ -170,6 +170,12 @@ impl ShelfRepository for SeaOrmRepository {
         grant::Entity::delete_many()
             .filter(grant::Column::ObjectKind.eq(ObjectKind::Shelf.as_str()))
             .filter(grant::Column::ObjectId.eq(shelf_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        group_rule::Entity::delete_many()
+            .filter(group_rule::Column::ObjectKind.eq(ObjectKind::Shelf.as_str()))
+            .filter(group_rule::Column::ObjectId.eq(shelf_id))
             .exec(&txn)
             .await
             .map_err(map_db_err)?;

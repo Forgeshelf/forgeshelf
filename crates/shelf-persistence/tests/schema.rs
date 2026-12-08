@@ -69,6 +69,9 @@ async fn insert_user(conn: &DatabaseConnection) -> user::Model {
         created_at: Set(now),
         updated_at: Set(now),
         disabled_at: Set(None),
+        provider: sea_orm::ActiveValue::Set(None),
+        external_id: sea_orm::ActiveValue::Set(None),
+        role_pinned: sea_orm::ActiveValue::Set(false),
     }
     .insert(conn)
     .await
@@ -230,6 +233,7 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
         object_id: Set(apt.id),
         level: Set(GrantLevel::Read.as_str().into()),
         created_by: Set(Some(admin.id)),
+        origin: sea_orm::ActiveValue::Set("local".into()),
         created_at: Set(now),
     }
     .insert(conn)
@@ -282,6 +286,7 @@ async fn grants_are_unique_per_subject_and_object(conn: &DatabaseConnection) {
         object_id: Set(shelf_id),
         level: Set(GrantLevel::Read.as_str().into()),
         created_by: Set(None),
+        origin: sea_orm::ActiveValue::Set("local".into()),
         created_at: Set(Utc::now()),
     };
     anonymous_read().insert(conn).await.unwrap();

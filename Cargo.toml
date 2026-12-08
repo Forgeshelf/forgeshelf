@@ -70,6 +70,11 @@ tar = { version = "0.4.46", default-features = false }
 pgp = "0.22.0"
 sha2 = "0.11.3"
 hmac = "0.13.0"
+ldap3 = { version = "0.12.1", default-features = false, features = [
+  "tls-rustls-aws-lc-rs",
+] }
+openidconnect = { version = "4.1.0", default-features = false }
+http = "1.6.0"
 lettre = { version = "0.11.26", default-features = false, features = [
   "builder",
   "smtp-transport",

@@ -57,6 +57,12 @@ export default defineStore('auth', {
       this.expiresAt = session.expiresAt;
       this.user = session.user;
     },
+    /** Take up the session a provider sign-in opened (the cookie is set). */
+    async resume(): Promise<void> {
+      const session = await client.session();
+      this.expiresAt = session.expiresAt;
+      this.user = session.user;
+    },
     /** Reload the user (role or name may have changed). A 401 logs out
      *  through the client's unauthorized handler. */
     async refresh(): Promise<void> {

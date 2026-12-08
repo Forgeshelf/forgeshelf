@@ -57,9 +57,18 @@ pub struct UserView {
     display_name: String,
     role: &'static str,
     permissions: PermissionsView,
+    /// Identity provider of an external account; null for local ones.
+    provider: Option<String>,
+    /// Read tokens this user creates must expire within this many days;
+    /// null: no limit.
+    token_max_days: Option<u32>,
 }
 
-async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, ApiError> {
+async fn user_view(
+    repo: &SeaOrmRepository,
+    settings: &AuthSettings,
+    user: &User,
+) -> Result<UserView, ApiError> {
     let grants = repo.list_grants().await?;
     Ok(UserView {
         id: user.id,
@@ -67,6 +76,11 @@ async fn user_view(repo: &SeaOrmRepository, user: &User) -> Result<UserView, Api
         display_name: user.display_name.clone(),
         role: user.role.as_str(),
         permissions: Permissions::of(Subject::User(user.id), user.is_admin(), &grants).into(),
+        provider: user.external.as_ref().map(|e| e.provider.clone()),
+        token_max_days: user
+            .external
+            .is_some()
+            .then_some(settings.external_token_max_days),
     })
 }
 
@@ -81,7 +95,11 @@ pub struct LoginResponse {
 /// The session cookie: httpOnly, same-site only, scoped to the API, and
 /// `Secure` when the request came over HTTPS (directly or through the
 /// trusted proxy).
-fn session_cookie(req: &HttpRequest, value: String, max_age: chrono::Duration) -> Cookie<'static> {
+pub(crate) fn session_cookie(
+    req: &HttpRequest,
+    value: String,
+    max_age: chrono::Duration,
+) -> Cookie<'static> {
     let secure = req.connection_info().scheme() == "https";
     Cookie::build(SESSION_COOKIE, value)
         .path("/api")
@@ -115,6 +133,8 @@ pub async fn login(
     repo: web::Data<SeaOrmRepository>,
     settings: web::Data<AuthSettings>,
     throttle: web::Data<LoginThrottle>,
+    rbac: web::Data<crate::rbac::Rbac>,
+    ldap: Option<web::Data<crate::ldap::LdapAuth>>,
     body: web::Json<LoginRequest>,
 ) -> Result<HttpResponse, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
@@ -127,28 +147,64 @@ pub async fn login(
     }
     let user = repo.find_user_by_username(username.trim()).await?;
 
+    // Unknown here, or an account of the directory: the directory decides.
+    // Local accounts keep precedence over a namesake in the directory.
+    if let Some(ldap) = &ldap
+        && user.as_ref().is_none_or(|u| {
+            u.external
+                .as_ref()
+                .is_some_and(|e| e.provider == crate::ldap::PROVIDER)
+        })
+    {
+        let signed_in =
+            crate::handlers::ldap::sign_in(ldap, &repo, &rbac, username.trim(), &password).await?;
+        let Some(user) = signed_in.filter(|u| !u.is_disabled()) else {
+            throttle.record_failure(&username, &address);
+            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+        };
+        throttle.record_success(&username);
+        let (token, expires_at) = settings.issue_for(&user)?;
+        return Ok(HttpResponse::Ok()
+            .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
+            .json(LoginResponse {
+                expires_at,
+                user: user_view(&repo, &settings, &user).await?,
+            }));
+    }
+
     // Hash on blocking threads: argon2 takes tens of milliseconds by design.
+    // Unknown user, or external account without password: the dummy hash,
+    // so the answer takes as long either way.
     let hash = user
         .as_ref()
+        .filter(|u| u.has_password())
         .map_or_else(|| DUMMY_HASH.clone(), |u| u.password_hash.clone());
     let valid = web::block(move || verify_password(&password, &hash))
         .await
         .map_err(|e| ApiError::Internal(format!("password check: {e}")))?;
 
     let user = match user {
-        Some(user) if valid && !user.is_disabled() => user,
+        // FORGESHELF_LOCAL_LOGIN=admins: the same answer as a wrong password.
+        Some(user)
+            if valid
+                && user.has_password()
+                && !user.is_disabled()
+                && (user.is_admin() || !settings.local_login_admins_only) =>
+        {
+            user
+        }
         _ => {
             throttle.record_failure(&username, &address);
             return Err(ApiError::unauthorized(BAD_CREDENTIALS));
         }
     };
     throttle.record_success(&username);
-    let (token, expires_at) = settings.issue(user.id)?;
+    let (token, expires_at) = settings.issue_for(&user)?;
     Ok(HttpResponse::Ok()
-        .cookie(session_cookie(&req, token, settings.ttl()))
+        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
         .json(LoginResponse {
             expires_at,
-            user: user_view(&repo, &user).await?,
+            user: user_view(&repo, &settings, &user).await?,
         }))
 }
 
@@ -163,10 +219,28 @@ pub async fn logout(req: HttpRequest) -> HttpResponse {
         .finish()
 }
 
+/// `GET /api/v1/auth/session`: the current session, as `login` answers;
+/// the sign-in page picks up a session opened through a provider with it.
+pub async fn session(
+    req: HttpRequest,
+    auth: AuthUser,
+    repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
+) -> Result<web::Json<LoginResponse>, ApiError> {
+    let expires_at = crate::auth::session_token(&req)
+        .and_then(|t| settings.expiry(&t))
+        .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
+    Ok(web::Json(LoginResponse {
+        expires_at,
+        user: user_view(&repo, &settings, &auth.0).await?,
+    }))
+}
+
 /// `GET /api/v1/auth/me`: the user and their permissions.
 pub async fn me(
     auth: AuthUser,
     repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
 ) -> Result<web::Json<UserView>, ApiError> {
-    Ok(web::Json(user_view(&repo, &auth.0).await?))
+    Ok(web::Json(user_view(&repo, &settings, &auth.0).await?))
 }

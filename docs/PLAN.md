@@ -273,13 +273,13 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 
 ### Phase 8b — Authentification externe (≈ 2 j d'exploration, puis ≈ 8 j : OIDC 4 j, GitHub 2 j, LDAP 2 j)
 - [x] 8b.1 Explorer la connexion via LDAP, OIDC et OAuth2 : bibliothèques Rust disponibles, correspondance des groupes et claims avec les rôles et les grants casbin, création des comptes à la première connexion, cohabitation avec les comptes locaux, impact sur les tokens de lecture ; conclure par une recommandation et un découpage en tâches — voir [`external-auth.md`](external-auth.md) : OIDC d'abord, puis GitHub, LDAP direct à la demande
-- [ ] 8b.2 Préparer le schéma : `users.provider` et `external_id`, mot de passe facultatif, `grants.origin` ; refuser la connexion locale aux comptes sans mot de passe
-- [ ] 8b.3 Implémenter la connexion OIDC (découverte, code + PKCE + nonce, contrôle de l'ID token, session habituelle), la création au premier login avec groupe requis facultatif, et les tests (fournisseur simulé, Dex en podman : `task test:oidc`)
-- [ ] 8b.4 Écrire les règles groupe → rôle et grants (API et page Utilisateurs), appliquées à chaque connexion avec l'origine des grants, et le rôle épinglé à la main
-- [ ] 8b.5 Adapter la page de connexion et les comptes : bouton du fournisseur, `FORGESHELF_LOCAL_LOGIN`, fournisseur affiché, liaison d'un compte local à une identité externe
-- [ ] 8b.6 Gérer les départs : durée de session des comptes externes, expiration obligatoire de leurs tokens de lecture
-- [ ] 8b.7 Ajouter la connexion GitHub (application OAuth, règles par organisation et équipe)
-- [ ] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
+- [x] 8b.2 Préparer le schéma : `users.provider` et `external_id`, mot de passe facultatif, `grants.origin` ; refuser la connexion locale aux comptes sans mot de passe
+- [x] 8b.3 Implémenter la connexion OIDC (découverte, code + PKCE + nonce, contrôle de l'ID token, session habituelle), la création au premier login avec groupe requis facultatif, et les tests (fournisseur simulé, Dex en podman : `task test:oidc`)
+- [x] 8b.4 Écrire les règles groupe → rôle et grants (API et page Utilisateurs), appliquées à chaque connexion avec l'origine des grants, et le rôle épinglé à la main
+- [x] 8b.5 Adapter la page de connexion et les comptes : bouton du fournisseur, `FORGESHELF_LOCAL_LOGIN`, fournisseur affiché, liaison d'un compte local à une identité externe
+- [x] 8b.6 Gérer les départs : durée de session des comptes externes, expiration obligatoire de leurs tokens de lecture
+- [x] 8b.7 Ajouter la connexion GitHub (application OAuth, règles par organisation et équipe)
+- [x] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
 
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
 - [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)

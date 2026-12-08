@@ -36,7 +36,16 @@
     "password": "Password",
     "submit": "Sign in",
     "invalid": "Invalid username or password.",
-    "failed": "Sign-in failed, try again."
+    "failed": "Sign-in failed, try again.",
+    "with": "Sign in with {name}",
+    "orPassword": "or with a password",
+    "adminsOnly": "administrators: password",
+    "sso_denied": "Sign-in was cancelled at the identity provider.",
+    "sso_failed": "Sign-in through the identity provider failed, try again.",
+    "sso_no_account": "No account here for this identity. Ask an administrator.",
+    "sso_unavailable": "The identity provider cannot be reached right now.",
+    "orDirectory": "or with your {name} account",
+    "directoryHint": "Sign in with your {name} account."
   },
   "user": {
     "menu": "Account",
@@ -246,7 +255,8 @@
     "scope": "Repositories",
     "scopeHint": "Leave empty for every repository.",
     "everyRepository": "Every repository",
-    "deletedRepository": "deleted repository"
+    "deletedRepository": "deleted repository",
+    "externalLimit": "Your account comes from an identity provider: its tokens expire within {n} days."
   },
   "errors": {
     "server": {
@@ -322,6 +332,41 @@
       "read": "Read",
       "maintain": "Maintain",
       "admin": "Admin"
+    },
+    "rolePinned": "Role set by hand",
+    "rolePinnedHint": "Sign-ins through the provider leave this role alone instead of setting it from group rules.",
+    "providerGrants": "From the identity provider’s group rules (updated at each sign-in):",
+    "provider": "Signs in with {name}",
+    "identity": "External identity",
+    "identityHint": "The provider’s stable identifier: the OpenID Connect subject (sub), or the numeric GitHub id. Never the email.",
+    "subject": "Subject",
+    "link": "Link",
+    "unlink": "Unlink",
+    "linked": "“{name}” linked to {provider}.",
+    "unlinked": "“{name}” unlinked.",
+    "linkedTo": "Linked to {provider}: {subject}",
+    "noPasswordUnlink": "Set a password before unlinking: nobody could sign in otherwise."
+  },
+  "groupRules": {
+    "title": "Group rules",
+    "intro": "People signing in through an identity provider get the role and permissions their groups give, updated at each sign-in. Permissions given by hand add to them.",
+    "create": "New rule",
+    "provider": "Provider",
+    "group": "Group",
+    "groupHint": "As the provider sends it: group name (LDAP: its cn or full DN), or organization/team with GitHub",
+    "gives": "Gives",
+    "givesAdmin": "Administrator role",
+    "kindGrant": "A permission",
+    "none": "No rule: accounts from a provider get no permission by themselves.",
+    "created": "Rule for {group} added",
+    "deleted": "Rule for {group} deleted",
+    "deleteTitle": "Delete this rule?",
+    "deleteMessage": "Members of {group} lose what it gives at their next sign-in.",
+    "providers": {
+      "oidc": "OpenID Connect",
+      "github": "GitHub",
+      "local": "by hand",
+      "ldap": "LDAP"
     }
   },
   "tasks": {

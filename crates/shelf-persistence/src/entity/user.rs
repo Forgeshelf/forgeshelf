@@ -14,6 +14,12 @@ pub struct Model {
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
     pub disabled_at: Option<DateTimeUtc>,
+    /// Identity provider of an external account; null for local ones.
+    pub provider: Option<String>,
+    /// The provider's stable subject for the account.
+    pub external_id: Option<String>,
+    /// A role set by hand, which sign-ins through a provider leave alone.
+    pub role_pinned: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

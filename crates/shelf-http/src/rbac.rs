@@ -50,7 +50,14 @@ impl Rbac {
                 .into_iter()
                 .filter_map(|shelf| shelf.implicit_grant()),
         );
-        let policies: Vec<Vec<String>> = grants.iter().flat_map(expand).collect();
+        // The same grant may come from several origins (by hand, from a
+        // provider): casbin refuses a batch holding a duplicate.
+        let policies: Vec<Vec<String>> = grants
+            .iter()
+            .flat_map(expand)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
 
         let mut enforcer = self.enforcer.write().await;
         enforcer.clear_policy().await?;

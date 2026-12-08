@@ -5,6 +5,7 @@ mod cache_entries;
 pub mod db;
 pub mod entity;
 mod environments;
+mod group_rules;
 pub mod migration;
 mod notifications;
 mod package_index;

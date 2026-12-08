@@ -214,3 +214,59 @@ async fn grants_are_replaced_and_apply_at_once() {
         test::call_service(&app, req(Method::PUT, &grants, &viewer_t, Some(json!([])))).await;
     assert_eq!(resp.status(), 403);
 }
+
+#[actix_web::test]
+async fn administrators_link_and_unlink_external_identities() {
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::{ExternalIdentity, NewExternalUser};
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let bob = common::create_user(&repo, "bob", Role::User).await;
+    let sso = repo
+        .create_external_user(NewExternalUser {
+            username: "sso".into(),
+            display_name: "SSO".into(),
+            role: Role::User,
+            identity: ExternalIdentity {
+                provider: "oidc".into(),
+                subject: "taken".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let (admin_t, bob_t) = (common::token(&admin), common::token(&bob));
+    let app = common::app(repo.clone()).await;
+    let uri = format!("/api/v1/users/{}/identity", bob.id);
+    let link = |subject: &str| json!({"provider": "oidc", "subject": subject});
+
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &bob_t, Some(link("s1")))).await;
+    assert_eq!(resp.status(), 403);
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin_t, Some(link(" s1 ")))).await;
+    assert_eq!(resp.status(), 200);
+    let user: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        (user["provider"].as_str(), user["externalSubject"].as_str()),
+        (Some("oidc"), Some("s1"))
+    );
+    assert_eq!(user["hasPassword"], true);
+
+    for (body, status) in [
+        (link("taken"), 409),
+        (link(""), 400),
+        (json!({"provider": "saml", "subject": "x"}), 400),
+    ] {
+        let resp =
+            test::call_service(&app, req(Method::PUT, &uri, &admin_t, Some(body.clone()))).await;
+        assert_eq!(resp.status(), status, "{body}");
+    }
+
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
+    assert_eq!(resp.status(), 200);
+    let user: Value = test::read_body_json(resp).await;
+    assert_eq!(user["provider"], Value::Null);
+
+    // Without a password, unlinking would lock the account.
+    let uri = format!("/api/v1/users/{}/identity", sso.id);
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
+    assert_eq!(resp.status(), 400);
+}

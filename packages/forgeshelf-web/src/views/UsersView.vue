@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { Grant, GrantLevel, ManagedUser, Role, Shelf, Source } from '@forgeshelf/client';
+import type { Grant, GrantLevel, ManagedUser, Role, RuleProvider, Shelf, Source } from '@forgeshelf/client';
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import GroupRules from '@/components/GroupRules.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
@@ -46,7 +47,7 @@ onMounted(load);
 
 const accountOpen = ref(false);
 const editing = ref<ManagedUser | null>(null);
-const form = ref({ username: '', displayName: '', password: '', role: 'user' as Role, disabled: false });
+const form = ref({ username: '', displayName: '', password: '', role: 'user' as Role, disabled: false, rolePinned: false });
 const saving = ref(false);
 const accountError = ref<string | null>(null);
 
@@ -61,7 +62,7 @@ const accountValid = computed(
 
 function openCreate() {
   editing.value = null;
-  form.value = { username: '', displayName: '', password: '', role: 'user', disabled: false };
+  form.value = { username: '', displayName: '', password: '', role: 'user', disabled: false, rolePinned: false };
   accountError.value = null;
   accountOpen.value = true;
 }
@@ -74,7 +75,9 @@ function openEdit(user: ManagedUser) {
     password: '',
     role: user.role,
     disabled: user.disabledAt !== null,
+    rolePinned: user.rolePinned,
   };
+  identity.value = { provider: 'oidc', subject: '' };
   accountError.value = null;
   accountOpen.value = true;
 }
@@ -90,6 +93,7 @@ async function saveAccount() {
         role: f.role,
         disabled: f.disabled,
         ...(f.password ? { password: f.password } : {}),
+        ...(editing.value.provider ? { rolePinned: f.rolePinned } : {}),
       });
       notify(t('users.saved', { name: editing.value.username }));
     } else {
@@ -107,6 +111,47 @@ async function saveAccount() {
     accountError.value = errorMessage(e, t);
   } finally {
     saving.value = false;
+  }
+}
+
+// --- external identity (in the account dialog) -------------------------
+
+const identity = ref({ provider: 'oidc' as RuleProvider, subject: '' });
+const linking = ref(false);
+
+function providerName(provider: string): string {
+  return t(`groupRules.providers.${provider}`);
+}
+
+async function linkIdentity() {
+  if (!editing.value) return;
+  linking.value = true;
+  accountError.value = null;
+  try {
+    const user = await client.linkIdentity(editing.value.id, identity.value.provider, identity.value.subject.trim());
+    editing.value = user;
+    notify(t('users.linked', { name: user.username, provider: providerName(identity.value.provider) }));
+    await load();
+  } catch (e) {
+    accountError.value = errorMessage(e, t);
+  } finally {
+    linking.value = false;
+  }
+}
+
+async function unlinkIdentity() {
+  if (!editing.value) return;
+  linking.value = true;
+  accountError.value = null;
+  try {
+    const user = await client.unlinkIdentity(editing.value.id);
+    editing.value = user;
+    notify(t('users.unlinked', { name: user.username }));
+    await load();
+  } catch (e) {
+    accountError.value = errorMessage(e, t);
+  } finally {
+    linking.value = false;
   }
 }
 
@@ -131,10 +176,20 @@ const targets = computed(() => [
 ]);
 const levelItems = computed(() => LEVELS.map((l) => ({ value: l, title: t(`users.level.${l}`) })));
 
+/** Grants given by hand: the only ones the dialog edits. */
+function localGrants(user: ManagedUser): Grant[] {
+  return user.grants.filter((g) => (g.origin ?? 'local') === 'local');
+}
+/** Grants from a provider's group rules, shown read-only. */
+const providerGrants = computed(() =>
+  (grantsUser.value?.grants ?? []).filter((g) => (g.origin ?? 'local') !== 'local')
+);
+
 function openGrants(user: ManagedUser) {
   grantsUser.value = user;
-  instanceLevel.value = user.grants.find((g) => g.object === 'instance')?.level ?? null;
-  rows.value = user.grants
+  const local = localGrants(user);
+  instanceLevel.value = local.find((g) => g.object === 'instance')?.level ?? null;
+  rows.value = local
     .filter((g) => g.object !== 'instance')
     .map((g) => ({ target: `${g.object}:${g.id}`, level: g.level }));
   grantsError.value = null;
@@ -175,7 +230,13 @@ function targetName(grant: Grant): string {
 function summary(user: ManagedUser): string {
   if (user.role === 'admin') return t('users.everything');
   if (user.grants.length === 0) return t('users.noGrant');
-  return user.grants.map((g) => `${targetName(g)} · ${t(`users.level.${g.level}`)}`).join(', ');
+  return user.grants.map(grantLabel).join(', ');
+}
+
+function grantLabel(g: Grant): string {
+  const label = `${targetName(g)} · ${t(`users.level.${g.level}`)}`;
+  const origin = g.origin ?? 'local';
+  return origin === 'local' ? label : `${label} (${t(`groupRules.providers.${origin}`)})`;
 }
 </script>
 
@@ -208,6 +269,16 @@ function summary(user: ManagedUser): string {
           <td>
             <div class="font-weight-medium">{{ user.displayName }}</div>
             <div class="text-body-2 text-medium-emphasis">{{ user.username }}</div>
+            <v-chip
+              v-if="user.provider"
+              size="x-small"
+              variant="tonal"
+              prepend-icon="mdi-account-key"
+              class="mt-1"
+              data-test="user-provider"
+            >
+              {{ t('users.provider', { name: providerName(user.provider) }) }}
+            </v-chip>
           </td>
           <td>
             <v-chip size="small" variant="tonal" :color="user.role === 'admin' ? 'accent-text' : undefined">
@@ -301,6 +372,64 @@ function summary(user: ManagedUser): string {
             :disabled="isSelf"
             data-test="user-disabled"
           />
+          <v-switch
+            v-if="editing?.provider"
+            v-model="form.rolePinned"
+            color="accent"
+            :label="t('users.rolePinned')"
+            :hint="t('users.rolePinnedHint')"
+            persistent-hint
+            data-test="user-role-pinned"
+          />
+          <template v-if="editing">
+            <v-divider class="my-4" />
+            <div class="text-subtitle-2 mb-1">{{ t('users.identity') }}</div>
+            <p class="text-body-2 text-medium-emphasis mb-3">{{ t('users.identityHint') }}</p>
+            <div v-if="editing.provider" class="d-flex align-center ga-2" data-test="identity-linked">
+              <span class="text-body-2 flex-grow-1">
+                {{ t('users.linkedTo', { provider: providerName(editing.provider), subject: editing.externalSubject ?? '' }) }}
+              </span>
+              <v-btn
+                variant="tonal"
+                color="error"
+                :loading="linking"
+                :disabled="!editing.hasPassword"
+                data-test="unlink-identity"
+                @click="unlinkIdentity"
+              >
+                {{ t('users.unlink') }}
+              </v-btn>
+            </div>
+            <p v-if="editing.provider && !editing.hasPassword" class="text-caption text-medium-emphasis mt-1">
+              {{ t('users.noPasswordUnlink') }}
+            </p>
+            <div v-if="!editing.provider" class="d-flex ga-2 align-start">
+              <v-select
+                v-model="identity.provider"
+                :items="(['oidc', 'github', 'ldap'] as RuleProvider[]).map((p) => ({ value: p, title: providerName(p) }))"
+                :label="t('groupRules.provider')"
+                style="max-width: 11rem"
+                data-test="identity-provider"
+              />
+              <v-text-field
+                v-model="identity.subject"
+                :label="t('users.subject')"
+                maxlength="255"
+                class="flex-grow-1"
+                data-test="identity-subject"
+              />
+              <v-btn
+                variant="tonal"
+                class="mt-2"
+                :loading="linking"
+                :disabled="!identity.subject.trim()"
+                data-test="link-identity"
+                @click="linkIdentity"
+              >
+                {{ t('users.link') }}
+              </v-btn>
+            </div>
+          </template>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
@@ -318,6 +447,9 @@ function summary(user: ManagedUser): string {
       <v-card-text>
         <v-alert v-if="grantsError" type="error" variant="tonal" class="mb-4">{{ grantsError }}</v-alert>
         <p class="text-body-2 text-medium-emphasis mb-4">{{ t('users.grantsIntro') }}</p>
+        <v-alert v-if="providerGrants.length" variant="tonal" density="compact" class="mb-4" data-test="provider-grants">
+          {{ t('users.providerGrants') }} {{ providerGrants.map(grantLabel).join(', ') }}
+        </v-alert>
         <v-select
           v-model="instanceLevel"
           :items="[{ value: null, title: t('users.level.none') }, ...levelItems]"
@@ -345,6 +477,8 @@ function summary(user: ManagedUser): string {
       </v-card-actions>
     </v-card>
   </v-dialog>
+
+  <GroupRules v-if="!loading && !loadError" :targets="targets" @notify="notify" />
 
   <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="4000" data-test="snackbar">{{ snackbar.text }}</v-snackbar>
 </template>

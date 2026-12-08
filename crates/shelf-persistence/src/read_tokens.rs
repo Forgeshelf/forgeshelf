@@ -67,6 +67,7 @@ impl ReadTokenRepository for SeaOrmRepository {
                 object_id: Set(object.id()),
                 level: Set(GrantLevel::Read.as_str().into()),
                 created_by: Set(Some(new.created_by)),
+                origin: sea_orm::ActiveValue::Set("local".into()),
                 created_at: Set(now),
             }
             .insert(&txn)

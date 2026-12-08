@@ -64,6 +64,12 @@ impl std::fmt::Debug for Config {
             .field("public_url", &self.public_url)
             .field("smtp", &self.smtp)
             .field("source_shelves", &self.source_shelves)
+            .field("oidc", &self.oidc)
+            .field("local_login_admins_only", &self.local_login_admins_only)
+            .field("github_login", &self.github_login)
+            .field("ldap", &self.ldap)
+            .field("external_session_hours", &self.external_session_hours)
+            .field("external_token_max_days", &self.external_token_max_days)
             .finish()
     }
 }
@@ -166,6 +172,21 @@ pub struct Config {
     /// `FORGESHELF_SOURCE_SHELVES`: one shelf per source at
     /// `/gh/{owner}/{repo}/…` (on by default; `0` turns them off).
     pub source_shelves: bool,
+    /// `FORGESHELF_OIDC_*`: sign-in with an OpenID Connect provider.
+    pub oidc: Option<crate::oidc::OidcConfig>,
+    /// `FORGESHELF_LOCAL_LOGIN=admins`: only administrators sign in with a
+    /// password (`all` by default).
+    pub local_login_admins_only: bool,
+    /// `FORGESHELF_GITHUB_LOGIN_*`: sign-in with GitHub (OAuth app).
+    pub github_login: Option<crate::github_login::GithubLoginConfig>,
+    /// `FORGESHELF_LDAP_*`: sign-in against an LDAP directory.
+    pub ldap: Option<crate::ldap::LdapConfig>,
+    /// `FORGESHELF_EXTERNAL_SESSION_HOURS`: session lifetime of accounts
+    /// linked to an identity provider (8 by default).
+    pub external_session_hours: i64,
+    /// `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS`: read tokens of such accounts
+    /// must expire within this many days (90 by default).
+    pub external_token_max_days: u32,
 }
 
 /// Where release emails leave from.
@@ -332,6 +353,51 @@ impl Config {
             )
         });
 
+        let oidc = oidc_config(&lookup, public_url.as_deref())?;
+        let github_login = github_login_config(&lookup, public_url.as_deref())?;
+        let ldap = ldap_config(&lookup)?;
+        let local_login_admins_only = match lookup("FORGESHELF_LOCAL_LOGIN")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("" | "all") => false,
+            Some("admins") => true,
+            Some(other) => {
+                return Err(format!(
+                    "FORGESHELF_LOCAL_LOGIN must be all or admins, not {other:?}"
+                ));
+            }
+        };
+
+        let external_session_hours = match lookup("FORGESHELF_EXTERNAL_SESSION_HOURS").filter(|v| !v.trim().is_empty()) {
+            None => 8,
+            Some(raw) => raw
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|h| (1..=MAX_JWT_TTL_HOURS).contains(h))
+                .ok_or_else(|| {
+                    format!(
+                        "FORGESHELF_EXTERNAL_SESSION_HOURS must be between 1 and {MAX_JWT_TTL_HOURS}, got {raw:?}"
+                    )
+                })?,
+        };
+        let external_token_max_days = match lookup("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS")
+            .filter(|v| !v.trim().is_empty())
+        {
+            None => 90,
+            Some(raw) => raw
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|d| (1..=3650).contains(d))
+                .ok_or_else(|| {
+                    format!(
+                        "FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS must be between 1 and 3650, got {raw:?}"
+                    )
+                })?,
+        };
+
         let config = Self {
             bind_addr,
             database_url,
@@ -350,6 +416,12 @@ impl Config {
             public_url,
             smtp,
             source_shelves,
+            oidc,
+            local_login_admins_only,
+            github_login,
+            ldap,
+            external_session_hours,
+            external_token_max_days,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -374,6 +446,149 @@ impl Config {
             ))
         }
     }
+}
+
+/// `FORGESHELF_OIDC_ISSUER`, `_CLIENT_ID` and `_CLIENT_SECRET` together, plus
+/// `_NAME`, `_GROUPS_CLAIM`, `_AUTO_CREATE`, `_REQUIRED_GROUP`, `_SCOPES`.
+fn oidc_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+    public_url: Option<&str>,
+) -> Result<Option<crate::oidc::OidcConfig>, String> {
+    let get = |key: &str| {
+        lookup(&format!("FORGESHELF_OIDC_{key}"))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let (issuer, client_id, client_secret) = match (
+        get("ISSUER"),
+        get("CLIENT_ID"),
+        get("CLIENT_SECRET"),
+    ) {
+        (None, None, None) => return Ok(None),
+        (Some(i), Some(c), Some(s)) => (i, c, s),
+        _ => {
+            return Err(
+                "FORGESHELF_OIDC_ISSUER, FORGESHELF_OIDC_CLIENT_ID and FORGESHELF_OIDC_CLIENT_SECRET go together"
+                    .to_owned(),
+            );
+        }
+    };
+    if public_url.is_none() {
+        return Err(
+            "FORGESHELF_OIDC_* needs FORGESHELF_PUBLIC_URL: the provider sends users back to it"
+                .to_owned(),
+        );
+    }
+    Ok(Some(crate::oidc::OidcConfig {
+        issuer,
+        client_id,
+        client_secret,
+        name: get("NAME").unwrap_or_else(|| "SSO".to_owned()),
+        groups_claim: get("GROUPS_CLAIM").unwrap_or_else(|| "groups".to_owned()),
+        auto_create: parse_flag(get("AUTO_CREATE").as_deref()),
+        required_group: get("REQUIRED_GROUP"),
+        scopes: get("SCOPES")
+            .unwrap_or_else(|| "profile email".to_owned())
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    }))
+}
+
+/// `FORGESHELF_GITHUB_LOGIN_CLIENT_ID` and `_CLIENT_SECRET` together, plus
+/// `_AUTO_CREATE`, `_REQUIRED_GROUP`, `_URL` and `_API_URL` (Enterprise).
+fn github_login_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+    public_url: Option<&str>,
+) -> Result<Option<crate::github_login::GithubLoginConfig>, String> {
+    let get = |key: &str| {
+        lookup(&format!("FORGESHELF_GITHUB_LOGIN_{key}"))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let (client_id, client_secret) = match (get("CLIENT_ID"), get("CLIENT_SECRET")) {
+        (None, None) => return Ok(None),
+        (Some(id), Some(secret)) => (id, secret),
+        _ => {
+            return Err(
+                "FORGESHELF_GITHUB_LOGIN_CLIENT_ID and FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET go together".to_owned(),
+            );
+        }
+    };
+    if public_url.is_none() {
+        return Err(
+            "FORGESHELF_GITHUB_LOGIN_* needs FORGESHELF_PUBLIC_URL: GitHub sends users back to it"
+                .to_owned(),
+        );
+    }
+    let url = |key: &str, default: &str| -> Result<String, String> {
+        let value = get(key).unwrap_or_else(|| default.to_owned());
+        reqwest::Url::parse(&value).map_err(|e| format!("FORGESHELF_GITHUB_LOGIN_{key}: {e}"))?;
+        Ok(value.trim_end_matches('/').to_owned())
+    };
+    Ok(Some(crate::github_login::GithubLoginConfig {
+        client_id,
+        client_secret,
+        auto_create: parse_flag(get("AUTO_CREATE").as_deref()),
+        required_group: get("REQUIRED_GROUP"),
+        web_url: url("URL", "https://github.com")?,
+        api_url: url("API_URL", "https://api.github.com")?,
+    }))
+}
+
+/// `FORGESHELF_LDAP_URL`, `_BIND_DN`, `_BIND_PASSWORD` and `_USER_BASE`
+/// together, plus the attribute names, `_USER_FILTER`, `_NAME`,
+/// `_AUTO_CREATE`, `_REQUIRED_GROUP` and `_INSECURE` (tests only).
+fn ldap_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<crate::ldap::LdapConfig>, String> {
+    let get = |key: &str| {
+        lookup(&format!("FORGESHELF_LDAP_{key}"))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let (url, bind_dn, bind_password, user_base) = match (
+        get("URL"),
+        get("BIND_DN"),
+        get("BIND_PASSWORD"),
+        get("USER_BASE"),
+    ) {
+        (None, None, None, None) => return Ok(None),
+        (Some(u), Some(d), Some(p), Some(b)) => (u, d, p, b),
+        _ => {
+            return Err(
+                "FORGESHELF_LDAP_URL, _BIND_DN, _BIND_PASSWORD and _USER_BASE go together"
+                    .to_owned(),
+            );
+        }
+    };
+    if !(url.starts_with("ldaps://") || url.starts_with("ldap://")) {
+        return Err(format!(
+            "FORGESHELF_LDAP_URL must be ldaps:// or ldap:// (StartTLS), not {url:?}"
+        ));
+    }
+    let user_filter =
+        get("USER_FILTER").unwrap_or_else(|| "(&(objectClass=person)(uid={username}))".to_owned());
+    if !user_filter.contains("{username}") {
+        return Err("FORGESHELF_LDAP_USER_FILTER must contain {username}".to_owned());
+    }
+    let attr = |key: &str, default: &str| get(key).unwrap_or_else(|| default.to_owned());
+    Ok(Some(crate::ldap::LdapConfig {
+        url,
+        insecure: parse_flag(get("INSECURE").as_deref()),
+        bind_dn,
+        bind_password,
+        user_base,
+        user_filter,
+        subject_attribute: attr("SUBJECT_ATTRIBUTE", "entryUUID"),
+        username_attribute: attr("USERNAME_ATTRIBUTE", "uid"),
+        name_attribute: attr("NAME_ATTRIBUTE", "cn"),
+        email_attribute: attr("EMAIL_ATTRIBUTE", "mail"),
+        group_attribute: attr("GROUP_ATTRIBUTE", "memberOf"),
+        name: attr("NAME", "LDAP"),
+        auto_create: parse_flag(get("AUTO_CREATE").as_deref()),
+        required_group: get("REQUIRED_GROUP"),
+    }))
 }
 
 /// `1234`, `512M`, `50G`, `1T` (powers of 1024; an optional `B` or `iB`).
@@ -423,6 +638,131 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn external_accounts_get_short_sessions_and_tokens() {
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(
+            (c.external_session_hours, c.external_token_max_days),
+            (8, 90)
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_EXTERNAL_SESSION_HOURS", "2"),
+            ("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS", "30"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (c.external_session_hours, c.external_token_max_days),
+            (2, 30)
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_SESSION_HOURS", "0")]).is_err());
+        // Compose passes unset variables as empty strings.
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_EXTERNAL_SESSION_HOURS", "")])
+                .unwrap()
+                .external_session_hours,
+            8
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS", "forever")]).is_err());
+    }
+
+    #[test]
+    fn github_login_settings_go_together_and_hide_the_secret() {
+        assert!(config(&[DB, JWT]).unwrap().github_login.is_none());
+        let gh = [
+            ("FORGESHELF_GITHUB_LOGIN_CLIENT_ID", "Iv1.abc"),
+            ("FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET", "gh-s3cret"),
+            ("FORGESHELF_GITHUB_LOGIN_REQUIRED_GROUP", "acme/ops"),
+        ];
+        let mut vars = vec![DB, JWT, ("FORGESHELF_PUBLIC_URL", "https://pkg.example")];
+        vars.extend(gh);
+        let c = config(&vars).unwrap();
+        let g = c.github_login.as_ref().unwrap();
+        assert_eq!(
+            (g.web_url.as_str(), g.api_url.as_str()),
+            ("https://github.com", "https://api.github.com")
+        );
+        assert_eq!(g.required_group.as_deref(), Some("acme/ops"));
+        assert!(!g.auto_create);
+        assert!(!format!("{c:?}").contains("gh-s3cret"));
+        let mut without_url = vec![DB, JWT];
+        without_url.extend(gh);
+        assert!(config(&without_url).is_err());
+        assert!(config(&[DB, JWT, ("FORGESHELF_GITHUB_LOGIN_CLIENT_ID", "x")]).is_err());
+    }
+
+    #[test]
+    fn ldap_settings_go_together_and_hide_the_password() {
+        assert!(config(&[DB, JWT]).unwrap().ldap.is_none());
+        let ldap = [
+            ("FORGESHELF_LDAP_URL", "ldaps://ldap.example:636"),
+            ("FORGESHELF_LDAP_BIND_DN", "cn=svc,dc=example,dc=org"),
+            ("FORGESHELF_LDAP_BIND_PASSWORD", "ld4p-s3cret"),
+            ("FORGESHELF_LDAP_USER_BASE", "ou=people,dc=example,dc=org"),
+        ];
+        let mut vars = vec![DB, JWT];
+        vars.extend(ldap);
+        let c = config(&vars).unwrap();
+        let l = c.ldap.as_ref().unwrap();
+        assert_eq!(
+            (l.subject_attribute.as_str(), l.group_attribute.as_str()),
+            ("entryUUID", "memberOf")
+        );
+        assert!(!l.insecure && !l.auto_create);
+        assert!(!format!("{c:?}").contains("ld4p-s3cret"));
+        assert!(config(&[DB, JWT, ("FORGESHELF_LDAP_URL", "ldaps://x")]).is_err());
+        let mut bad = vars.clone();
+        bad[2] = ("FORGESHELF_LDAP_URL", "http://ldap.example");
+        assert!(config(&bad).is_err());
+        let mut no_placeholder = vars.clone();
+        no_placeholder.push(("FORGESHELF_LDAP_USER_FILTER", "(uid=alice)"));
+        assert!(config(&no_placeholder).is_err());
+    }
+
+    #[test]
+    fn local_login_is_all_or_admins() {
+        assert!(!config(&[DB, JWT]).unwrap().local_login_admins_only);
+        assert!(
+            config(&[DB, JWT, ("FORGESHELF_LOCAL_LOGIN", "Admins")])
+                .unwrap()
+                .local_login_admins_only
+        );
+        assert!(
+            !config(&[DB, JWT, ("FORGESHELF_LOCAL_LOGIN", "all")])
+                .unwrap()
+                .local_login_admins_only
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_LOCAL_LOGIN", "none")]).is_err());
+    }
+
+    #[test]
+    fn oidc_settings_go_together_and_need_the_public_url() {
+        assert!(config(&[DB, JWT]).unwrap().oidc.is_none());
+        let oidc = [
+            ("FORGESHELF_OIDC_ISSUER", "https://sso.example/realms/main"),
+            ("FORGESHELF_OIDC_CLIENT_ID", "forgeshelf"),
+            ("FORGESHELF_OIDC_CLIENT_SECRET", "cl1ent-s3cret"),
+            ("FORGESHELF_OIDC_AUTO_CREATE", "1"),
+        ];
+        let mut vars = vec![DB, JWT, ("FORGESHELF_PUBLIC_URL", "https://pkg.example")];
+        vars.extend(oidc);
+        let c = config(&vars).unwrap();
+        let o = c.oidc.as_ref().unwrap();
+        assert!(o.auto_create);
+        assert_eq!(o.groups_claim, "groups");
+        assert_eq!(o.scopes, ["profile", "email"]);
+        assert!(!format!("{c:?}").contains("cl1ent-s3cret"));
+        let mut without_url = vec![DB, JWT];
+        without_url.extend(oidc);
+        assert!(
+            config(&without_url)
+                .unwrap_err()
+                .contains("FORGESHELF_PUBLIC_URL")
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_OIDC_ISSUER", "https://x")]).is_err());
+    }
 
     #[test]
     fn smtp_settings_go_together_and_hide_their_password() {

@@ -1616,3 +1616,213 @@ mod shelf_crud {
         ));
     }
 }
+
+mod external_accounts {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+    use shelf_core::access::Object;
+    use shelf_core::model::{GrantLevel, Role};
+    use shelf_core::repository::{AccessRepository, PersistenceError, UserRepository};
+    use shelf_core::user::{ExternalIdentity, NewExternalUser};
+    use shelf_persistence::entity::grant;
+    use uuid::Uuid;
+
+    use super::{admin, repo};
+
+    fn identity(subject: &str) -> ExternalIdentity {
+        ExternalIdentity {
+            provider: "oidc".into(),
+            subject: subject.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn external_accounts_are_found_by_identity_only() {
+        let repo = repo().await;
+        let ext = repo
+            .create_external_user(NewExternalUser {
+                username: "alice".into(),
+                display_name: "Alice".into(),
+                role: Role::User,
+                identity: identity("sub-1"),
+            })
+            .await
+            .unwrap();
+        assert!(!ext.has_password());
+        assert_eq!(ext.external, Some(identity("sub-1")));
+        assert_eq!(
+            repo.find_user_by_external(&identity("sub-1"))
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            ext.id
+        );
+        assert!(
+            repo.find_user_by_external(&identity("sub-2"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // One account per identity.
+        let again = NewExternalUser {
+            username: "alice2".into(),
+            display_name: "A".into(),
+            role: Role::User,
+            identity: identity("sub-1"),
+        };
+        assert!(matches!(
+            repo.create_external_user(again).await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+
+        // A local account linked, then unlinked.
+        let local = repo.create_user(admin()).await.unwrap();
+        let linked = repo
+            .link_external_identity(local.id, Some(identity("sub-9")))
+            .await
+            .unwrap();
+        assert!(linked.has_password(), "linking keeps the password");
+        assert_eq!(
+            repo.find_user_by_external(&identity("sub-9"))
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            local.id
+        );
+        assert!(matches!(
+            repo.link_external_identity(local.id, Some(identity("sub-1")))
+                .await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+        let unlinked = repo.link_external_identity(local.id, None).await.unwrap();
+        assert!(unlinked.external.is_none());
+    }
+
+    #[tokio::test]
+    async fn grants_from_a_provider_survive_editing_by_hand() {
+        let repo = repo().await;
+        let user = repo.create_user(admin()).await.unwrap();
+        grant::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            subject_kind: Set("user".into()),
+            subject_id: Set(user.id),
+            object_kind: Set("instance".into()),
+            object_id: Set(Uuid::nil()),
+            level: Set("maintain".into()),
+            created_by: Set(None),
+            origin: Set("oidc".into()),
+            created_at: Set(chrono::Utc::now()),
+        }
+        .insert(repo.connection())
+        .await
+        .unwrap();
+        repo.replace_user_grants(user.id, vec![(Object::Instance, GrantLevel::Read)], user.id)
+            .await
+            .unwrap();
+        let mut levels: Vec<_> = repo
+            .list_grants()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|g| g.level.as_str())
+            .collect();
+        levels.sort();
+        assert_eq!(levels, ["maintain", "read"]);
+    }
+}
+
+mod group_rules {
+    use shelf_core::access::Object;
+    use shelf_core::group_rule::{ProviderAccess, RuleGives};
+    use shelf_core::model::{GrantLevel, Role};
+    use shelf_core::repository::{AccessRepository, UserRepository};
+    use shelf_core::user::UserUpdate;
+
+    use super::{admin, repo};
+
+    #[tokio::test]
+    async fn rules_are_kept_and_removed() {
+        let repo = repo().await;
+        let admin_rule = repo
+            .create_group_rule("oidc", "admins", RuleGives::Admin)
+            .await
+            .unwrap();
+        repo.create_group_rule(
+            "oidc",
+            "dev",
+            RuleGives::Grant(Object::Instance, GrantLevel::Read),
+        )
+        .await
+        .unwrap();
+        let rules = repo.list_group_rules().await.unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].group, "admins");
+        assert_eq!(
+            rules[1].gives,
+            RuleGives::Grant(Object::Instance, GrantLevel::Read)
+        );
+        assert!(repo.delete_group_rule(admin_rule.id).await.unwrap());
+        assert!(!repo.delete_group_rule(admin_rule.id).await.unwrap());
+        assert_eq!(repo.list_group_rules().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn provider_access_replaces_its_own_grants_and_respects_a_pinned_role() {
+        let repo = repo().await;
+        let mut new = admin();
+        new.role = Role::User;
+        let user = repo.create_user(new).await.unwrap();
+        repo.replace_user_grants(user.id, vec![(Object::Instance, GrantLevel::Read)], user.id)
+            .await
+            .unwrap();
+
+        let access = ProviderAccess {
+            role: Role::Admin,
+            grants: vec![(Object::Instance, GrantLevel::Maintain)],
+        };
+        let updated = repo
+            .apply_provider_access(user.id, "oidc", &access)
+            .await
+            .unwrap();
+        assert_eq!(updated.role, Role::Admin);
+        let origins = |grants: Vec<(shelf_core::access::Grant, String)>| {
+            let mut out: Vec<_> = grants
+                .into_iter()
+                .map(|(g, o)| format!("{o}:{}", g.level.as_str()))
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(
+            origins(repo.list_grants_with_origin().await.unwrap()),
+            ["local:read", "oidc:maintain"]
+        );
+
+        // Next sign-in: no group any more; the role pinned by hand stays.
+        repo.update_user(
+            user.id,
+            UserUpdate {
+                display_name: updated.display_name.clone(),
+                role: Role::Admin,
+                disabled: false,
+                password_hash: None,
+                role_pinned: Some(true),
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let again = repo
+            .apply_provider_access(user.id, "oidc", &ProviderAccess::default())
+            .await
+            .unwrap();
+        assert_eq!(again.role, Role::Admin);
+        assert!(again.role_pinned);
+        assert_eq!(
+            origins(repo.list_grants_with_origin().await.unwrap()),
+            ["local:read"]
+        );
+        assert_eq!(repo.list_grants().await.unwrap().len(), 1);
+    }
+}

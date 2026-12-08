@@ -10,11 +10,14 @@ use crate::handlers::error::ApiError;
 pub mod auth;
 pub mod cache;
 pub mod config;
+pub mod github_login;
 pub mod handlers;
 pub mod icons;
 pub mod janitor;
+pub mod ldap;
 pub mod metrics;
 pub mod notify;
+pub mod oidc;
 pub mod rbac;
 pub mod request_id;
 pub mod signing;
@@ -82,7 +85,20 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     web::scope("/auth")
                         .route("/login", web::post().to(handlers::auth::login))
                         .route("/logout", web::post().to(handlers::auth::logout))
-                        .route("/me", web::get().to(handlers::auth::me)),
+                        .route("/me", web::get().to(handlers::auth::me))
+                        .route("/session", web::get().to(handlers::auth::session))
+                        .route("/providers", web::get().to(handlers::oidc::providers))
+                        .route("/oidc/start", web::get().to(handlers::oidc::start))
+                        .route("/oidc/callback", web::get().to(handlers::oidc::callback))
+                        .route(
+                            "/github/start",
+                            web::get().to(handlers::github_login::start),
+                        )
+                        .route(
+                            "/github/callback",
+                            web::get().to(handlers::github_login::callback),
+                        )
+                        .route("/ldap/check", web::post().to(handlers::ldap::check)),
                 )
                 .route("/events", web::get().to(handlers::events::list))
                 .route("/events/summary", web::get().to(handlers::events::summary))
@@ -151,11 +167,25 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}/test", web::post().to(handlers::notifications::test)),
                 )
                 .service(
+                    web::scope("/group-rules")
+                        .route("", web::get().to(handlers::group_rules::list))
+                        .route("", web::post().to(handlers::group_rules::create))
+                        .route("/{id}", web::delete().to(handlers::group_rules::delete)),
+                )
+                .service(
                     web::scope("/users")
                         .route("", web::get().to(handlers::users::list))
                         .route("", web::post().to(handlers::users::create))
                         .route("/{id}", web::put().to(handlers::users::update))
-                        .route("/{id}/grants", web::put().to(handlers::users::set_grants)),
+                        .route("/{id}/grants", web::put().to(handlers::users::set_grants))
+                        .route(
+                            "/{id}/identity",
+                            web::put().to(handlers::users::link_identity),
+                        )
+                        .route(
+                            "/{id}/identity",
+                            web::delete().to(handlers::users::unlink_identity),
+                        ),
                 )
                 .service(
                     web::scope("/sources")

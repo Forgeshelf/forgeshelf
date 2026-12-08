@@ -7,6 +7,7 @@ pub mod access;
 pub mod cache;
 pub mod environment;
 pub mod event;
+pub mod group_rule;
 pub mod model;
 pub mod notify;
 pub mod package;
