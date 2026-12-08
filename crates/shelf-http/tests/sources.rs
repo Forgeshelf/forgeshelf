@@ -42,6 +42,7 @@ async fn grant(repo: &SeaOrmRepository, user: Uuid, object: Object, level: Grant
         object_id: Set(object.id()),
         level: Set(level.as_str().into()),
         created_by: Set(None),
+        origin: sea_orm::ActiveValue::Set("local".into()),
         created_at: Set(Utc::now()),
     }
     .insert(repo.connection())

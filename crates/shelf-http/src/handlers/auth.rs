@@ -128,15 +128,18 @@ pub async fn login(
     let user = repo.find_user_by_username(username.trim()).await?;
 
     // Hash on blocking threads: argon2 takes tens of milliseconds by design.
+    // Unknown user, or external account without password: the dummy hash,
+    // so the answer takes as long either way.
     let hash = user
         .as_ref()
+        .filter(|u| u.has_password())
         .map_or_else(|| DUMMY_HASH.clone(), |u| u.password_hash.clone());
     let valid = web::block(move || verify_password(&password, &hash))
         .await
         .map_err(|e| ApiError::Internal(format!("password check: {e}")))?;
 
     let user = match user {
-        Some(user) if valid && !user.is_disabled() => user,
+        Some(user) if valid && user.has_password() && !user.is_disabled() => user,
         _ => {
             throttle.record_failure(&username, &address);
             return Err(ApiError::unauthorized(BAD_CREDENTIALS));

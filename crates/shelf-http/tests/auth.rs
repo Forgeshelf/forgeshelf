@@ -200,6 +200,7 @@ async fn me_lists_the_permissions_of_the_user() {
         object_id: Set(source),
         level: Set(GrantLevel::Maintain.as_str().into()),
         created_by: Set(None),
+        origin: sea_orm::ActiveValue::Set("local".into()),
         created_at: Set(Utc::now()),
     }
     .insert(repo.connection())
@@ -214,4 +215,34 @@ async fn me_lists_the_permissions_of_the_user() {
         "maintain"
     );
     assert_eq!(body["permissions"]["shelves"], json!({}));
+}
+
+#[actix_web::test]
+async fn accounts_without_password_cannot_sign_in_locally() {
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::{ExternalIdentity, NewExternalUser};
+    let repo = common::repo().await;
+    repo.create_external_user(NewExternalUser {
+        username: "sso".into(),
+        display_name: "SSO".into(),
+        role: shelf_core::model::Role::Admin,
+        identity: ExternalIdentity {
+            provider: "oidc".into(),
+            subject: "s".into(),
+        },
+    })
+    .await
+    .unwrap();
+    let app = common::app(repo).await;
+    for password in ["", "anything"] {
+        let resp = actix_web::test::call_service(
+            &app,
+            actix_web::test::TestRequest::post()
+                .uri("/api/v1/auth/login")
+                .set_json(serde_json::json!({"username": "sso", "password": password}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 401, "{password:?}");
+    }
 }

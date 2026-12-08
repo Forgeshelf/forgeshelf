@@ -1616,3 +1616,118 @@ mod shelf_crud {
         ));
     }
 }
+
+mod external_accounts {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+    use shelf_core::access::Object;
+    use shelf_core::model::{GrantLevel, Role};
+    use shelf_core::repository::{AccessRepository, PersistenceError, UserRepository};
+    use shelf_core::user::{ExternalIdentity, NewExternalUser};
+    use shelf_persistence::entity::grant;
+    use uuid::Uuid;
+
+    use super::{admin, repo};
+
+    fn identity(subject: &str) -> ExternalIdentity {
+        ExternalIdentity {
+            provider: "oidc".into(),
+            subject: subject.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn external_accounts_are_found_by_identity_only() {
+        let repo = repo().await;
+        let ext = repo
+            .create_external_user(NewExternalUser {
+                username: "alice".into(),
+                display_name: "Alice".into(),
+                role: Role::User,
+                identity: identity("sub-1"),
+            })
+            .await
+            .unwrap();
+        assert!(!ext.has_password());
+        assert_eq!(ext.external, Some(identity("sub-1")));
+        assert_eq!(
+            repo.find_user_by_external(&identity("sub-1"))
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            ext.id
+        );
+        assert!(
+            repo.find_user_by_external(&identity("sub-2"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // One account per identity.
+        let again = NewExternalUser {
+            username: "alice2".into(),
+            display_name: "A".into(),
+            role: Role::User,
+            identity: identity("sub-1"),
+        };
+        assert!(matches!(
+            repo.create_external_user(again).await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+
+        // A local account linked, then unlinked.
+        let local = repo.create_user(admin()).await.unwrap();
+        let linked = repo
+            .link_external_identity(local.id, Some(identity("sub-9")))
+            .await
+            .unwrap();
+        assert!(linked.has_password(), "linking keeps the password");
+        assert_eq!(
+            repo.find_user_by_external(&identity("sub-9"))
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            local.id
+        );
+        assert!(matches!(
+            repo.link_external_identity(local.id, Some(identity("sub-1")))
+                .await,
+            Err(PersistenceError::UniqueViolation(_))
+        ));
+        let unlinked = repo.link_external_identity(local.id, None).await.unwrap();
+        assert!(unlinked.external.is_none());
+    }
+
+    #[tokio::test]
+    async fn grants_from_a_provider_survive_editing_by_hand() {
+        let repo = repo().await;
+        let user = repo.create_user(admin()).await.unwrap();
+        grant::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            subject_kind: Set("user".into()),
+            subject_id: Set(user.id),
+            object_kind: Set("instance".into()),
+            object_id: Set(Uuid::nil()),
+            level: Set("maintain".into()),
+            created_by: Set(None),
+            origin: Set("oidc".into()),
+            created_at: Set(chrono::Utc::now()),
+        }
+        .insert(repo.connection())
+        .await
+        .unwrap();
+        repo.replace_user_grants(user.id, vec![(Object::Instance, GrantLevel::Read)], user.id)
+            .await
+            .unwrap();
+        let mut levels: Vec<_> = repo
+            .list_grants()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|g| g.level.as_str())
+            .collect();
+        levels.sort();
+        assert_eq!(levels, ["maintain", "read"]);
+    }
+}

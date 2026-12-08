@@ -42,6 +42,10 @@ pub struct UserAdminView {
     disabled_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     grants: Vec<GrantView>,
+    /// Identity provider of an external account; null for local ones.
+    provider: Option<String>,
+    /// False for external accounts: they cannot sign in with a password.
+    has_password: bool,
 }
 
 fn view(user: User, grants: &[Grant]) -> UserAdminView {
@@ -56,6 +60,8 @@ fn view(user: User, grants: &[Grant]) -> UserAdminView {
                 level: g.level.as_str().to_owned(),
             })
             .collect(),
+        provider: user.external.as_ref().map(|e| e.provider.clone()),
+        has_password: user.has_password(),
         id: user.id,
         username: user.username,
         display_name: user.display_name,

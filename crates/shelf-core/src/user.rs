@@ -15,9 +15,26 @@ pub struct User {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub disabled_at: Option<DateTime<Utc>>,
+    /// The identity provider of an external account, and its subject there.
+    pub external: Option<ExternalIdentity>,
+}
+
+/// Who an external account is at its provider: never matched by user name
+/// or email, only by this pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIdentity {
+    /// `oidc`, `github`…
+    pub provider: String,
+    /// The provider's stable subject (`sub`, numeric id…).
+    pub subject: String,
 }
 
 impl User {
+    /// External accounts have no password: local sign-in is refused.
+    pub fn has_password(&self) -> bool {
+        !self.password_hash.is_empty()
+    }
+
     pub fn is_admin(&self) -> bool {
         self.role == Role::Admin
     }
@@ -44,4 +61,13 @@ pub struct UserUpdate {
     pub disabled: bool,
     /// A new password (Argon2id PHC string); None keeps the current one.
     pub password_hash: Option<String>,
+}
+
+/// Input of `UserRepository::create_external_user`.
+#[derive(Debug, Clone)]
+pub struct NewExternalUser {
+    pub username: String,
+    pub display_name: String,
+    pub role: Role,
+    pub identity: ExternalIdentity,
 }

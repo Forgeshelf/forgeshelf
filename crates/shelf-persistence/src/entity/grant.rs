@@ -12,6 +12,8 @@ pub struct Model {
     pub object_id: Uuid,
     pub level: String,
     pub created_by: Option<Uuid>,
+    /// `local` for grants given by hand, else the provider that gave them.
+    pub origin: String,
     pub created_at: DateTimeUtc,
 }
 

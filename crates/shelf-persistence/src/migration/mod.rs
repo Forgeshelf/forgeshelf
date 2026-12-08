@@ -10,6 +10,7 @@ mod m0007_signing_key_kind;
 mod m0008_notification_channels;
 mod m0009_environments;
 mod m0010_source_shelves;
+mod m0011_external_accounts;
 
 pub struct Migrator;
 
@@ -27,6 +28,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0008_notification_channels::Migration),
             Box::new(m0009_environments::Migration),
             Box::new(m0010_source_shelves::Migration),
+            Box::new(m0011_external_accounts::Migration),
         ]
     }
 }
