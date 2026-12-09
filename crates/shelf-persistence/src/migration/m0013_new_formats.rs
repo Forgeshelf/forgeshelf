@@ -1,5 +1,6 @@
 //! The default shelf of each format added after the first version
-//! (Alpine), as the first migration created those of apt, rpm and F-Droid.
+//! (Alpine, Arch), as the first migration created those of apt, rpm and
+//! F-Droid.
 
 use sea_orm::ConnectionTrait;
 use sea_orm_migration::prelude::*;
@@ -10,7 +11,7 @@ use uuid::Uuid;
 pub struct Migration;
 
 /// Formats whose default shelf this migration creates.
-const FORMATS: [ShelfFormat; 1] = [ShelfFormat::Alpine];
+const FORMATS: [ShelfFormat; 2] = [ShelfFormat::Alpine, ShelfFormat::Arch];
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {

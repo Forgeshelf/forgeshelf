@@ -245,6 +245,7 @@ impl<R: PublishRepository> Publisher<R> {
                 self.alpine_files(channel, &content, now, keys.jar.as_ref())
                     .await?
             }
+            ShelfFormat::Arch => self.arch_files(&content, now, &keys.signer).await?,
         };
         let packages = content.packages.len();
         repo.publish_snapshot(NewSnapshot {
@@ -427,6 +428,38 @@ impl<R: PublishRepository> Publisher<R> {
         ))
     }
 
+    async fn arch_files(
+        &self,
+        content: &ShelfContent,
+        now: DateTime<Utc>,
+        signer: &Signer,
+    ) -> Result<Vec<shelf_formats::File>, PublishError> {
+        let packages: Vec<shelf_formats::arch::ArchPackage> = self.meta(content).await?;
+        let entries: Vec<shelf_formats::arch::DbEntry> = content
+            .packages
+            .iter()
+            .zip(packages)
+            .map(|(p, package)| shelf_formats::arch::DbEntry {
+                package,
+                // Unique however many sources publish a file of that name.
+                file_name: format!("{}_{}", p.asset.sha256, p.asset.name),
+                size: p.asset.size,
+                sha256: p.asset.sha256.clone(),
+            })
+            .collect();
+        let mut files =
+            shelf_formats::arch::build_db(&entries, u64::try_from(now.timestamp()).unwrap_or(0));
+        let mut signatures = Vec::new();
+        for f in files.iter().filter(|f| f.path.ends_with(".db")) {
+            signatures.push(shelf_formats::File {
+                path: format!("{}.sig", f.path),
+                bytes: signer.sign_detached_binary(&f.bytes)?,
+            });
+        }
+        files.extend(signatures);
+        Ok(files)
+    }
+
     async fn rpm_files(
         &self,
         content: &ShelfContent,
@@ -601,8 +634,9 @@ impl<R: PublishRepository> Publisher<R> {
                 );
                 retarget_fdroid(files, &address, now, keys.jar.as_ref())?
             }
-            // Alpine indexes carry no date or address: the same files.
-            ShelfFormat::Alpine => files
+            // Alpine indexes and pacman databases carry no date or
+            // address: the same files.
+            ShelfFormat::Alpine | ShelfFormat::Arch => files
                 .iter()
                 .map(|(path, bytes)| shelf_formats::File {
                     path: path.clone(),

@@ -5,7 +5,7 @@ use shelf_core::model::PackageFormat;
 use shelf_core::package::{PackageSummary, ParsedMeta, ParserVersions};
 use shelf_core::range::{LadderReader, RangeReader};
 
-use crate::{FormatError, alpine, apk, deb, rpm};
+use crate::{FormatError, alpine, apk, arch, deb, rpm};
 
 /// Bump after a parser change that alters its output: every package of
 /// the format is parsed again.
@@ -13,6 +13,7 @@ pub const DEB_PARSER_VERSION: u32 = 1;
 pub const RPM_PARSER_VERSION: u32 = 1;
 pub const APK_PARSER_VERSION: u32 = 1;
 pub const ALPINE_PARSER_VERSION: u32 = 1;
+pub const ARCH_PARSER_VERSION: u32 = 1;
 
 /// Formats with a parser, and their current versions.
 pub fn parser_versions() -> ParserVersions {
@@ -21,6 +22,7 @@ pub fn parser_versions() -> ParserVersions {
         (PackageFormat::Rpm, RPM_PARSER_VERSION),
         (PackageFormat::Apk, APK_PARSER_VERSION),
         (PackageFormat::Alpine, ALPINE_PARSER_VERSION),
+        (PackageFormat::Arch, ARCH_PARSER_VERSION),
     ])
 }
 
@@ -116,6 +118,18 @@ async fn parse_prefix<R: RangeReader + ?Sized>(
         }
         PackageFormat::Alpine => {
             let package = alpine::read_package(reader, size).await?;
+            let summary = PackageSummary {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                arch: package.arch.clone(),
+            };
+            Ok(ParsedMeta {
+                summary,
+                data: to_json(&package),
+            })
+        }
+        PackageFormat::Arch => {
+            let package = arch::read_package(reader, size).await?;
             let summary = PackageSummary {
                 name: package.name.clone(),
                 version: package.version.clone(),

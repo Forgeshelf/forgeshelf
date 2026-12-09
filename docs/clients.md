@@ -132,6 +132,24 @@ The Repositories page shows this snippet with the right key name. Packages are t
 
 Put the token in the repository URL: `https://token:<TOKEN>@packages.example.org/alpine/stable`.
 
+## pacman (Arch Linux)
+
+`.pkg.tar.zst` and `.pkg.tar.xz` assets make a pacman repository. Its database is signed with the instance's OpenPGP key, the one signing apt and rpm metadata; packages are served as published, without signatures of their own:
+
+```sh
+curl -fsSL https://packages.example.org/arch/public.key | sudo pacman-key --add -
+sudo pacman-key --lsign-key <fingerprint of the signing key>
+sudo tee -a /etc/pacman.conf > /dev/null <<'END'
+
+[forgeshelf]
+SigLevel = PackageNever DatabaseRequired
+Server = https://packages.example.org/arch/stable/$arch
+END
+sudo pacman -Sy
+```
+
+`any` packages are listed under every architecture; `x86_64` and `aarch64` always have a database. With a read token: `Server = https://token:<TOKEN>@packages.example.org/arch/stable/$arch`.
+
 ## Read tokens
 
 Maintainers create read tokens on the **Read tokens** page (or `POST /api/v1/read-tokens`). A token:

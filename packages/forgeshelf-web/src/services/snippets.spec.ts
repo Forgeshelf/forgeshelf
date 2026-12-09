@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { alpineSnippet, aptSnippet, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
+import { alpineSnippet, aptSnippet, archSnippet, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
 
 describe('installation snippets', () => {
   it('writes a deb822 source signed by the instance key', () => {
@@ -37,5 +37,14 @@ describe('installation snippets', () => {
     expect(open).toContain("echo 'https://pkg.example/alpine/stable' >> /etc/apk/repositories");
     const closed = alpineSnippet({ ...target, token: TOKEN_PLACEHOLDER }, 'forgeshelf-0123abcd');
     expect(closed).toContain("echo 'https://token:<TOKEN>@pkg.example/alpine/stable'");
+  });
+
+  it('adds a pacman repository whose database is signed', () => {
+    const target = { root: 'https://pkg.example/arch', channel: 'stable' as const, name: 'forgeshelf', token: null };
+    const s = archSnippet(target, 'ABCD1234');
+    expect(s).toContain('curl -fsSL https://pkg.example/arch/public.key | sudo pacman-key --add -');
+    expect(s).toContain('sudo pacman-key --lsign-key ABCD1234');
+    expect(s).toContain('[forgeshelf]\nSigLevel = PackageNever DatabaseRequired\nServer = https://pkg.example/arch/stable/$arch');
+    expect(archSnippet({ ...target, token: TOKEN_PLACEHOLDER }, 'X')).toContain('Server = https://token:<TOKEN>@pkg.example/arch/stable/$arch');
   });
 });

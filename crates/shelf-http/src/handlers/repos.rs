@@ -98,6 +98,27 @@ pub async fn fdroid(
     serve(&req, &ctx, ShelfFormat::Fdroid, "default", &tail).await
 }
 
+/// `/arch/…`: the default pacman shelf.
+#[allow(clippy::too_many_arguments)]
+pub async fn arch(
+    req: HttpRequest,
+    repo: web::Data<SeaOrmRepository>,
+    rbac: web::Data<Rbac>,
+    key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
+    tail: web::Path<String>,
+) -> Result<HttpResponse, ApiError> {
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+        icons,
+    };
+    serve(&req, &ctx, ShelfFormat::Arch, "default", &tail).await
+}
+
 /// `/alpine/…`: the default Alpine shelf.
 #[allow(clippy::too_many_arguments)]
 pub async fn alpine(
@@ -136,6 +157,7 @@ pub async fn source_shelf(
         "rpm" => ShelfFormat::Rpm,
         "fdroid" => ShelfFormat::Fdroid,
         "alpine" => ShelfFormat::Alpine,
+        "arch" => ShelfFormat::Arch,
         _ => return Err(not_found()),
     };
     let source = repo
@@ -176,6 +198,7 @@ pub async fn shelf(
         "rpm" => ShelfFormat::Rpm,
         "fdroid" => ShelfFormat::Fdroid,
         "alpine" => ShelfFormat::Alpine,
+        "arch" => ShelfFormat::Arch,
         _ => return Err(not_found()),
     };
     let ctx = RepoContext {
@@ -279,6 +302,19 @@ async fn serve(
         }
         // <channel>/<arch>/APKINDEX.tar.gz and <channel>/<arch>/<name>-<version>.apk
         ShelfFormat::Alpine => tail.split_once('/').ok_or_else(not_found)?,
+        // <channel>/<arch>/forgeshelf.db(.sig) and <channel>/<arch>/<sha256>_<file>
+        ShelfFormat::Arch => {
+            let (channel, rest) = tail.split_once('/').ok_or_else(not_found)?;
+            if let Some((_, file)) = rest.split_once('/')
+                && let Some((sha, name)) = file.split_once('_')
+                && is_sha256(sha)
+                && (name.ends_with(".pkg.tar.zst") || name.ends_with(".pkg.tar.xz"))
+            {
+                let pooled = format!("{}/{sha}/{name}", &sha[..2]);
+                return pool(req, ctx, format, &pooled).await;
+            }
+            (channel, rest)
+        }
     };
     // A channel, or else an environment of the shelf.
     let (files, published_at, environment) = match channel.parse::<Channel>() {
@@ -574,7 +610,7 @@ fn package_content_type(format: ShelfFormat) -> &'static str {
         ShelfFormat::Apt => "application/vnd.debian.binary-package",
         ShelfFormat::Rpm => "application/x-rpm",
         ShelfFormat::Fdroid => "application/vnd.android.package-archive",
-        ShelfFormat::Alpine => "application/octet-stream",
+        ShelfFormat::Alpine | ShelfFormat::Arch => "application/octet-stream",
     }
 }
 

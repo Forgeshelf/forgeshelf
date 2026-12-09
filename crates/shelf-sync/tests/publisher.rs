@@ -231,6 +231,12 @@ async fn every_shelf_and_channel_is_published() {
                 "prerelease",
                 PublishOutcome::Published { packages: 0 }
             ),
+            ("arch", "stable", PublishOutcome::Published { packages: 0 }),
+            (
+                "arch",
+                "prerelease",
+                PublishOutcome::Published { packages: 0 }
+            ),
             (
                 "fdroid",
                 "stable",

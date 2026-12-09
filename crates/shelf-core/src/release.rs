@@ -12,6 +12,8 @@ impl PackageFormat {
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".src.rpm") {
             None
+        } else if lower.ends_with(".pkg.tar.zst") || lower.ends_with(".pkg.tar.xz") {
+            Some(Self::Arch)
         } else if lower.ends_with(".deb") {
             Some(Self::Deb)
         } else if lower.ends_with(".rpm") {
@@ -123,6 +125,14 @@ mod tests {
         assert_eq!(
             PackageFormat::from_file_name("app-v1.2-release.apk"),
             Some(PackageFormat::Apk)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("hello-2.12-1-x86_64.pkg.tar.zst"),
+            Some(PackageFormat::Arch)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("hello-2.12-1-x86_64.pkg.tar.zst.sig"),
+            None
         );
         assert_eq!(PackageFormat::from_file_name("tool-1.0.src.rpm"), None);
         assert_eq!(PackageFormat::from_file_name("checksums.txt"), None);

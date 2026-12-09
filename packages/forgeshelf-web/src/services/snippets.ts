@@ -89,3 +89,25 @@ export function alpineSnippet({ root, channel, token }: SnippetTarget, keyName: 
     'apk update',
   ].join('\n');
 }
+
+/** Arch Linux: the instance key trusted by pacman-key, the repository in
+ *  pacman.conf; the database is signed, the packages are not. */
+export function archSnippet({ root, channel, name, token }: SnippetTarget, fingerprint: string): string {
+  const url = new URL(`${root}/${channel}`);
+  if (token) {
+    url.username = 'token';
+    url.password = token;
+  }
+  const server = url.toString().replace(encodeURIComponent(TOKEN_PLACEHOLDER), TOKEN_PLACEHOLDER);
+  return [
+    `curl -fsSL ${root}/public.key | sudo pacman-key --add -`,
+    `sudo pacman-key --lsign-key ${fingerprint}`,
+    "sudo tee -a /etc/pacman.conf > /dev/null <<'EOF'",
+    '',
+    `[${name}]`,
+    'SigLevel = PackageNever DatabaseRequired',
+    `Server = ${server}/$arch`,
+    'EOF',
+    'sudo pacman -Sy',
+  ].join('\n');
+}

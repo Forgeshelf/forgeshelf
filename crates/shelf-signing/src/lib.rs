@@ -146,6 +146,21 @@ impl Signer {
         .and_then(|sig| sig.to_armored_string(ArmorOptions::default()))
         .map_err(|e| SigningError::Sign(e.to_string()))
     }
+
+    /// A binary detached signature of `data`: pacman's `<repo>.db.sig`.
+    pub fn sign_detached_binary(&self, data: &[u8]) -> Result<Vec<u8>, SigningError> {
+        use pgp::ser::Serialize;
+        DetachedSignature::sign_binary_data(
+            rand::thread_rng(),
+            &self.secret.primary_key,
+            &Password::empty(),
+            HashAlgorithm::Sha512,
+            data,
+        )
+        .map_err(|e| SigningError::Sign(e.to_string()))?
+        .to_bytes()
+        .map_err(|e| SigningError::Sign(e.to_string()))
+    }
 }
 
 fn hex_upper(bytes: &[u8]) -> String {

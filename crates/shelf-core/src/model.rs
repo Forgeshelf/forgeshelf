@@ -115,6 +115,8 @@ string_enum! {
         Apk => "apk",
         /// Alpine Linux package (also `.apk`: `<name>-<version>-r<N>.apk`).
         Alpine => "alpine",
+        /// Arch Linux package (`.pkg.tar.zst`, `.pkg.tar.xz`).
+        Arch => "arch",
     }
 }
 
@@ -125,6 +127,8 @@ string_enum! {
         Rpm => "rpm",
         Fdroid => "fdroid",
         Alpine => "alpine",
+        /// pacman.
+        Arch => "arch",
     }
 }
 
@@ -136,6 +140,7 @@ impl ShelfFormat {
             Self::Rpm => PackageFormat::Rpm,
             Self::Fdroid => PackageFormat::Apk,
             Self::Alpine => PackageFormat::Alpine,
+            Self::Arch => PackageFormat::Arch,
         }
     }
 }

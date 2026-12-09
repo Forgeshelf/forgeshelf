@@ -50,7 +50,7 @@ export interface AuthProviders {
 }
 
 /** `apk` is Android; Alpine packages are `alpine`. */
-export type PackageFormat = 'deb' | 'rpm' | 'apk' | 'alpine';
+export type PackageFormat = 'deb' | 'rpm' | 'apk' | 'alpine' | 'arch';
 
 /** Editable fields of a source (`POST` and `PUT /api/v1/sources`). */
 export interface SourceInput {
@@ -186,7 +186,7 @@ export interface ShelfChannel {
   published: { publishedAt: string; packages: number } | null;
 }
 
-export type ShelfFormat = 'apt' | 'rpm' | 'fdroid' | 'alpine';
+export type ShelfFormat = 'apt' | 'rpm' | 'fdroid' | 'alpine' | 'arch';
 
 /** A published repository (`/api/v1/shelves`). */
 export interface Shelf {

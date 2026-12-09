@@ -1,9 +1,9 @@
 // End-to-end check of a Forgejo forge: a real Forgejo in podman holds a
-// private repository whose release has a .deb, an Alpine package and a
-// SHA256SUMS file. Forgeshelf, given the forge and a token, polls the
-// release, takes the SHA-256 from the checksum file, indexes the packages
-// and serves them from its apt and Alpine repositories, downloading them
-// through the token. A real apk installs the Alpine package.
+// private repository whose release has a .deb, an Alpine package, an Arch
+// package and a SHA256SUMS file. Forgeshelf, given the forge and a token,
+// polls the release, takes the SHA-256 from the checksum file, indexes the
+// packages and serves them from its apt, Alpine and pacman repositories,
+// downloading them through the token. Real apk and pacman install them.
 //
 // Needs podman. Run with `task test:forgejo`.
 
@@ -131,6 +131,30 @@ function buildAlpine(name: string, version: string): Buffer {
   return Buffer.concat([gzipSync(tar([['.PKGINFO', pkginfo]], true)), data]);
 }
 
+/** An Arch package: .PKGINFO first, then the files, zstd-compressed. */
+function buildArch(name: string, version: string): Buffer {
+  const content = Buffer.from('hello from forgeshelf\n');
+  const pkginfo = Buffer.from(
+    `pkgname = ${name}\npkgbase = ${name}\npkgver = ${version}\npkgdesc = Forgejo end-to-end package\n` +
+      `url = https://example.org\nbuilddate = 1700000000\npackager = Forgeshelf <e2e@example.org>\n` +
+      `size = ${content.length}\narch = any\nlicense = MIT\n`
+  );
+  return Buffer.from(
+    Bun.zstdCompressSync(
+      tar(
+        [
+          ['.PKGINFO', pkginfo],
+          ['usr/', Buffer.alloc(0)],
+          ['usr/share/', Buffer.alloc(0)],
+          [`usr/share/${name}/`, Buffer.alloc(0)],
+          [`usr/share/${name}/hello.txt`, content],
+        ],
+        false
+      )
+    )
+  );
+}
+
 async function forgejo(method: string, path: string, body?: unknown, auth = `token ${token}`) {
   const resp = await fetch(`${FORGEJO}/api/v1${path}`, {
     method,
@@ -190,7 +214,15 @@ try {
   const alpineSha = createHash('sha256').update(alpine).digest('hex');
   await upload(release.id, debName, deb);
   await upload(release.id, alpineName, alpine);
-  await upload(release.id, 'SHA256SUMS', Buffer.from(`${sha}  ${debName}\n${alpineSha}  ${alpineName}\n`));
+  const archName = `${PACKAGE}-1.0.0-1-any.pkg.tar.zst`;
+  const arch = buildArch(PACKAGE, '1.0.0-1');
+  const archSha = createHash('sha256').update(arch).digest('hex');
+  await upload(release.id, archName, arch);
+  await upload(
+    release.id,
+    'SHA256SUMS',
+    Buffer.from(`${sha}  ${debName}\n${alpineSha}  ${alpineName}\n${archSha}  ${archName}\n`)
+  );
 
   log('starting Forgeshelf with the forge');
   backend = spawn(['cargo', 'run', '-q', '-p', 'shelf-http'], {
@@ -242,7 +274,7 @@ try {
   const preview = await api('GET', `/api/v1/forge/preview?owner=${USER}&repo=tool&forge=local`);
   console.log(JSON.stringify(preview.assets));
   check(preview.assets.some((a: any) => a.name === debName && a.verifiable && a.format === 'deb'), 'preview: .deb not verifiable');
-  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb', 'alpine'] });
+  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb', 'alpine', 'arch'] });
 
   log('waiting for the package in the apt repository');
   let packages = '';
@@ -277,7 +309,23 @@ try {
      apk info -e ${PACKAGE}`,
   ]);
 
-  log('served private Forgejo packages through apt and apk');
+  log('Arch: pacman installs the package');
+  for (let i = 0; i < 60; i++) {
+    if ((await fetch(`${API}/arch/stable/x86_64/forgeshelf.db`)).ok) break;
+    await Bun.sleep(1000);
+  }
+  await run([
+    'podman', 'run', '--rm', '--network', 'host', 'docker.io/library/archlinux:latest', 'bash', '-euo', 'pipefail', '-c',
+    `pacman-key --init >/dev/null
+     curl -fsSL ${API}/arch/public.key | pacman-key --add -
+     pacman-key --lsign-key ${key.fingerprint}
+     printf '\n[forgeshelf]\nSigLevel = PackageNever DatabaseRequired\nServer = ${API}/arch/stable/$arch\n' >> /etc/pacman.conf
+     pacman -Sy --noconfirm ${PACKAGE}
+     cat /usr/share/${PACKAGE}/hello.txt
+     pacman -Qi ${PACKAGE} | grep -E '^(Name|Version)'`,
+  ]);
+
+  log('served private Forgejo packages through apt, apk and pacman');
 } catch (e) {
   console.error(`\nFAILED: ${(e as Error).message}\nbackend log: ${join(work, 'backend.log')}`);
   backend?.kill();

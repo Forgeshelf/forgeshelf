@@ -796,6 +796,7 @@ mod shelves {
             [
                 ShelfFormat::Alpine,
                 ShelfFormat::Apt,
+                ShelfFormat::Arch,
                 ShelfFormat::Fdroid,
                 ShelfFormat::Rpm
             ]
