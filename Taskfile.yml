@@ -188,6 +188,11 @@ tasks:
     cmds:
       - "bun scripts/ldap-e2e.ts"
 
+  test:forgejo:
+    desc: "Forge Forgejo de bout en bout : dépôt privé, checksums, paquet servi par apt (podman)"
+    cmds:
+      - "bun scripts/forgejo-e2e.ts"
+
   test:e2e:
     desc: "Tests end-to-end Playwright (task test:e2e -- <filtre>)"
     deps: ["deps:web"]

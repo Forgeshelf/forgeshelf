@@ -32,7 +32,7 @@ export default defineConfig({
     // Keys are path prefixes unless they start with `^`: the repository routes
     // use an anchored regex so `/s/` never swallows Vite's own `/src/` modules.
     proxy: Object.fromEntries(
-      ['/api/', '/health', '^/(apt|rpm|fdroid|s)(/|$)'].map((path) => [
+      ['/api/', '/health', '^/(apt|rpm|fdroid|alpine|arch|appimage|gh|s)(/|$)'].map((path) => [
         path,
         { target: apiTarget, changeOrigin: true },
       ])
@@ -41,6 +41,7 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     globals: true,
+    setupFiles: ['src/vitest.setup.ts'],
     testTimeout: 15_000,
     css: true,
     server: {

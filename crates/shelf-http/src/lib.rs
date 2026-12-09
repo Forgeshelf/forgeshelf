@@ -70,6 +70,21 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route(web::head().to(handlers::repos::fdroid)),
         )
         .service(
+            web::resource("/appimage/{tail:.*}")
+                .route(web::get().to(handlers::repos::appimage))
+                .route(web::head().to(handlers::repos::appimage)),
+        )
+        .service(
+            web::resource("/arch/{tail:.*}")
+                .route(web::get().to(handlers::repos::arch))
+                .route(web::head().to(handlers::repos::arch)),
+        )
+        .service(
+            web::resource("/alpine/{tail:.*}")
+                .route(web::get().to(handlers::repos::alpine))
+                .route(web::head().to(handlers::repos::alpine)),
+        )
+        .service(
             web::resource("/gh/{owner}/{repo}/{format}/{tail:.*}")
                 .route(web::get().to(handlers::repos::source_shelf))
                 .route(web::head().to(handlers::repos::source_shelf)),
@@ -158,6 +173,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     web::get().to(handlers::forge::search),
                 )
                 .route("/forge/preview", web::get().to(handlers::forge::preview))
+                .route("/forges", web::get().to(handlers::forge::list))
                 .service(
                     web::scope("/notifications")
                         .route("", web::get().to(handlers::notifications::list))

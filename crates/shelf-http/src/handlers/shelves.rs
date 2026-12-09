@@ -382,9 +382,10 @@ pub async fn create_signing_key(
     // Key generation takes a moment (RSA): off the request threads.
     let (kind, key) = web::block(move || -> Result<_, String> {
         let pass = passphrase.as_deref();
-        if format == ShelfFormat::Fdroid {
+        if matches!(format, ShelfFormat::Fdroid | ShelfFormat::Alpine) {
             let jar = shelf_signing::jar::JarSigner::generate(&format!(
-                "Forgeshelf {slug} F-Droid repository"
+                "Forgeshelf {slug} {} repository",
+                format.as_str()
             ))
             .map_err(|e| e.to_string())?;
             Ok((
@@ -392,7 +393,13 @@ pub async fn create_signing_key(
                 shelf_core::signing::NewSigningKey {
                     fingerprint: jar.fingerprint(),
                     algorithm: jar.algorithm(),
-                    public_key: jar.certificate_pem(),
+                    // Alpine clients want the bare public key, F-Droid
+                    // ones the certificate.
+                    public_key: if format == ShelfFormat::Alpine {
+                        jar.public_key_pem()
+                    } else {
+                        jar.certificate_pem()
+                    },
                     secret_key: jar.export(pass).map_err(|e| e.to_string())?,
                     created_at: None,
                 },

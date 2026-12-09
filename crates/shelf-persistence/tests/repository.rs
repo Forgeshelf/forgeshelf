@@ -1,5 +1,5 @@
 use shelf_core::access::{Object, Subject};
-use shelf_core::model::{GrantLevel, Role, Visibility};
+use shelf_core::model::{GrantLevel, Role, ShelfFormat, Visibility};
 use shelf_core::repository::{AccessRepository, PersistenceError, UserRepository};
 use shelf_core::user::NewUser;
 use shelf_persistence::{SeaOrmRepository, connect, run_migrations};
@@ -61,10 +61,10 @@ async fn usernames_are_unique() {
 async fn seeded_shelves_are_public_and_have_no_stored_grant() {
     let repo = repo().await;
     let shelves = repo.list_shelf_access().await.unwrap();
-    assert_eq!(shelves.len(), 3);
+    assert_eq!(shelves.len(), ShelfFormat::ALL.len());
     assert!(shelves.iter().all(|s| s.visibility == Visibility::Public));
     let implicit: Vec<_> = shelves.iter().filter_map(|s| s.implicit_grant()).collect();
-    assert_eq!(implicit.len(), 3);
+    assert_eq!(implicit.len(), ShelfFormat::ALL.len());
     assert!(implicit.iter().all(|g| g.subject == Subject::Anonymous
         && matches!(g.object, Object::Shelf(_))
         && g.level == GrantLevel::Read));
@@ -793,7 +793,14 @@ mod shelves {
         let formats: Vec<_> = shelves.iter().map(|s| s.format).collect();
         assert_eq!(
             formats,
-            [ShelfFormat::Apt, ShelfFormat::Fdroid, ShelfFormat::Rpm]
+            [
+                ShelfFormat::Alpine,
+                ShelfFormat::AppImage,
+                ShelfFormat::Apt,
+                ShelfFormat::Arch,
+                ShelfFormat::Fdroid,
+                ShelfFormat::Rpm
+            ]
         );
         assert!(
             shelves
@@ -806,7 +813,7 @@ mod shelves {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(apt.id, shelves[0].id);
+        assert_eq!(apt.id, shelves[2].id);
         assert!(
             repo.find_shelf(ShelfFormat::Apt, "nope")
                 .await

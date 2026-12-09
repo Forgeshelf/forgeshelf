@@ -88,7 +88,10 @@ async fn seeds_default_forge_and_shelves(conn: &DatabaseConnection) {
     let shelves = shelf::Entity::find().all(conn).await.unwrap();
     let mut formats: Vec<_> = shelves.iter().map(|s| s.format.clone()).collect();
     formats.sort();
-    assert_eq!(formats, ["apt", "fdroid", "rpm"]);
+    assert_eq!(
+        formats,
+        ["alpine", "appimage", "apt", "arch", "fdroid", "rpm"]
+    );
     for s in &shelves {
         assert_eq!(s.slug, "default");
         assert_eq!(s.visibility, Visibility::Public.as_str());

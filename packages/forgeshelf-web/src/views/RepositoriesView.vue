@@ -10,10 +10,18 @@ import ShelfEnvironments from '@/components/ShelfEnvironments.vue';
 import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
-import { FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
+import { alpineKeyName, FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
 import { relativeTime } from '@/services/format';
 import { fdroidAddUrl, fdroidRepoUrl, qrSvg } from '@/services/fdroid';
-import { aptSnippet, type Channel, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
+import {
+  alpineSnippet,
+  appimageSnippet,
+  aptSnippet,
+  archSnippet,
+  type Channel,
+  rpmSnippet,
+  TOKEN_PLACEHOLDER,
+} from '@/services/snippets';
 import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
@@ -56,6 +64,14 @@ const FORMATS: Record<Shelf['format'], { title: string; icon: string; color: str
   apt: { title: 'APT', icon: 'mdi-debian', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.apt], ext: '.deb' },
   rpm: { title: 'RPM', icon: 'mdi-fedora', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.rpm], ext: '.rpm' },
   fdroid: { title: 'F-Droid', icon: 'mdi-android', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.fdroid], ext: '.apk' },
+  alpine: { title: 'Alpine', icon: 'mdi-image-filter-hdr', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.alpine], ext: '.apk' },
+  arch: { title: 'Arch', icon: 'mdi-arch', color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.arch], ext: '.pkg.tar.zst' },
+  appimage: {
+    title: 'AppImage',
+    icon: 'mdi-application-outline',
+    color: FORMAT_COLORS[SHELF_PACKAGE_FORMAT.appimage],
+    ext: '.AppImage',
+  },
 };
 
 const keyError = ref<string | null>(null);
@@ -100,7 +116,7 @@ async function copy(text: string) {
 function repositoryUrl(shelf: Shelf, channel: 'stable' | 'prerelease'): string {
   if (shelf.format === 'fdroid') return fdroidRepoUrl(apiOrigin, shelf.slug, channel);
   const root = shelf.slug === 'default' ? `/${shelf.format}` : `/s/${shelf.slug}/${shelf.format}`;
-  return `${apiOrigin}${root}${shelf.format === 'rpm' ? `/${channel}` : ''}`;
+  return `${apiOrigin}${root}${['rpm', 'alpine', 'arch', 'appimage'].includes(shelf.format) ? `/${channel}` : ''}`;
 }
 
 function shelfRoot(shelf: Shelf): string {
@@ -132,6 +148,14 @@ function snippet(shelf: Shelf): string {
   if (shelf.format === 'fdroid') {
     const fingerprint = shelf.ownKey?.fingerprint ?? signingKey.value?.fdroid.fingerprint ?? '';
     return fdroidAddUrl(repositoryUrl(shelf, choice.channel), fingerprint, target.token);
+  }
+  if (shelf.format === 'alpine') {
+    const fingerprint = shelf.ownKey?.fingerprint ?? signingKey.value?.fdroid.fingerprint ?? '';
+    return alpineSnippet(target, alpineKeyName(fingerprint));
+  }
+  if (shelf.format === 'appimage') return appimageSnippet(target);
+  if (shelf.format === 'arch') {
+    return archSnippet(target, shelf.ownKey?.fingerprint ?? signingKey.value?.fingerprint ?? '');
   }
   return shelf.format === 'apt' ? aptSnippet(target) : rpmSnippet(target);
 }

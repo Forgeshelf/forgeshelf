@@ -15,16 +15,35 @@ export function relativeTime(iso: string, locale: string, now: Date = new Date()
   return rtf.format(seconds, 'second');
 }
 
-/** `owner/repo` from user input: `owner/repo`, a GitHub URL or a clone URL. */
-export function parseRepository(input: string): { owner: string; repo: string } | null {
-  const text = input
-    .trim()
-    .replace(/^git@github\.com:/, '')
-    .replace(/^https?:\/\/(www\.)?github\.com\//, '')
-    .replace(/\.git$/, '')
-    .replace(/\/+$/, '');
-  const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(text);
-  return match ? { owner: match[1], repo: match[2] } : null;
+/** `owner/repo` from user input: `owner/repo`, a web URL or a clone URL;
+ *  `host` is the forge's host when the input names one. */
+export function parseRepository(input: string): { owner: string; repo: string; host?: string } | null {
+  let text = input.trim();
+  let host: string | undefined;
+  const ssh = /^git@([^:/]+):(.*)$/.exec(text);
+  const web = /^https?:\/\/([^/]+)\/(.*)$/.exec(text);
+  if (ssh) [, host, text] = ssh;
+  else if (web) [, host, text] = web;
+  // GitLab pages (`/-/releases`) and subgroups (`group/sub/project`).
+  text = text.replace(/\/-\/.*$/, '').replace(/\.git$/, '').replace(/\/+$/, '');
+  const match = /^((?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(text);
+  if (!match) return null;
+  const found = { owner: match[1], repo: match[2] };
+  return host ? { ...found, host: host.toLowerCase().replace(/^www\./, '') } : found;
+}
+
+/** The host of a forge's web address. */
+export function forgeHost(webUrl: string): string {
+  try {
+    return new URL(webUrl).host.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+/** Icon of a forge kind. */
+export function forgeIcon(kind: string | undefined): string {
+  return kind === 'gitlab' ? 'mdi-gitlab' : kind === 'forgejo' ? 'mdi-source-repository' : 'mdi-github';
 }
 
 /** File size with binary units ("1.5 MiB"), in the UI locale. */

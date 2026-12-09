@@ -115,6 +115,53 @@ https://token:fsr_…@packages.example.org/fdroid/repo?fingerprint=AB12…
 
 or add the plain address and enter `token` as user name and the read token as password when the client asks.
 
+## apk (Alpine Linux)
+
+Alpine packages are the `.apk` files named `<name>-<version>-r<N>.apk` (other `.apk` files are Android applications). The index of each architecture is signed with the instance's RSA key, the one signing F-Droid indexes; apk names the key after its fingerprint:
+
+```sh
+KEY=forgeshelf-<first 8 hex digits of the F-Droid key fingerprint>
+wget -qO /etc/apk/keys/$KEY.rsa.pub https://packages.example.org/alpine/$KEY.rsa.pub
+echo 'https://packages.example.org/alpine/stable' >> /etc/apk/repositories
+apk update
+```
+
+The Repositories page shows this snippet with the right key name. Packages are trusted through the signed index: apk checks each package's control checksum against it, so packages need no signature of their own. `x86_64` and `aarch64` always have an index, empty when no package targets them.
+
+### With a read token
+
+Put the token in the repository URL: `https://token:<TOKEN>@packages.example.org/alpine/stable`.
+
+## pacman (Arch Linux)
+
+`.pkg.tar.zst` and `.pkg.tar.xz` assets make a pacman repository. Its database is signed with the instance's OpenPGP key, the one signing apt and rpm metadata; packages are served as published, without signatures of their own:
+
+```sh
+curl -fsSL https://packages.example.org/arch/public.key | sudo pacman-key --add -
+sudo pacman-key --lsign-key <fingerprint of the signing key>
+sudo tee -a /etc/pacman.conf > /dev/null <<'END'
+
+[forgeshelf]
+SigLevel = PackageNever DatabaseRequired
+Server = https://packages.example.org/arch/stable/$arch
+END
+sudo pacman -Sy
+```
+
+`any` packages are listed under every architecture; `x86_64` and `aarch64` always have a database. With a read token: `Server = https://token:<TOKEN>@packages.example.org/arch/stable/$arch`.
+
+## AppImage
+
+AppImages have no repository protocol. Each channel publishes `index.json`, listing every AppImage with its name, version, architecture and SHA-256, and a stable address for the newest AppImage of each application and architecture:
+
+```sh
+curl -fsSL https://packages.example.org/appimage/stable/index.json
+curl -fL -o ~/Applications/Tool.AppImage https://packages.example.org/appimage/stable/latest/Tool-x86_64.AppImage
+chmod +x ~/Applications/Tool.AppImage
+```
+
+Name and version come from the file name (`<Name>-<version>-<arch>.AppImage`), the version from the release tag when the name has none; the architecture from the file's ELF header. With a read token, add `-u token:<TOKEN>` to curl.
+
 ## Read tokens
 
 Maintainers create read tokens on the **Read tokens** page (or `POST /api/v1/read-tokens`). A token:

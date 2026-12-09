@@ -6,7 +6,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::model::{GrantLevel, PackageFormat};
-use shelf_forge::{Forge, ForgeError, RepoRef};
+use shelf_core::repository::ForgeRepository;
+use shelf_forge::{ForgeEntry, ForgeError, ForgeSet, RepoRef};
+use shelf_persistence::SeaOrmRepository;
+use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::handlers::error::ApiError;
@@ -20,6 +23,8 @@ const PREVIEW_RELEASES: usize = 1;
 #[derive(Deserialize)]
 pub struct SearchQuery {
     q: String,
+    /// Forge name; GitHub by default.
+    forge: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -36,6 +41,64 @@ pub struct RepoView {
 pub struct PreviewQuery {
     owner: String,
     repo: String,
+    /// Forge name; GitHub by default.
+    forge: Option<String>,
+}
+
+/// A configured forge, for picking where a source lives.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeView {
+    id: Uuid,
+    name: String,
+    /// `github`, `forgejo` (Forgejo and Gitea) or `gitlab`.
+    kind: &'static str,
+    /// Where repositories are browsed: `https://github.com/{owner}/{repo}`.
+    web_url: String,
+}
+
+/// The web address of a forge from its API root.
+fn web_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base == "https://api.github.com" {
+        return "https://github.com".to_owned();
+    }
+    base.strip_suffix("/api/v3").unwrap_or(base).to_owned()
+}
+
+/// `GET /api/v1/forges`: the configured forges, GitHub first.
+pub async fn list(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    forges: web::Data<ForgeSet>,
+) -> Result<web::Json<Vec<ForgeView>>, ApiError> {
+    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
+        .await?;
+    let known = repo.list_forges().await?;
+    Ok(web::Json(
+        forges
+            .entries()
+            .iter()
+            .filter_map(|e| known.iter().find(|f| f.id == e.id))
+            .map(|f| ForgeView {
+                id: f.id,
+                name: f.name.clone(),
+                kind: f.kind.as_str(),
+                web_url: web_url(&f.base_url),
+            })
+            .collect(),
+    ))
+}
+
+/// The forge named `name`, GitHub without one.
+pub fn pick<'a>(forges: &'a ForgeSet, name: Option<&str>) -> Result<&'a ForgeEntry, ApiError> {
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        None => Ok(&forges.entries()[0]),
+        Some(name) => forges
+            .by_name(name)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown forge {name:?}"))),
+    }
 }
 
 #[derive(Serialize)]
@@ -80,15 +143,17 @@ async fn require_maintain(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> 
 pub async fn search(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
-    forge: web::Data<dyn Forge>,
+    forges: web::Data<ForgeSet>,
     query: web::Query<SearchQuery>,
 ) -> Result<web::Json<Vec<RepoView>>, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    let q = query.into_inner().q;
+    let SearchQuery { q, forge } = query.into_inner();
+    let forge = pick(&forges, forge.as_deref())?;
     if q.trim().chars().count() < 2 {
         return Ok(web::Json(Vec::new()));
     }
     let found = forge
+        .client
         .search_repositories(&q, SEARCH_LIMIT)
         .await
         .map_err(forge_error)?;
@@ -111,12 +176,14 @@ pub async fn search(
 pub async fn preview(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
-    forge: web::Data<dyn Forge>,
+    forges: web::Data<ForgeSet>,
     query: web::Query<PreviewQuery>,
 ) -> Result<web::Json<PreviewView>, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    let PreviewQuery { owner, repo } = query.into_inner();
+    let PreviewQuery { owner, repo, forge } = query.into_inner();
+    let forge = pick(&forges, forge.as_deref())?;
     let list = forge
+        .client
         .list_releases(
             &RepoRef::new(owner.trim(), repo.trim()),
             None,
@@ -154,4 +221,23 @@ pub async fn preview(
         published_at: release.published_at,
         assets,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn web_addresses_come_from_api_roots() {
+        assert_eq!(
+            super::web_url("https://api.github.com"),
+            "https://github.com"
+        );
+        assert_eq!(
+            super::web_url("https://ghe.example/api/v3/"),
+            "https://ghe.example"
+        );
+        assert_eq!(
+            super::web_url("https://codeberg.org"),
+            "https://codeberg.org"
+        );
+    }
 }

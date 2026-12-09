@@ -100,6 +100,9 @@ string_enum! {
     /// Forge implementation behind a source.
     ForgeKind: "forge kind" {
         Github => "github",
+        /// Forgejo and Gitea (same API).
+        Forgejo => "forgejo",
+        Gitlab => "gitlab",
     }
 }
 
@@ -108,7 +111,13 @@ string_enum! {
     PackageFormat: "package format" {
         Deb => "deb",
         Rpm => "rpm",
+        /// Android application.
         Apk => "apk",
+        /// Alpine Linux package (also `.apk`: `<name>-<version>-r<N>.apk`).
+        Alpine => "alpine",
+        /// Arch Linux package (`.pkg.tar.zst`, `.pkg.tar.xz`).
+        Arch => "arch",
+        AppImage => "appimage",
     }
 }
 
@@ -118,6 +127,11 @@ string_enum! {
         Apt => "apt",
         Rpm => "rpm",
         Fdroid => "fdroid",
+        Alpine => "alpine",
+        /// pacman.
+        Arch => "arch",
+        /// An index and stable addresses of the newest AppImages.
+        AppImage => "appimage",
     }
 }
 
@@ -128,6 +142,9 @@ impl ShelfFormat {
             Self::Apt => PackageFormat::Deb,
             Self::Rpm => PackageFormat::Rpm,
             Self::Fdroid => PackageFormat::Apk,
+            Self::Alpine => PackageFormat::Alpine,
+            Self::Arch => PackageFormat::Arch,
+            Self::AppImage => PackageFormat::AppImage,
         }
     }
 }

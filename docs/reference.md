@@ -140,3 +140,9 @@ Monitoring: the backend serves `GET /metrics` in the Prometheus text format. It 
 - the version.
 
 `GET /ready` answers `200` once the database and the cache storage respond, `503` otherwise; `GET /health` stays the liveness probe. The web front does not proxy `/metrics` or `/ready`: scrape the `http` service on its internal network (port 8080).
+
+## Forges
+
+- `GET /api/v1/forges` lists the configured forges, GitHub first: `id`, `name`, `kind` (`github`, `forgejo`, `gitlab`) and `webUrl`.
+- `POST /api/v1/sources` takes `forge` (a name, GitHub by default); a source keeps its forge.
+- `GET /api/v1/forge/repositories` and `/api/v1/forge/preview` take `forge` too.

@@ -100,6 +100,8 @@ pub trait SourceRepository: Send + Sync {
 pub struct ForgeInfo {
     pub id: Uuid,
     pub kind: ForgeKind,
+    /// `GitHub`, `codeberg`…: how sources and the API name it.
+    pub name: String,
     /// API root, e.g. `https://api.github.com`.
     pub base_url: String,
 }
@@ -107,6 +109,11 @@ pub struct ForgeInfo {
 #[async_trait]
 pub trait ForgeRepository: Send + Sync {
     async fn find_forge(&self, kind: ForgeKind) -> Result<ForgeInfo>;
+    /// Every forge known to the database.
+    async fn list_forges(&self) -> Result<Vec<ForgeInfo>>;
+    /// The forge named `name` (case ignored), created or updated to `kind`
+    /// and `base_url`.
+    async fn upsert_forge(&self, kind: ForgeKind, name: &str, base_url: &str) -> Result<ForgeInfo>;
 }
 
 #[async_trait]

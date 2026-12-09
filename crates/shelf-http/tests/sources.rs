@@ -415,3 +415,54 @@ async fn stored_releases_are_listed_newest_first() {
         404
     );
 }
+
+#[actix_web::test]
+async fn sources_are_created_on_a_configured_forge() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", shelf_core::model::Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+    let req = |method: actix_web::http::Method, uri: &str, body: Option<serde_json::Value>| {
+        let mut r = actix_web::test::TestRequest::default()
+            .method(method)
+            .uri(uri)
+            .insert_header(("Authorization", format!("Bearer {token}")));
+        if let Some(body) = body {
+            r = r.set_json(body);
+        }
+        r.to_request()
+    };
+    let resp = actix_web::test::call_service(
+        &app,
+        req(actix_web::http::Method::GET, "/api/v1/forges", None),
+    )
+    .await;
+    let forges: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(forges[0]["name"], "GitHub");
+    assert_eq!(forges[0]["kind"], "github");
+    assert_eq!(forges[0]["webUrl"], "https://github.com");
+
+    let body = |forge: &str| serde_json::json!({"forge": forge, "owner": "cli", "repo": "cli", "formats": ["deb"]});
+    let resp = actix_web::test::call_service(
+        &app,
+        req(
+            actix_web::http::Method::POST,
+            "/api/v1/sources",
+            Some(body("nowhere")),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    let resp = actix_web::test::call_service(
+        &app,
+        req(
+            actix_web::http::Method::POST,
+            "/api/v1/sources",
+            Some(body("github")),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let source: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(source["forgeId"], forges[0]["id"]);
+}

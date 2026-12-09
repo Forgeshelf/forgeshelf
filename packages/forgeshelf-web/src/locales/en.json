@@ -108,11 +108,12 @@
     "previewNoPackage": "No .deb, .rpm or .apk file in it.",
     "previewServed": "{n} served",
     "previewIgnored": "{n} without SHA-256, ignored",
-    "useDetected": "Use these formats"
+    "useDetected": "Use these formats",
+    "forge": "Forge",
+    "forgeUnknown": "No configured forge serves this address."
   },
   "detail": {
     "back": "Sources",
-    "openOnGitHub": "Open on GitHub",
     "lastError": "Last check failed",
     "status": "Status",
     "rules": "Selection rules",
@@ -149,7 +150,8 @@
     "indexUnsupportedHint": "This package format has no parser.",
     "storedReleases": "no release | 1 release | {n} releases",
     "storedPackages": "no package stored | 1 package stored | {n} packages stored",
-    "icon": "Application icon"
+    "icon": "Application icon",
+    "openOnForge": "Open on {name}"
   },
   "dashboard": {
     "title": "Dashboard",

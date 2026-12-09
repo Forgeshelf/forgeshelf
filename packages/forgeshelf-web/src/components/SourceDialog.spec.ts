@@ -55,14 +55,14 @@ describe('SourceDialog', () => {
     await wrapper.get('[data-test="repository"] input').setValue('cli');
     await vi.advanceTimersByTimeAsync(400);
     await flushPromises();
-    expect(search).toHaveBeenCalledWith('cli');
+    expect(search).toHaveBeenCalledWith('cli', undefined);
     await wrapper.get('[data-test="suggestion-cli-cli"]').trigger('click');
     expect((wrapper.get('[data-test="repository"] input').element as HTMLInputElement).value).toBe('cli/cli');
     expect(wrapper.find('[data-test="suggestions"]').exists()).toBe(false);
 
     await vi.advanceTimersByTimeAsync(400);
     await flushPromises();
-    expect(preview).toHaveBeenCalledWith('cli', 'cli');
+    expect(preview).toHaveBeenCalledWith('cli', 'cli', undefined);
     expect(wrapper.get('[data-test="preview"]').text()).toContain('Latest release v2.0.0');
     expect(wrapper.get('[data-test="detected-rpm"]').text()).toContain('1 served · 1 without SHA-256, ignored');
     await wrapper.get('[data-test="use-detected"]').trigger('click');
@@ -147,5 +147,26 @@ describe('SourceDialog', () => {
       pollIntervalSecs: 1800,
       enabled: false,
     });
+  });
+
+  it('picks the forge of a pasted URL and refuses a host no forge serves', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(client, 'listForges').mockResolvedValue([
+      { id: 'f1', name: 'GitHub', kind: 'github', webUrl: 'https://github.com' },
+      { id: 'f2', name: 'codeberg', kind: 'forgejo', webUrl: 'https://codeberg.org' },
+    ]);
+    const preview = vi.spyOn(client, 'previewRelease').mockRejectedValue(new HttpError(404, 'no release'));
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find('[data-test="forge"]').exists()).toBe(true);
+    await wrapper.get('[data-test="repository"] input').setValue('https://codeberg.org/acme/tool');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(preview).toHaveBeenCalledWith('acme', 'tool', 'codeberg');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ forge: 'codeberg', owner: 'acme', repo: 'tool' });
+
+    await wrapper.get('[data-test="repository"] input').setValue('https://example.org/acme/tool');
+    expect(wrapper.text()).toContain('No configured forge serves this address.');
   });
 });

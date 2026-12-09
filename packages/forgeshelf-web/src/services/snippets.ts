@@ -72,3 +72,54 @@ export function rpmSnippet({ root, channel, name, token }: SnippetTarget): strin
   lines.push('sudo dnf makecache');
   return lines.join('\n');
 }
+
+/** Alpine: the key in /etc/apk/keys, the repository in /etc/apk/repositories
+ *  (with the token in its URL for a private shelf). */
+export function alpineSnippet({ root, channel, token }: SnippetTarget, keyName: string): string {
+  const url = new URL(`${root}/${channel}`);
+  if (token) {
+    url.username = 'token';
+    url.password = token;
+  }
+  // URL encodes the placeholder's brackets: keep it readable.
+  const repository = url.toString().replace(encodeURIComponent(TOKEN_PLACEHOLDER), TOKEN_PLACEHOLDER);
+  return [
+    `wget -qO /etc/apk/keys/${keyName}.rsa.pub ${root}/${keyName}.rsa.pub`,
+    `echo '${repository}' >> /etc/apk/repositories`,
+    'apk update',
+  ].join('\n');
+}
+
+/** Arch Linux: the instance key trusted by pacman-key, the repository in
+ *  pacman.conf; the database is signed, the packages are not. */
+export function archSnippet({ root, channel, name, token }: SnippetTarget, fingerprint: string): string {
+  const url = new URL(`${root}/${channel}`);
+  if (token) {
+    url.username = 'token';
+    url.password = token;
+  }
+  const server = url.toString().replace(encodeURIComponent(TOKEN_PLACEHOLDER), TOKEN_PLACEHOLDER);
+  return [
+    `curl -fsSL ${root}/public.key | sudo pacman-key --add -`,
+    `sudo pacman-key --lsign-key ${fingerprint}`,
+    "sudo tee -a /etc/pacman.conf > /dev/null <<'EOF'",
+    '',
+    `[${name}]`,
+    'SigLevel = PackageNever DatabaseRequired',
+    `Server = ${server}/$arch`,
+    'EOF',
+    'sudo pacman -Sy',
+  ].join('\n');
+}
+
+/** AppImages: the channel's index, and the stable address of the newest
+ *  AppImage of an application (`latest/<name>-<arch>.AppImage`). */
+export function appimageSnippet({ root, channel, token }: SnippetTarget): string {
+  const auth = token ? ` -u token:${token}` : '';
+  return [
+    `curl -fsSL${auth} ${root}/${channel}/index.json`,
+    '# The newest version of an application, by name and architecture:',
+    `curl -fL${auth} -o ~/Applications/<Name>.AppImage ${root}/${channel}/latest/<Name>-x86_64.AppImage`,
+    'chmod +x ~/Applications/<Name>.AppImage',
+  ].join('\n');
+}

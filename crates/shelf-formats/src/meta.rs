@@ -5,13 +5,16 @@ use shelf_core::model::PackageFormat;
 use shelf_core::package::{PackageSummary, ParsedMeta, ParserVersions};
 use shelf_core::range::{LadderReader, RangeReader};
 
-use crate::{FormatError, apk, deb, rpm};
+use crate::{FormatError, alpine, apk, appimage, arch, deb, rpm};
 
 /// Bump after a parser change that alters its output: every package of
 /// the format is parsed again.
 pub const DEB_PARSER_VERSION: u32 = 1;
 pub const RPM_PARSER_VERSION: u32 = 1;
 pub const APK_PARSER_VERSION: u32 = 1;
+pub const ALPINE_PARSER_VERSION: u32 = 1;
+pub const ARCH_PARSER_VERSION: u32 = 1;
+pub const APPIMAGE_PARSER_VERSION: u32 = 1;
 
 /// Formats with a parser, and their current versions.
 pub fn parser_versions() -> ParserVersions {
@@ -19,6 +22,9 @@ pub fn parser_versions() -> ParserVersions {
         (PackageFormat::Deb, DEB_PARSER_VERSION),
         (PackageFormat::Rpm, RPM_PARSER_VERSION),
         (PackageFormat::Apk, APK_PARSER_VERSION),
+        (PackageFormat::Alpine, ALPINE_PARSER_VERSION),
+        (PackageFormat::Arch, ARCH_PARSER_VERSION),
+        (PackageFormat::AppImage, APPIMAGE_PARSER_VERSION),
     ])
 }
 
@@ -45,7 +51,7 @@ pub async fn parse_package<R: RangeReader + ?Sized>(
         return (result, counting.requests());
     }
     let mut reader = LadderReader::new(inner);
-    let result = parse_prefix(format, &mut reader).await;
+    let result = parse_prefix(format, &mut reader, size).await;
     (result, reader.requests())
 }
 
@@ -84,6 +90,7 @@ impl<R: RangeReader + ?Sized> RangeReader for Counting<R> {
 async fn parse_prefix<R: RangeReader + ?Sized>(
     format: PackageFormat,
     reader: &mut LadderReader<R>,
+    size: u64,
 ) -> Result<ParsedMeta, FormatError> {
     match format {
         PackageFormat::Deb => {
@@ -104,6 +111,43 @@ async fn parse_prefix<R: RangeReader + ?Sized>(
             let summary = PackageSummary {
                 name: header.name.clone(),
                 version: format!("{epoch}{}-{}", header.version, header.release),
+                arch: header.arch.clone(),
+            };
+            Ok(ParsedMeta {
+                summary,
+                data: to_json(&header),
+            })
+        }
+        PackageFormat::Alpine => {
+            let package = alpine::read_package(reader, size).await?;
+            let summary = PackageSummary {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                arch: package.arch.clone(),
+            };
+            Ok(ParsedMeta {
+                summary,
+                data: to_json(&package),
+            })
+        }
+        PackageFormat::Arch => {
+            let package = arch::read_package(reader, size).await?;
+            let summary = PackageSummary {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                arch: package.arch.clone(),
+            };
+            Ok(ParsedMeta {
+                summary,
+                data: to_json(&package),
+            })
+        }
+        PackageFormat::AppImage => {
+            let header = appimage::read_header(reader, size).await?;
+            // Name and version come from the file name, at publication.
+            let summary = PackageSummary {
+                name: String::new(),
+                version: String::new(),
                 arch: header.arch.clone(),
             };
             Ok(ParsedMeta {

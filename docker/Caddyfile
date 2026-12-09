@@ -22,7 +22,7 @@
 	# Backend: API, health probe and package repositories. The trailing
 	# slashes matter: "/s*" would also match "/src", "/settings"...
 	@backend {
-		path /api/* /health /apt /apt/* /rpm /rpm/* /fdroid /fdroid/* /s/* /gh/*
+		path /api/* /health /apt /apt/* /rpm /rpm/* /fdroid /fdroid/* /alpine /alpine/* /arch /arch/* /appimage /appimage/* /s/* /gh/*
 	}
 	handle @backend {
 		# Do NOT override X-Forwarded-For: behind an edge proxy that would

@@ -109,9 +109,9 @@ async fn shelves_list_their_sources_and_channel_contents() {
     assert_eq!(resp.status(), 200);
     let body: Value = test::read_body_json(resp).await;
     let shelves = body.as_array().unwrap();
-    assert_eq!(shelves.len(), 3);
+    assert_eq!(shelves.len(), 6, "a default shelf per format");
 
-    let apt = &shelves[0];
+    let apt = shelves.iter().find(|s| s["format"] == "apt").unwrap();
     assert_eq!(apt["format"], "apt");
     assert_eq!(apt["packageFormat"], "deb");
     assert_eq!(apt["slug"], "default");
@@ -131,11 +131,15 @@ async fn shelves_list_their_sources_and_channel_contents() {
     publisher.publish_all(Utc::now()).await.unwrap();
     let resp = test::call_service(&app, get("/api/v1/shelves", Some(&token))).await;
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body[0]["channels"]["stable"]["published"]["packages"], 1);
-    assert!(body[0]["channels"]["stable"]["published"]["publishedAt"].is_string());
-    // Waiting for a header: the prerelease channel is not published yet.
-    assert!(body[0]["channels"]["prerelease"]["published"].is_null());
     let shelves = body.as_array().unwrap();
+    let apt = shelves
+        .iter()
+        .find(|s| s["format"] == "apt" && s["slug"] == "default")
+        .unwrap();
+    assert_eq!(apt["channels"]["stable"]["published"]["packages"], 1);
+    assert!(apt["channels"]["stable"]["published"]["publishedAt"].is_string());
+    // Waiting for a header: the prerelease channel is not published yet.
+    assert!(apt["channels"]["prerelease"]["published"].is_null());
 
     // The rpm shelf has no source: cli only ticked deb.
     let rpm = shelves

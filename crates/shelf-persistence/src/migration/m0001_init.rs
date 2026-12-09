@@ -458,7 +458,9 @@ impl MigrationTrait for Migration {
             "created_at",
             "updated_at",
         ]);
-        for format in ShelfFormat::ALL {
+        // The formats of this first version; later ones get theirs in the
+        // migration adding them.
+        for format in [ShelfFormat::Apt, ShelfFormat::Rpm, ShelfFormat::Fdroid] {
             shelves.values_panic([
                 Uuid::now_v7().into(),
                 format.as_str().into(),

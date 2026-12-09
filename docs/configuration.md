@@ -11,6 +11,8 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_ADMIN_USERNAME` | `admin` | First administrator, created when the database has no user |
 | `FORGESHELF_ADMIN_PASSWORD` | *(unset)* | Password of that first administrator; nothing is created without it |
 | `FORGESHELF_GITHUB_TOKEN` | *(unset)* | GitHub token: 5000 API requests per hour instead of 60, and private repositories |
+| `FORGESHELF_FORGES` | `codeberg,gitlab` | Forges besides GitHub, comma-separated names; empty for none. `codeberg` and `gitlab` (gitlab.com) need nothing more |
+| `FORGESHELF_FORGE_<NAME>_KIND`, `_URL`, `_TOKEN` | *(per name)* | For each other forge: `forgejo`, `gitea` or `gitlab`, its web address (`https://git.example.org`) and an optional token (private repositories). `<NAME>` is the name in capitals, dashes as underscores |
 | `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
 | `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
@@ -49,7 +51,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 
 ## Secrets
 
-`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_FORGE_*_TOKEN`, `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
 
 ## Signing keys
 
@@ -59,3 +61,11 @@ Two keys are created at the first start and stored in the database:
 - an **RSA 3072** key with a self-signed certificate that signs the F-Droid indexes.
 
 A shelf can sign with keys of its own instead (see [reference.md](reference.md#signing)). All are protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when it is set. Setting the passphrase later protects the stored copies at the next start. Clients pin these keys: keep the database (or at least the `signing_keys` table) and the passphrase in your backups.
+
+## Forges
+
+A source lives on one forge: GitHub, or one listed in `FORGESHELF_FORGES`. Forgejo and Gitea publish no digest of release files: Forgeshelf reads their SHA-256 from the checksum files of the same release (`SHA256SUMS`, `checksums.txt`, `<file>.sha256`…), and serves only the packages listed there. Such a file is as trustworthy as the person publishing the release. A forge's token is sent to its own host only, never to another one (object storage, links).
+
+GitLab release files are links: their size and SHA-256 come from the generic package registry when a link points at it, else the size from a `HEAD` request and the SHA-256 from a checksum file. GitLab has no prerelease flag: a tag with a pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks a prerelease, and upcoming releases are left out until their date. Projects in subgroups have an owner such as `group/subgroup`.
+
+The per-repository shelves (`/gh/{owner}/{repo}`) exist for GitHub sources only; sources of other forges are served by the shelves that include them.

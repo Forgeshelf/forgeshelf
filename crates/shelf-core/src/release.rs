@@ -12,12 +12,20 @@ impl PackageFormat {
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".src.rpm") {
             None
+        } else if lower.ends_with(".appimage") {
+            Some(Self::AppImage)
+        } else if lower.ends_with(".pkg.tar.zst") || lower.ends_with(".pkg.tar.xz") {
+            Some(Self::Arch)
         } else if lower.ends_with(".deb") {
             Some(Self::Deb)
         } else if lower.ends_with(".rpm") {
             Some(Self::Rpm)
-        } else if lower.ends_with(".apk") {
-            Some(Self::Apk)
+        } else if let Some(stem) = lower.strip_suffix(".apk") {
+            // Alpine names its packages `<name>-<version>-r<N>.apk`.
+            let alpine = stem
+                .rsplit_once("-r")
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            Some(if alpine { Self::Alpine } else { Self::Apk })
         } else {
             None
         }
@@ -111,6 +119,26 @@ mod tests {
         assert_eq!(
             PackageFormat::from_file_name("app-release.apk"),
             Some(PackageFormat::Apk)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("hello-2.12-r0.apk"),
+            Some(PackageFormat::Alpine)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("app-v1.2-release.apk"),
+            Some(PackageFormat::Apk)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("hello-2.12-1-x86_64.pkg.tar.zst"),
+            Some(PackageFormat::Arch)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("hello-2.12-1-x86_64.pkg.tar.zst.sig"),
+            None
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("Obsidian-1.5.3.AppImage"),
+            Some(PackageFormat::AppImage)
         );
         assert_eq!(PackageFormat::from_file_name("tool-1.0.src.rpm"), None);
         assert_eq!(PackageFormat::from_file_name("checksums.txt"), None);
