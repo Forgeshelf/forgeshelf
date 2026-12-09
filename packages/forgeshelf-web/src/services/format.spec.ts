@@ -8,6 +8,7 @@ describe('parseRepository', () => {
     ['https://www.github.com/neovim/neovim.git', 'neovim', 'neovim', 'github.com'],
     ['git@github.com:cli/cli.git', 'cli', 'cli', 'github.com'],
     ['https://codeberg.org/forgejo/forgejo', 'forgejo', 'forgejo', 'codeberg.org'],
+    ['https://gitlab.com/group/sub/tool/-/releases', 'group/sub', 'tool', 'gitlab.com'],
   ])('reads %j', (input, owner, repo, host) => {
     expect(parseRepository(input)).toEqual({ owner, repo, host });
   });
@@ -16,7 +17,7 @@ describe('parseRepository', () => {
     expect(parseRepository('sharkdp/bat')).toEqual({ owner: 'sharkdp', repo: 'bat' });
   });
 
-  it.each(['bat', 'a/b/c', 'https://gitlab.com/a/b/c', '../etc/passwd', ''])('rejects %j', (input) => {
+  it.each(['bat', 'a//b', 'https://gitlab.com/a', '../etc/passwd', 'a/../b', ''])('rejects %j', (input) => {
     expect(parseRepository(input)).toBeNull();
   });
 });

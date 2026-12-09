@@ -283,7 +283,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
 - [x] 9.1 Implémenter Forgejo/Gitea (Codeberg)
-- [ ] 9.2 Implémenter GitLab (releases + generic packages ; vérifier la disponibilité des digests)
+- [x] 9.2 Implémenter GitLab (releases + generic packages ; vérifier la disponibilité des digests)
 - [ ] 9.3 Ajouter d'autres formats : Alpine `.apk`, Arch `.pkg.tar.zst`, AppImage
 
 **Total MVP (phases 0 à 5 : APT + RPM, une shelf par format, accès anonyme et authentifié, UI)** : environ 31 jours de travail. Le socle copié de GearTrack fait gagner du temps sur l'auth, la persistance et l'outillage, mais il faut ajouter casbin et la page Utilisateurs.

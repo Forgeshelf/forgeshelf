@@ -108,7 +108,9 @@ impl SourceInput {
     pub fn validated(mut self) -> Result<Self, InvalidSource> {
         self.owner = self.owner.trim().to_owned();
         self.repo = self.repo.trim().trim_end_matches(".git").to_owned();
-        if !valid_name(&self.owner) {
+        // GitLab projects in subgroups: `group/subgroup`.
+        let owner_ok = self.owner.len() <= 255 && self.owner.split('/').all(valid_name);
+        if !owner_ok {
             return Err(InvalidSource("owner is not a valid name".into()));
         }
         if !valid_name(&self.repo) {

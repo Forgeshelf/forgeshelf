@@ -137,7 +137,7 @@ pub struct Config {
     /// hour instead of 60, private repositories).
     pub github_token: Option<String>,
     /// `FORGESHELF_FORGES` and `FORGESHELF_FORGE_<NAME>_*`: forges besides
-    /// GitHub (Codeberg by default).
+    /// GitHub (Codeberg and GitLab by default).
     pub forges: Vec<ForgeConfig>,
     /// `FORGESHELF_POLLING`: background polling of the sources, on unless
     /// set to a false value (`0`, `false`, `no`, `off`).
@@ -530,16 +530,17 @@ fn well_known_forge(name: &str) -> Option<(shelf_core::model::ForgeKind, &'stati
     use shelf_core::model::ForgeKind;
     match name {
         "codeberg" => Some((ForgeKind::Forgejo, "https://codeberg.org")),
+        "gitlab" => Some((ForgeKind::Gitlab, "https://gitlab.com")),
         _ => None,
     }
 }
 
-/// `FORGESHELF_FORGES` (comma-separated names, `codeberg` by default, empty
-/// for none) and for each `FORGESHELF_FORGE_<NAME>_KIND` (`forgejo`,
-/// `gitea`), `_URL` and `_TOKEN`.
+/// `FORGESHELF_FORGES` (comma-separated names, `codeberg,gitlab` by default,
+/// empty for none) and for each `FORGESHELF_FORGE_<NAME>_KIND` (`forgejo`,
+/// `gitea`, `gitlab`), `_URL` and `_TOKEN`.
 fn forges_config(lookup: &impl Fn(&str) -> Option<String>) -> Result<Vec<ForgeConfig>, String> {
     use shelf_core::model::ForgeKind;
-    let names = lookup("FORGESHELF_FORGES").unwrap_or_else(|| "codeberg".to_owned());
+    let names = lookup("FORGESHELF_FORGES").unwrap_or_else(|| "codeberg,gitlab".to_owned());
     let mut out: Vec<ForgeConfig> = Vec::new();
     for name in names
         .split(',')
@@ -824,17 +825,20 @@ mod tests {
     }
 
     #[test]
-    fn forges_default_to_codeberg_and_hide_their_tokens() {
+    fn forges_default_to_codeberg_and_gitlab_and_hide_their_tokens() {
         use shelf_core::model::ForgeKind;
         let c = config(&[DB, JWT]).unwrap();
-        assert_eq!(c.forges.len(), 1);
+        let got: Vec<_> = c
+            .forges
+            .iter()
+            .map(|f| (f.name.as_str(), f.kind, f.url.as_str()))
+            .collect();
         assert_eq!(
-            (
-                c.forges[0].name.as_str(),
-                c.forges[0].kind,
-                c.forges[0].url.as_str()
-            ),
-            ("codeberg", ForgeKind::Forgejo, "https://codeberg.org")
+            got,
+            [
+                ("codeberg", ForgeKind::Forgejo, "https://codeberg.org"),
+                ("gitlab", ForgeKind::Gitlab, "https://gitlab.com")
+            ]
         );
         assert!(
             config(&[DB, JWT, ("FORGESHELF_FORGES", "")])
@@ -845,14 +849,14 @@ mod tests {
         let c = config(&[
             DB,
             JWT,
-            ("FORGESHELF_FORGES", "codeberg, my-gitea"),
+            ("FORGESHELF_FORGES", "codeberg, gitlab, my-gitea"),
             ("FORGESHELF_FORGE_MY_GITEA_KIND", "gitea"),
             ("FORGESHELF_FORGE_MY_GITEA_URL", "https://git.example.org/"),
             ("FORGESHELF_FORGE_MY_GITEA_TOKEN", "t0ken-s3cret"),
         ])
         .unwrap();
-        assert_eq!(c.forges[1].url, "https://git.example.org");
-        assert_eq!(c.forges[1].token.as_deref(), Some("t0ken-s3cret"));
+        assert_eq!(c.forges[2].url, "https://git.example.org");
+        assert_eq!(c.forges[2].token.as_deref(), Some("t0ken-s3cret"));
         assert!(!format!("{c:?}").contains("t0ken-s3cret"));
         assert!(config(&[DB, JWT, ("FORGESHELF_FORGES", "github")]).is_err());
         assert!(

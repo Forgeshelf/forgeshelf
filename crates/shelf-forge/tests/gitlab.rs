@@ -1,0 +1,175 @@
+//! GitLab client against a simulated instance.
+
+use serde_json::json;
+use shelf_forge::{Changed, Forge, GitLab, RepoRef};
+use wiremock::matchers::{header, method, path, query_param};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const PKG_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SUMS_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[tokio::test]
+async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() {
+    let server = MockServer::start().await;
+    let other = MockServer::start().await;
+    let base = server.uri().replace("127.0.0.1", "localhost");
+    let generic =
+        format!("{base}/api/v4/projects/42/packages/generic/tool/2.0.0/tool_2.0.0_amd64.deb");
+    let external = format!("{}/files/tool-2.0.0.x86_64.rpm", other.uri());
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/group%2Fsub%2Ftool/releases"))
+        .and(header("private-token", "glpat"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ratelimit-remaining", "1999")
+                .insert_header("ratelimit-reset", "1893456000")
+                .set_body_json(json!([
+                    {"tag_name": "v3.0.0", "name": "future", "released_at": "2999-01-01T00:00:00Z", "upcoming_release": true,
+                     "assets": {"links": []}},
+                    {"tag_name": "v2.1.0-rc.1", "name": "", "released_at": "2026-11-02T00:00:00Z", "assets": {"links": []}},
+                    {"tag_name": "v2.0.0", "name": "Two", "released_at": "2026-11-01T00:00:00Z", "assets": {"links": [
+                        {"id": 1, "name": "tool_2.0.0_amd64.deb", "url": generic,
+                         "direct_asset_url": format!("{base}/group/sub/tool/-/releases/v2.0.0/downloads/tool_2.0.0_amd64.deb")},
+                        {"id": 2, "name": "tool-2.0.0.x86_64.rpm", "url": external, "direct_asset_url": null},
+                        {"id": 3, "name": "SHA256SUMS", "url": format!("{}/files/SHA256SUMS", other.uri())},
+                    ]}},
+                    {"tag_name": "v1.0.0", "released_at": "2026-10-01T00:00:00Z", "assets": {"links": []}},
+                ])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/42/packages"))
+        .and(query_param("package_name", "tool"))
+        .and(query_param("package_version", "2.0.0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 7}])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/42/packages/7/package_files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"file_name": "tool_2.0.0_amd64.deb", "size": 4321, "file_sha256": PKG_SHA},
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/files/tool-2.0.0.x86_64.rpm"))
+        .respond_with(move |req: &Request| {
+            assert!(
+                !req.headers.contains_key("private-token"),
+                "token sent to another host"
+            );
+            ResponseTemplate::new(200).insert_header("content-length", "9876")
+        })
+        .expect(1)
+        .mount(&other)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/files/SHA256SUMS"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("{SUMS_SHA}  tool-2.0.0.x86_64.rpm\n")),
+        )
+        .expect(1)
+        .mount(&other)
+        .await;
+
+    let forge = GitLab::new(&base, Some("glpat".into())).unwrap();
+    let repo = RepoRef::new("group/sub", "tool");
+    for _ in 0..2 {
+        let list = forge.list_releases(&repo, None, 1).await.unwrap();
+        assert_eq!(list.rate_limit.unwrap().remaining, 1999);
+        let Changed::Modified { value, .. } = list.releases else {
+            panic!("modified")
+        };
+        let tags: Vec<_> = value
+            .iter()
+            .map(|r| (r.tag.as_str(), r.prerelease))
+            .collect();
+        assert_eq!(
+            tags,
+            [("v2.1.0-rc.1", true), ("v2.0.0", false)],
+            "upcoming left out, stable count of 1"
+        );
+        assert_eq!(value[0].name, None);
+        let assets = &value[1].assets;
+        assert_eq!(assets.len(), 2, "the checksum file is not an asset");
+        assert_eq!(
+            (assets[0].size, assets[0].sha256.as_deref()),
+            (4321, Some(PKG_SHA))
+        );
+        assert!(
+            assets[0]
+                .download_url
+                .contains("/-/releases/v2.0.0/downloads/")
+        );
+        assert_eq!(
+            (assets[1].size, assets[1].sha256.as_deref()),
+            (9876, Some(SUMS_SHA))
+        );
+    }
+    assert!(forge.serves(&generic));
+    assert!(!forge.serves(&external));
+}
+
+#[tokio::test]
+async fn projects_are_searched_with_their_namespace() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/v4/projects"))
+        .and(query_param("search", "tool"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"path_with_namespace": "group/sub/tool", "description": "A tool", "star_count": 5, "visibility": "public"},
+            {"path_with_namespace": "other/tool", "description": null, "star_count": 1, "visibility": "private"},
+        ])))
+        .mount(&server)
+        .await;
+    let forge = GitLab::new(&server.uri(), None).unwrap();
+    let all = forge.search_repositories("tool", 8).await.unwrap();
+    assert_eq!(
+        (all[0].owner.as_str(), all[0].repo.as_str()),
+        ("group/sub", "tool")
+    );
+    assert!(all[1].private);
+    let sub = forge
+        .search_repositories("group/sub/tool", 8)
+        .await
+        .unwrap();
+    assert_eq!(sub.len(), 1);
+}
+
+/// Against gitlab.com itself: `cargo test -p shelf-forge --test gitlab -- --ignored`.
+#[tokio::test]
+#[ignore = "network: reads gitlab.com"]
+async fn gitlab_com_releases_of_glab() {
+    let forge = GitLab::new("https://gitlab.com", None).unwrap();
+    let list = forge
+        .list_releases(&RepoRef::new("gitlab-org", "cli"), None, 1)
+        .await
+        .unwrap();
+    let Changed::Modified { value, .. } = list.releases else {
+        panic!("modified")
+    };
+    let release = value
+        .iter()
+        .find(|r| !r.prerelease)
+        .expect("a stable release");
+    let debs: Vec<_> = release
+        .assets
+        .iter()
+        .filter(|a| a.name.ends_with(".deb"))
+        .collect();
+    println!(
+        "{} {}: {} assets, {} .deb",
+        release.tag,
+        release.published_at,
+        release.assets.len(),
+        debs.len()
+    );
+    for a in &debs {
+        println!("  {} {} {:?}", a.name, a.size, a.sha256);
+    }
+    assert!(!debs.is_empty());
+    assert!(
+        debs.iter().all(|a| a.size > 0 && a.sha256.is_some()),
+        "sizes and hashes known"
+    );
+}

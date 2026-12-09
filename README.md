@@ -4,8 +4,8 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 
 ## Features
 
-- **Repositories from releases**: `.deb`, `.rpm` and `.apk` assets of GitHub, Forgejo and Gitea releases (Codeberg included) become apt, dnf and F-Droid repositories, with stable and prerelease channels.
-- **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when their SHA-256 is known: published by GitHub, or listed in a checksum file of the release.
+- **Repositories from releases**: `.deb`, `.rpm` and `.apk` assets of GitHub, GitLab, Forgejo and Gitea releases (gitlab.com and Codeberg included) become apt, dnf and F-Droid repositories, with stable and prerelease channels.
+- **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when their SHA-256 is known: published by GitHub or the GitLab package registry, or listed in a checksum file of the release.
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
 - **Environments**: pin a state as `prod`, promote it or roll it back, with metadata dated and signed again.

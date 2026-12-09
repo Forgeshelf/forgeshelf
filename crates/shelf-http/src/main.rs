@@ -119,11 +119,11 @@ async fn main() -> std::io::Result<()> {
             ForgeKind::Forgejo => {
                 Arc::new(shelf_forge::Forgejo::new(&forge.url, forge.token.clone()).map_err(fatal)?)
             }
-            other => {
-                return Err(fatal(format!(
-                    "forge kind {} not supported yet",
-                    other.as_str()
-                )));
+            ForgeKind::Gitlab => {
+                Arc::new(shelf_forge::GitLab::new(&forge.url, forge.token.clone()).map_err(fatal)?)
+            }
+            ForgeKind::Github => {
+                return Err(fatal("GitHub is configured with FORGESHELF_GITHUB_TOKEN"));
             }
         };
         log::info!(

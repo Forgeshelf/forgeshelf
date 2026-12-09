@@ -24,8 +24,9 @@ export function parseRepository(input: string): { owner: string; repo: string; h
   const web = /^https?:\/\/([^/]+)\/(.*)$/.exec(text);
   if (ssh) [, host, text] = ssh;
   else if (web) [, host, text] = web;
-  text = text.replace(/\.git$/, '').replace(/\/+$/, '');
-  const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(text);
+  // GitLab pages (`/-/releases`) and subgroups (`group/sub/project`).
+  text = text.replace(/\/-\/.*$/, '').replace(/\.git$/, '').replace(/\/+$/, '');
+  const match = /^((?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(text);
   if (!match) return null;
   const found = { owner: match[1], repo: match[2] };
   return host ? { ...found, host: host.toLowerCase().replace(/^www\./, '') } : found;
