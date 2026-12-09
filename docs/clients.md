@@ -150,6 +150,18 @@ sudo pacman -Sy
 
 `any` packages are listed under every architecture; `x86_64` and `aarch64` always have a database. With a read token: `Server = https://token:<TOKEN>@packages.example.org/arch/stable/$arch`.
 
+## AppImage
+
+AppImages have no repository protocol. Each channel publishes `index.json`, listing every AppImage with its name, version, architecture and SHA-256, and a stable address for the newest AppImage of each application and architecture:
+
+```sh
+curl -fsSL https://packages.example.org/appimage/stable/index.json
+curl -fL -o ~/Applications/Tool.AppImage https://packages.example.org/appimage/stable/latest/Tool-x86_64.AppImage
+chmod +x ~/Applications/Tool.AppImage
+```
+
+Name and version come from the file name (`<Name>-<version>-<arch>.AppImage`), the version from the release tag when the name has none; the architecture from the file's ELF header. With a read token, add `-u token:<TOKEN>` to curl.
+
 ## Read tokens
 
 Maintainers create read tokens on the **Read tokens** page (or `POST /api/v1/read-tokens`). A token:

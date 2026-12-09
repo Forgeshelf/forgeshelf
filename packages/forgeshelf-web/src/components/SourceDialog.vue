@@ -26,6 +26,7 @@ const FORMATS: { value: PackageFormat; label: string }[] = [
   { value: 'apk', label: '.apk (F-Droid)' },
   { value: 'alpine', label: '.apk (Alpine)' },
   { value: 'arch', label: '.pkg.tar.zst (pacman)' },
+  { value: 'appimage', label: '.AppImage' },
 ];
 const INTERVALS = [900, 3600, 6 * 3600, 24 * 3600];
 

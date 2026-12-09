@@ -12,6 +12,8 @@ impl PackageFormat {
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".src.rpm") {
             None
+        } else if lower.ends_with(".appimage") {
+            Some(Self::AppImage)
         } else if lower.ends_with(".pkg.tar.zst") || lower.ends_with(".pkg.tar.xz") {
             Some(Self::Arch)
         } else if lower.ends_with(".deb") {
@@ -133,6 +135,10 @@ mod tests {
         assert_eq!(
             PackageFormat::from_file_name("hello-2.12-1-x86_64.pkg.tar.zst.sig"),
             None
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("Obsidian-1.5.3.AppImage"),
+            Some(PackageFormat::AppImage)
         );
         assert_eq!(PackageFormat::from_file_name("tool-1.0.src.rpm"), None);
         assert_eq!(PackageFormat::from_file_name("checksums.txt"), None);

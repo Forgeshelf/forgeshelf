@@ -7,6 +7,7 @@
 
 pub mod alpine;
 pub mod apk;
+pub mod appimage;
 pub mod apt;
 pub mod arch;
 pub mod deb;
@@ -20,7 +21,7 @@ pub mod rpm_repo;
 
 pub use error::FormatError;
 pub use meta::{
-    ALPINE_PARSER_VERSION, APK_PARSER_VERSION, ARCH_PARSER_VERSION, DEB_PARSER_VERSION,
-    RPM_PARSER_VERSION, parse_package, parser_versions,
+    ALPINE_PARSER_VERSION, APK_PARSER_VERSION, APPIMAGE_PARSER_VERSION, ARCH_PARSER_VERSION,
+    DEB_PARSER_VERSION, RPM_PARSER_VERSION, parse_package, parser_versions,
 };
 pub use output::File;

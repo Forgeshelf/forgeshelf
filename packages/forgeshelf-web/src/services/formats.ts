@@ -1,13 +1,15 @@
 import type { PackageFormat, ShelfFormat } from '@forgeshelf/client';
 
 /** One colour per package format, everywhere: red for Debian, indigo for
- *  RPM, green for Android, blue-grey for Alpine, cyan for Arch. */
+ *  RPM, green for Android, blue-grey for Alpine, cyan for Arch, amber for
+ *  AppImages. */
 export const FORMAT_COLORS: Record<PackageFormat, string> = {
   deb: 'error',
   rpm: 'info',
   apk: 'success',
   alpine: 'blue-grey',
   arch: 'cyan',
+  appimage: 'amber',
 };
 
 /** Package format a repository of each kind publishes. */
@@ -17,6 +19,7 @@ export const SHELF_PACKAGE_FORMAT: Record<ShelfFormat, PackageFormat> = {
   fdroid: 'apk',
   alpine: 'alpine',
   arch: 'arch',
+  appimage: 'appimage',
 };
 
 /** The name Alpine clients give the RSA key (`/etc/apk/keys/<name>.rsa.pub`),

@@ -795,6 +795,7 @@ mod shelves {
             formats,
             [
                 ShelfFormat::Alpine,
+                ShelfFormat::AppImage,
                 ShelfFormat::Apt,
                 ShelfFormat::Arch,
                 ShelfFormat::Fdroid,
@@ -812,7 +813,7 @@ mod shelves {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(apt.id, shelves[1].id);
+        assert_eq!(apt.id, shelves[2].id);
         assert!(
             repo.find_shelf(ShelfFormat::Apt, "nope")
                 .await

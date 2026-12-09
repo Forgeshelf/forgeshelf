@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { alpineSnippet, aptSnippet, archSnippet, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
+import { alpineSnippet, appimageSnippet, aptSnippet, archSnippet, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
 
 describe('installation snippets', () => {
   it('writes a deb822 source signed by the instance key', () => {
@@ -46,5 +46,13 @@ describe('installation snippets', () => {
     expect(s).toContain('sudo pacman-key --lsign-key ABCD1234');
     expect(s).toContain('[forgeshelf]\nSigLevel = PackageNever DatabaseRequired\nServer = https://pkg.example/arch/stable/$arch');
     expect(archSnippet({ ...target, token: TOKEN_PLACEHOLDER }, 'X')).toContain('Server = https://token:<TOKEN>@pkg.example/arch/stable/$arch');
+  });
+
+  it('points at the AppImage index and the newest AppImage of an application', () => {
+    const target = { root: 'https://pkg.example/appimage', channel: 'stable' as const, name: 'forgeshelf', token: null };
+    const s = appimageSnippet(target);
+    expect(s).toContain('curl -fsSL https://pkg.example/appimage/stable/index.json');
+    expect(s).toContain('https://pkg.example/appimage/stable/latest/<Name>-x86_64.AppImage');
+    expect(appimageSnippet({ ...target, token: TOKEN_PLACEHOLDER })).toContain('curl -fsSL -u token:<TOKEN>');
   });
 });

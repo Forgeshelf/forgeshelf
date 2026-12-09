@@ -109,7 +109,7 @@ async fn shelves_list_their_sources_and_channel_contents() {
     assert_eq!(resp.status(), 200);
     let body: Value = test::read_body_json(resp).await;
     let shelves = body.as_array().unwrap();
-    assert_eq!(shelves.len(), 5, "a default shelf per format");
+    assert_eq!(shelves.len(), 6, "a default shelf per format");
 
     let apt = shelves.iter().find(|s| s["format"] == "apt").unwrap();
     assert_eq!(apt["format"], "apt");

@@ -70,6 +70,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route(web::head().to(handlers::repos::fdroid)),
         )
         .service(
+            web::resource("/appimage/{tail:.*}")
+                .route(web::get().to(handlers::repos::appimage))
+                .route(web::head().to(handlers::repos::appimage)),
+        )
+        .service(
             web::resource("/arch/{tail:.*}")
                 .route(web::get().to(handlers::repos::arch))
                 .route(web::head().to(handlers::repos::arch)),

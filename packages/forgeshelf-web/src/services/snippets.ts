@@ -111,3 +111,15 @@ export function archSnippet({ root, channel, name, token }: SnippetTarget, finge
     'sudo pacman -Sy',
   ].join('\n');
 }
+
+/** AppImages: the channel's index, and the stable address of the newest
+ *  AppImage of an application (`latest/<name>-<arch>.AppImage`). */
+export function appimageSnippet({ root, channel, token }: SnippetTarget): string {
+  const auth = token ? ` -u token:${token}` : '';
+  return [
+    `curl -fsSL${auth} ${root}/${channel}/index.json`,
+    '# The newest version of an application, by name and architecture:',
+    `curl -fL${auth} -o ~/Applications/<Name>.AppImage ${root}/${channel}/latest/<Name>-x86_64.AppImage`,
+    'chmod +x ~/Applications/<Name>.AppImage',
+  ].join('\n');
+}

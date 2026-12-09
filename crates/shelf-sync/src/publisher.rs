@@ -246,6 +246,7 @@ impl<R: PublishRepository> Publisher<R> {
                     .await?
             }
             ShelfFormat::Arch => self.arch_files(&content, now, &keys.signer).await?,
+            ShelfFormat::AppImage => self.appimage_files(&content).await?,
         };
         let packages = content.packages.len();
         repo.publish_snapshot(NewSnapshot {
@@ -460,6 +461,38 @@ impl<R: PublishRepository> Publisher<R> {
         Ok(files)
     }
 
+    async fn appimage_files(
+        &self,
+        content: &ShelfContent,
+    ) -> Result<Vec<shelf_formats::File>, PublishError> {
+        use shelf_formats::appimage;
+        let headers: Vec<appimage::AppImageHeader> = self.meta(content).await?;
+        let entries: Vec<appimage::Entry> = content
+            .packages
+            .iter()
+            .zip(headers)
+            .map(|(p, header)| {
+                let (name, version) = appimage::name_and_version(&p.asset.name);
+                let version = if version.is_empty() {
+                    p.tag.trim_start_matches(['v', 'V']).to_owned()
+                } else {
+                    version
+                };
+                appimage::Entry {
+                    name,
+                    version,
+                    arch: header.arch,
+                    repo: p.repo.clone(),
+                    size: p.asset.size,
+                    sha256: p.asset.sha256.clone(),
+                    path: format!("{}_{}", p.asset.sha256, p.asset.name),
+                    published_at: p.published_at,
+                }
+            })
+            .collect();
+        Ok(appimage::build_index(&entries))
+    }
+
     async fn rpm_files(
         &self,
         content: &ShelfContent,
@@ -636,7 +669,7 @@ impl<R: PublishRepository> Publisher<R> {
             }
             // Alpine indexes and pacman databases carry no date or
             // address: the same files.
-            ShelfFormat::Alpine | ShelfFormat::Arch => files
+            ShelfFormat::Alpine | ShelfFormat::Arch | ShelfFormat::AppImage => files
                 .iter()
                 .map(|(path, bytes)| shelf_formats::File {
                     path: path.clone(),

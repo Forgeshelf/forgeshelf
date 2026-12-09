@@ -117,6 +117,7 @@ string_enum! {
         Alpine => "alpine",
         /// Arch Linux package (`.pkg.tar.zst`, `.pkg.tar.xz`).
         Arch => "arch",
+        AppImage => "appimage",
     }
 }
 
@@ -129,6 +130,8 @@ string_enum! {
         Alpine => "alpine",
         /// pacman.
         Arch => "arch",
+        /// An index and stable addresses of the newest AppImages.
+        AppImage => "appimage",
     }
 }
 
@@ -141,6 +144,7 @@ impl ShelfFormat {
             Self::Fdroid => PackageFormat::Apk,
             Self::Alpine => PackageFormat::Alpine,
             Self::Arch => PackageFormat::Arch,
+            Self::AppImage => PackageFormat::AppImage,
         }
     }
 }

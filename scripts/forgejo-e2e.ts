@@ -214,6 +214,13 @@ try {
   const alpineSha = createHash('sha256').update(alpine).digest('hex');
   await upload(release.id, debName, deb);
   await upload(release.id, alpineName, alpine);
+  // An AppImage: an ELF header with the AppImage magic is all Forgeshelf reads.
+  const appimageName = `Forgeshelf_E2E-1.0.0-x86_64.AppImage`;
+  const appimage = Buffer.alloc(4096, 0x41);
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0x41, 0x49, 2]).copy(appimage, 0);
+  appimage.writeUInt16LE(0x3e, 18);
+  const appimageSha = createHash('sha256').update(appimage).digest('hex');
+  await upload(release.id, appimageName, appimage);
   const archName = `${PACKAGE}-1.0.0-1-any.pkg.tar.zst`;
   const arch = buildArch(PACKAGE, '1.0.0-1');
   const archSha = createHash('sha256').update(arch).digest('hex');
@@ -221,7 +228,9 @@ try {
   await upload(
     release.id,
     'SHA256SUMS',
-    Buffer.from(`${sha}  ${debName}\n${alpineSha}  ${alpineName}\n${archSha}  ${archName}\n`)
+    Buffer.from(
+      `${sha}  ${debName}\n${alpineSha}  ${alpineName}\n${archSha}  ${archName}\n${appimageSha}  ${appimageName}\n`
+    )
   );
 
   log('starting Forgeshelf with the forge');
@@ -274,7 +283,7 @@ try {
   const preview = await api('GET', `/api/v1/forge/preview?owner=${USER}&repo=tool&forge=local`);
   console.log(JSON.stringify(preview.assets));
   check(preview.assets.some((a: any) => a.name === debName && a.verifiable && a.format === 'deb'), 'preview: .deb not verifiable');
-  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb', 'alpine', 'arch'] });
+  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb', 'alpine', 'arch', 'appimage'] });
 
   log('waiting for the package in the apt repository');
   let packages = '';
@@ -325,7 +334,20 @@ try {
      pacman -Qi ${PACKAGE} | grep -E '^(Name|Version)'`,
   ]);
 
-  log('served private Forgejo packages through apt, apk and pacman');
+  log('AppImage: the index and the stable address of the newest one');
+  let index: any = null;
+  for (let i = 0; i < 60; i++) {
+    const resp = await fetch(`${API}/appimage/stable/index.json`);
+    index = resp.ok ? await resp.json() : null;
+    if (index?.appImages?.length) break;
+    await Bun.sleep(1000);
+  }
+  console.log(JSON.stringify(index.appImages[0]));
+  check(index.appImages[0].name === 'Forgeshelf-E2E' && index.appImages[0].arch === 'x86_64', 'AppImage index');
+  const latest = Buffer.from(await (await fetch(`${API}/appimage/stable/latest/Forgeshelf-E2E-x86_64.AppImage`)).arrayBuffer());
+  check(createHash('sha256').update(latest).digest('hex') === appimageSha, 'latest AppImage bytes differ');
+
+  log('served private Forgejo packages through apt, apk, pacman and AppImage');
 } catch (e) {
   console.error(`\nFAILED: ${(e as Error).message}\nbackend log: ${join(work, 'backend.log')}`);
   backend?.kill();

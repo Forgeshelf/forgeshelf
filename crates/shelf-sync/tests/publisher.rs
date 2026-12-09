@@ -225,6 +225,16 @@ async fn every_shelf_and_channel_is_published() {
                 "prerelease",
                 PublishOutcome::Published { packages: 0 }
             ),
+            (
+                "appimage",
+                "stable",
+                PublishOutcome::Published { packages: 0 }
+            ),
+            (
+                "appimage",
+                "prerelease",
+                PublishOutcome::Published { packages: 0 }
+            ),
             ("apt", "stable", PublishOutcome::Published { packages: 0 }),
             (
                 "apt",

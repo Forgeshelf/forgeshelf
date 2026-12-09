@@ -4,7 +4,7 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 
 ## Features
 
-- **Repositories from releases**: `.deb`, `.rpm`, Android and Alpine `.apk`, and Arch `.pkg.tar.zst` assets of GitHub, GitLab, Forgejo and Gitea releases (gitlab.com and Codeberg included) become apt, dnf, F-Droid, Alpine and pacman repositories, with stable and prerelease channels.
+- **Repositories from releases**: `.deb`, `.rpm`, Android and Alpine `.apk`, Arch `.pkg.tar.zst` and `.AppImage` assets of GitHub, GitLab, Forgejo and Gitea releases (gitlab.com and Codeberg included) become apt, dnf, F-Droid, Alpine and pacman repositories, and an AppImage index, with stable and prerelease channels.
 - **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when their SHA-256 is known: published by GitHub or the GitLab package registry, or listed in a checksum file of the release.
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
@@ -64,7 +64,7 @@ task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
 task test:oidc        # OIDC sign-in end to end against Dex (podman)
 task test:ldap        # LDAP sign-in end to end against lldap (podman)
-task test:forgejo     # a private Forgejo repository served through apt, apk and pacman (podman)
+task test:forgejo     # a private Forgejo repository served through apt, apk, pacman and the AppImage index (podman)
 task audit            # cargo audit + bun audit
 task                  # list every task
 ```
@@ -86,7 +86,7 @@ Each check runs anonymously, then with a read token once the repositories are pr
 Two images, built from [`docker/`](docker):
 
 - **`forgeshelf-http`**: the `forgeshelf` binary (Debian trixie slim, non-root, data in `/app/data`, SQLite by default).
-- **`forgeshelf-web`**: the built front served by Caddy, which also proxies `/api/*`, `/health`, `/apt/*`, `/rpm/*`, `/fdroid/*`, `/alpine/*`, `/arch/*`, `/gh/*` and `/s/*` to the backend.
+- **`forgeshelf-web`**: the built front served by Caddy, which also proxies `/api/*`, `/health`, `/apt/*`, `/rpm/*`, `/fdroid/*`, `/alpine/*`, `/arch/*`, `/appimage/*`, `/gh/*` and `/s/*` to the backend.
 
 They are published to `git.plopoyop.me/clement/forgeshelf/forgeshelf-http` and `…/forgeshelf-web`, tagged with the version (`v0.1.0`) and `latest`. [`deploy/`](deploy) runs the published images; [`docker-compose.yml`](docker-compose.yml) builds them from this checkout, with PostgreSQL 19 (`task docker:up`, with `POSTGRES_PASSWORD`, `JWT_SECRET` and `FORGESHELF_ADMIN_PASSWORD` set).
 

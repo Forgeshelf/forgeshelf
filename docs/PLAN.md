@@ -286,7 +286,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 9.2 Implémenter GitLab (releases + generic packages ; vérifier la disponibilité des digests)
 - [x] 9.3a Ajouter le format Alpine (`.apk` nommés `<nom>-<version>-r<N>.apk`) : lecture du flux de contrôle par Range, `APKINDEX.tar.gz` signé RSA par architecture, dépôt `/alpine/<canal>`, écran et test avec un vrai `apk`
 - [x] 9.3b Ajouter le format Arch (`.pkg.tar.zst`) : `.PKGINFO` par Range, base `forgeshelf.db` signée OpenPGP, dépôt `/arch/<canal>/<arch>`, écran et test avec un vrai `pacman`
-- [ ] 9.3c Ajouter les AppImage : liste et adresse stable de la dernière version par application
+- [x] 9.3c Ajouter les AppImage : liste (`index.json`) et adresse stable de la dernière version par application et architecture (`latest/<nom>-<arch>.AppImage`)
 
 **Total MVP (phases 0 à 5 : APT + RPM, une shelf par format, accès anonyme et authentifié, UI)** : environ 31 jours de travail. Le socle copié de GearTrack fait gagner du temps sur l'auth, la persistance et l'outillage, mais il faut ajouter casbin et la page Utilisateurs.
 **Avec F-Droid (phase 6) et l'exploitation (phase 7)** : environ 41 jours.
