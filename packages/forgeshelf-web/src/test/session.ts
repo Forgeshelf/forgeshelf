@@ -15,6 +15,8 @@ export function signInAs(permissions: Partial<Permissions> = { instance: 'admin'
       displayName: 'Alice',
       role: permissions.instance === 'admin' ? 'admin' : 'user',
       permissions: { instance: null, shelves: {}, sources: {}, ...permissions },
+      provider: null,
+      tokenMaxDays: null,
     },
   });
   return auth;
