@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { IndexStatus, Release, Shelf, Source, SourceInput } from '@forgeshelf/client';
+import type { ForgeInfo, IndexStatus, Release, Shelf, Source, SourceInput } from '@forgeshelf/client';
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -9,7 +9,7 @@ import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { FORMAT_COLORS } from '@/services/formats';
-import { formatBytes, intervalLabel, relativeTime } from '@/services/format';
+import { forgeIcon, formatBytes, intervalLabel, relativeTime } from '@/services/format';
 import { useAuth } from '@/store';
 
 const props = defineProps<{ id: string }>();
@@ -17,6 +17,12 @@ const { t, locale } = useI18n();
 const auth = useAuth();
 
 const source = ref<Source | null>(null);
+const forges = ref<ForgeInfo[]>([]);
+/** The forge of the source, for its link. */
+const forge = computed(() => forges.value.find((f) => f.id === source.value?.forgeId) ?? null);
+onMounted(async () => {
+  forges.value = await client.listForges().catch(() => []);
+});
 const releases = ref<Release[]>([]);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
@@ -204,13 +210,14 @@ function rules(s: Source): { label: string; value: string }[] {
     <div class="d-flex align-center flex-wrap ga-2 mb-6">
       <h1 class="text-h4 me-2" data-test="source-title">{{ source.owner }}/{{ source.repo }}</h1>
       <v-btn
-        icon="mdi-github"
+        :icon="forgeIcon(forge?.kind)"
         variant="text"
         size="small"
-        :href="`https://github.com/${source.owner}/${source.repo}`"
+        :href="`${forge?.webUrl ?? 'https://github.com'}/${source.owner}/${source.repo}`"
         target="_blank"
         rel="noopener noreferrer"
-        :aria-label="t('detail.openOnGitHub')"
+        :aria-label="t('detail.openOnForge', { name: forge?.name ?? 'GitHub' })"
+        data-test="forge-link"
       />
       <v-chip v-for="f in source.formats" :key="f" size="small" variant="tonal" :color="FORMAT_COLORS[f]">
         {{ f }}

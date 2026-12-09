@@ -463,12 +463,60 @@ impl ForgeRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
-        Ok(ForgeInfo {
-            id: row.id,
-            kind: parse_enum(&row.kind)?,
-            base_url: row.base_url,
-        })
+        forge_from_row(row)
     }
+
+    async fn list_forges(&self) -> Result<Vec<ForgeInfo>> {
+        forge::Entity::find()
+            .order_by_asc(forge::Column::CreatedAt)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(forge_from_row)
+            .collect()
+    }
+
+    async fn upsert_forge(&self, kind: ForgeKind, name: &str, base_url: &str) -> Result<ForgeInfo> {
+        let existing = forge::Entity::find()
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .find(|f| f.name.eq_ignore_ascii_case(name));
+        let now = Utc::now();
+        let row = match existing {
+            Some(row) if row.kind == kind.as_str() && row.base_url == base_url => row,
+            Some(row) => {
+                let mut active: forge::ActiveModel = row.into();
+                active.kind = Set(kind.as_str().to_owned());
+                active.base_url = Set(base_url.to_owned());
+                active.updated_at = Set(now);
+                active.update(&self.conn).await.map_err(map_db_err)?
+            }
+            None => forge::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                kind: Set(kind.as_str().to_owned()),
+                name: Set(name.to_owned()),
+                base_url: Set(base_url.to_owned()),
+                created_at: Set(now),
+                updated_at: Set(now),
+            }
+            .insert(&self.conn)
+            .await
+            .map_err(map_db_err)?,
+        };
+        forge_from_row(row)
+    }
+}
+
+fn forge_from_row(row: forge::Model) -> Result<ForgeInfo> {
+    Ok(ForgeInfo {
+        id: row.id,
+        kind: parse_enum(&row.kind)?,
+        name: row.name,
+        base_url: row.base_url,
+    })
 }
 
 fn to_i64(size: u64) -> i64 {

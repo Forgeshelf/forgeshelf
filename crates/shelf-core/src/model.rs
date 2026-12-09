@@ -100,6 +100,9 @@ string_enum! {
     /// Forge implementation behind a source.
     ForgeKind: "forge kind" {
         Github => "github",
+        /// Forgejo and Gitea (same API).
+        Forgejo => "forgejo",
+        Gitlab => "gitlab",
     }
 }
 

@@ -102,9 +102,44 @@ async fn main() -> std::io::Result<()> {
     );
 
     let github = repo.find_forge(ForgeKind::Github).await.map_err(fatal)?;
-    let forge = Arc::new(
-        shelf_forge::GitHub::new(&github.base_url, config.github_token.clone()).map_err(fatal)?,
-    );
+    let mut entries = vec![shelf_forge::ForgeEntry {
+        id: github.id,
+        name: github.name.clone(),
+        client: Arc::new(
+            shelf_forge::GitHub::new(&github.base_url, config.github_token.clone())
+                .map_err(fatal)?,
+        ),
+    }];
+    for forge in &config.forges {
+        let info = repo
+            .upsert_forge(forge.kind, &forge.name, &forge.url)
+            .await
+            .map_err(fatal)?;
+        let client: Arc<dyn shelf_forge::Forge> = match forge.kind {
+            ForgeKind::Forgejo => {
+                Arc::new(shelf_forge::Forgejo::new(&forge.url, forge.token.clone()).map_err(fatal)?)
+            }
+            other => {
+                return Err(fatal(format!(
+                    "forge kind {} not supported yet",
+                    other.as_str()
+                )));
+            }
+        };
+        log::info!(
+            "forge {} ({}, {})",
+            forge.name,
+            forge.kind.as_str(),
+            forge.url
+        );
+        entries.push(shelf_forge::ForgeEntry {
+            id: info.id,
+            name: info.name,
+            client,
+        });
+    }
+    let forges = Arc::new(shelf_forge::ForgeSet::new(entries).map_err(fatal)?);
+    let forge: Arc<dyn shelf_forge::Forge> = forges.clone();
     if config.public_url.is_none() {
         log::warn!(
             "FORGESHELF_PUBLIC_URL not set: F-Droid indexes announce a relative address, \
@@ -167,8 +202,8 @@ async fn main() -> std::io::Result<()> {
     });
     let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
     let policy_data = web::Data::new(config.cache_policy);
-    let forge_data: web::Data<dyn shelf_forge::Forge> =
-        web::Data::from(forge.clone() as Arc<dyn shelf_forge::Forge>);
+    let forge_data: web::Data<dyn shelf_forge::Forge> = web::Data::from(forge.clone());
+    let forges_data = web::Data::from(forges.clone());
 
     let publisher = Arc::new(
         shelf_sync::Publisher::new(Arc::new(repo.clone()), signing.signer.clone())
@@ -208,10 +243,9 @@ async fn main() -> std::io::Result<()> {
     notifier.clone().spawn(&events, hub.clone());
     let notifier = web::Data::from(notifier);
     let trigger = if config.polling {
-        let poller = shelf_sync::Poller::new(
+        let poller = shelf_sync::Poller::with_forges(
             Arc::new(repo.clone()),
-            forge,
-            github.id,
+            forges.clone(),
             Arc::new(shelf_sync::DbReleaseSink::new(
                 Arc::new(repo.clone()),
                 Arc::new(repo.clone()),
@@ -262,6 +296,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(throttle.clone())
             .app_data(cache.clone())
             .app_data(forge_data.clone())
+            .app_data(forges_data.clone())
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
             .app_data(icons.clone())

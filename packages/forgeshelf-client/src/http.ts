@@ -14,6 +14,7 @@ import type {
   NewUserInput,
   UserUpdate,
   EventsSummary,
+  ForgeInfo,
   Health,
   LoginResponse,
   NotificationChannel,
@@ -231,14 +232,21 @@ export class ForgeshelfClient {
     return this.request<void>(`/api/v1/read-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
-  /** Repositories matching `query` (`name` or `owner/name`). */
-  searchRepositories(query: string): Promise<RepoSearchResult[]> {
-    return this.request<RepoSearchResult[]>(`/api/v1/forge/repositories?q=${encodeURIComponent(query)}`);
+  /** The configured forges, GitHub first. */
+  listForges(): Promise<ForgeInfo[]> {
+    return this.request<ForgeInfo[]>('/api/v1/forges');
+  }
+
+  /** Repositories matching `query` (`name` or `owner/name`) on `forge` (GitHub by default). */
+  searchRepositories(query: string, forge?: string): Promise<RepoSearchResult[]> {
+    const on = forge ? `&forge=${encodeURIComponent(forge)}` : '';
+    return this.request<RepoSearchResult[]>(`/api/v1/forge/repositories?q=${encodeURIComponent(query)}${on}`);
   }
 
   /** The latest release of a repository and its package assets. */
-  previewRelease(owner: string, repo: string): Promise<ReleasePreview> {
-    const query = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`;
+  previewRelease(owner: string, repo: string, forge?: string): Promise<ReleasePreview> {
+    const on = forge ? `&forge=${encodeURIComponent(forge)}` : '';
+    const query = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}${on}`;
     return this.request<ReleasePreview>(`/api/v1/forge/preview?${query}`);
   }
 

@@ -54,6 +54,7 @@ impl std::fmt::Debug for Config {
             .field("jwt_ttl_hours", &self.jwt_ttl_hours)
             .field("initial_admin", &self.initial_admin)
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
+            .field("forges", &self.forges)
             .field("polling", &self.polling)
             .field("allowed_origins", &self.allowed_origins)
             .field("signing_key_file", &self.signing_key_file)
@@ -135,6 +136,9 @@ pub struct Config {
     /// `FORGESHELF_GITHUB_TOKEN`: optional GitHub token (5000 requests per
     /// hour instead of 60, private repositories).
     pub github_token: Option<String>,
+    /// `FORGESHELF_FORGES` and `FORGESHELF_FORGE_<NAME>_*`: forges besides
+    /// GitHub (Codeberg by default).
+    pub forges: Vec<ForgeConfig>,
     /// `FORGESHELF_POLLING`: background polling of the sources, on unless
     /// set to a false value (`0`, `false`, `no`, `off`).
     pub polling: bool,
@@ -398,6 +402,8 @@ impl Config {
                 })?,
         };
 
+        let forges = forges_config(&lookup)?;
+
         let config = Self {
             bind_addr,
             database_url,
@@ -406,6 +412,7 @@ impl Config {
             jwt_ttl_hours,
             initial_admin,
             github_token,
+            forges,
             polling,
             allowed_origins,
             signing_key_file,
@@ -493,6 +500,101 @@ fn oidc_config(
             .map(str::to_owned)
             .collect(),
     }))
+}
+
+/// A forge besides GitHub.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ForgeConfig {
+    /// `codeberg`, `gitea`…: lowercase letters, digits and dashes.
+    pub name: String,
+    pub kind: shelf_core::model::ForgeKind,
+    /// Web root (`https://codeberg.org`).
+    pub url: String,
+    pub token: Option<String>,
+}
+
+/// Never prints the token.
+impl std::fmt::Debug for ForgeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgeConfig")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "***"))
+            .finish()
+    }
+}
+
+/// Well-known forges: kind and address, so that naming them is enough.
+fn well_known_forge(name: &str) -> Option<(shelf_core::model::ForgeKind, &'static str)> {
+    use shelf_core::model::ForgeKind;
+    match name {
+        "codeberg" => Some((ForgeKind::Forgejo, "https://codeberg.org")),
+        _ => None,
+    }
+}
+
+/// `FORGESHELF_FORGES` (comma-separated names, `codeberg` by default, empty
+/// for none) and for each `FORGESHELF_FORGE_<NAME>_KIND` (`forgejo`,
+/// `gitea`), `_URL` and `_TOKEN`.
+fn forges_config(lookup: &impl Fn(&str) -> Option<String>) -> Result<Vec<ForgeConfig>, String> {
+    use shelf_core::model::ForgeKind;
+    let names = lookup("FORGESHELF_FORGES").unwrap_or_else(|| "codeberg".to_owned());
+    let mut out: Vec<ForgeConfig> = Vec::new();
+    for name in names
+        .split(',')
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+    {
+        let valid = name.len() <= 32
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !valid || name == "github" {
+            return Err(format!(
+                "FORGESHELF_FORGES: {name:?} must be lowercase letters, digits and dashes, and not github"
+            ));
+        }
+        if out.iter().any(|f| f.name == name) {
+            continue;
+        }
+        let key = name.to_ascii_uppercase().replace('-', "_");
+        let get = |field: &str| {
+            lookup(&format!("FORGESHELF_FORGE_{key}_{field}"))
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let known = well_known_forge(&name);
+        let kind = match get("KIND").as_deref() {
+            Some("forgejo" | "gitea") => ForgeKind::Forgejo,
+            Some(other) => {
+                return Err(format!(
+                    "FORGESHELF_FORGE_{key}_KIND must be forgejo or gitea, not {other:?}"
+                ));
+            }
+            None => known
+                .map(|(k, _)| k)
+                .ok_or_else(|| format!("FORGESHELF_FORGE_{key}_KIND is required"))?,
+        };
+        let url = match get("URL") {
+            Some(url) => url,
+            None => known
+                .map(|(_, u)| u.to_owned())
+                .ok_or_else(|| format!("FORGESHELF_FORGE_{key}_URL is required"))?,
+        };
+        let parsed =
+            reqwest::Url::parse(&url).map_err(|e| format!("FORGESHELF_FORGE_{key}_URL: {e}"))?;
+        if !matches!(parsed.scheme(), "https" | "http") {
+            return Err(format!("FORGESHELF_FORGE_{key}_URL must be http(s)"));
+        }
+        out.push(ForgeConfig {
+            name,
+            kind,
+            url: url.trim_end_matches('/').to_owned(),
+            token: get("TOKEN"),
+        });
+    }
+    Ok(out)
 }
 
 /// `FORGESHELF_GITHUB_LOGIN_CLIENT_ID` and `_CLIENT_SECRET` together, plus
@@ -719,6 +821,45 @@ mod tests {
         let mut no_placeholder = vars.clone();
         no_placeholder.push(("FORGESHELF_LDAP_USER_FILTER", "(uid=alice)"));
         assert!(config(&no_placeholder).is_err());
+    }
+
+    #[test]
+    fn forges_default_to_codeberg_and_hide_their_tokens() {
+        use shelf_core::model::ForgeKind;
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(c.forges.len(), 1);
+        assert_eq!(
+            (
+                c.forges[0].name.as_str(),
+                c.forges[0].kind,
+                c.forges[0].url.as_str()
+            ),
+            ("codeberg", ForgeKind::Forgejo, "https://codeberg.org")
+        );
+        assert!(
+            config(&[DB, JWT, ("FORGESHELF_FORGES", "")])
+                .unwrap()
+                .forges
+                .is_empty()
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_FORGES", "codeberg, my-gitea"),
+            ("FORGESHELF_FORGE_MY_GITEA_KIND", "gitea"),
+            ("FORGESHELF_FORGE_MY_GITEA_URL", "https://git.example.org/"),
+            ("FORGESHELF_FORGE_MY_GITEA_TOKEN", "t0ken-s3cret"),
+        ])
+        .unwrap();
+        assert_eq!(c.forges[1].url, "https://git.example.org");
+        assert_eq!(c.forges[1].token.as_deref(), Some("t0ken-s3cret"));
+        assert!(!format!("{c:?}").contains("t0ken-s3cret"));
+        assert!(config(&[DB, JWT, ("FORGESHELF_FORGES", "github")]).is_err());
+        assert!(
+            config(&[DB, JWT, ("FORGESHELF_FORGES", "other")]).is_err(),
+            "kind and URL needed"
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_FORGES", "Bad Name")]).is_err());
     }
 
     #[test]

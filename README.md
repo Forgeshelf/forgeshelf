@@ -4,12 +4,12 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 
 ## Features
 
-- **Repositories from releases**: `.deb`, `.rpm` and `.apk` assets of GitHub releases become apt, dnf and F-Droid repositories, with stable and prerelease channels.
-- **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when the forge publishes their SHA-256.
+- **Repositories from releases**: `.deb`, `.rpm` and `.apk` assets of GitHub, Forgejo and Gitea releases (Codeberg included) become apt, dnf and F-Droid repositories, with stable and prerelease channels.
+- **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when their SHA-256 is known: published by GitHub, or listed in a checksum file of the release.
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
 - **Environments**: pin a state as `prod`, promote it or roll it back, with metadata dated and signed again.
-- **Web interface**: sources with GitHub search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, live tasks, cache statistics, notifications.
+- **Web interface**: sources with repository search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, live tasks, cache statistics, notifications.
 - **Operations**: webhook, ntfy and email notifications; Prometheus metrics and readiness probe; Docker images; SQLite or PostgreSQL.
 
 ## Quick start
@@ -64,6 +64,7 @@ task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
 task test:oidc        # OIDC sign-in end to end against Dex (podman)
 task test:ldap        # LDAP sign-in end to end against lldap (podman)
+task test:forgejo     # a private Forgejo repository served through apt (podman)
 task audit            # cargo audit + bun audit
 task                  # list every task
 ```

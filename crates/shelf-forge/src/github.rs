@@ -89,6 +89,19 @@ impl Forge for GitHub {
         ForgeKind::Github
     }
 
+    /// The API host, and `github.com` (downloads) for the public API.
+    fn serves(&self, url: &str) -> bool {
+        let host = |u: &str| {
+            reqwest::Url::parse(u)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+        };
+        let (Some(url_host), Some(api_host)) = (host(url), host(&self.base_url)) else {
+            return false;
+        };
+        url_host == api_host || (api_host == "api.github.com" && url_host == "github.com")
+    }
+
     async fn list_releases(
         &self,
         repo: &RepoRef,

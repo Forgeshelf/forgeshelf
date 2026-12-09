@@ -119,6 +119,12 @@ impl ForgeError {
 pub trait Forge: Send + Sync {
     fn kind(&self) -> ForgeKind;
 
+    /// Whether downloads from `url` belong to this forge (its host), and
+    /// may carry its credentials.
+    fn serves(&self, _url: &str) -> bool {
+        false
+    }
+
     /// Published releases of `repo`, newest first: the `max_releases` newest
     /// stable releases, with the prereleases published since the oldest of
     /// them (prereleases do not count towards the limit).

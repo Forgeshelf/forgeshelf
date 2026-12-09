@@ -41,6 +41,7 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     globals: true,
+    setupFiles: ['src/vitest.setup.ts'],
     testTimeout: 15_000,
     css: true,
     server: {

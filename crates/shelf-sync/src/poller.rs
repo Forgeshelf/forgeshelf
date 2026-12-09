@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use shelf_core::repository::SourceRepository;
 use shelf_core::source::{PollRecord, Source};
-use shelf_forge::{Changed, Forge, ForgeError, ForgeRelease, RepoRef};
+use shelf_forge::{Changed, Forge, ForgeError, ForgeRelease, ForgeSet, RepoRef};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -42,31 +43,45 @@ pub struct PollSummary {
     pub deferred: usize,
 }
 
-/// Polls the sources of one forge.
+/// Polls the sources of the configured forges, each source on its own.
 pub struct Poller {
     repo: Arc<dyn SourceRepository>,
-    forge: Arc<dyn Forge>,
-    forge_id: Uuid,
+    forges: Arc<ForgeSet>,
     sink: Arc<dyn ReleaseSink>,
-    /// Stop polling when the remaining quota drops to this, until it resets.
+    /// Stop polling a forge when its remaining quota drops to this, until
+    /// it resets.
     quota_reserve: u32,
-    paused_until: Mutex<Option<DateTime<Utc>>>,
+    /// Per forge: polling paused until then (quota).
+    paused_until: Mutex<HashMap<Uuid, DateTime<Utc>>>,
 }
 
 impl Poller {
+    /// The sources of one forge.
     pub fn new(
         repo: Arc<dyn SourceRepository>,
         forge: Arc<dyn Forge>,
         forge_id: Uuid,
         sink: Arc<dyn ReleaseSink>,
     ) -> Self {
+        Self::with_forges(
+            repo,
+            Arc::new(ForgeSet::single(forge_id, "forge", forge)),
+            sink,
+        )
+    }
+
+    /// The sources of every forge of `forges`.
+    pub fn with_forges(
+        repo: Arc<dyn SourceRepository>,
+        forges: Arc<ForgeSet>,
+        sink: Arc<dyn ReleaseSink>,
+    ) -> Self {
         Self {
             repo,
-            forge,
-            forge_id,
+            forges,
             sink,
             quota_reserve: 5,
-            paused_until: Mutex::new(None),
+            paused_until: Mutex::new(HashMap::new()),
         }
     }
 
@@ -85,20 +100,18 @@ impl Poller {
             .await
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|s| s.forge_id == self.forge_id && s.is_due(now))
+            .filter(|s| self.forges.get(s.forge_id).is_some() && s.is_due(now))
             .collect();
         due.sort_by_key(|s| s.last_polled_at);
 
+        // A forge out of quota defers its own sources, not the others'.
         let mut summary = PollSummary::default();
-        for (index, source) in due.iter().enumerate() {
+        for source in &due {
             match self.poll(source, now).await {
                 PollOutcome::Unchanged => summary.unchanged += 1,
                 PollOutcome::Changed { .. } => summary.changed += 1,
                 PollOutcome::Failed { .. } => summary.failed += 1,
-                PollOutcome::RateLimited { .. } => {
-                    summary.deferred += due.len() - index;
-                    break;
-                }
+                PollOutcome::RateLimited { .. } => summary.deferred += 1,
             }
         }
         Ok(summary)
@@ -112,22 +125,34 @@ impl Poller {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("source {id} not found"))?;
-        if !source.enabled || source.forge_id != self.forge_id {
-            return Err(format!("source {id} is disabled or on another forge"));
+        if !source.enabled || self.forges.get(source.forge_id).is_none() {
+            return Err(format!(
+                "source {id} is disabled or on a forge not configured"
+            ));
         }
         Ok(self.poll(&source, now).await)
     }
 
     async fn poll(&self, source: &Source, now: DateTime<Utc>) -> PollOutcome {
-        if let Some(until) = *self.paused_until.lock().await
+        if let Some(until) = self
+            .paused_until
+            .lock()
+            .await
+            .get(&source.forge_id)
+            .copied()
             && until > now
         {
             return PollOutcome::RateLimited { until };
         }
+        let Some(forge) = self.forges.get(source.forge_id) else {
+            return PollOutcome::Failed {
+                message: "the source's forge is not configured".into(),
+            };
+        };
 
         let repo_ref = RepoRef::new(&source.owner, &source.repo);
-        let result = self
-            .forge
+        let result = forge
+            .client
             .list_releases(&repo_ref, source.etag.as_deref(), source.release_limit())
             .await;
 
@@ -137,11 +162,15 @@ impl Poller {
                     && rate.remaining <= self.quota_reserve
                 {
                     log::warn!(
-                        "forge quota low ({} left): polling paused until {}",
+                        "{} quota low ({} left): polling paused until {}",
+                        forge.name,
                         rate.remaining,
                         rate.reset_at
                     );
-                    *self.paused_until.lock().await = Some(rate.reset_at);
+                    self.paused_until
+                        .lock()
+                        .await
+                        .insert(source.forge_id, rate.reset_at);
                 }
                 match list.releases {
                     Changed::NotModified => (PollOutcome::Unchanged, PollRecord::Unchanged),
@@ -158,8 +187,14 @@ impl Poller {
                 }
             }
             Err(ForgeError::RateLimited { reset_at }) => {
-                log::warn!("forge rate limit hit: polling paused until {reset_at}");
-                *self.paused_until.lock().await = Some(reset_at);
+                log::warn!(
+                    "{} rate limit hit: polling paused until {reset_at}",
+                    forge.name
+                );
+                self.paused_until
+                    .lock()
+                    .await
+                    .insert(source.forge_id, reset_at);
                 // Not the source's fault: leave it due for after the reset.
                 return PollOutcome::RateLimited { until: reset_at };
             }

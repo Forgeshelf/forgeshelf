@@ -89,6 +89,13 @@ async fn build(
     hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
+    let github_id = {
+        use shelf_core::repository::ForgeRepository;
+        repo.find_forge(shelf_core::model::ForgeKind::Github)
+            .await
+            .unwrap()
+            .id
+    };
     let repo_notify = repo.clone();
     let repo_publish = repo.clone();
     let icons = shelf_http::icons::IconCache::new(
@@ -118,6 +125,11 @@ async fn build(
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),
             }))
+            .app_data(web::Data::new(shelf_forge::ForgeSet::single(
+                github_id,
+                "GitHub",
+                forge.clone() as Arc<dyn shelf_forge::Forge>,
+            )))
             .app_data(web::Data::from(forge as Arc<dyn shelf_forge::Forge>))
             .app_data(web::Data::new(
                 shelf_http::throttle::LoginThrottle::default(),

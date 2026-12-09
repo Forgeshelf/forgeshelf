@@ -53,6 +53,8 @@ export type PackageFormat = 'deb' | 'rpm' | 'apk';
 
 /** Editable fields of a source (`POST` and `PUT /api/v1/sources`). */
 export interface SourceInput {
+  /** Forge name, at creation only; GitHub by default. */
+  forge?: string;
   owner: string;
   repo: string;
   /** Default true. */
@@ -74,6 +76,15 @@ export interface SourceInput {
 }
 
 /** A watched repository. */
+/** A configured forge (`/api/v1/forges`), GitHub first. */
+export interface ForgeInfo {
+  id: string;
+  name: string;
+  kind: 'github' | 'forgejo' | 'gitlab';
+  /** Where repositories are browsed: `{webUrl}/{owner}/{repo}`. */
+  webUrl: string;
+}
+
 export interface Source {
   id: string;
   forgeId: string;

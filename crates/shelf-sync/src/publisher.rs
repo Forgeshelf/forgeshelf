@@ -180,7 +180,20 @@ impl<R: PublishRepository> Publisher<R> {
     /// shelf of their format.
     pub async fn sync_source_shelves(&self) -> Result<(usize, usize), PublishError> {
         let wanted = if self.source_shelves {
-            shelf_core::shelf::source_shelves(&self.repo.list_sources().await?)
+            // `/gh/{owner}/{repo}`: GitHub sources only; those of other
+            // forges are served by the shelves that include them.
+            let github = self
+                .repo
+                .forge_id(shelf_core::model::ForgeKind::Github)
+                .await?;
+            let sources: Vec<_> = self
+                .repo
+                .list_sources()
+                .await?
+                .into_iter()
+                .filter(|s| s.forge_id == github)
+                .collect();
+            shelf_core::shelf::source_shelves(&sources)
         } else {
             Vec::new()
         };

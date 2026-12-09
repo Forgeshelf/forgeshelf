@@ -15,6 +15,7 @@ export type {
   Environment,
   EnvironmentVersion,
   EventsSummary,
+  ForgeInfo,
   GrantLevel,
   Asset,
   Health,

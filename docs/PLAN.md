@@ -282,7 +282,7 @@ Estimations pour une personne seule, à temps partiel raisonnable. j = jour de t
 - [x] 8b.8 Ajouter LDAP en direct, à la demande (bind et recherche, groupes, contrôle quotidien, tests contre lldap : `task test:ldap`)
 
 ### Phase 9 — Multi-forges (≈ 3 j par forge)
-- [ ] 9.1 Implémenter Forgejo/Gitea (Codeberg)
+- [x] 9.1 Implémenter Forgejo/Gitea (Codeberg)
 - [ ] 9.2 Implémenter GitLab (releases + generic packages ; vérifier la disponibilité des digests)
 - [ ] 9.3 Ajouter d'autres formats : Alpine `.apk`, Arch `.pkg.tar.zst`, AppImage
 

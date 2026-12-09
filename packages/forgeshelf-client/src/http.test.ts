@@ -155,9 +155,15 @@ describe('ForgeshelfClient', () => {
     const client = new ForgeshelfClient({ fetchImpl });
     await client.searchRepositories('cli/g h');
     await client.previewRelease('cli', 'cli');
+    await client.searchRepositories('tool', 'codeberg');
+    await client.previewRelease('acme', 'tool', 'codeberg');
+    await client.listForges();
     expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual([
       '/api/v1/forge/repositories?q=cli%2Fg%20h',
       '/api/v1/forge/preview?owner=cli&repo=cli',
+      '/api/v1/forge/repositories?q=tool&forge=codeberg',
+      '/api/v1/forge/preview?owner=acme&repo=tool&forge=codeberg',
+      '/api/v1/forges',
     ]);
   });
 

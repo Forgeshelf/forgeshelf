@@ -108,11 +108,12 @@
     "previewNoPackage": "Aucun fichier .deb, .rpm ou .apk.",
     "previewServed": "{n} servi(s)",
     "previewIgnored": "{n} sans SHA-256, ignoré(s)",
-    "useDetected": "Utiliser ces formats"
+    "useDetected": "Utiliser ces formats",
+    "forge": "Forge",
+    "forgeUnknown": "Aucune forge configurée ne sert cette adresse."
   },
   "detail": {
     "back": "Sources",
-    "openOnGitHub": "Ouvrir sur GitHub",
     "lastError": "La dernière vérification a échoué",
     "status": "État",
     "rules": "Règles de sélection",
@@ -149,7 +150,8 @@
     "indexUnsupportedHint": "Ce format de paquet n’a pas de parser.",
     "storedReleases": "aucune release | 1 release | {n} releases",
     "storedPackages": "aucun paquet stocké | 1 paquet stocké | {n} paquets stockés",
-    "icon": "Icône de l’application"
+    "icon": "Icône de l’application",
+    "openOnForge": "Ouvrir sur {name}"
   },
   "dashboard": {
     "title": "Tableau de bord",

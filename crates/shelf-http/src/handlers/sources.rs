@@ -7,7 +7,7 @@ use actix_web::{HttpResponse, web};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
-use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat};
+use shelf_core::model::{GrantLevel, PackageFormat};
 use shelf_core::package::{IndexState, MetaKey};
 use shelf_core::release::Asset;
 use shelf_core::repository::{PackageMetaRepository, ReleaseRepository, SourceRepository};
@@ -32,6 +32,9 @@ fn default_poll_interval() -> u32 {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceRequest {
+    /// Forge name, at creation only; GitHub by default.
+    #[serde(default)]
+    forge: Option<String>,
     owner: String,
     repo: String,
     #[serde(default = "default_true")]
@@ -150,12 +153,14 @@ pub async fn create(
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     trigger: Option<web::Data<PollTrigger>>,
+    forges: web::Data<shelf_forge::ForgeSet>,
     body: web::Json<SourceRequest>,
 ) -> Result<HttpResponse, ApiError> {
     auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
         .await?;
-    let input = body.into_inner().into_input()?;
-    let forge_id = repo.forge_id(ForgeKind::Github).await?;
+    let body = body.into_inner();
+    let forge_id = crate::handlers::forge::pick(&forges, body.forge.as_deref())?.id;
+    let input = body.into_input()?;
     let source = repo.create_source(forge_id, input).await?;
     log::info!(
         "source {}/{} created by {}",

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { PackageFormat, ReleasePreview, RepoSearchResult, Source, SourceInput } from '@forgeshelf/client';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import type { ForgeInfo, PackageFormat, ReleasePreview, RepoSearchResult, Source, SourceInput } from '@forgeshelf/client';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { client } from '@/services/client';
-import { intervalLabel, parseRepository } from '@/services/format';
+import { forgeHost, forgeIcon, intervalLabel, parseRepository } from '@/services/format';
 
 const props = defineProps<{
   /** Source being edited; null to create one. */
@@ -27,6 +27,29 @@ const FORMATS: { value: PackageFormat; label: string }[] = [
 ];
 const INTERVALS = [900, 3600, 6 * 3600, 24 * 3600];
 
+const forges = ref<ForgeInfo[]>([]);
+/** Name of the forge the source lives on; empty: the default one. */
+const forgeName = ref('');
+onMounted(async () => {
+  try {
+    forges.value = await client.listForges();
+  } catch {
+    // GitHub only.
+  }
+  // The form keeps what was typed meanwhile: only the forge is set.
+  if (!forgeName.value) {
+    const s = props.source;
+    forgeName.value = (s ? forges.value.find((f) => f.id === s.forgeId)?.name : forges.value[0]?.name) ?? '';
+  }
+});
+const currentForge = computed(
+  () => forges.value.find((f) => f.name === forgeName.value) ?? forges.value[0] ?? null
+);
+/** The forge to name in requests: none for the default one. */
+const forgeParam = computed(() =>
+  currentForge.value && currentForge.value !== forges.value[0] ? currentForge.value.name : undefined
+);
+
 const repository = ref('');
 const formats = ref<PackageFormat[]>([]);
 const architectures = ref<string[]>([]);
@@ -39,6 +62,7 @@ const enabled = ref(true);
 
 function reset() {
   const s = props.source;
+  forgeName.value = (s ? forges.value.find((f) => f.id === s.forgeId)?.name : forges.value[0]?.name) ?? '';
   repository.value = s ? `${s.owner}/${s.repo}` : '';
   formats.value = s ? [...s.formats] : ['deb'];
   architectures.value = s ? [...s.architectures] : [];
@@ -51,7 +75,22 @@ function reset() {
 }
 watch(open, (isOpen) => isOpen && reset(), { immediate: true });
 
-const parsed = computed(() => parseRepository(repository.value));
+const parsedInput = computed(() => parseRepository(repository.value));
+/** A pasted URL picks its forge; a host no forge serves is refused. */
+// Also once the forges are loaded, if the URL was pasted before.
+watch([parsedInput, forges], ([p]) => {
+  if (props.source || !p?.host) return;
+  const forge = forges.value.find((f) => forgeHost(f.webUrl) === p.host);
+  if (forge) forgeName.value = forge.name;
+});
+const unknownHost = computed(() => {
+  const host = parsedInput.value?.host;
+  if (!host || forges.value.length === 0) return false;
+  return !forges.value.some((f) => forgeHost(f.webUrl) === host);
+});
+const parsed = computed(() =>
+  parsedInput.value && !unknownHost.value ? { owner: parsedInput.value.owner, repo: parsedInput.value.repo } : null
+);
 const intervals = computed(() =>
   [...new Set([...INTERVALS, pollIntervalSecs.value])]
     .sort((a, b) => a - b)
@@ -85,7 +124,7 @@ watch(repository, (text) => {
   if (props.source || text === picked.value || text.trim().length < 2) return;
   searchTimer = setTimeout(async () => {
     try {
-      const found = await client.searchRepositories(text.trim());
+      const found = await client.searchRepositories(text.trim(), forgeParam.value);
       if (repository.value === text) suggestions.value = found.slice(0, 5);
     } catch {
       // No suggestions: typing owner/repo still works.
@@ -100,10 +139,10 @@ function pick(found: RepoSearchResult) {
 }
 
 watch(
-  parsed,
-  (target) => {
+  [parsed, forgeParam],
+  ([target]) => {
     clearTimeout(previewTimer);
-    const key = target ? `${target.owner}/${target.repo}` : '';
+    const key = target ? `${forgeParam.value ?? ''}:${target.owner}/${target.repo}` : '';
     if (key === previewFor) return;
     previewFor = key;
     preview.value = null;
@@ -112,7 +151,7 @@ watch(
     previewTimer = setTimeout(async () => {
       previewState.value = 'loading';
       try {
-        const found = await client.previewRelease(target.owner, target.repo);
+        const found = await client.previewRelease(target.owner, target.repo, forgeParam.value);
         if (previewFor !== key) return;
         preview.value = found;
         previewState.value = 'idle';
@@ -155,6 +194,7 @@ const formatsMatch = computed(
 function submit() {
   if (!parsed.value) return;
   emit('submit', {
+    ...(props.source || !forgeParam.value ? {} : { forge: forgeParam.value }),
     ...parsed.value,
     enabled: enabled.value,
     formats: formats.value,
@@ -175,16 +215,29 @@ function submit() {
       <!-- Room for the floating label of the first field. -->
       <v-card-text class="pt-4">
         <v-form id="source-form" @submit.prevent="submit">
+          <v-select
+            v-if="forges.length > 1"
+            v-model="forgeName"
+            :items="forges.map((f) => ({ value: f.name, title: f.name, props: { prependIcon: forgeIcon(f.kind) } }))"
+            :label="t('sources.forge')"
+            :disabled="!!source"
+            variant="outlined"
+            density="comfortable"
+            class="mb-2"
+            data-test="forge"
+          />
           <v-text-field
             v-model="repository"
             :label="t('sources.repository')"
             :hint="t('sources.repositoryHint')"
             persistent-hint
             placeholder="sharkdp/bat"
-            prepend-inner-icon="mdi-github"
+            :prepend-inner-icon="forgeIcon(currentForge?.kind)"
             variant="outlined"
             density="comfortable"
-            :error-messages="repository && !parsed ? [t('sources.repositoryInvalid')] : []"
+            :error-messages="
+              unknownHost ? [t('sources.forgeUnknown')] : repository && !parsed ? [t('sources.repositoryInvalid')] : []
+            "
             autofocus
             class="mb-2"
             data-test="repository"
