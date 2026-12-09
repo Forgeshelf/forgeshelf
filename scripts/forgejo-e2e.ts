@@ -1,13 +1,15 @@
 // End-to-end check of a Forgejo forge: a real Forgejo in podman holds a
-// private repository whose release has a .deb and a SHA256SUMS file.
-// Forgeshelf, given the forge and a token, polls the release, takes the
-// SHA-256 from the checksum file, indexes the package and serves it from
-// its apt repository, downloading it through the token.
+// private repository whose release has a .deb, an Alpine package and a
+// SHA256SUMS file. Forgeshelf, given the forge and a token, polls the
+// release, takes the SHA-256 from the checksum file, indexes the packages
+// and serves them from its apt and Alpine repositories, downloading them
+// through the token. A real apk installs the Alpine package.
 //
 // Needs podman. Run with `task test:forgejo`.
 
 import { spawn } from 'bun';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +61,74 @@ async function buildDeb(dir: string): Promise<Buffer> {
     arMember('control.tar.gz', readFileSync(join(dir, 'control.tar.gz'))),
     arMember('data.tar.gz', readFileSync(join(dir, 'data.tar.gz'))),
   ]);
+}
+
+/** A tar archive of `files` (512-byte headers, ustar). */
+function tarHeader(name: string, size: number, type: string, mode: string): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0);
+  header.write(mode, 100);
+  header.write('0000000\0', 108);
+  header.write('0000000\0', 116);
+  header.write(size.toString(8).padStart(11, '0') + '\0', 124);
+  header.write('14000000000\0', 136);
+  header.write('        ', 148);
+  header.write(type, 156);
+  header.write('ustar\0', 257);
+  header.write('00', 263);
+  let sum = 0;
+  for (const b of header) sum += b;
+  header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+  return header;
+}
+
+const pad = (n: number) => Buffer.alloc((512 - (n % 512)) % 512);
+
+/** A tar archive of `files`; regular files carry their SHA-1 in a PAX
+ *  header, as abuild writes them (`APK-TOOLS.checksum.SHA1`). */
+function tar(files: [string, Buffer][], segment: boolean, checksums = false): Buffer {
+  const blocks: Buffer[] = [];
+  for (const [name, data] of files) {
+    const dir = name.endsWith('/');
+    if (checksums && !dir) {
+      const record = (body: string) => {
+        // "<length> <body>\n", the length counting itself.
+        let len = body.length + 3;
+        while (`${len} ${body}\n`.length !== len) len++;
+        return `${len} ${body}\n`;
+      };
+      const pax = Buffer.from(record(`APK-TOOLS.checksum.SHA1=${createHash('sha1').update(data).digest('hex')}`));
+      blocks.push(tarHeader(`PaxHeaders/${name}`.slice(0, 99), pax.length, 'x', '0000644\0'), pax, pad(pax.length));
+    }
+    blocks.push(tarHeader(name, data.length, dir ? '5' : '0', dir ? '0000755\0' : '0000644\0'), data, pad(data.length));
+  }
+  // A segment has no end blocks: the next stream's entries follow on.
+  if (!segment) blocks.push(Buffer.alloc(1024));
+  return Buffer.concat(blocks);
+}
+
+/** An unsigned Alpine package, as abuild makes them but for the signature:
+ *  control stream (.PKGINFO with the data stream's hash), data stream. */
+function buildAlpine(name: string, version: string): Buffer {
+  const content = Buffer.from('hello from forgeshelf\n');
+  const data = gzipSync(
+    tar(
+      [
+        ['usr/', Buffer.alloc(0)],
+        ['usr/share/', Buffer.alloc(0)],
+        [`usr/share/${name}/`, Buffer.alloc(0)],
+        [`usr/share/${name}/hello.txt`, content],
+      ],
+      false,
+      true
+    )
+  );
+  const pkginfo = Buffer.from(
+    `pkgname = ${name}\npkgver = ${version}\npkgdesc = Forgejo end-to-end package\nurl = https://example.org\n` +
+      `builddate = 1700000000\nsize = ${content.length}\narch = x86_64\nlicense = MIT\norigin = ${name}\n` +
+      `datahash = ${createHash('sha256').update(data).digest('hex')}\n`
+  );
+  return Buffer.concat([gzipSync(tar([['.PKGINFO', pkginfo]], true)), data]);
 }
 
 async function forgejo(method: string, path: string, body?: unknown, auth = `token ${token}`) {
@@ -115,8 +185,12 @@ try {
   const deb = await buildDeb(join(work, 'deb'));
   const sha = createHash('sha256').update(deb).digest('hex');
   const debName = `${PACKAGE}_1.0.0_amd64.deb`;
+  const alpineName = `${PACKAGE}-1.0.0-r0.apk`;
+  const alpine = buildAlpine(PACKAGE, '1.0.0-r0');
+  const alpineSha = createHash('sha256').update(alpine).digest('hex');
   await upload(release.id, debName, deb);
-  await upload(release.id, 'SHA256SUMS', Buffer.from(`${sha}  ${debName}\n`));
+  await upload(release.id, alpineName, alpine);
+  await upload(release.id, 'SHA256SUMS', Buffer.from(`${sha}  ${debName}\n${alpineSha}  ${alpineName}\n`));
 
   log('starting Forgeshelf with the forge');
   backend = spawn(['cargo', 'run', '-q', '-p', 'shelf-http'], {
@@ -168,7 +242,7 @@ try {
   const preview = await api('GET', `/api/v1/forge/preview?owner=${USER}&repo=tool&forge=local`);
   console.log(JSON.stringify(preview.assets));
   check(preview.assets.some((a: any) => a.name === debName && a.verifiable && a.format === 'deb'), 'preview: .deb not verifiable');
-  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb'] });
+  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb', 'alpine'] });
 
   log('waiting for the package in the apt repository');
   let packages = '';
@@ -186,7 +260,24 @@ try {
   const got = Buffer.from(await (await fetch(`${API}/apt/${filename}`)).arrayBuffer());
   check(createHash('sha256').update(got).digest('hex') === sha, `downloaded bytes differ (${got.length} bytes)`);
 
-  log('served a private Forgejo package');
+  log('Alpine: apk installs the package');
+  const key = await api('GET', '/api/v1/signing-key');
+  const keyName = `forgeshelf-${key.fdroid.fingerprint.slice(0, 8)}`;
+  for (let i = 0; i < 60; i++) {
+    if ((await fetch(`${API}/alpine/stable/x86_64/APKINDEX.tar.gz`)).ok) break;
+    await Bun.sleep(1000);
+  }
+  await run([
+    'podman', 'run', '--rm', '--network', 'host', 'docker.io/library/alpine:3.22', 'sh', '-euc',
+    `wget -qO /etc/apk/keys/${keyName}.rsa.pub ${API}/alpine/${keyName}.rsa.pub
+     echo '${API}/alpine/stable' > /etc/apk/repositories
+     apk update
+     apk add ${PACKAGE}
+     cat /usr/share/${PACKAGE}/hello.txt
+     apk info -e ${PACKAGE}`,
+  ]);
+
+  log('served private Forgejo packages through apt and apk');
 } catch (e) {
   console.error(`\nFAILED: ${(e as Error).message}\nbackend log: ${join(work, 'backend.log')}`);
   backend?.kill();

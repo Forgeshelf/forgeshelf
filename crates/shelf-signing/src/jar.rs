@@ -122,6 +122,23 @@ impl JarSigner {
         Ok(format!("{}{}", key.as_str(), self.certificate_pem()))
     }
 
+    /// An RSA PKCS#1 v1.5 signature with SHA-256 of `data` (Alpine's
+    /// `.SIGN.RSA256.` signatures use the same key).
+    pub fn sign_sha256(&self, data: &[u8]) -> Vec<u8> {
+        SigningKey::<Sha256>::new(self.key.clone())
+            .sign(data)
+            .to_vec()
+    }
+
+    /// The public key, PEM-encoded (SubjectPublicKeyInfo), as Alpine's
+    /// `/etc/apk/keys/*.rsa.pub` files hold it.
+    pub fn public_key_pem(&self) -> String {
+        use pkcs8::EncodePublicKey;
+        RsaPublicKey::from(&self.key)
+            .to_public_key_pem(LineEnding::LF)
+            .expect("an RSA public key encodes")
+    }
+
     pub fn certificate_pem(&self) -> String {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&self.certificate);
         let lines: Vec<&str> = b64

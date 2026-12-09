@@ -16,7 +16,7 @@ const open = defineModel<boolean>({ required: true });
 const emit = defineEmits<{ submit: [input: ShelfInput] }>();
 const { t } = useI18n();
 
-const FORMATS: Shelf['format'][] = ['apt', 'rpm', 'fdroid'];
+const FORMATS: Shelf['format'][] = ['apt', 'rpm', 'fdroid', 'alpine'];
 const SLUG = /^[a-z][a-z0-9-]{0,31}$/;
 
 const format = ref<Shelf['format']>('apt');

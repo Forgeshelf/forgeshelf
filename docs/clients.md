@@ -115,6 +115,23 @@ https://token:fsr_…@packages.example.org/fdroid/repo?fingerprint=AB12…
 
 or add the plain address and enter `token` as user name and the read token as password when the client asks.
 
+## apk (Alpine Linux)
+
+Alpine packages are the `.apk` files named `<name>-<version>-r<N>.apk` (other `.apk` files are Android applications). The index of each architecture is signed with the instance's RSA key, the one signing F-Droid indexes; apk names the key after its fingerprint:
+
+```sh
+KEY=forgeshelf-<first 8 hex digits of the F-Droid key fingerprint>
+wget -qO /etc/apk/keys/$KEY.rsa.pub https://packages.example.org/alpine/$KEY.rsa.pub
+echo 'https://packages.example.org/alpine/stable' >> /etc/apk/repositories
+apk update
+```
+
+The Repositories page shows this snippet with the right key name. Packages are trusted through the signed index: apk checks each package's control checksum against it, so packages need no signature of their own. `x86_64` and `aarch64` always have an index, empty when no package targets them.
+
+### With a read token
+
+Put the token in the repository URL: `https://token:<TOKEN>@packages.example.org/alpine/stable`.
+
 ## Read tokens
 
 Maintainers create read tokens on the **Read tokens** page (or `POST /api/v1/read-tokens`). A token:

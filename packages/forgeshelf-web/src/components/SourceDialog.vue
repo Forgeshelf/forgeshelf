@@ -24,6 +24,7 @@ const FORMATS: { value: PackageFormat; label: string }[] = [
   { value: 'deb', label: '.deb (apt)' },
   { value: 'rpm', label: '.rpm (dnf)' },
   { value: 'apk', label: '.apk (F-Droid)' },
+  { value: 'alpine', label: '.apk (Alpine)' },
 ];
 const INTERVALS = [900, 3600, 6 * 3600, 24 * 3600];
 

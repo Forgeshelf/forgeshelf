@@ -16,8 +16,12 @@ impl PackageFormat {
             Some(Self::Deb)
         } else if lower.ends_with(".rpm") {
             Some(Self::Rpm)
-        } else if lower.ends_with(".apk") {
-            Some(Self::Apk)
+        } else if let Some(stem) = lower.strip_suffix(".apk") {
+            // Alpine names its packages `<name>-<version>-r<N>.apk`.
+            let alpine = stem
+                .rsplit_once("-r")
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            Some(if alpine { Self::Alpine } else { Self::Apk })
         } else {
             None
         }
@@ -110,6 +114,14 @@ mod tests {
         );
         assert_eq!(
             PackageFormat::from_file_name("app-release.apk"),
+            Some(PackageFormat::Apk)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("hello-2.12-r0.apk"),
+            Some(PackageFormat::Alpine)
+        );
+        assert_eq!(
+            PackageFormat::from_file_name("app-v1.2-release.apk"),
             Some(PackageFormat::Apk)
         );
         assert_eq!(PackageFormat::from_file_name("tool-1.0.src.rpm"), None);

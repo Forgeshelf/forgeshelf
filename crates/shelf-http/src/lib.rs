@@ -70,6 +70,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                 .route(web::head().to(handlers::repos::fdroid)),
         )
         .service(
+            web::resource("/alpine/{tail:.*}")
+                .route(web::get().to(handlers::repos::alpine))
+                .route(web::head().to(handlers::repos::alpine)),
+        )
+        .service(
             web::resource("/gh/{owner}/{repo}/{format}/{tail:.*}")
                 .route(web::get().to(handlers::repos::source_shelf))
                 .route(web::head().to(handlers::repos::source_shelf)),

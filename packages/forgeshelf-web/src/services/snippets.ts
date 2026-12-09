@@ -72,3 +72,20 @@ export function rpmSnippet({ root, channel, name, token }: SnippetTarget): strin
   lines.push('sudo dnf makecache');
   return lines.join('\n');
 }
+
+/** Alpine: the key in /etc/apk/keys, the repository in /etc/apk/repositories
+ *  (with the token in its URL for a private shelf). */
+export function alpineSnippet({ root, channel, token }: SnippetTarget, keyName: string): string {
+  const url = new URL(`${root}/${channel}`);
+  if (token) {
+    url.username = 'token';
+    url.password = token;
+  }
+  // URL encodes the placeholder's brackets: keep it readable.
+  const repository = url.toString().replace(encodeURIComponent(TOKEN_PLACEHOLDER), TOKEN_PLACEHOLDER);
+  return [
+    `wget -qO /etc/apk/keys/${keyName}.rsa.pub ${root}/${keyName}.rsa.pub`,
+    `echo '${repository}' >> /etc/apk/repositories`,
+    'apk update',
+  ].join('\n');
+}

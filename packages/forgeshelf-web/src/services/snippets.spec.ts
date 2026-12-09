@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { aptSnippet, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
+import { alpineSnippet, aptSnippet, rpmSnippet, TOKEN_PLACEHOLDER } from '@/services/snippets';
 
 describe('installation snippets', () => {
   it('writes a deb822 source signed by the instance key', () => {
@@ -28,5 +28,14 @@ describe('installation snippets', () => {
     expect(s).not.toContain('password');
     const withToken = rpmSnippet({ root: 'https://pkg.example/rpm', channel: 'stable', name: 'forgeshelf', token: 'T' });
     expect(withToken).toContain('username=token\npassword=T\nEOF\nsudo chmod 600 /etc/yum.repos.d/forgeshelf.repo');
+  });
+
+  it('adds an Alpine repository with its key, the token in the URL when private', () => {
+    const target = { root: 'https://pkg.example/alpine', channel: 'stable' as const, name: 'forgeshelf', token: null };
+    const open = alpineSnippet(target, 'forgeshelf-0123abcd');
+    expect(open).toContain('wget -qO /etc/apk/keys/forgeshelf-0123abcd.rsa.pub https://pkg.example/alpine/forgeshelf-0123abcd.rsa.pub');
+    expect(open).toContain("echo 'https://pkg.example/alpine/stable' >> /etc/apk/repositories");
+    const closed = alpineSnippet({ ...target, token: TOKEN_PLACEHOLDER }, 'forgeshelf-0123abcd');
+    expect(closed).toContain("echo 'https://token:<TOKEN>@pkg.example/alpine/stable'");
   });
 });

@@ -215,6 +215,16 @@ async fn every_shelf_and_channel_is_published() {
     assert_eq!(
         summary,
         [
+            (
+                "alpine",
+                "stable",
+                PublishOutcome::Published { packages: 0 }
+            ),
+            (
+                "alpine",
+                "prerelease",
+                PublishOutcome::Published { packages: 0 }
+            ),
             ("apt", "stable", PublishOutcome::Published { packages: 0 }),
             (
                 "apt",
@@ -282,7 +292,10 @@ async fn a_failing_channel_does_not_stop_the_others() {
         Signer::generate("t <t@example.test>").unwrap(),
     );
     let outcomes = publisher.publish_all(Utc::now()).await.unwrap();
-    let apt_stable = &outcomes[0];
+    let apt_stable = outcomes
+        .iter()
+        .find(|(s, c, _)| s.format == ShelfFormat::Apt && *c == Channel::Stable)
+        .unwrap();
     assert_eq!(
         (apt_stable.0.format, apt_stable.1),
         (ShelfFormat::Apt, Channel::Stable)

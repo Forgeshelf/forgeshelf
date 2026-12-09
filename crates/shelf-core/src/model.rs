@@ -111,7 +111,10 @@ string_enum! {
     PackageFormat: "package format" {
         Deb => "deb",
         Rpm => "rpm",
+        /// Android application.
         Apk => "apk",
+        /// Alpine Linux package (also `.apk`: `<name>-<version>-r<N>.apk`).
+        Alpine => "alpine",
     }
 }
 
@@ -121,6 +124,7 @@ string_enum! {
         Apt => "apt",
         Rpm => "rpm",
         Fdroid => "fdroid",
+        Alpine => "alpine",
     }
 }
 
@@ -131,6 +135,7 @@ impl ShelfFormat {
             Self::Apt => PackageFormat::Deb,
             Self::Rpm => PackageFormat::Rpm,
             Self::Fdroid => PackageFormat::Apk,
+            Self::Alpine => PackageFormat::Alpine,
         }
     }
 }

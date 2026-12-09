@@ -49,7 +49,8 @@ export interface AuthProviders {
   directory: string | null;
 }
 
-export type PackageFormat = 'deb' | 'rpm' | 'apk';
+/** `apk` is Android; Alpine packages are `alpine`. */
+export type PackageFormat = 'deb' | 'rpm' | 'apk' | 'alpine';
 
 /** Editable fields of a source (`POST` and `PUT /api/v1/sources`). */
 export interface SourceInput {
@@ -185,7 +186,7 @@ export interface ShelfChannel {
   published: { publishedAt: string; packages: number } | null;
 }
 
-export type ShelfFormat = 'apt' | 'rpm' | 'fdroid';
+export type ShelfFormat = 'apt' | 'rpm' | 'fdroid' | 'alpine';
 
 /** A published repository (`/api/v1/shelves`). */
 export interface Shelf {
@@ -210,7 +211,8 @@ export interface SigningKey {
   fingerprint: string;
   algorithm: string;
   createdAt: string;
-  /** The key signing F-Droid indexes: clients pin its fingerprint. */
+  /** The RSA key signing F-Droid and Alpine indexes: F-Droid clients pin
+   *  its fingerprint; Alpine names it after it (`alpineKeyName`). */
   fdroid: {
     /** SHA-256 of the certificate, lowercase hex. */
     fingerprint: string;

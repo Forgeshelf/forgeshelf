@@ -1,10 +1,11 @@
-//! Package header parsers (deb, rpm, apk) and repository metadata
-//! generators (apt, rpm, F-Droid).
+//! Package header parsers (deb, rpm, Android and Alpine apk) and repository
+//! metadata generators (apt, rpm, F-Droid, Alpine).
 //!
 //! Parsers read through a [`LadderReader`](shelf_core::range::LadderReader):
 //! only the bytes holding the package metadata are fetched, never the
 //! package payload.
 
+pub mod alpine;
 pub mod apk;
 pub mod apt;
 pub mod deb;
@@ -18,6 +19,7 @@ pub mod rpm_repo;
 
 pub use error::FormatError;
 pub use meta::{
-    APK_PARSER_VERSION, DEB_PARSER_VERSION, RPM_PARSER_VERSION, parse_package, parser_versions,
+    ALPINE_PARSER_VERSION, APK_PARSER_VERSION, DEB_PARSER_VERSION, RPM_PARSER_VERSION,
+    parse_package, parser_versions,
 };
 pub use output::File;

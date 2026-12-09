@@ -241,6 +241,10 @@ impl<R: PublishRepository> Publisher<R> {
                 self.fdroid_files(shelf, channel, &content, now, keys.jar.as_ref())
                     .await?
             }
+            ShelfFormat::Alpine => {
+                self.alpine_files(channel, &content, now, keys.jar.as_ref())
+                    .await?
+            }
         };
         let packages = content.packages.len();
         repo.publish_snapshot(NewSnapshot {
@@ -392,6 +396,37 @@ impl<R: PublishRepository> Publisher<R> {
         Ok(files)
     }
 
+    async fn alpine_files(
+        &self,
+        channel: Channel,
+        content: &ShelfContent,
+        now: DateTime<Utc>,
+        rsa: Option<&shelf_signing::jar::JarSigner>,
+    ) -> Result<Vec<shelf_formats::File>, PublishError> {
+        let packages: Vec<shelf_formats::alpine::AlpinePackage> = self.meta(content).await?;
+        let entries: Vec<shelf_formats::alpine::IndexEntry> = content
+            .packages
+            .iter()
+            .zip(packages)
+            .map(|(p, package)| shelf_formats::alpine::IndexEntry {
+                package,
+                size: p.asset.size,
+                sha256: p.asset.sha256.clone(),
+            })
+            .collect();
+        let description = format!("{ORIGIN} {} packages from forge releases", channel.as_str());
+        let mtime = u64::try_from(now.timestamp()).unwrap_or(0);
+        let sign = |data: &[u8]| rsa.expect("checked").sign_sha256(data);
+        Ok(shelf_formats::alpine::build_index(
+            &entries,
+            &description,
+            &rsa.map(alpine_key_name).unwrap_or_default(),
+            mtime,
+            rsa.is_some()
+                .then_some(&sign as &shelf_formats::alpine::IndexSigner<'_>),
+        ))
+    }
+
     async fn rpm_files(
         &self,
         content: &ShelfContent,
@@ -494,7 +529,8 @@ impl<R: PublishRepository> Publisher<R> {
             return Ok(keys.clone());
         }
         let passphrase = self.passphrase.as_deref();
-        let keys = if shelf.format == ShelfFormat::Fdroid {
+        // F-Droid and Alpine sign with RSA keys, apt and rpm with OpenPGP.
+        let keys = if matches!(shelf.format, ShelfFormat::Fdroid | ShelfFormat::Alpine) {
             Keys {
                 signer: self.signer.clone(),
                 jar: Some(shelf_signing::jar::JarSigner::import(
@@ -565,9 +601,23 @@ impl<R: PublishRepository> Publisher<R> {
                 );
                 retarget_fdroid(files, &address, now, keys.jar.as_ref())?
             }
+            // Alpine indexes carry no date or address: the same files.
+            ShelfFormat::Alpine => files
+                .iter()
+                .map(|(path, bytes)| shelf_formats::File {
+                    path: path.clone(),
+                    bytes: bytes.clone(),
+                })
+                .collect(),
         };
         Ok(derived.into_iter().map(|f| (f.path, f.bytes)).collect())
     }
+}
+
+/// The name of an RSA key in Alpine signatures and in clients'
+/// `/etc/apk/keys/<name>.rsa.pub`: from its certificate fingerprint.
+pub fn alpine_key_name(rsa: &shelf_signing::jar::JarSigner) -> String {
+    format!("forgeshelf-{}", &rsa.fingerprint()[..8])
 }
 
 /// Where a shelf's F-Droid repositories live: `/fdroid` for the default

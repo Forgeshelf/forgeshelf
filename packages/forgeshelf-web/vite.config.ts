@@ -32,7 +32,7 @@ export default defineConfig({
     // Keys are path prefixes unless they start with `^`: the repository routes
     // use an anchored regex so `/s/` never swallows Vite's own `/src/` modules.
     proxy: Object.fromEntries(
-      ['/api/', '/health', '^/(apt|rpm|fdroid|s)(/|$)'].map((path) => [
+      ['/api/', '/health', '^/(apt|rpm|fdroid|alpine|gh|s)(/|$)'].map((path) => [
         path,
         { target: apiTarget, changeOrigin: true },
       ])

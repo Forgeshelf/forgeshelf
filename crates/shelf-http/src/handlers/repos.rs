@@ -98,6 +98,27 @@ pub async fn fdroid(
     serve(&req, &ctx, ShelfFormat::Fdroid, "default", &tail).await
 }
 
+/// `/alpine/…`: the default Alpine shelf.
+#[allow(clippy::too_many_arguments)]
+pub async fn alpine(
+    req: HttpRequest,
+    repo: web::Data<SeaOrmRepository>,
+    rbac: web::Data<Rbac>,
+    key: web::Data<InstanceKey>,
+    cache: web::Data<PackageCache>,
+    icons: web::Data<IconCache>,
+    tail: web::Path<String>,
+) -> Result<HttpResponse, ApiError> {
+    let ctx = RepoContext {
+        repo,
+        rbac,
+        key,
+        cache,
+        icons,
+    };
+    serve(&req, &ctx, ShelfFormat::Alpine, "default", &tail).await
+}
+
 /// `GET|HEAD /gh/{owner}/{repo}/{apt|rpm|fdroid}/{tail}`: the shelf
 /// managed for one GitHub source.
 pub async fn source_shelf(
@@ -114,6 +135,7 @@ pub async fn source_shelf(
         "apt" => ShelfFormat::Apt,
         "rpm" => ShelfFormat::Rpm,
         "fdroid" => ShelfFormat::Fdroid,
+        "alpine" => ShelfFormat::Alpine,
         _ => return Err(not_found()),
     };
     let source = repo
@@ -153,6 +175,7 @@ pub async fn shelf(
         "apt" => ShelfFormat::Apt,
         "rpm" => ShelfFormat::Rpm,
         "fdroid" => ShelfFormat::Fdroid,
+        "alpine" => ShelfFormat::Alpine,
         _ => return Err(not_found()),
     };
     let ctx = RepoContext {
@@ -196,6 +219,17 @@ async fn serve(
         return Ok(HttpResponse::Ok()
             .content_type("application/pgp-keys")
             .body(own.unwrap_or_else(|| ctx.key.signer.public_key_armored())));
+    }
+    // Alpine clients keep the key as /etc/apk/keys/<name>.rsa.pub.
+    if format == ShelfFormat::Alpine && tail.ends_with(".rsa.pub") && !tail.contains('/') {
+        let own = ctx
+            .repo
+            .shelf_signing_key(shelf.id)
+            .await?
+            .map(|k| k.public_key);
+        return Ok(HttpResponse::Ok()
+            .content_type("application/x-pem-file")
+            .body(own.unwrap_or_else(|| ctx.key.jar.public_key_pem())));
     }
     authorize(req, ctx, &shelf).await?;
     let (channel, path) = match format {
@@ -243,6 +277,8 @@ async fn serve(
             }
             (channel, rest)
         }
+        // <channel>/<arch>/APKINDEX.tar.gz and <channel>/<arch>/<name>-<version>.apk
+        ShelfFormat::Alpine => tail.split_once('/').ok_or_else(not_found)?,
     };
     // A channel, or else an environment of the shelf.
     let (files, published_at, environment) = match channel.parse::<Channel>() {
@@ -264,6 +300,21 @@ async fn serve(
             (version.files, version.promoted_at, Ok(env.id))
         }
     };
+    // apk asks for <name>-<version>.apk: the architecture's map names it.
+    if format == ShelfFormat::Alpine && path.ends_with(".apk") {
+        let (arch, file) = path.rsplit_once('/').ok_or_else(not_found)?;
+        let map_sha = files
+            .get(&format!("{arch}/packages.json"))
+            .ok_or_else(not_found)?;
+        let map = ctx.repo.blob(map_sha).await?.ok_or_else(not_found)?;
+        let map: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&map).map_err(|e| ApiError::Internal(e.to_string()))?;
+        let sha = map
+            .get(file)
+            .filter(|s| is_sha256(s))
+            .ok_or_else(not_found)?;
+        return pool(req, ctx, format, &format!("{}/{sha}/{file}", &sha[..2])).await;
+    }
     let (sha, immutable) = match files.get(path) {
         Some(sha) => (sha.clone(), content_addressed(path).is_some()),
         None => {
@@ -523,6 +574,7 @@ fn package_content_type(format: ShelfFormat) -> &'static str {
         ShelfFormat::Apt => "application/vnd.debian.binary-package",
         ShelfFormat::Rpm => "application/x-rpm",
         ShelfFormat::Fdroid => "application/vnd.android.package-archive",
+        ShelfFormat::Alpine => "application/octet-stream",
     }
 }
 

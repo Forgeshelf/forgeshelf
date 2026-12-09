@@ -5597,6 +5597,7 @@ name = "shelf-formats"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "chrono",
  "flate2",
  "lzma-rust2",
@@ -5606,6 +5607,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "shelf-core",
  "shelf-forge",

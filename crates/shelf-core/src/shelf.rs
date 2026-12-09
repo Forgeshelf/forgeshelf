@@ -82,7 +82,7 @@ pub fn source_shelf_slug(owner: &str, repo: &str) -> String {
 pub fn source_shelves(sources: &[Source]) -> Vec<SourceShelf> {
     let mut out = Vec::new();
     for source in sources.iter().filter(|s| s.enabled) {
-        for format in [ShelfFormat::Apt, ShelfFormat::Rpm, ShelfFormat::Fdroid] {
+        for format in ShelfFormat::ALL.iter().copied() {
             if source.rules.formats.contains(&format.package_format()) {
                 out.push(SourceShelf {
                     format,
