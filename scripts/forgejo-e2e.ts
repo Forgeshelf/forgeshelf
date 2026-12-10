@@ -276,6 +276,13 @@ try {
     if (!resp.ok) throw new Error(`${method} ${path}: ${resp.status} ${await resp.text()}`);
     return resp.json();
   };
+  // The default shelves of the formats added after apt, rpm and F-Droid start private.
+  for (const shelf of await api('GET', '/api/v1/shelves')) {
+    if (shelf.slug === 'default' && ['alpine', 'arch', 'appimage'].includes(shelf.format)) {
+      check(shelf.visibility === 'private', `${shelf.format}: default shelf not private`);
+      await api('PUT', `/api/v1/shelves/${shelf.id}/visibility`, { visibility: 'public' });
+    }
+  }
   const forges = await api('GET', '/api/v1/forges');
   check(forges.some((f: any) => f.name === 'local' && f.kind === 'forgejo'), `forges: ${JSON.stringify(forges)}`);
 

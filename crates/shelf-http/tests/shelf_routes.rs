@@ -37,6 +37,18 @@ async fn shelves_answer_under_their_slug_and_defaults_under_aliases() {
     for format in ShelfFormat::ALL.iter().copied() {
         repo.create_shelf(format, "team", input()).await.unwrap();
     }
+    // The default shelves of the formats added later start private.
+    for format in [
+        ShelfFormat::Alpine,
+        ShelfFormat::Arch,
+        ShelfFormat::AppImage,
+    ] {
+        let shelf = repo.find_shelf(format, "default").await.unwrap().unwrap();
+        assert_eq!(shelf.visibility, Visibility::Private, "{format:?}");
+        repo.set_shelf_visibility(shelf.id, Visibility::Public)
+            .await
+            .unwrap();
+    }
     let key = common::test_key();
     let publisher = shelf_sync::Publisher::new(Arc::new(repo.clone()), key.signer)
         .with_jar_signer(key.jar)

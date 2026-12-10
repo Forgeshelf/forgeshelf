@@ -117,6 +117,8 @@ or add the plain address and enter `token` as user name and the read token as pa
 
 ## apk (Alpine Linux)
 
+The default Alpine, Arch and AppImage shelves start private: an admin makes them public from the Shelves page, or clients use a read token.
+
 Alpine packages are the `.apk` files named `<name>-<version>-r<N>.apk` (other `.apk` files are Android applications). The index of each architecture is signed with the instance's RSA key, the one signing F-Droid indexes; apk names the key after its fingerprint:
 
 ```sh
