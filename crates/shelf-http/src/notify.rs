@@ -32,6 +32,8 @@ pub struct Announcement {
     pub prerelease: bool,
     pub published_at: DateTime<Utc>,
     pub packages: usize,
+    /// The release's web page from the forge; else a GitHub address.
+    pub page: Option<String>,
 }
 
 impl Announcement {
@@ -44,6 +46,7 @@ impl Announcement {
             prerelease: e.prerelease,
             published_at: e.published_at,
             packages: e.packages,
+            page: e.url.clone(),
         }
     }
 
@@ -57,10 +60,15 @@ impl Announcement {
             prerelease: false,
             published_at: Utc::now(),
             packages: 2,
+            page: None,
         }
     }
 
-    fn url(&self) -> String {
+    /// Where the announcement links: the release page.
+    pub fn url(&self) -> String {
+        if let Some(page) = &self.page {
+            return page.clone();
+        }
         format!(
             "https://github.com/{}/{}/releases/tag/{}",
             self.owner, self.repo, self.tag

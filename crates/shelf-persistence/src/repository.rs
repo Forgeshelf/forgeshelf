@@ -823,6 +823,7 @@ fn payload_to_json(payload: &EventPayload) -> Value {
             "prerelease": r.prerelease,
             "publishedAt": r.published_at,
             "packages": r.packages,
+            "url": r.url,
         }),
     }
 }
@@ -851,6 +852,7 @@ fn payload_from_json(kind: &str, value: &Value) -> Result<EventPayload> {
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| bad("packages"))?,
+            url: value["url"].as_str().map(str::to_owned),
         })),
         other => Err(PersistenceError::Mapping(format!(
             "unknown event kind {other:?}"

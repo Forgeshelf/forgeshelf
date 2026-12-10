@@ -52,6 +52,7 @@ struct ApiRelease {
     published_at: Option<DateTime<Utc>>,
     #[serde(default)]
     assets: Vec<ApiAsset>,
+    html_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -247,6 +248,7 @@ impl Forge for Forgejo {
                 prerelease: release.prerelease,
                 published_at: release.published_at.expect("filtered"),
                 assets,
+                url: release.html_url.clone(),
             });
         }
         Ok(ReleaseList {

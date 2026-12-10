@@ -29,6 +29,7 @@ fn release(tag: &str, prerelease: bool, assets: Vec<ForgeAsset>) -> ForgeRelease
         prerelease,
         published_at: Utc::now(),
         assets,
+        url: None,
     }
 }
 

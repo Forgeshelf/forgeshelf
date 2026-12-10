@@ -87,6 +87,7 @@ fn release(id: &str) -> ForgeRelease {
         prerelease: false,
         published_at: Utc::now(),
         assets: vec![],
+        url: None,
     }
 }
 

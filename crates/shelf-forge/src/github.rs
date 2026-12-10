@@ -364,6 +364,7 @@ struct ApiRelease {
     published_at: Option<DateTime<Utc>>,
     #[serde(default)]
     assets: Vec<ApiAsset>,
+    html_url: Option<String>,
 }
 
 impl ApiRelease {
@@ -377,6 +378,7 @@ impl ApiRelease {
             prerelease: self.prerelease,
             published_at,
             assets: self.assets.into_iter().map(ApiAsset::into_asset).collect(),
+            url: self.html_url,
         })
     }
 }

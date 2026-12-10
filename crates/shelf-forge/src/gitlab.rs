@@ -51,6 +51,14 @@ struct ApiRelease {
     upcoming_release: bool,
     #[serde(default)]
     assets: ApiAssets,
+    #[serde(rename = "_links", default)]
+    links: ApiReleaseLinks,
+}
+
+#[derive(Deserialize, Default)]
+struct ApiReleaseLinks {
+    #[serde(rename = "self")]
+    page: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -368,6 +376,7 @@ impl Forge for GitLab {
                 prerelease,
                 published_at,
                 assets,
+                url: release.links.page.clone(),
             });
         }
         Ok(ReleaseList {

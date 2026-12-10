@@ -37,6 +37,8 @@ pub struct ForgeRelease {
     pub prerelease: bool,
     pub published_at: DateTime<Utc>,
     pub assets: Vec<ForgeAsset>,
+    /// The release's web page, when the forge gives it.
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

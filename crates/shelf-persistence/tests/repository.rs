@@ -384,6 +384,7 @@ mod events {
                 prerelease: false,
                 published_at: Utc::now(),
                 packages: 8,
+                url: None,
             }),
         }
     }
