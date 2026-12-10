@@ -136,7 +136,7 @@ Put the token in the repository URL: `https://token:<TOKEN>@packages.example.org
 
 ## pacman (Arch Linux)
 
-`.pkg.tar.zst` and `.pkg.tar.xz` assets make a pacman repository. Its database is signed with the instance's OpenPGP key, the one signing apt and rpm metadata; packages are served as published, without signatures of their own:
+`.pkg.tar.zst` and `.pkg.tar.xz` assets make a pacman repository (packages compressed with a window or dictionary over 64 MiB are left out; makepkg's settings stay below). Its database is signed with the instance's OpenPGP key, the one signing apt and rpm metadata; packages are served as published, without signatures of their own:
 
 ```sh
 curl -fsSL https://packages.example.org/arch/public.key | sudo pacman-key --add -
