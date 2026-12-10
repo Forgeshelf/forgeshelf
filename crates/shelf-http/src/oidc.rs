@@ -19,6 +19,8 @@ use openidconnect::{
 
 /// How long a started sign-in may take.
 const PENDING_TTL: Duration = Duration::from_secs(600);
+/// Sign-ins in progress kept at most.
+pub(crate) const MAX_PENDING: usize = 10_000;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `FORGESHELF_OIDC_*` settings.
@@ -160,6 +162,15 @@ impl Oidc {
         let (url, state, nonce) = request.url();
         let mut pending = self.pending.lock().expect("pending lock");
         pending.retain(|_, p| p.started.elapsed() < PENDING_TTL);
+        // Anyone may start a sign-in: past the cap, the oldest goes.
+        if pending.len() >= MAX_PENDING
+            && let Some(oldest) = pending
+                .iter()
+                .min_by_key(|(_, p)| p.started)
+                .map(|(k, _)| k.clone())
+        {
+            pending.remove(&oldest);
+        }
         pending.insert(
             state.secret().clone(),
             Pending {
