@@ -182,11 +182,17 @@ pub async fn source_shelf(
         "appimage" => ShelfFormat::AppImage,
         _ => return Err(not_found()),
     };
+    // Per-source shelves exist for GitHub sources only.
+    let github = repo.forge_id(shelf_core::model::ForgeKind::Github).await?;
     let source = repo
         .list_sources()
         .await?
         .into_iter()
-        .find(|s| s.owner.eq_ignore_ascii_case(&owner) && s.repo.eq_ignore_ascii_case(&name))
+        .find(|s| {
+            s.forge_id == github
+                && s.owner.eq_ignore_ascii_case(&owner)
+                && s.repo.eq_ignore_ascii_case(&name)
+        })
         .ok_or_else(not_found)?;
     let shelf = repo
         .list_shelves()
@@ -221,6 +227,7 @@ pub async fn shelf(
         "fdroid" => ShelfFormat::Fdroid,
         "alpine" => ShelfFormat::Alpine,
         "arch" => ShelfFormat::Arch,
+        "appimage" => ShelfFormat::AppImage,
         _ => return Err(not_found()),
     };
     let ctx = RepoContext {

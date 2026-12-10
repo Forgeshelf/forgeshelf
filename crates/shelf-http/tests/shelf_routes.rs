@@ -34,7 +34,7 @@ async fn shelves_answer_under_their_slug_and_defaults_under_aliases() {
         auto_include: true,
         source_ids: vec![],
     };
-    for format in [ShelfFormat::Apt, ShelfFormat::Rpm, ShelfFormat::Fdroid] {
+    for format in ShelfFormat::ALL.iter().copied() {
         repo.create_shelf(format, "team", input()).await.unwrap();
     }
     let key = common::test_key();
@@ -62,6 +62,10 @@ async fn shelves_answer_under_their_slug_and_defaults_under_aliases() {
         "/apt/dists/stable/InRelease",
         "/rpm/stable/repodata/repomd.xml",
         "/fdroid/repo/entry.jar",
+        "/alpine/stable/x86_64/APKINDEX.tar.gz",
+        "/arch/stable/x86_64/forgeshelf.db",
+        "/arch/stable/x86_64/forgeshelf.db.sig",
+        "/appimage/stable/index.json",
         "/s/default/apt/dists/stable/InRelease",
         // Another shelf of each format.
         "/s/team/apt/dists/stable/InRelease",
@@ -72,6 +76,10 @@ async fn shelves_answer_under_their_slug_and_defaults_under_aliases() {
         "/s/team/rpm/public.key",
         "/s/team/fdroid/repo/entry.jar",
         "/s/team/fdroid/prerelease/repo/index-v1.jar",
+        "/s/team/alpine/prerelease/aarch64/APKINDEX.tar.gz",
+        "/s/team/arch/stable/aarch64/forgeshelf.db",
+        "/s/team/appimage/prerelease/index.json",
+        "/s/team/appimage/stable/latest.json",
         // Its environments.
         "/s/team/apt/dists/prod/InRelease",
     ] {
