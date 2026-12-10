@@ -241,7 +241,13 @@ impl GitLab {
     }
 
     async fn head_size(&self, url: &str) -> Option<u64> {
-        let resp = self.client_for(url).head(url).send().await.ok()?;
+        let resp = self
+            .client_for(url)
+            .head(url)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -257,19 +263,10 @@ impl GitLab {
         if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(url) {
             return Some(parsed.clone());
         }
-        let resp = self.client_for(url).get(url).send().await.ok()?;
-        if !resp.status().is_success()
-            || resp
-                .content_length()
-                .is_some_and(|l| l > checksums::MAX_SIZE)
-        {
-            return None;
-        }
-        let bytes = resp.bytes().await.ok()?;
-        if bytes.len() as u64 > checksums::MAX_SIZE {
-            return None;
-        }
-        let parsed = checksums::parse(name, &String::from_utf8_lossy(&bytes));
+        let text = checksums::read_capped(self.client_for(url), url)
+            .await
+            .ok()?;
+        let parsed = checksums::parse(name, &text);
         self.checksum_files
             .lock()
             .expect("checksum lock")

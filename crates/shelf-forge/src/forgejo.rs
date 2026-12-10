@@ -178,27 +178,7 @@ impl Forgejo {
     }
 
     async fn read_small(&self, url: &str) -> Result<String, ForgeError> {
-        let resp = self
-            .client_for(url)
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
-        check_status(resp.status())?;
-        if resp
-            .content_length()
-            .is_some_and(|l| l > checksums::MAX_SIZE)
-        {
-            return Err(ForgeError::Decode("checksum file too large".into()));
-        }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
-        if bytes.len() as u64 > checksums::MAX_SIZE {
-            return Err(ForgeError::Decode("checksum file too large".into()));
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        checksums::read_capped(self.client_for(url), url).await
     }
 }
 

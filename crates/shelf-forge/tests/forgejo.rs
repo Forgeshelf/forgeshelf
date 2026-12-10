@@ -182,3 +182,38 @@ async fn repositories_are_searched_and_filtered_by_owner() {
     let acme = forge.search_repositories("acme/tool", 8).await.unwrap();
     assert_eq!((acme.len(), acme[0].stars), (1, 12));
 }
+
+#[tokio::test]
+async fn oversized_checksum_files_are_ignored_even_without_a_length() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/v1/repos/acme/tool/releases"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([release(&server, 2, "v2.0.0", false, false)])),
+        )
+        .mount(&server)
+        .await;
+    // Two MiB of hash lines, sent chunked (no Content-Length).
+    let line = format!("{SHA}  tool_v2.0.0_amd64.deb\n");
+    let body = line.repeat((2 << 20) / line.len());
+    Mock::given(path("/acme/tool/releases/download/v2.0.0/SHA256SUMS"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(body.into_bytes(), "text/plain")
+                .insert_header("transfer-encoding", "chunked"),
+        )
+        .mount(&server)
+        .await;
+    let forge = Forgejo::new(&server.uri(), None).unwrap();
+    let list = forge
+        .list_releases(&RepoRef::new("acme", "tool"), None, 1)
+        .await
+        .unwrap();
+    let Changed::Modified { value, .. } = list.releases else {
+        panic!("modified")
+    };
+    assert_eq!(
+        value[0].assets[0].sha256, None,
+        "the file is over the limit"
+    );
+}
