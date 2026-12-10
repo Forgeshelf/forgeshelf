@@ -187,12 +187,18 @@ impl LdapAuth {
     /// The entry whose subject attribute is `subject`, for the daily check.
     pub async fn lookup(&self, subject: &str) -> Result<Option<ProviderIdentity>, LdapError> {
         let mut ldap = self.service().await?;
-        let filter = format!(
-            "({}={})",
-            self.config.subject_attribute,
-            ldap_escape(subject)
-        );
-        let entry = self.find(&mut ldap, &filter).await?;
+        let attr = &self.config.subject_attribute;
+        let mut entry = self
+            .find(&mut ldap, &format!("({attr}={})", ldap_escape(subject)))
+            .await?;
+        // A binary subject (objectGUID) is kept in hex: match its bytes.
+        if entry.is_none()
+            && let Some(bytes) = from_hex(subject)
+        {
+            entry = self
+                .find(&mut ldap, &format!("({attr}={})", escape_bytes(&bytes)))
+                .await?;
+        }
         let _ = ldap.unbind().await;
         entry.map(|e| self.identity(&e)).transpose()
     }
@@ -200,7 +206,17 @@ impl LdapAuth {
     fn identity(&self, entry: &SearchEntry) -> Result<ProviderIdentity, LdapError> {
         let c = &self.config;
         let first = |name: &str| attribute(&entry.attrs, name).and_then(|v| v.first().cloned());
+        // Binary values (Active Directory's objectGUID) are in `bin_attrs`.
+        let binary = || {
+            entry
+                .bin_attrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&c.subject_attribute))
+                .and_then(|(_, v)| v.first())
+                .map(|bytes| to_hex(bytes))
+        };
         let subject = first(&c.subject_attribute)
+            .or_else(binary)
             .ok_or_else(|| LdapError(format!("{} has no {}", entry.dn, c.subject_attribute)))?;
         Ok(ProviderIdentity {
             subject,
@@ -210,6 +226,30 @@ impl LdapAuth {
             groups: groups(attribute(&entry.attrs, &c.group_attribute).unwrap_or(&[])),
         })
     }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Bytes from lowercase hex of at least 16 bytes (a GUID), as `to_hex`
+/// writes them.
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() < 32
+        || !s.len().is_multiple_of(2)
+        || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Every byte escaped (`\xx`), as filters take binary values.
+fn escape_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("\\{b:02x}")).collect()
 }
 
 /// Attribute names are case-insensitive.
@@ -294,6 +334,20 @@ mod tests {
             ]
         );
         assert_eq!(first_rdn_value("noequals"), None);
+    }
+
+    #[test]
+    fn binary_subjects_round_trip_through_hex() {
+        let guid = [
+            0x01u8, 0x2a, 0xff, 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0,
+            0xb0, 0xc0,
+        ];
+        let hex = to_hex(&guid);
+        assert_eq!(hex, "012aff00102030405060708090a0b0c0");
+        assert_eq!(from_hex(&hex).unwrap(), guid);
+        assert_eq!(escape_bytes(&guid[..3]), "\\01\\2a\\ff");
+        assert_eq!(from_hex("not-hex"), None);
+        assert_eq!(from_hex("abcd"), None, "too short for a GUID");
     }
 
     #[test]
