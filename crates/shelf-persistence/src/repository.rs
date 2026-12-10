@@ -909,3 +909,31 @@ impl EventRepository for SeaOrmRepository {
             .collect()
     }
 }
+
+impl SeaOrmRepository {
+    /// The sources whose releases hold a file with this SHA-256.
+    pub async fn asset_source_ids(&self, sha256: &str) -> Result<Vec<Uuid>> {
+        let release_ids: Vec<Uuid> = asset::Entity::find()
+            .select_only()
+            .column(asset::Column::ReleaseId)
+            .filter(asset::Column::Sha256.eq(sha256))
+            .into_tuple()
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        if release_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ids: Vec<Uuid> = release::Entity::find()
+            .select_only()
+            .column(release::Column::SourceId)
+            .filter(release::Column::Id.is_in(release_ids))
+            .into_tuple()
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+}
