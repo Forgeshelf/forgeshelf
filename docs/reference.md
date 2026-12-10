@@ -57,7 +57,7 @@ A shelf can also **sign with a key of its own** instead of the instance's: OpenP
 Instance administrators create more shelves with `POST /api/v1/shelves`, and delete them with `DELETE /api/v1/shelves/{id}`; the Repositories page does both.
 
 - **At creation**: a format (`apt`, `rpm`, `fdroid`), a slug, a name, a visibility, and either every source of the format (`autoInclude`) or a list of chosen sources (`sourceIds`).
-- **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. The format and the slug never change, since clients' addresses contain them.
+- **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. They add only sources they can read, and include every source of the format only with read on the instance. The format and the slug never change, since clients' addresses contain them.
 - **Serving**: a new shelf is published at once, under `/s/{slug}/{format}/…`.
 - **Deleting**: it removes the shelf's snapshots, environments and grants. The `default` shelves cannot be deleted, because they serve `/apt`, `/rpm` and `/fdroid`.
 
