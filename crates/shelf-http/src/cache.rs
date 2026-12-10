@@ -278,7 +278,11 @@ impl PackageCache {
     /// started meanwhile.
     async fn start(&self, asset: &Asset) -> Result<Arc<Inflight>, CacheError> {
         tokio::fs::create_dir_all(&self.spool_dir).await?;
-        let path = self.spool_dir.join(format!("{}.part", asset.sha256));
+        // One spool per download: a failed download's followers, removing
+        // theirs when they leave, never touch the next download's.
+        let path = self
+            .spool_dir
+            .join(format!("{}-{}.part", asset.sha256, uuid::Uuid::now_v7()));
         let (progress_tx, progress) = watch::channel(Progress::default());
         let (inflight, spool) = {
             let mut map = self.inflight.lock().expect("inflight lock");
