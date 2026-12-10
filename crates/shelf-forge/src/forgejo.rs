@@ -17,6 +17,7 @@ use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
 use crate::checksums;
+use crate::guard::Guard;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, ReleaseList, RepoRef,
@@ -36,6 +37,8 @@ pub struct Forgejo {
     /// Web root, e.g. `https://codeberg.org`.
     base_url: String,
     host: String,
+    /// Keeps downloads off internal addresses but the forge's.
+    guard: Guard,
     /// Parsed checksum files, by attachment id: read once.
     checksum_files: Mutex<HashMap<String, HashMap<String, String>>>,
 }
@@ -89,6 +92,16 @@ impl Forgejo {
     /// `base_url`: the web root (`https://codeberg.org`); the API is at
     /// `{base_url}/api/v1`.
     pub fn new(base_url: &str, token: Option<String>) -> Result<Self, ForgeError> {
+        Self::with_guard(base_url, token, Guard::for_forge(base_url))
+    }
+
+    /// Like `new`, with the hosts exempt from the internal-address check
+    /// given: tests whose servers all listen on the loopback.
+    pub fn with_guard(
+        base_url: &str,
+        token: Option<String>,
+        guard: Guard,
+    ) -> Result<Self, ForgeError> {
         let base_url = base_url.trim_end_matches('/').to_owned();
         let host = Url::parse(&base_url)
             .ok()
@@ -102,8 +115,8 @@ impl Forgejo {
             headers.insert(AUTHORIZATION, value);
         }
         let build = |headers: HeaderMap, overall: bool| {
-            let builder = Client::builder()
-                .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            let builder = guard
+                .client()
                 .default_headers(headers)
                 .connect_timeout(std::time::Duration::from_secs(10));
             let builder = if overall {
@@ -121,6 +134,7 @@ impl Forgejo {
             anonymous: build(HeaderMap::new(), false)?,
             base_url,
             host,
+            guard: guard.clone(),
             checksum_files: Mutex::default(),
         })
     }
@@ -179,7 +193,7 @@ impl Forgejo {
     }
 
     async fn read_small(&self, url: &str) -> Result<String, ForgeError> {
-        checksums::read_capped(self.client_for(url), url).await
+        checksums::read_capped(self.client_for(url), &self.guard, url).await
     }
 }
 
@@ -263,12 +277,13 @@ impl Forge for Forgejo {
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
         Box::new(HttpRangeReader::new(
             self.client_for(download_url).clone(),
+            self.guard.clone(),
             download_url,
         ))
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        crate::anonymous::stream(self.client_for(download_url), download_url).await
+        crate::anonymous::stream(self.client_for(download_url), &self.guard, download_url).await
     }
 
     async fn search_repositories(

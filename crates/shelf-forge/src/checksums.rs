@@ -15,8 +15,13 @@ pub const MAX_SIZE: u64 = 1 << 20;
 
 /// Reads a checksum file at `url`: at most `MAX_SIZE` bytes, within 30
 /// seconds, whatever the server announces or streams.
-pub(crate) async fn read_capped(client: &reqwest::Client, url: &str) -> Result<String, ForgeError> {
+pub(crate) async fn read_capped(
+    client: &reqwest::Client,
+    guard: &crate::guard::Guard,
+    url: &str,
+) -> Result<String, ForgeError> {
     use futures_util::StreamExt;
+    guard.check(url)?;
     let resp = client
         .get(url)
         .timeout(std::time::Duration::from_secs(30))

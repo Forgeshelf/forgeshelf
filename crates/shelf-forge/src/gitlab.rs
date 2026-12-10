@@ -21,6 +21,7 @@ use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
 use crate::checksums;
+use crate::guard::Guard;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
@@ -36,6 +37,8 @@ pub struct GitLab {
     anonymous: Client,
     base_url: String,
     host: String,
+    /// Keeps downloads off internal addresses but the forge's.
+    guard: Guard,
     /// Size and SHA-256 of release files, by URL: looked up once.
     files: Mutex<HashMap<String, (u64, Option<String>)>>,
     /// Parsed checksum files, by URL.
@@ -109,6 +112,16 @@ impl GitLab {
     /// `base_url`: the web root (`https://gitlab.com`); the API is at
     /// `{base_url}/api/v4`.
     pub fn new(base_url: &str, token: Option<String>) -> Result<Self, ForgeError> {
+        Self::with_guard(base_url, token, Guard::for_forge(base_url))
+    }
+
+    /// Like `new`, with the hosts exempt from the internal-address check
+    /// given: tests whose servers all listen on the loopback.
+    pub fn with_guard(
+        base_url: &str,
+        token: Option<String>,
+        guard: Guard,
+    ) -> Result<Self, ForgeError> {
         let base_url = base_url.trim_end_matches('/').to_owned();
         let host = Url::parse(&base_url)
             .ok()
@@ -124,8 +137,8 @@ impl GitLab {
             headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         let build = |headers: HeaderMap, overall: bool| {
-            let builder = Client::builder()
-                .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            let builder = guard
+                .client()
                 .default_headers(headers)
                 .connect_timeout(std::time::Duration::from_secs(10));
             let builder = if overall {
@@ -143,6 +156,7 @@ impl GitLab {
             anonymous: build(HeaderMap::new(), false)?,
             base_url,
             host,
+            guard: guard.clone(),
             files: Mutex::default(),
             checksum_files: Mutex::default(),
         })
@@ -249,6 +263,7 @@ impl GitLab {
     }
 
     async fn head_size(&self, url: &str) -> Option<u64> {
+        self.guard.check(url).ok()?;
         let resp = self
             .client_for(url)
             .head(url)
@@ -271,7 +286,7 @@ impl GitLab {
         if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(url) {
             return Some(parsed.clone());
         }
-        let text = checksums::read_capped(self.client_for(url), url)
+        let text = checksums::read_capped(self.client_for(url), &self.guard, url)
             .await
             .ok()?;
         let parsed = checksums::parse(name, &text);
@@ -391,12 +406,13 @@ impl Forge for GitLab {
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
         Box::new(HttpRangeReader::new(
             self.client_for(download_url).clone(),
+            self.guard.clone(),
             download_url,
         ))
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        crate::anonymous::stream(self.client_for(download_url), download_url).await
+        crate::anonymous::stream(self.client_for(download_url), &self.guard, download_url).await
     }
 
     async fn search_repositories(

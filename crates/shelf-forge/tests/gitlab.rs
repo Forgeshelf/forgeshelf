@@ -8,6 +8,11 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 const PKG_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SUMS_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// The other servers listen on 127.0.0.1 too: exempt them, as public hosts.
+fn loopback(base: &str) -> shelf_forge::Guard {
+    shelf_forge::Guard::for_forge(base).exempting("127.0.0.1")
+}
+
 #[tokio::test]
 async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() {
     let server = MockServer::start().await;
@@ -73,7 +78,7 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
         .mount(&other)
         .await;
 
-    let forge = GitLab::new(&base, Some("glpat".into())).unwrap();
+    let forge = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
     let repo = RepoRef::new("group/sub", "tool");
     for _ in 0..2 {
         let list = forge.list_releases(&repo, None, 1).await.unwrap();
@@ -202,7 +207,7 @@ async fn the_token_never_follows_a_redirect_to_another_host() {
         })
         .mount(&storage)
         .await;
-    let gitlab = GitLab::new(&base, Some("glpat".into())).unwrap();
+    let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
     let download = gitlab
         .download(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"))
         .await

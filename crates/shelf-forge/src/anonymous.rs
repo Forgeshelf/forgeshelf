@@ -5,22 +5,26 @@ use reqwest::{Client, StatusCode};
 use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
+use crate::guard::Guard;
 use crate::range::HttpRangeReader;
 use crate::types::{Download, Forge, ForgeError, ReleaseList, RepoRef};
 
 pub struct Anonymous {
     client: Client,
+    guard: Guard,
 }
 
 impl Anonymous {
     pub fn new() -> Result<Self, ForgeError> {
+        let guard = Guard::strict();
         Ok(Self {
-            client: Client::builder()
-                .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            client: guard
+                .client()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .read_timeout(std::time::Duration::from_secs(60))
                 .build()
                 .map_err(|e| ForgeError::Network(e.to_string()))?,
+            guard,
         })
     }
 }
@@ -41,17 +45,26 @@ impl Forge for Anonymous {
     }
 
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        Box::new(HttpRangeReader::new(self.client.clone(), download_url))
+        Box::new(HttpRangeReader::new(
+            self.client.clone(),
+            self.guard.clone(),
+            download_url,
+        ))
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        stream(&self.client, download_url).await
+        stream(&self.client, &self.guard, download_url).await
     }
 }
 
 /// Streams `url` with `client`, as published (no content encoding).
-pub(crate) async fn stream(client: &Client, url: &str) -> Result<Download, ForgeError> {
+pub(crate) async fn stream(
+    client: &Client,
+    guard: &Guard,
+    url: &str,
+) -> Result<Download, ForgeError> {
     use futures_util::TryStreamExt;
+    guard.check(url)?;
     let resp = client
         .get(url)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")

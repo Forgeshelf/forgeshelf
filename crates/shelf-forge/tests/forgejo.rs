@@ -97,7 +97,9 @@ async fn the_token_only_goes_to_the_forge_host() {
         .await;
     // Both servers are on 127.0.0.1: tell them apart by host name.
     let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
-    let forge = Forgejo::new(&forge_url, Some("s3cret".into())).unwrap();
+    // 127.0.0.1 stands for a public host here.
+    let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
+    let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
     let read = |d: shelf_forge::Download| async move {
         d.body.map(|c| c.unwrap().to_vec()).concat().await
     };
@@ -115,6 +117,14 @@ async fn the_token_only_goes_to_the_forge_host() {
         .await
         .unwrap();
     assert_eq!(read(foreign).await, b"other bytes");
+    // Without the exemption, that internal host is refused outright.
+    let strict = Forgejo::new(&forge_url, Some("s3cret".into())).unwrap();
+    assert!(
+        strict
+            .download(&format!("{}/elsewhere/tool.deb", other.uri()))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -156,11 +166,12 @@ async fn forge_sets_route_downloads_by_host_and_unknown_hosts_go_anonymous() {
         .await
         .unwrap();
     assert_eq!(body(got).await, b"codeberg");
-    let got = set
-        .download(&format!("{}/x.deb", unknown.uri()))
-        .await
-        .unwrap();
-    assert_eq!(body(got).await, b"anonymous");
+    // Unknown hosts go anonymous, never to internal addresses.
+    assert!(
+        set.download(&format!("{}/x.deb", unknown.uri()))
+            .await
+            .is_err()
+    );
     assert!(set.serves("https://github.com/cli/cli/releases/download/v1/x.deb"));
 }
 
