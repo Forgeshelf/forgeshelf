@@ -1,6 +1,8 @@
 //! The default shelf of each format added after the first version
 //! (Alpine, Arch, AppImage), as the first migration created those of apt, rpm and
-//! F-Droid.
+//! F-Droid. They start private: on an instance whose shelves serve private
+//! sources, a new public shelf would expose their packages to anyone. An admin
+//! makes them public.
 
 use sea_orm::ConnectionTrait;
 use sea_orm_migration::prelude::*;
@@ -56,7 +58,7 @@ impl MigrationTrait for Migration {
                             format.as_str().into(),
                             "default".into(),
                             "Default".into(),
-                            Visibility::Public.as_str().into(),
+                            Visibility::Private.as_str().into(),
                             true.into(),
                             now.into(),
                             now.into(),

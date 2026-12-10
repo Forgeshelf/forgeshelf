@@ -10,7 +10,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use shelf_core::environment::{
-    Environment, EnvironmentVersion, NewEnvironmentVersion, VersionSource,
+    ALL_VERSIONS, Environment, EnvironmentVersion, NewEnvironmentVersion, VersionSource,
+    rollback_target,
 };
 use shelf_core::model::{Channel, ShelfFormat};
 use shelf_core::package::ParserVersions;
@@ -548,7 +549,8 @@ impl<R: PublishRepository> Publisher<R> {
             .await?)
     }
 
-    /// Pins `env` back to its previous version, dated again.
+    /// Pins `env` back to the promotion before the one it serves, dated
+    /// again: rolling back twice goes two promotions back.
     pub async fn rollback(
         &self,
         shelf: &Shelf,
@@ -556,8 +558,8 @@ impl<R: PublishRepository> Publisher<R> {
         by: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<EnvironmentVersion, PublishError> {
-        let versions = self.repo.environment_versions(env.id, 2).await?;
-        let previous = versions.get(1).ok_or(PublishError::NothingToRollBack)?;
+        let versions = self.repo.environment_versions(env.id, ALL_VERSIONS).await?;
+        let previous = rollback_target(&versions).ok_or(PublishError::NothingToRollBack)?;
         let files = self.read_files(&previous.files).await?;
         let derived = self
             .environment_files(shelf, &env.name, &env.name, &files, now)

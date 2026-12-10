@@ -226,3 +226,63 @@ async fn a_shelf_of_chosen_sources_is_created_served_edited_and_deleted() {
     );
     assert_eq!(get(&app, "/s/team/apt/dists/stable/InRelease").await.0, 404);
 }
+
+#[actix_web::test]
+async fn a_shelf_admin_adds_only_sources_they_can_read() {
+    use shelf_core::access::Object;
+    use shelf_core::model::{GrantLevel, ShelfFormat, Visibility};
+    use shelf_core::repository::{AccessRepository, ShelfRepository};
+    use shelf_core::shelf::ShelfInput;
+
+    let repo = common::repo().await;
+    let gh = source(&repo, "gh", 'a').await;
+    let bat = source(&repo, "bat", 'b').await;
+    let root = common::create_user(&repo, "admin", Role::Admin).await;
+    let keeper = common::create_user(&repo, "keeper", Role::User).await;
+    let team = repo
+        .create_shelf(
+            ShelfFormat::Apt,
+            "team",
+            ShelfInput {
+                name: "Team".into(),
+                visibility: Visibility::Private,
+                auto_include: false,
+                source_ids: vec![gh],
+            },
+        )
+        .await
+        .unwrap();
+    repo.replace_user_grants(
+        keeper.id,
+        vec![
+            (Object::Shelf(team.id), GrantLevel::Admin),
+            (Object::Source(gh), GrantLevel::Read),
+        ],
+        root.id,
+    )
+    .await
+    .unwrap();
+    let keeper = common::token(&keeper);
+    let app = common::app(repo.clone()).await;
+    let uri = format!("/api/v1/shelves/{}", team.id);
+    let put = |body: Value| req(Method::PUT, &uri, &keeper, Some(body));
+    for (body, status) in [
+        // bat is not theirs to publish, nor every source of the format.
+        (
+            json!({"name": "Team", "visibility": "private", "autoInclude": false, "sourceIds": [gh, bat]}),
+            403,
+        ),
+        (
+            json!({"name": "Team", "visibility": "private", "autoInclude": true}),
+            403,
+        ),
+        // A source already on the shelf, or one they read, is fine.
+        (
+            json!({"name": "Team tools", "visibility": "private", "autoInclude": false, "sourceIds": [gh]}),
+            200,
+        ),
+    ] {
+        let resp = test::call_service(&app, put(body.clone())).await;
+        assert_eq!(resp.status(), status, "{body}");
+    }
+}

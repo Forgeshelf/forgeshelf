@@ -93,6 +93,13 @@ fn valid_name(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Whether `owner` and `repo` name a repository: names of letters,
+/// digits, dots, dashes and underscores; `owner` may hold subgroups
+/// (`group/subgroup`).
+pub fn valid_repository(owner: &str, repo: &str) -> bool {
+    owner.len() <= 255 && owner.split('/').all(valid_name) && valid_name(repo)
+}
+
 fn check_pattern(field: &str, pattern: Option<&str>) -> Result<(), InvalidSource> {
     match pattern {
         Some("") => Err(InvalidSource(format!("{field} must not be empty"))),

@@ -58,13 +58,18 @@ async fn usernames_are_unique() {
 }
 
 #[tokio::test]
-async fn seeded_shelves_are_public_and_have_no_stored_grant() {
+async fn seeded_shelves_have_no_stored_grant() {
     let repo = repo().await;
     let shelves = repo.list_shelf_access().await.unwrap();
     assert_eq!(shelves.len(), ShelfFormat::ALL.len());
-    assert!(shelves.iter().all(|s| s.visibility == Visibility::Public));
+    // apt, rpm and F-Droid public; the formats added later private.
+    let public = shelves
+        .iter()
+        .filter(|s| s.visibility == Visibility::Public)
+        .count();
+    assert_eq!(public, 3);
     let implicit: Vec<_> = shelves.iter().filter_map(|s| s.implicit_grant()).collect();
-    assert_eq!(implicit.len(), ShelfFormat::ALL.len());
+    assert_eq!(implicit.len(), 3);
     assert!(implicit.iter().all(|g| g.subject == Subject::Anonymous
         && matches!(g.object, Object::Shelf(_))
         && g.level == GrantLevel::Read));
@@ -384,6 +389,7 @@ mod events {
                 prerelease: false,
                 published_at: Utc::now(),
                 packages: 8,
+                url: None,
             }),
         }
     }
@@ -787,7 +793,7 @@ mod shelves {
     use super::repo;
 
     #[tokio::test]
-    async fn one_public_default_shelf_per_format_is_seeded() {
+    async fn one_default_shelf_per_format_is_seeded() {
         let repo = repo().await;
         let shelves = repo.list_shelves().await.unwrap();
         let formats: Vec<_> = shelves.iter().map(|s| s.format).collect();
@@ -807,7 +813,18 @@ mod shelves {
                 .iter()
                 .all(|s| s.slug == "default" && s.auto_include)
         );
-        assert!(shelves.iter().all(|s| s.visibility == Visibility::Public));
+        let visibility: Vec<_> = shelves.iter().map(|s| s.visibility).collect();
+        assert_eq!(
+            visibility,
+            [
+                Visibility::Private,
+                Visibility::Private,
+                Visibility::Public,
+                Visibility::Private,
+                Visibility::Public,
+                Visibility::Public
+            ]
+        );
         let apt = repo
             .find_shelf(ShelfFormat::Apt, "default")
             .await

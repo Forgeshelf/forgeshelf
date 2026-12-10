@@ -68,6 +68,21 @@ impl HttpMetrics {
 
 /// Middleware: counts each request under its route pattern (never the
 /// raw path, which would make one series per package file).
+/// The standard methods by name, any other as `OTHER`: clients choose
+/// the method, and each label value is a series kept forever.
+fn method_label(method: &str) -> &'static str {
+    match method {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
 pub async fn track(
     req: ServiceRequest,
     next: Next<impl MessageBody>,
@@ -76,7 +91,7 @@ pub async fn track(
     let route = req
         .match_pattern()
         .unwrap_or_else(|| "unmatched".to_owned());
-    let method = req.method().as_str().to_owned();
+    let method = method_label(req.method().as_str()).to_owned();
     let start = Instant::now();
     let res = next.call(req).await?;
     if let Some(metrics) = metrics {
@@ -113,6 +128,13 @@ pub fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_methods_share_one_label() {
+        assert_eq!(method_label("GET"), "GET");
+        assert_eq!(method_label("FOO1"), "OTHER");
+        assert_eq!(method_label("get"), "OTHER");
+    }
 
     #[test]
     fn requests_are_counted_by_route_method_and_status() {

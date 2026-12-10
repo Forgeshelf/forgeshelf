@@ -234,8 +234,11 @@ export interface ReadToken {
   expiresAt: string | null;
   revokedAt: string | null;
   active: boolean;
-  /** Repositories it reads; empty: every repository. */
+  /** Repositories it reads, with `scope` `shelves`. */
   shelfIds: string[];
+  /** `all`: every repository; `none`: the repositories it was given were
+   *  deleted since. */
+  scope: 'all' | 'shelves' | 'none';
 }
 
 /** A new token, with its secret: shown this once. */
@@ -465,6 +468,8 @@ export interface Environment {
   createdAt: string;
   /** Newest first; the first one is served. */
   versions: EnvironmentVersion[];
+  /** Whether a promotion before the served one is left to roll back to. */
+  canRollBack: boolean;
 }
 
 /** What `createShelf` and `updateShelf` take (format and slug at creation only). */

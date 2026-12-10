@@ -7,6 +7,8 @@ use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
 use shelf_core::range::{RangeError, RangeReader};
 
+use crate::guard::Guard;
+
 /// Reads byte ranges of a downloadable asset over HTTP.
 ///
 /// GitHub answers a download URL with a redirect to a short-lived signed
@@ -17,6 +19,8 @@ use shelf_core::range::{RangeError, RangeReader};
 /// for.
 pub struct HttpRangeReader {
     client: Client,
+    /// Refuses URLs naming an internal address.
+    guard: Guard,
     url: String,
     resolved: Mutex<Option<String>>,
     fallback: Option<Arc<dyn Fallback>>,
@@ -29,9 +33,10 @@ pub trait Fallback: Send + Sync {
 }
 
 impl HttpRangeReader {
-    pub fn new(client: Client, url: impl Into<String>) -> Self {
+    pub fn new(client: Client, guard: Guard, url: impl Into<String>) -> Self {
         Self {
             client,
+            guard,
             url: url.into(),
             resolved: Mutex::new(None),
             fallback: None,
@@ -54,6 +59,9 @@ impl HttpRangeReader {
     }
 
     async fn fetch(&self, url: &str, offset: u64, len: u64) -> Result<Fetched, RangeError> {
+        self.guard
+            .check(url)
+            .map_err(|e| RangeError::Protocol(e.to_string()))?;
         let last = offset.saturating_add(len - 1);
         let mut resp = self
             .client

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
+use crate::guard::Guard;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
@@ -24,6 +25,8 @@ pub struct GitHub {
     client: Client,
     /// Package downloads: no overall timeout (large files), a read one.
     downloads: Client,
+    /// Keeps downloads off internal addresses but the forge's.
+    guard: Guard,
     base_url: String,
     token: Option<String>,
     /// With a token: assets of private repositories.
@@ -35,14 +38,24 @@ impl GitHub {
     /// `token`: optional; raises the quota from 60 to 5000 requests per hour
     /// and gives access to private repositories.
     pub fn new(base_url: &str, token: Option<String>) -> Result<Self, ForgeError> {
-        let client = Client::builder()
-            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+        Self::with_guard(base_url, token, Guard::for_forge(base_url))
+    }
+
+    /// Like `new`, with the hosts exempt from the internal-address check
+    /// given: tests whose servers all listen on the loopback.
+    pub fn with_guard(
+        base_url: &str,
+        token: Option<String>,
+        guard: Guard,
+    ) -> Result<Self, ForgeError> {
+        let client = guard
+            .client()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| ForgeError::Network(e.to_string()))?;
-        let downloads = Client::builder()
-            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+        let downloads = guard
+            .client()
             .connect_timeout(std::time::Duration::from_secs(10))
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
@@ -55,6 +68,7 @@ impl GitHub {
         Ok(Self {
             client,
             downloads,
+            guard,
             base_url: base_url.trim_end_matches('/').to_owned(),
             token,
             private,
@@ -230,7 +244,7 @@ impl Forge for GitHub {
     }
 
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        let reader = HttpRangeReader::new(self.client.clone(), download_url);
+        let reader = HttpRangeReader::new(self.client.clone(), self.guard.clone(), download_url);
         Box::new(match &self.private {
             Some(private) => reader.with_fallback(std::sync::Arc::new(PrivateRange {
                 private: private.clone(),
@@ -244,6 +258,7 @@ impl Forge for GitHub {
 impl GitHub {
     async fn stream(&self, url: &str) -> Result<Download, ForgeError> {
         use futures_util::TryStreamExt;
+        self.guard.check(url)?;
         let resp = self
             .downloads
             .get(url)
@@ -364,6 +379,7 @@ struct ApiRelease {
     published_at: Option<DateTime<Utc>>,
     #[serde(default)]
     assets: Vec<ApiAsset>,
+    html_url: Option<String>,
 }
 
 impl ApiRelease {
@@ -377,6 +393,7 @@ impl ApiRelease {
             prerelease: self.prerelease,
             published_at,
             assets: self.assets.into_iter().map(ApiAsset::into_asset).collect(),
+            url: self.html_url,
         })
     }
 }

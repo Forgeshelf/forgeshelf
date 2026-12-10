@@ -270,7 +270,8 @@ pub async fn create(
 }
 
 /// `PUT /api/v1/shelves/{id}`: name, visibility and sources; `admin` on the
-/// shelf or the instance.
+/// shelf or the instance, and read on each source added (on the instance to
+/// include every source).
 pub async fn update(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -310,7 +311,23 @@ pub async fn update(
             source_ids: repo.shelf_source_ids(id).await?,
         }
     } else {
-        input(&repo, &body).await?
+        let input = input(&repo, &body).await?;
+        // A shelf administrator publishes only sources they can read: every
+        // one for a shelf including them all, else each source added.
+        if input.auto_include && !existing.auto_include {
+            auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
+                .await?;
+        }
+        let current = repo.shelf_source_ids(id).await?;
+        for source in input.source_ids.iter().filter(|s| !current.contains(s)) {
+            auth.require(
+                &rbac,
+                &[Object::Source(*source), Object::Instance],
+                GrantLevel::Read,
+            )
+            .await?;
+        }
+        input
     };
     let shelf = repo.update_shelf(id, input).await?;
     tokens::reload(&rbac, &repo).await?;

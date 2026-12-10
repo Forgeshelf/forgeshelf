@@ -31,6 +31,7 @@ async fn the_feed_lists_recent_events_for_readers() {
                 prerelease: n == 3,
                 published_at: Utc::now(),
                 packages: 8,
+                url: None,
             }),
         })
         .collect();

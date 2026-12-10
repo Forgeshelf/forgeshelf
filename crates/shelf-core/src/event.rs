@@ -14,6 +14,8 @@ pub struct ReleasePublished {
     pub published_at: DateTime<Utc>,
     /// Package assets stored for the release.
     pub packages: usize,
+    /// The release's web page, when the forge gave it.
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -182,6 +182,13 @@ pub async fn preview(
     require_maintain(&auth, &rbac).await?;
     let PreviewQuery { owner, repo, forge } = query.into_inner();
     let forge = pick(&forges, forge.as_deref())?;
+    // They become part of an API path sent with the forge's token.
+    let (owner, repo) = (owner.trim(), repo.trim());
+    if !shelf_core::source::valid_repository(owner, repo) {
+        return Err(ApiError::bad_request(
+            "owner and repo must be repository names",
+        ));
+    }
     let list = forge
         .client
         .list_releases(

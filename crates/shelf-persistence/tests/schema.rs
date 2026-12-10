@@ -80,8 +80,8 @@ async fn insert_user(conn: &DatabaseConnection) -> user::Model {
 
 // --- scenarios -------------------------------------------------------------
 
-/// The seed creates the GitHub forge and one public, aggregated shelf per
-/// repository format.
+/// The seed creates the GitHub forge and one aggregated shelf per repository
+/// format: public for apt, rpm and F-Droid, private for the formats added later.
 async fn seeds_default_forge_and_shelves(conn: &DatabaseConnection) {
     assert_eq!(github(conn).await.base_url, "https://api.github.com");
 
@@ -94,7 +94,12 @@ async fn seeds_default_forge_and_shelves(conn: &DatabaseConnection) {
     );
     for s in &shelves {
         assert_eq!(s.slug, "default");
-        assert_eq!(s.visibility, Visibility::Public.as_str());
+        let visibility = if ["apt", "rpm", "fdroid"].contains(&s.format.as_str()) {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        };
+        assert_eq!(s.visibility, visibility.as_str(), "{}", s.format);
         assert!(s.auto_include);
         assert!(s.format.parse::<ShelfFormat>().is_ok());
     }

@@ -97,7 +97,9 @@ async fn the_token_only_goes_to_the_forge_host() {
         .await;
     // Both servers are on 127.0.0.1: tell them apart by host name.
     let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
-    let forge = Forgejo::new(&forge_url, Some("s3cret".into())).unwrap();
+    // 127.0.0.1 stands for a public host here.
+    let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
+    let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
     let read = |d: shelf_forge::Download| async move {
         d.body.map(|c| c.unwrap().to_vec()).concat().await
     };
@@ -115,6 +117,14 @@ async fn the_token_only_goes_to_the_forge_host() {
         .await
         .unwrap();
     assert_eq!(read(foreign).await, b"other bytes");
+    // Without the exemption, that internal host is refused outright.
+    let strict = Forgejo::new(&forge_url, Some("s3cret".into())).unwrap();
+    assert!(
+        strict
+            .download(&format!("{}/elsewhere/tool.deb", other.uri()))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -156,11 +166,12 @@ async fn forge_sets_route_downloads_by_host_and_unknown_hosts_go_anonymous() {
         .await
         .unwrap();
     assert_eq!(body(got).await, b"codeberg");
-    let got = set
-        .download(&format!("{}/x.deb", unknown.uri()))
-        .await
-        .unwrap();
-    assert_eq!(body(got).await, b"anonymous");
+    // Unknown hosts go anonymous, never to internal addresses.
+    assert!(
+        set.download(&format!("{}/x.deb", unknown.uri()))
+            .await
+            .is_err()
+    );
     assert!(set.serves("https://github.com/cli/cli/releases/download/v1/x.deb"));
 }
 
@@ -181,4 +192,39 @@ async fn repositories_are_searched_and_filtered_by_owner() {
     assert_eq!(all[1].description, None);
     let acme = forge.search_repositories("acme/tool", 8).await.unwrap();
     assert_eq!((acme.len(), acme[0].stars), (1, 12));
+}
+
+#[tokio::test]
+async fn oversized_checksum_files_are_ignored_even_without_a_length() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/v1/repos/acme/tool/releases"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([release(&server, 2, "v2.0.0", false, false)])),
+        )
+        .mount(&server)
+        .await;
+    // Two MiB of hash lines, sent chunked (no Content-Length).
+    let line = format!("{SHA}  tool_v2.0.0_amd64.deb\n");
+    let body = line.repeat((2 << 20) / line.len());
+    Mock::given(path("/acme/tool/releases/download/v2.0.0/SHA256SUMS"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(body.into_bytes(), "text/plain")
+                .insert_header("transfer-encoding", "chunked"),
+        )
+        .mount(&server)
+        .await;
+    let forge = Forgejo::new(&server.uri(), None).unwrap();
+    let list = forge
+        .list_releases(&RepoRef::new("acme", "tool"), None, 1)
+        .await
+        .unwrap();
+    let Changed::Modified { value, .. } = list.releases else {
+        panic!("modified")
+    };
+    assert_eq!(
+        value[0].assets[0].sha256, None,
+        "the file is over the limit"
+    );
 }

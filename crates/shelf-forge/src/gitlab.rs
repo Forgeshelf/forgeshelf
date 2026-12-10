@@ -3,7 +3,8 @@
 //! Release files are links. Their size and SHA-256 come from the generic
 //! package registry when a link points at it; otherwise the size comes
 //! from a `HEAD` request and the SHA-256 from the checksum files of the
-//! release. GitLab has no prerelease flag: a tag with a semver pre-release
+//! release. The token goes as `Authorization: Bearer`, which never
+//! follows a redirect to another host. GitLab has no prerelease flag: a tag with a semver pre-release
 //! part (`v2.0.0-rc.1`, `1.0-beta`) marks one. Upcoming releases (dated in
 //! the future) are left out, like drafts. Projects in subgroups have an
 //! owner such as `group/subgroup`.
@@ -20,6 +21,7 @@ use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
 use crate::checksums;
+use crate::guard::Guard;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
@@ -35,6 +37,8 @@ pub struct GitLab {
     anonymous: Client,
     base_url: String,
     host: String,
+    /// Keeps downloads off internal addresses but the forge's.
+    guard: Guard,
     /// Size and SHA-256 of release files, by URL: looked up once.
     files: Mutex<HashMap<String, (u64, Option<String>)>>,
     /// Parsed checksum files, by URL.
@@ -50,6 +54,14 @@ struct ApiRelease {
     upcoming_release: bool,
     #[serde(default)]
     assets: ApiAssets,
+    #[serde(rename = "_links", default)]
+    links: ApiReleaseLinks,
+}
+
+#[derive(Deserialize, Default)]
+struct ApiReleaseLinks {
+    #[serde(rename = "self")]
+    page: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -100,6 +112,16 @@ impl GitLab {
     /// `base_url`: the web root (`https://gitlab.com`); the API is at
     /// `{base_url}/api/v4`.
     pub fn new(base_url: &str, token: Option<String>) -> Result<Self, ForgeError> {
+        Self::with_guard(base_url, token, Guard::for_forge(base_url))
+    }
+
+    /// Like `new`, with the hosts exempt from the internal-address check
+    /// given: tests whose servers all listen on the loopback.
+    pub fn with_guard(
+        base_url: &str,
+        token: Option<String>,
+        guard: Guard,
+    ) -> Result<Self, ForgeError> {
         let base_url = base_url.trim_end_matches('/').to_owned();
         let host = Url::parse(&base_url)
             .ok()
@@ -107,14 +129,16 @@ impl GitLab {
             .ok_or_else(|| ForgeError::Decode(format!("invalid forge address {base_url}")))?;
         let mut headers = HeaderMap::new();
         if let Some(token) = token.filter(|t| !t.is_empty()) {
-            let mut value = HeaderValue::from_str(&token)
+            // `Authorization`, not `PRIVATE-TOKEN`: reqwest drops it when a
+            // redirect leaves the host (object storage, a link elsewhere).
+            let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| ForgeError::Decode("invalid token".into()))?;
             value.set_sensitive(true);
-            headers.insert("PRIVATE-TOKEN", value);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         let build = |headers: HeaderMap, overall: bool| {
-            let builder = Client::builder()
-                .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            let builder = guard
+                .client()
                 .default_headers(headers)
                 .connect_timeout(std::time::Duration::from_secs(10));
             let builder = if overall {
@@ -132,6 +156,7 @@ impl GitLab {
             anonymous: build(HeaderMap::new(), false)?,
             base_url,
             host,
+            guard: guard.clone(),
             files: Mutex::default(),
             checksum_files: Mutex::default(),
         })
@@ -238,7 +263,14 @@ impl GitLab {
     }
 
     async fn head_size(&self, url: &str) -> Option<u64> {
-        let resp = self.client_for(url).head(url).send().await.ok()?;
+        self.guard.check(url).ok()?;
+        let resp = self
+            .client_for(url)
+            .head(url)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -254,19 +286,10 @@ impl GitLab {
         if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(url) {
             return Some(parsed.clone());
         }
-        let resp = self.client_for(url).get(url).send().await.ok()?;
-        if !resp.status().is_success()
-            || resp
-                .content_length()
-                .is_some_and(|l| l > checksums::MAX_SIZE)
-        {
-            return None;
-        }
-        let bytes = resp.bytes().await.ok()?;
-        if bytes.len() as u64 > checksums::MAX_SIZE {
-            return None;
-        }
-        let parsed = checksums::parse(name, &String::from_utf8_lossy(&bytes));
+        let text = checksums::read_capped(self.client_for(url), &self.guard, url)
+            .await
+            .ok()?;
+        let parsed = checksums::parse(name, &text);
         self.checksum_files
             .lock()
             .expect("checksum lock")
@@ -368,6 +391,7 @@ impl Forge for GitLab {
                 prerelease,
                 published_at,
                 assets,
+                url: release.links.page.clone(),
             });
         }
         Ok(ReleaseList {
@@ -382,12 +406,13 @@ impl Forge for GitLab {
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
         Box::new(HttpRangeReader::new(
             self.client_for(download_url).clone(),
+            self.guard.clone(),
             download_url,
         ))
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        crate::anonymous::stream(self.client_for(download_url), download_url).await
+        crate::anonymous::stream(self.client_for(download_url), &self.guard, download_url).await
     }
 
     async fn search_repositories(

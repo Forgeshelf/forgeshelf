@@ -47,24 +47,47 @@ pub struct ArchPackage {
     pub replaces: Vec<String>,
 }
 
+/// Largest compression window (zstd) or dictionary (xz) accepted. Decoders
+/// reserve it up front, and a hostile package could ask for gigabytes;
+/// makepkg's presets stay within it (64 MiB for xz -9, zstd --ultra -20).
+const MAX_WINDOW: u64 = 64 << 20;
+
 /// The bytes of the tar inside a package prefix, as far as they decode.
-fn decompress_prefix(name_is_xz: bool, data: &[u8]) -> Vec<u8> {
+/// Refused when the stream asks for more than `MAX_WINDOW`.
+fn decompress_prefix(name_is_xz: bool, data: &[u8]) -> Result<Vec<u8>, FormatError> {
+    let too_big = || FormatError::invalid("compression window over 64 MiB");
     let mut out = Vec::new();
     let mut buf = [0u8; 16 << 10];
-    let mut read_all = |reader: &mut dyn Read| {
+    let mut read_all = |reader: &mut dyn Read| -> Option<std::io::Error> {
         while out.len() < MAX_HEAD {
             match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
                 Ok(n) => out.extend_from_slice(&buf[..n]),
+                // A prefix ends mid-stream: keep what decoded.
+                Err(e) => return Some(e),
             }
         }
+        None
     };
     if name_is_xz {
-        read_all(&mut lzma_rust2::XzReader::new(data, true));
-    } else if let Ok(mut decoder) = ruzstd::decoding::StreamingDecoder::new(data) {
-        read_all(&mut decoder);
+        // KiB, with room for the decoder's own buffers.
+        let limit = u32::try_from(MAX_WINDOW >> 10).unwrap_or(u32::MAX) + 1024;
+        let mut reader = lzma_rust2::XzReader::new_mem_limit(data, true, limit);
+        if read_all(&mut reader).is_some_and(|e| e.to_string().contains("mem_limit")) {
+            return Err(too_big());
+        }
+    } else {
+        match ruzstd::decoding::StreamingDecoder::new_with_max_window_size(data, MAX_WINDOW) {
+            Ok(mut decoder) => {
+                read_all(&mut decoder);
+            }
+            Err(ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig { .. }) => {
+                return Err(too_big());
+            }
+            Err(_) => {}
+        }
     }
-    out
+    Ok(out)
 }
 
 /// `.PKGINFO` among the complete tar entries of `tar`; None when the
@@ -129,7 +152,7 @@ pub async fn read_package<R: RangeReader + ?Sized>(
                 "neither zstd nor xz: not an Arch package",
             ));
         };
-        if let Some(text) = pkginfo_in(&decompress_prefix(xz, &prefix))? {
+        if let Some(text) = pkginfo_in(&decompress_prefix(xz, &prefix)?)? {
             return parse_pkginfo(&text);
         }
         if len == size {
@@ -339,6 +362,43 @@ mod tests {
         tar_entry(&mut payload_first, "usr/bin/hello", b"x", false, 0);
         tar_entry(&mut payload_first, ".PKGINFO", PKGINFO.as_bytes(), false, 0);
         assert!(pkginfo_in(&payload_first.into_inner().unwrap()).is_err());
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for b in data {
+            crc ^= u32::from(*b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn huge_compression_windows_are_refused() {
+        // zstd: a frame asking for a 1 GiB window.
+        let zstd = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 20 << 3, 0, 0, 0, 0];
+        assert!(decompress_prefix(false, &zstd).is_err());
+        // xz: a block whose LZMA2 dictionary is 4 GiB.
+        let mut xz = vec![0xfd, b'7', b'z', b'X', b'Z', 0, 0, 1];
+        xz.extend(crc32(&[0, 1]).to_le_bytes());
+        let header = [2, 0x00, 0x21, 0x01, 40, 0, 0, 0];
+        xz.extend(header);
+        xz.extend(crc32(&header).to_le_bytes());
+        xz.extend([0u8; 64]);
+        assert!(decompress_prefix(true, &xz).is_err());
+        // Ordinary streams decode.
+        let tar = package_tar();
+        let small = ruzstd::encoding::compress_to_vec(
+            &tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        assert_eq!(decompress_prefix(false, &small).unwrap(), tar);
     }
 
     #[test]

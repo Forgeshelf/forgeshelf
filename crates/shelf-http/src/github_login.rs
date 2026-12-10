@@ -18,6 +18,8 @@ use crate::oidc::{ProviderIdentity, safe_redirect};
 
 pub const PROVIDER: &str = "github";
 const PENDING_TTL: Duration = Duration::from_secs(600);
+/// Sign-ins in progress kept at most.
+pub(crate) const MAX_PENDING: usize = 10_000;
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Profile, organizations and teams; nothing about repositories.
 const SCOPES: &str = "read:user read:org";
@@ -140,6 +142,15 @@ impl GithubLogin {
             .append_pair("allow_signup", "false");
         let mut pending = self.pending.lock().expect("pending lock");
         pending.retain(|_, p| p.started.elapsed() < PENDING_TTL);
+        // Anyone may start a sign-in: past the cap, the oldest goes.
+        if pending.len() >= MAX_PENDING
+            && let Some(oldest) = pending
+                .iter()
+                .min_by_key(|(_, p)| p.started)
+                .map(|(k, _)| k.clone())
+        {
+            pending.remove(&oldest);
+        }
         pending.insert(
             state.clone(),
             Pending {
@@ -241,4 +252,32 @@ impl GithubLogin {
 /// Never the URL: it would carry nothing secret, but stays short.
 fn github_error(e: reqwest::Error) -> GithubLoginError {
     GithubLoginError::Github(e.without_url().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_sign_ins_are_capped() {
+        let login = GithubLogin::new(
+            GithubLoginConfig {
+                client_id: "id".into(),
+                client_secret: "secret".into(),
+                auto_create: false,
+                required_group: None,
+                web_url: "https://github.com".into(),
+                api_url: "https://api.github.com".into(),
+            },
+            "https://pkg.example",
+        )
+        .unwrap();
+        let (_, first) = login.start("/");
+        for _ in 0..MAX_PENDING {
+            login.start("/");
+        }
+        let pending = login.pending.lock().unwrap();
+        assert_eq!(pending.len(), MAX_PENDING);
+        assert!(!pending.contains_key(&first), "the oldest went");
+    }
 }

@@ -279,6 +279,7 @@ async fn new_releases_on_the_bus_reach_the_channels_that_want_them() {
             prerelease,
             published_at: Utc::now(),
             packages: 3,
+            url: None,
         }),
         created_at: Utc::now(),
     };
@@ -347,4 +348,19 @@ async fn emails_go_through_a_real_smtp_server() {
     assert_eq!(first["Subject"], "cli/cli v2.0.0 (release)");
     assert_eq!(first["To"][0]["Address"], "ops@example.org");
     assert_eq!(first["From"]["Address"], "bot@example.org");
+}
+
+#[actix_web::test]
+async fn announcements_link_to_the_forge_release_page() {
+    use shelf_http::notify::Announcement;
+    let mut a = Announcement::sample();
+    assert!(
+        a.url().starts_with("https://github.com/"),
+        "GitHub address by default"
+    );
+    a.page = Some("https://codeberg.org/acme/tool/releases/tag/v1.0.0".into());
+    assert_eq!(
+        a.url(),
+        "https://codeberg.org/acme/tool/releases/tag/v1.0.0"
+    );
 }

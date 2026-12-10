@@ -29,6 +29,7 @@ fn release(tag: &str, prerelease: bool, assets: Vec<ForgeAsset>) -> ForgeRelease
         prerelease,
         published_at: Utc::now(),
         assets,
+        url: None,
     }
 }
 
@@ -96,6 +97,15 @@ async fn the_preview_shows_the_latest_stable_release_by_format() {
     let resp =
         test::call_service(&app, get("/api/v1/forge/preview?owner=o&repo=gone", &admin)).await;
     assert_eq!(resp.status(), 404);
+    // Names only: they go into an API path with the forge token.
+    for uri in [
+        "/api/v1/forge/preview?owner=..%2F..&repo=r",
+        "/api/v1/forge/preview?owner=o&repo=r%3Fx%3D1",
+        "/api/v1/forge/preview?owner=o&repo=",
+    ] {
+        let resp = test::call_service(&app, get(uri, &admin)).await;
+        assert_eq!(resp.status(), 400, "{uri}");
+    }
 }
 
 #[actix_web::test]

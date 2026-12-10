@@ -5,6 +5,11 @@ use shelf_forge::{Forge, GitHub};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// The servers listen on 127.0.0.1: it stands for a public host here.
+fn loopback() -> shelf_forge::Guard {
+    shelf_forge::Guard::strict().exempting("127.0.0.1")
+}
+
 fn file() -> Vec<u8> {
     (0..10_000u32).map(|i| (i % 251) as u8).collect()
 }
@@ -21,7 +26,8 @@ fn partial(offset: usize, len: usize) -> ResponseTemplate {
 }
 
 fn reader(server: &MockServer, asset: &str) -> Box<dyn RangeReader> {
-    let forge = GitHub::new("http://unused.invalid", Some("secret".into())).unwrap();
+    let forge =
+        GitHub::with_guard("http://unused.invalid", Some("secret".into()), loopback()).unwrap();
     forge.range_reader(&format!("{}{asset}", server.uri()))
 }
 
@@ -247,7 +253,8 @@ async fn downloads_stream_the_whole_asset_through_redirects() {
         .mount(&server)
         .await;
 
-    let forge = GitHub::new("http://unused.invalid", Some("secret".into())).unwrap();
+    let forge =
+        GitHub::with_guard("http://unused.invalid", Some("secret".into()), loopback()).unwrap();
     let download = forge
         .download(&format!("{}/download", server.uri()))
         .await

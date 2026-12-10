@@ -457,3 +457,47 @@ async fn statistics_show_usage_hit_rate_and_packages() {
     assert_eq!(pkg["source"]["owner"], "o");
     assert_eq!(pkg["hits"], 3);
 }
+
+#[actix_web::test]
+async fn a_shelf_serves_only_the_files_of_its_own_sources() {
+    use shelf_core::model::{ShelfFormat, Visibility};
+    use shelf_core::repository::ShelfRepository;
+    use shelf_core::shelf::ShelfInput;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let source = repo.list_sources().await.unwrap()[0].id;
+    // The default apt shelf leaves the source out; a team shelf has it.
+    let default = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let input = |source_ids: Vec<uuid::Uuid>| ShelfInput {
+        name: "x".into(),
+        visibility: Visibility::Public,
+        auto_include: false,
+        source_ids,
+    };
+    repo.update_shelf(default.id, input(vec![])).await.unwrap();
+    repo.create_shelf(ShelfFormat::Apt, "team", input(vec![source]))
+        .await
+        .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 404, "not a file of the default shelf");
+    assert_eq!(forge.downloads(), 0);
+    let team = format!(
+        "/s/team/apt/pool/{}/{digest}/tool_1_amd64.deb",
+        &digest[..2]
+    );
+    let resp = test::call_service(&app, test::TestRequest::get().uri(&team).to_request()).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+}

@@ -2,7 +2,7 @@
 //! the database (stored grants + anonymous read on public shelves).
 
 use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
-use shelf_core::access::{Grant, Object, Subject};
+use shelf_core::access::{Grant, Object, Subject, clamp_token_grants};
 use shelf_core::model::GrantLevel;
 use shelf_core::repository::AccessRepository;
 use tokio::sync::{Mutex, RwLock};
@@ -39,11 +39,15 @@ impl Rbac {
         Ok(rbac)
     }
 
-    /// Rebuild every policy from `repo`. Call after any grant or shelf
-    /// visibility change.
+    /// Rebuild every policy from `repo`. Call after any grant, role, account
+    /// or shelf visibility change.
     pub async fn reload(&self, repo: &dyn AccessRepository) -> Result<(), RbacError> {
         let _guard = self.reload_lock.lock().await;
-        let mut grants = repo.list_grants().await?;
+        // Read tokens read only what their creator still reads.
+        let mut grants = clamp_token_grants(
+            repo.list_grants().await?,
+            &repo.list_token_creators().await?,
+        );
         grants.extend(
             repo.list_shelf_access()
                 .await?

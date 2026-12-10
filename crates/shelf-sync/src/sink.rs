@@ -74,6 +74,11 @@ pub fn release_data(release: ForgeRelease) -> ReleaseData {
 #[async_trait]
 impl ReleaseSink for DbReleaseSink {
     async fn store(&self, source: &Source, releases: Vec<ForgeRelease>) -> Result<(), String> {
+        // Release pages, for the announcements.
+        let pages: std::collections::HashMap<String, String> = releases
+            .iter()
+            .filter_map(|r| r.url.clone().map(|u| (r.tag.clone(), u)))
+            .collect();
         let data: Vec<ReleaseData> = releases.into_iter().map(release_data).collect();
         let packages: usize = data.iter().map(|r| r.assets.len()).sum();
         let report = self
@@ -109,6 +114,7 @@ impl ReleaseSink for DbReleaseSink {
                     prerelease: r.prerelease,
                     published_at: r.published_at,
                     packages: r.assets.len(),
+                    url: pages.get(&r.tag).cloned(),
                 }),
             })
             .collect();
@@ -159,6 +165,7 @@ mod tests {
                 asset("checksums.txt", Some(&sha)),
                 asset("app.apk", Some(&sha)),
             ],
+            url: None,
         });
         let names: Vec<_> = data.assets.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["tool_amd64.deb", "app.apk"]);

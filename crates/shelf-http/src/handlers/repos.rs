@@ -182,11 +182,17 @@ pub async fn source_shelf(
         "appimage" => ShelfFormat::AppImage,
         _ => return Err(not_found()),
     };
+    // Per-source shelves exist for GitHub sources only.
+    let github = repo.forge_id(shelf_core::model::ForgeKind::Github).await?;
     let source = repo
         .list_sources()
         .await?
         .into_iter()
-        .find(|s| s.owner.eq_ignore_ascii_case(&owner) && s.repo.eq_ignore_ascii_case(&name))
+        .find(|s| {
+            s.forge_id == github
+                && s.owner.eq_ignore_ascii_case(&owner)
+                && s.repo.eq_ignore_ascii_case(&name)
+        })
         .ok_or_else(not_found)?;
     let shelf = repo
         .list_shelves()
@@ -221,6 +227,7 @@ pub async fn shelf(
         "fdroid" => ShelfFormat::Fdroid,
         "alpine" => ShelfFormat::Alpine,
         "arch" => ShelfFormat::Arch,
+        "appimage" => ShelfFormat::AppImage,
         _ => return Err(not_found()),
     };
     let ctx = RepoContext {
@@ -281,7 +288,7 @@ async fn serve(
         // dists/<channel>/… and pool/… share the shelf root.
         ShelfFormat::Apt => {
             if let Some(rest) = tail.strip_prefix("pool/") {
-                return pool(req, ctx, format, rest).await;
+                return pool(req, ctx, &shelf, rest).await;
             }
             let rest = tail.strip_prefix("dists/").ok_or_else(not_found)?;
             let (channel, _) = rest.split_once('/').ok_or_else(not_found)?;
@@ -291,7 +298,7 @@ async fn serve(
         ShelfFormat::Rpm => {
             let (channel, rest) = tail.split_once('/').ok_or_else(not_found)?;
             if let Some(rest) = rest.strip_prefix("pool/") {
-                return pool(req, ctx, format, rest).await;
+                return pool(req, ctx, &shelf, rest).await;
             }
             (channel, rest)
         }
@@ -306,10 +313,10 @@ async fn serve(
                 }
             };
             if let Some(rest) = rest.strip_prefix("pool/") {
-                return pool(req, ctx, format, rest).await;
+                return pool(req, ctx, &shelf, rest).await;
             }
             if let Some(name) = rest.strip_prefix("icons/") {
-                return icon(ctx, name).await;
+                return icon(ctx, &shelf, name).await;
             }
             // <sha256>_<file name>.apk at the repository root.
             if let Some((sha, name)) = rest.split_once('_')
@@ -318,7 +325,7 @@ async fn serve(
                 && name.ends_with(".apk")
             {
                 let pooled = format!("{}/{sha}/{name}", &sha[..2]);
-                return pool(req, ctx, format, &pooled).await;
+                return pool(req, ctx, &shelf, &pooled).await;
             }
             (channel, rest)
         }
@@ -334,7 +341,7 @@ async fn serve(
                 && name.to_ascii_lowercase().ends_with(".appimage")
             {
                 let pooled = format!("{}/{sha}/{name}", &sha[..2]);
-                return pool(req, ctx, format, &pooled).await;
+                return pool(req, ctx, &shelf, &pooled).await;
             }
             (channel, rest)
         }
@@ -347,7 +354,7 @@ async fn serve(
                 && (name.ends_with(".pkg.tar.zst") || name.ends_with(".pkg.tar.xz"))
             {
                 let pooled = format!("{}/{sha}/{name}", &sha[..2]);
-                return pool(req, ctx, format, &pooled).await;
+                return pool(req, ctx, &shelf, &pooled).await;
             }
             (channel, rest)
         }
@@ -383,7 +390,7 @@ async fn serve(
         if !is_sha256(sha) {
             return Err(not_found());
         }
-        return pool(req, ctx, format, &format!("{}/{sha}/{name}", &sha[..2])).await;
+        return pool(req, ctx, &shelf, &format!("{}/{sha}/{name}", &sha[..2])).await;
     }
     // apk asks for <name>-<version>.apk: the architecture's map names it.
     if format == ShelfFormat::Alpine && path.ends_with(".apk") {
@@ -398,7 +405,7 @@ async fn serve(
             .get(file)
             .filter(|s| is_sha256(s))
             .ok_or_else(not_found)?;
-        return pool(req, ctx, format, &format!("{}/{sha}/{file}", &sha[..2])).await;
+        return pool(req, ctx, &shelf, &format!("{}/{sha}/{file}", &sha[..2])).await;
     }
     let (sha, immutable) = match files.get(path) {
         Some(sha) => (sha.clone(), content_addressed(path).is_some()),
@@ -441,9 +448,9 @@ async fn serve(
 
 /// `icons/<apk sha256>.png`: the launcher icon of an APK, extracted on
 /// its first request.
-async fn icon(ctx: &RepoContext, name: &str) -> Result<HttpResponse, ApiError> {
+async fn icon(ctx: &RepoContext, shelf: &Shelf, name: &str) -> Result<HttpResponse, ApiError> {
     let sha = name.strip_suffix(".png").ok_or_else(not_found)?;
-    if !is_sha256(sha) {
+    if !is_sha256(sha) || !in_shelf(ctx, shelf, sha).await? {
         return Err(not_found());
     }
     let asset = ctx
@@ -497,19 +504,35 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether a source the shelf aggregates published the file `sha`: a
+/// shelf's readers never reach files of other shelves by their hash.
+async fn in_shelf(ctx: &RepoContext, shelf: &Shelf, sha: &str) -> Result<bool, ApiError> {
+    let owners = ctx.repo.asset_source_ids(sha).await?;
+    if owners.is_empty() {
+        return Ok(false);
+    }
+    let sources = shelf_core::shelf::shelf_sources(shelf, &**ctx.repo, &**ctx.repo).await?;
+    Ok(sources.iter().any(|s| owners.contains(&s.id)))
+}
+
 /// `pool/<xx>/<sha256>/<file name>`: the package file, from the binary
 /// cache (downloaded from the forge on its first request).
 async fn pool(
     req: &HttpRequest,
     ctx: &RepoContext,
-    format: ShelfFormat,
+    shelf: &Shelf,
     rest: &str,
 ) -> Result<HttpResponse, ApiError> {
+    let format = shelf.format;
     let mut parts = rest.splitn(3, '/');
     let (Some(prefix), Some(sha), Some(_name)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(not_found());
     };
     if !is_sha256(sha) || prefix.len() != 2 || !sha.starts_with(prefix) {
+        return Err(not_found());
+    }
+    // Authorized for this shelf: serve only the files of its sources.
+    if !in_shelf(ctx, shelf, sha).await? {
         return Err(not_found());
     }
     let asset = ctx

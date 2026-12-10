@@ -57,7 +57,7 @@ A shelf can also **sign with a key of its own** instead of the instance's: OpenP
 Instance administrators create more shelves with `POST /api/v1/shelves`, and delete them with `DELETE /api/v1/shelves/{id}`; the Repositories page does both.
 
 - **At creation**: a format (`apt`, `rpm`, `fdroid`), a slug, a name, a visibility, and either every source of the format (`autoInclude`) or a list of chosen sources (`sourceIds`).
-- **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. The format and the slug never change, since clients' addresses contain them.
+- **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. They add only sources they can read, and include every source of the format only with read on the instance. The format and the slug never change, since clients' addresses contain them.
 - **Serving**: a new shelf is published at once, under `/s/{slug}/{format}/…`.
 - **Deleting**: it removes the shelf's snapshots, environments and grants. The `default` shelves cannot be deleted, because they serve `/apt`, `/rpm` and `/fdroid`.
 
@@ -101,14 +101,14 @@ Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files,
 **Environments** pin a published state under a name, such as `prod` or `staging`, promoted from a channel:
 
 - **Addresses**: apt clients use the environment's name as suite (`deb … /apt prod main`), dnf uses `/rpm/prod`, and F-Droid uses `/fdroid/prod/repo`.
-- **Promotion** pins the current snapshot of the channel. **Rolling back** goes back to the previous version. Both copy the metadata under the environment's name with a fresh date and new signatures, because clients refuse metadata older than what they have already seen. Package files stay as they are.
+- **Promotion** pins the current snapshot of the channel. **Rolling back** goes back to the promotion before the one served; each further rollback goes one promotion further back, down to the oldest one kept. Both copy the metadata under the environment's name with a fresh date and new signatures, because clients refuse metadata older than what they have already seen. Package files stay as they are.
 - **API**: shelf administrators use `GET`/`POST /api/v1/shelves/{id}/environments`, `POST /api/v1/environments/{id}/promote`, `POST /api/v1/environments/{id}/rollback` and `DELETE /api/v1/environments/{id}`, or the Repositories page. The last 20 versions of each environment are kept.
 
 ## Visibility and read tokens
 
 **Visibility**: a shelf is `public` (anonymous clients) or `private`; administrators switch it with `PUT /api/v1/shelves/{id}/visibility` or from the Repositories page.
 
-Private shelves are read with a **read token** as HTTP Basic password (any user name): apt `/etc/apt/auth.conf.d/forgeshelf.conf` (`machine <host> login token password <token>`; apt sends these credentials over plain HTTP only if the line reads `machine http://<host>`), dnf `username=token` and `password=<token>` in the `.repo` file. Tokens are created (`POST /api/v1/read-tokens`, optional expiry, optional `shelfIds` to read only those shelves; the token is shown once and only its SHA-256 is stored), listed with their last use, and revoked (`DELETE /api/v1/read-tokens/{id}`) from the API or the Read tokens page; a token reads every shelf, or only those it was created for (`shelfIds` in the list), and stops working when the account that created it is disabled. Without valid credentials, a private shelf answers `401` with a Basic challenge; its `public.key` stays public, since dnf fetches `gpgkey` without credentials.
+Private shelves are read with a **read token** as HTTP Basic password (any user name): apt `/etc/apt/auth.conf.d/forgeshelf.conf` (`machine <host> login token password <token>`; apt sends these credentials over plain HTTP only if the line reads `machine http://<host>`), dnf `username=token` and `password=<token>` in the `.repo` file. Tokens are created (`POST /api/v1/read-tokens`, optional expiry, optional `shelfIds` to read only those shelves; the token is shown once and only its SHA-256 is stored), listed with their last use, and revoked (`DELETE /api/v1/read-tokens/{id}`) from the API or the Read tokens page; a token reads every shelf, or only those it was created for (`shelfIds` in the list); `scope` tells which: `all`, `shelves`, or `none` once its shelves were deleted, and stops working when the account that created it is disabled. A token never reads more than its creator does now: when the creator loses access to a shelf (fewer grants, `user` role), the token loses it too, and gets it back if the creator does. Without valid credentials, a private shelf answers `401` with a Basic challenge; its `public.key` stays public, since dnf fetches `gpgkey` without credentials.
 
 The Repositories page also gives **installation commands** for each APT and RPM repository and channel, anonymous or with a read token: a deb822 `.sources` file with the key in `/etc/apt/keyrings`, or a dnf `.repo` file. For F-Droid, it gives the address to add, carrying the fingerprint, as text and as a QR code. With a token, the address carries the credentials and no QR code is shown.
 
@@ -146,3 +146,4 @@ Monitoring: the backend serves `GET /metrics` in the Prometheus text format. It 
 - `GET /api/v1/forges` lists the configured forges, GitHub first: `id`, `name`, `kind` (`github`, `forgejo`, `gitlab`) and `webUrl`.
 - `POST /api/v1/sources` takes `forge` (a name, GitHub by default); a source keeps its forge.
 - `GET /api/v1/forge/repositories` and `/api/v1/forge/preview` take `forge` too.
+- Downloads never reach internal addresses (loopback, private, link-local such as `169.254.169.254`, unique local IPv6…), whether a release link points there, a redirect leads there, or a host name resolves there. The forge's own host is exempt, so a forge on the local network works.

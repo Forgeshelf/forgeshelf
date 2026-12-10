@@ -130,6 +130,7 @@ function shelfLabel(shelf: Shelf): string {
 }
 
 function scope(token: ReadToken): string {
+  if (token.scope === 'none') return t('tokens.noRepository');
   if (!token.shelfIds?.length) return t('tokens.everyRepository');
   return token.shelfIds
     .map((id) => {

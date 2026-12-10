@@ -8,10 +8,45 @@
 
 use std::collections::HashMap;
 
-use crate::types::ForgeAsset;
+use crate::types::{ForgeAsset, ForgeError};
 
 /// Checksum files larger than this are ignored.
 pub const MAX_SIZE: u64 = 1 << 20;
+
+/// Reads a checksum file at `url`: at most `MAX_SIZE` bytes, within 30
+/// seconds, whatever the server announces or streams.
+pub(crate) async fn read_capped(
+    client: &reqwest::Client,
+    guard: &crate::guard::Guard,
+    url: &str,
+) -> Result<String, ForgeError> {
+    use futures_util::StreamExt;
+    guard.check(url)?;
+    let resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+    if !resp.status().is_success() {
+        return Err(ForgeError::Status {
+            status: resp.status().as_u16(),
+        });
+    }
+    if resp.content_length().is_some_and(|l| l > MAX_SIZE) {
+        return Err(ForgeError::Decode("checksum file too large".into()));
+    }
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+        if body.len() + chunk.len() > MAX_SIZE as usize {
+            return Err(ForgeError::Decode("checksum file too large".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
 
 /// Whether `name` looks like a checksum file.
 pub fn is_checksum_file(name: &str) -> bool {

@@ -117,6 +117,8 @@ or add the plain address and enter `token` as user name and the read token as pa
 
 ## apk (Alpine Linux)
 
+The default Alpine, Arch and AppImage shelves start private: an admin makes them public from the Shelves page, or clients use a read token.
+
 Alpine packages are the `.apk` files named `<name>-<version>-r<N>.apk` (other `.apk` files are Android applications). The index of each architecture is signed with the instance's RSA key, the one signing F-Droid indexes; apk names the key after its fingerprint:
 
 ```sh
@@ -134,7 +136,7 @@ Put the token in the repository URL: `https://token:<TOKEN>@packages.example.org
 
 ## pacman (Arch Linux)
 
-`.pkg.tar.zst` and `.pkg.tar.xz` assets make a pacman repository. Its database is signed with the instance's OpenPGP key, the one signing apt and rpm metadata; packages are served as published, without signatures of their own:
+`.pkg.tar.zst` and `.pkg.tar.xz` assets make a pacman repository (packages compressed with a window or dictionary over 64 MiB are left out; makepkg's settings stay below). Its database is signed with the instance's OpenPGP key, the one signing apt and rpm metadata; packages are served as published, without signatures of their own:
 
 ```sh
 curl -fsSL https://packages.example.org/arch/public.key | sudo pacman-key --add -
