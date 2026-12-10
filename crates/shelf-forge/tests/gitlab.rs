@@ -18,7 +18,7 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
     let external = format!("{}/files/tool-2.0.0.x86_64.rpm", other.uri());
     Mock::given(method("GET"))
         .and(path("/api/v4/projects/group%2Fsub%2Ftool/releases"))
-        .and(header("private-token", "glpat"))
+        .and(header("authorization", "Bearer glpat"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("ratelimit-remaining", "1999")
@@ -172,4 +172,41 @@ async fn gitlab_com_releases_of_glab() {
         debs.iter().all(|a| a.size > 0 && a.sha256.is_some()),
         "sizes and hashes known"
     );
+}
+
+#[tokio::test]
+async fn the_token_never_follows_a_redirect_to_another_host() {
+    use futures_util::StreamExt;
+    let forge = MockServer::start().await;
+    let storage = MockServer::start().await;
+    let base = forge.uri().replace("127.0.0.1", "localhost");
+    Mock::given(path("/g/p/-/releases/v1/downloads/x.deb"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/bucket/x.deb", storage.uri())),
+        )
+        .mount(&forge)
+        .await;
+    Mock::given(path("/bucket/x.deb"))
+        .respond_with(move |req: &Request| {
+            assert!(
+                !req.headers.contains_key("authorization"),
+                "token sent to the storage host"
+            );
+            assert!(
+                !req.headers.contains_key("private-token"),
+                "token sent to the storage host"
+            );
+            ResponseTemplate::new(200).set_body_bytes(b"package".to_vec())
+        })
+        .mount(&storage)
+        .await;
+    let gitlab = GitLab::new(&base, Some("glpat".into())).unwrap();
+    let download = gitlab
+        .download(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"))
+        .await
+        .unwrap();
+    let bytes = download.body.map(|c| c.unwrap().to_vec()).concat().await;
+    assert_eq!(bytes, b"package");
 }

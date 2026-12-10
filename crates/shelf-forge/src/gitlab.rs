@@ -3,7 +3,8 @@
 //! Release files are links. Their size and SHA-256 come from the generic
 //! package registry when a link points at it; otherwise the size comes
 //! from a `HEAD` request and the SHA-256 from the checksum files of the
-//! release. GitLab has no prerelease flag: a tag with a semver pre-release
+//! release. The token goes as `Authorization: Bearer`, which never
+//! follows a redirect to another host. GitLab has no prerelease flag: a tag with a semver pre-release
 //! part (`v2.0.0-rc.1`, `1.0-beta`) marks one. Upcoming releases (dated in
 //! the future) are left out, like drafts. Projects in subgroups have an
 //! owner such as `group/subgroup`.
@@ -107,10 +108,12 @@ impl GitLab {
             .ok_or_else(|| ForgeError::Decode(format!("invalid forge address {base_url}")))?;
         let mut headers = HeaderMap::new();
         if let Some(token) = token.filter(|t| !t.is_empty()) {
-            let mut value = HeaderValue::from_str(&token)
+            // `Authorization`, not `PRIVATE-TOKEN`: reqwest drops it when a
+            // redirect leaves the host (object storage, a link elsewhere).
+            let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| ForgeError::Decode("invalid token".into()))?;
             value.set_sensitive(true);
-            headers.insert("PRIVATE-TOKEN", value);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         let build = |headers: HeaderMap, overall: bool| {
             let builder = Client::builder()
