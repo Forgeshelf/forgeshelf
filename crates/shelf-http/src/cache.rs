@@ -280,21 +280,22 @@ impl PackageCache {
         tokio::fs::create_dir_all(&self.spool_dir).await?;
         let path = self.spool_dir.join(format!("{}.part", asset.sha256));
         let (progress_tx, progress) = watch::channel(Progress::default());
-        let inflight = {
+        let (inflight, spool) = {
             let mut map = self.inflight.lock().expect("inflight lock");
             if let Some(existing) = map.get(&asset.sha256) {
                 return Ok(existing.clone());
             }
+            // The spool exists before others can join: they open it at once.
+            let spool = std::fs::File::create(&path)?;
             let inflight = Arc::new(Inflight {
                 path: path.clone(),
                 progress,
             });
             map.insert(asset.sha256.clone(), inflight.clone());
-            inflight
+            (inflight, tokio::fs::File::from_std(spool))
         };
 
         let opened = async {
-            let spool = tokio::fs::File::create(&path).await?;
             let download = self.forge.download(&asset.download_url).await?;
             let key = package_key(&asset.sha256);
             let writer = self.store.writer(&key).await?;
