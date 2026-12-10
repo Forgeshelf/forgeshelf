@@ -237,6 +237,8 @@ impl Oidc {
                 .and_then(reqwest::Response::error_for_status);
             if let Ok(info) = info
                 && let Ok(json) = info.json::<serde_json::Value>().await
+                // The same person as the ID token, as OIDC Core 5.3.2 asks.
+                && json["sub"].as_str() == Some(claims.subject().as_str())
             {
                 groups = groups_from(&json, &self.config.groups_claim);
             }
