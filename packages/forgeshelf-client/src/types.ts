@@ -234,8 +234,11 @@ export interface ReadToken {
   expiresAt: string | null;
   revokedAt: string | null;
   active: boolean;
-  /** Repositories it reads; empty: every repository. */
+  /** Repositories it reads, with `scope` `shelves`. */
   shelfIds: string[];
+  /** `all`: every repository; `none`: the repositories it was given were
+   *  deleted since. */
+  scope: 'all' | 'shelves' | 'none';
 }
 
 /** A new token, with its secret: shown this once. */

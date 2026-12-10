@@ -366,6 +366,24 @@ async fn a_token_limited_to_shelves_reads_those_only() {
     )
     .await;
     assert_eq!(list[0]["shelfIds"], json!([team.id]));
+    assert_eq!(list[0]["scope"], "shelves");
+    // Its only shelf deleted: it reads nothing, and says so.
+    {
+        use shelf_core::repository::ShelfRepository;
+        repo.delete_shelf(team.id).await.unwrap();
+    }
+    let list: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/read-tokens", Some(&admin), None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        (list[0]["scope"].as_str(), list[0]["shelfIds"].clone()),
+        (Some("none"), json!([]))
+    );
     let resp = test::call_service(
         &app,
         req(

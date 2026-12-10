@@ -28,13 +28,23 @@ pub struct TokenView {
     expires_at: Option<DateTime<Utc>>,
     revoked_at: Option<DateTime<Utc>>,
     active: bool,
-    /// Shelves it reads; empty: every shelf.
+    /// Shelves it reads, with `scope` `shelves`.
     shelf_ids: Vec<Uuid>,
+    /// `all` (every shelf), `shelves` (`shelf_ids`) or `none`: the shelves
+    /// it was given were deleted since.
+    scope: &'static str,
 }
 
 impl TokenView {
-    fn new(t: ReadToken, shelf_ids: Vec<Uuid>) -> Self {
+    fn new(t: ReadToken, shelf_ids: Vec<Uuid>, everything: bool) -> Self {
         Self {
+            scope: if everything {
+                "all"
+            } else if shelf_ids.is_empty() {
+                "none"
+            } else {
+                "shelves"
+            },
             shelf_ids,
             active: t.is_active(Utc::now()),
             id: t.id,
@@ -80,13 +90,24 @@ pub async fn list(
 ) -> Result<web::Json<Vec<TokenView>>, ApiError> {
     require_maintain(&auth, &rbac).await?;
     let mut scopes = repo.read_token_shelves().await?;
+    // Tokens reading every shelf hold an instance grant.
+    let everything: std::collections::HashSet<Uuid> =
+        shelf_core::repository::AccessRepository::list_grants(&**repo)
+            .await?
+            .into_iter()
+            .filter_map(|g| match (g.subject, g.object) {
+                (shelf_core::access::Subject::Token(id), Object::Instance) => Some(id),
+                _ => None,
+            })
+            .collect();
     Ok(web::Json(
         repo.list_read_tokens()
             .await?
             .into_iter()
             .map(|t| {
                 let shelves = scopes.remove(&t.id).unwrap_or_default();
-                TokenView::new(t, shelves)
+                let all = everything.contains(&t.id);
+                TokenView::new(t, shelves, all)
             })
             .collect(),
     ))
@@ -140,7 +161,7 @@ pub async fn create(
         .await?;
     reload(&rbac, &repo).await?;
     Ok(HttpResponse::Created().json(CreatedView {
-        token: TokenView::new(token, body.shelf_ids),
+        token: TokenView::new(token, body.shelf_ids.clone(), body.shelf_ids.is_empty()),
         secret,
     }))
 }

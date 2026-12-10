@@ -258,7 +258,8 @@
     "scopeHint": "Vide pour tous les dépôts.",
     "everyRepository": "Tous les dépôts",
     "deletedRepository": "dépôt supprimé",
-    "externalLimit": "Votre compte vient d’un fournisseur d’identité : ses tokens expirent sous {n} jours."
+    "externalLimit": "Votre compte vient d’un fournisseur d’identité : ses tokens expirent sous {n} jours.",
+    "noRepository": "Plus aucun dépôt (supprimés)"
   },
   "errors": {
     "server": {

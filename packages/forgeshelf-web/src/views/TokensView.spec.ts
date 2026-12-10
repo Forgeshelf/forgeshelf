@@ -25,6 +25,7 @@ function token(name: string, overrides: Partial<ReadToken> = {}): ReadToken {
     revokedAt: null,
     active: true,
     shelfIds: [],
+    scope: 'all',
     ...overrides,
   };
 }
@@ -54,8 +55,13 @@ describe('TokensView', () => {
   });
 
   it('shows what each token reads', async () => {
-    vi.spyOn(client, 'listReadTokens').mockResolvedValue([token('all'), token('team', { shelfIds: ['t'] })]);
+    vi.spyOn(client, 'listReadTokens').mockResolvedValue([
+      token('all'),
+      token('team', { shelfIds: ['t'], scope: 'shelves' }),
+      token('gone', { scope: 'none' }),
+    ]);
     const wrapper = await mountView();
+    expect(wrapper.get('[data-test="token-gone"] [data-test="token-scope"]').text()).toBe('No repository any more (deleted)');
     expect(wrapper.get('[data-test="token-all"] [data-test="token-scope"]').text()).toBe('Every repository');
     expect(wrapper.get('[data-test="token-team"] [data-test="token-scope"]').text()).toBe('rpm/team');
   });
