@@ -4,7 +4,9 @@ use actix_web::{HttpResponse, web};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
-use shelf_core::environment::{Environment, EnvironmentVersion, VersionSource, valid_name};
+use shelf_core::environment::{
+    ALL_VERSIONS, Environment, EnvironmentVersion, VersionSource, rollback_target, valid_name,
+};
 use shelf_core::model::{Channel, GrantLevel};
 use shelf_core::repository::{EnvironmentRepository, ShelfRepository};
 use shelf_core::shelf::Shelf;
@@ -17,7 +19,7 @@ use crate::handlers::error::ApiError;
 use crate::rbac::Rbac;
 
 /// Versions shown per environment.
-const HISTORY: u64 = 10;
+const HISTORY: usize = 10;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,17 +64,25 @@ pub struct EnvironmentView {
     created_at: DateTime<Utc>,
     /// Newest first; the first one is served.
     versions: Vec<VersionView>,
+    /// Whether a promotion before the served one is left to roll back to.
+    can_roll_back: bool,
 }
 
 async fn view(repo: &SeaOrmRepository, env: Environment) -> Result<EnvironmentView, ApiError> {
-    let versions = repo.environment_versions(env.id, HISTORY).await?;
+    let versions = repo.environment_versions(env.id, ALL_VERSIONS).await?;
+    let can_roll_back = rollback_target(&versions).is_some();
     Ok(EnvironmentView {
         id: env.id,
         shelf_id: env.shelf_id,
         name: env.name,
         channel: env.channel.as_str(),
         created_at: env.created_at,
-        versions: versions.into_iter().map(VersionView::from).collect(),
+        versions: versions
+            .into_iter()
+            .take(HISTORY)
+            .map(VersionView::from)
+            .collect(),
+        can_roll_back,
     })
 }
 

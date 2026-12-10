@@ -101,7 +101,7 @@ Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files,
 **Environments** pin a published state under a name, such as `prod` or `staging`, promoted from a channel:
 
 - **Addresses**: apt clients use the environment's name as suite (`deb … /apt prod main`), dnf uses `/rpm/prod`, and F-Droid uses `/fdroid/prod/repo`.
-- **Promotion** pins the current snapshot of the channel. **Rolling back** goes back to the previous version. Both copy the metadata under the environment's name with a fresh date and new signatures, because clients refuse metadata older than what they have already seen. Package files stay as they are.
+- **Promotion** pins the current snapshot of the channel. **Rolling back** goes back to the promotion before the one served; each further rollback goes one promotion further back, down to the oldest one kept. Both copy the metadata under the environment's name with a fresh date and new signatures, because clients refuse metadata older than what they have already seen. Package files stay as they are.
 - **API**: shelf administrators use `GET`/`POST /api/v1/shelves/{id}/environments`, `POST /api/v1/environments/{id}/promote`, `POST /api/v1/environments/{id}/rollback` and `DELETE /api/v1/environments/{id}`, or the Repositories page. The last 20 versions of each environment are kept.
 
 ## Visibility and read tokens

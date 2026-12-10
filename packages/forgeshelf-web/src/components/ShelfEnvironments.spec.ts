@@ -31,6 +31,7 @@ function env(overrides: Partial<Environment> = {}): Environment {
     channel: 'stable',
     createdAt: new Date().toISOString(),
     versions: [version(3, 'rollback'), version(5, 'snapshot')],
+    canRollBack: true,
     ...overrides,
   };
 }
@@ -82,8 +83,8 @@ describe('ShelfEnvironments', () => {
     expect(reader.find('[data-test="create-env-apt"]').exists()).toBe(false);
   });
 
-  it('cannot roll back a single version', async () => {
-    const one = env({ versions: env().versions.slice(1) });
+  it('cannot roll back past the first promotion', async () => {
+    const one = env({ versions: env().versions.slice(1), canRollBack: false });
     const wrapper = await mountIt('fdroid', [one]);
     expect(wrapper.get('[data-test="rollback-env"]').attributes('disabled')).toBeDefined();
     expect(wrapper.text()).toContain('https://pkg.example/fdroid/prod/repo');

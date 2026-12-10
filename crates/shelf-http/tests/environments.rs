@@ -195,6 +195,7 @@ async fn environments_are_promoted_rolled_back_and_served() {
     let resp = test::call_service(&app, req(Method::POST, &promote, &admin, None)).await;
     let promoted: Value = test::read_body_json(resp).await;
     assert_eq!(promoted["versions"][0]["packages"], 1);
+    assert_eq!(promoted["canRollBack"], true);
     let (_, packages) = text(&app, "/apt/dists/prod/main/binary-amd64/Packages").await;
     assert!(packages.contains("Package: gh"));
     let (_, second) = text(&app, "/apt/dists/prod/Release").await;
@@ -206,6 +207,11 @@ async fn environments_are_promoted_rolled_back_and_served() {
     let rolled: Value = test::read_body_json(resp).await;
     assert_eq!(rolled["versions"][0]["source"], "rollback");
     assert_eq!(rolled["versions"][0]["packages"], 0);
+    // Back at the first promotion: a second rollback has nowhere to go,
+    // rather than bringing back the version just rolled back.
+    assert_eq!(rolled["canRollBack"], false);
+    let resp = test::call_service(&app, req(Method::POST, &rollback, &admin, None)).await;
+    assert_eq!(resp.status(), 409);
     let (_, packages) = text(&app, "/apt/dists/prod/main/binary-amd64/Packages").await;
     assert!(!packages.contains("Package: gh"));
     let (_, third) = text(&app, "/apt/dists/prod/Release").await;

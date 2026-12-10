@@ -144,7 +144,7 @@ async function remove() {
             size="small"
             variant="text"
             prepend-icon="mdi-undo"
-            :disabled="env.versions.length < 2"
+            :disabled="!env.canRollBack"
             :loading="busy === `rollback-${env.id}`"
             data-test="rollback-env"
             @click="act(env, 'rollback')"

@@ -468,6 +468,8 @@ export interface Environment {
   createdAt: string;
   /** Newest first; the first one is served. */
   versions: EnvironmentVersion[];
+  /** Whether a promotion before the served one is left to roll back to. */
+  canRollBack: boolean;
 }
 
 /** What `createShelf` and `updateShelf` take (format and slug at creation only). */

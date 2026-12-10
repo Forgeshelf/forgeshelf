@@ -76,9 +76,71 @@ pub struct NewEnvironmentVersion {
     pub promoted_by: Option<Uuid>,
 }
 
+/// A limit asking `environment_versions` for every version.
+pub const ALL_VERSIONS: u64 = i64::MAX as u64;
+
+/// The version a rollback goes back to, given every version of an
+/// environment, newest first: the promotion before the one served, each
+/// rollback undoing one more, as an undo stack. `None` when the served
+/// version is the first promotion left.
+pub fn rollback_target(versions: &[EnvironmentVersion]) -> Option<&EnvironmentVersion> {
+    // Promotions push, rollbacks pop: what is left is the chain of
+    // promotions the served one sits on.
+    let mut stack: Vec<&EnvironmentVersion> = Vec::new();
+    for v in versions.iter().rev() {
+        match v.source {
+            VersionSource::Snapshot { .. } => stack.push(v),
+            VersionSource::Rollback { .. } => {
+                stack.pop();
+            }
+        }
+    }
+    stack.len().checked_sub(2).map(|i| stack[i])
+}
+
 #[cfg(test)]
 mod tests {
-    use super::valid_name;
+    use super::{EnvironmentVersion, VersionSource, rollback_target, valid_name};
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    fn version(source: Option<Uuid>) -> EnvironmentVersion {
+        EnvironmentVersion {
+            id: Uuid::now_v7(),
+            environment_id: Uuid::nil(),
+            source: match source {
+                Some(version_id) => VersionSource::Rollback { version_id },
+                None => VersionSource::Snapshot {
+                    id: Uuid::now_v7(),
+                    published_at: Utc::now(),
+                },
+            },
+            packages: 0,
+            files: Default::default(),
+            promoted_at: Utc::now(),
+            promoted_by: None,
+        }
+    }
+
+    #[test]
+    fn each_rollback_goes_one_promotion_further_back() {
+        let a = version(None);
+        let b = version(None);
+        let c = version(None);
+        // Newest first.
+        let mut history = vec![c.clone(), b.clone(), a.clone()];
+        assert_eq!(rollback_target(&history).unwrap().id, b.id);
+        history.insert(0, version(Some(b.id)));
+        assert_eq!(rollback_target(&history).unwrap().id, a.id);
+        history.insert(0, version(Some(a.id)));
+        assert!(rollback_target(&history).is_none(), "a is the first");
+        // A new promotion stacks on what is served.
+        let d = version(None);
+        history.insert(0, d);
+        assert_eq!(rollback_target(&history).unwrap().id, a.id);
+        assert!(rollback_target(&history[..0]).is_none());
+        assert!(rollback_target(&[a]).is_none());
+    }
 
     #[test]
     fn names_are_short_lowercase_and_not_reserved() {
