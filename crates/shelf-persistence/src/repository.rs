@@ -6,10 +6,10 @@ use sea_orm::{
     QueryOrder, QuerySelect, TransactionTrait,
 };
 use serde_json::{Value, json};
-use shelf_core::access::{Grant, Object, ShelfAccess, Subject};
+use shelf_core::access::{Grant, Object, ShelfAccess, Subject, TokenCreator};
 use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::{ForgeKind, PackageFormat};
-use shelf_core::model::{GrantLevel, SubjectKind};
+use shelf_core::model::{GrantLevel, Role, SubjectKind};
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
@@ -20,7 +20,7 @@ use shelf_core::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpd
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{asset, event, forge, grant, release, shelf, source, user};
+use crate::entity::{asset, event, forge, grant, read_token, release, shelf, source, user};
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
 #[derive(Clone)]
@@ -294,6 +294,34 @@ impl AccessRepository for SeaOrmRepository {
                 })
             })
             .collect()
+    }
+
+    async fn list_token_creators(&self) -> Result<Vec<TokenCreator>> {
+        let users: std::collections::HashMap<Uuid, user::Model> = user::Entity::find()
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|u| (u.id, u))
+            .collect();
+        let admin = Role::Admin.as_str();
+        Ok(read_token::Entity::find()
+            .filter(read_token::Column::RevokedAt.is_null())
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            // A token whose creator is gone has none: it reads nothing.
+            .filter_map(|t| {
+                let creator = users.get(&t.created_by)?;
+                Some(TokenCreator {
+                    token: t.id,
+                    user: creator.id,
+                    admin: creator.role == admin,
+                    disabled: creator.disabled_at.is_some(),
+                })
+            })
+            .collect())
     }
 }
 

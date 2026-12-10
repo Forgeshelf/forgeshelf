@@ -170,9 +170,123 @@ impl ShelfAccess {
     }
 }
 
+/// The account behind a read token, as the permission layer needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenCreator {
+    pub token: Uuid,
+    pub user: Uuid,
+    pub admin: bool,
+    pub disabled: bool,
+}
+
+/// `grants` with those of read tokens cut down to what their creator still
+/// reads: a token given every shelf by a maintainer since demoted reads
+/// only the shelves its creator reads now. Tokens of a disabled or deleted
+/// account read nothing.
+pub fn clamp_token_grants(grants: Vec<Grant>, creators: &[TokenCreator]) -> Vec<Grant> {
+    let creators: std::collections::HashMap<Uuid, TokenCreator> =
+        creators.iter().map(|c| (c.token, *c)).collect();
+    let (tokens, mut out): (Vec<Grant>, Vec<Grant>) = grants
+        .into_iter()
+        .partition(|g| matches!(g.subject, Subject::Token(_)));
+    let mut perms: std::collections::HashMap<Uuid, Permissions> = Default::default();
+    for grant in tokens {
+        let Subject::Token(token) = grant.subject else {
+            continue;
+        };
+        let Some(creator) = creators.get(&token).filter(|c| !c.disabled) else {
+            continue;
+        };
+        if creator.admin {
+            out.push(grant);
+            continue;
+        }
+        let creator_perms = perms
+            .entry(creator.user)
+            .or_insert_with(|| Permissions::of(Subject::User(creator.user), false, &out));
+        let reads_all = creator_perms.instance.is_some();
+        let read = |object| Grant {
+            subject: grant.subject,
+            object,
+            level: GrantLevel::Read,
+        };
+        match grant.object {
+            Object::Instance if !reads_all => out.extend(
+                creator_perms
+                    .shelves
+                    .keys()
+                    .map(|id| read(Object::Shelf(*id)))
+                    .collect::<Vec<_>>(),
+            ),
+            Object::Shelf(id) if !reads_all && !creator_perms.shelves.contains_key(&id) => {}
+            Object::Source(id) if !reads_all && !creator_perms.sources.contains_key(&id) => {}
+            _ => out.push(grant),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_read_only_what_their_creator_still_reads() {
+        let (keeper, admin, off) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let (shelf, other) = (Uuid::now_v7(), Uuid::now_v7());
+        let (all, chosen, by_admin, orphan, disabled) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let g = |subject, object| Grant {
+            subject,
+            object,
+            level: GrantLevel::Read,
+        };
+        let creator = |token, user, admin, disabled| TokenCreator {
+            token,
+            user,
+            admin,
+            disabled,
+        };
+        let grants = vec![
+            // The demoted maintainer keeps maintain on one shelf only.
+            Grant {
+                subject: Subject::User(keeper),
+                object: Object::Shelf(shelf),
+                level: GrantLevel::Maintain,
+            },
+            g(Subject::Token(all), Object::Instance),
+            g(Subject::Token(chosen), Object::Shelf(shelf)),
+            g(Subject::Token(chosen), Object::Shelf(other)),
+            g(Subject::Token(by_admin), Object::Instance),
+            g(Subject::Token(orphan), Object::Instance),
+            g(Subject::Token(disabled), Object::Instance),
+        ];
+        let out = clamp_token_grants(
+            grants,
+            &[
+                creator(all, keeper, false, false),
+                creator(chosen, keeper, false, false),
+                creator(by_admin, admin, true, false),
+                creator(disabled, off, true, true),
+            ],
+        );
+        let of = |token| {
+            out.iter()
+                .filter(|g| g.subject == Subject::Token(token))
+                .map(|g| g.object)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(all), [Object::Shelf(shelf)], "every shelf down to one");
+        assert_eq!(of(chosen), [Object::Shelf(shelf)]);
+        assert_eq!(of(by_admin), [Object::Instance]);
+        assert!(of(orphan).is_empty() && of(disabled).is_empty());
+        assert!(out.iter().any(|g| g.subject == Subject::User(keeper)));
+    }
 
     #[test]
     fn casbin_strings() {

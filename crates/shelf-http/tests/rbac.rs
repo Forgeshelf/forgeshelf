@@ -4,6 +4,7 @@ use chrono::Utc;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 use shelf_core::access::{Object, Subject};
 use shelf_core::model::{GrantLevel, ObjectKind, ShelfFormat, SubjectKind, Visibility};
+use shelf_core::repository::ReadTokenRepository;
 use shelf_http::rbac::Rbac;
 use shelf_persistence::SeaOrmRepository;
 use shelf_persistence::entity::{grant, shelf};
@@ -70,7 +71,19 @@ async fn grants_imply_lower_levels_and_stay_on_their_object() {
     let apt = Object::Shelf(apt_shelf(&repo).await.id);
     let other = Object::Shelf(Uuid::now_v7());
     let user = Subject::User(Uuid::now_v7());
-    let token = Subject::Token(Uuid::now_v7());
+    // A token reads through its creator: an administrator here.
+    let creator = common::create_user(&repo, "root", shelf_core::model::Role::Admin).await;
+    let token = repo
+        .create_read_token(shelf_core::token::NewReadToken {
+            name: "ci".into(),
+            created_by: creator.id,
+            token_hash: "h".repeat(64),
+            expires_at: None,
+            shelf_ids: vec![],
+        })
+        .await
+        .unwrap();
+    let token = Subject::Token(token.id);
     grant(&repo, user, apt, GrantLevel::Maintain).await;
     grant(&repo, token, apt, GrantLevel::Read).await;
     let rbac = Rbac::bootstrap(&repo).await.unwrap();

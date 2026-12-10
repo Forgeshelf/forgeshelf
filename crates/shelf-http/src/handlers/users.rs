@@ -251,7 +251,7 @@ pub async fn update(
             Utc::now(),
         )
         .await?;
-    // A disabled user's read tokens stop working: permissions change.
+    // A disabled or demoted user's read tokens lose access: permissions change.
     reload(&rbac, &repo).await?;
     let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))

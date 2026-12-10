@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::access::{Grant, Object, ShelfAccess};
+use crate::access::{Grant, Object, ShelfAccess, TokenCreator};
 use crate::cache::CacheEntry;
 use crate::environment::{Environment, EnvironmentVersion, NewEnvironmentVersion};
 use crate::event::{Event, NewEvent};
@@ -68,6 +68,8 @@ pub trait UserRepository: Send + Sync {
 pub trait AccessRepository: Send + Sync {
     async fn list_grants(&self) -> Result<Vec<Grant>>;
     async fn list_shelf_access(&self) -> Result<Vec<ShelfAccess>>;
+    /// The account behind each read token not revoked.
+    async fn list_token_creators(&self) -> Result<Vec<TokenCreator>>;
     /// Replace every grant of `user` with `grants`, in one transaction.
     /// Reload the permissions afterwards.
     async fn replace_user_grants(

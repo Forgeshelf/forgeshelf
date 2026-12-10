@@ -396,3 +396,97 @@ async fn a_token_limited_to_shelves_reads_those_only() {
     .await;
     assert_eq!(resp.status(), 400);
 }
+
+#[actix_web::test]
+async fn tokens_follow_their_creator_down() {
+    use shelf_core::access::Object;
+    use shelf_core::model::GrantLevel;
+    use shelf_core::repository::AccessRepository;
+
+    let repo = common::repo().await;
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let root = common::create_user(&repo, "root", Role::Admin).await;
+    let ops = common::create_user(&repo, "ops", Role::User).await;
+    repo.replace_user_grants(
+        ops.id,
+        vec![(Object::Instance, GrantLevel::Maintain)],
+        root.id,
+    )
+    .await
+    .unwrap();
+    let (admin, session) = (common::token(&root), common::token(&ops));
+    let [apt, rpm] = [ShelfFormat::Apt, ShelfFormat::Rpm].map(|format| {
+        let repo = repo.clone();
+        async move { repo.find_shelf(format, "default").await.unwrap().unwrap() }
+    });
+    let (apt, rpm) = (apt.await, rpm.await);
+    let app = common::app(repo.clone()).await;
+    for shelf in [&apt, &rpm] {
+        test::call_service(
+            &app,
+            req(
+                Method::PUT,
+                &format!("/api/v1/shelves/{}/visibility", shelf.id),
+                Some(&admin),
+                Some(json!({"visibility": "private"})),
+            ),
+        )
+        .await;
+    }
+    // Every shelf, created while ops maintains the instance.
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/read-tokens",
+            Some(&session),
+            Some(json!({"name": "ci"})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let secret = test::read_body_json::<Value, _>(resp).await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (apt_uri, rpm_uri) = (
+        "/apt/dists/stable/InRelease",
+        "/rpm/stable/repodata/repomd.xml",
+    );
+    let status = |uri: &'static str| {
+        let req = basic(uri, &secret);
+        let app = &app;
+        async move { test::call_service(app, req).await.status().as_u16() }
+    };
+    assert_eq!((status(apt_uri).await, status(rpm_uri).await), (200, 200));
+
+    // ops now reads the rpm shelf only: so does the token.
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{}/grants", ops.id),
+            Some(&admin),
+            Some(json!([{"object": "shelf", "id": rpm.id, "level": "read"}])),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!((status(apt_uri).await, status(rpm_uri).await), (401, 200));
+
+    // Given the instance back, the token reads every shelf again.
+    test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{}/grants", ops.id),
+            Some(&admin),
+            Some(json!([{"object": "instance", "level": "read"}])),
+        ),
+    )
+    .await;
+    assert_eq!((status(apt_uri).await, status(rpm_uri).await), (200, 200));
+}
