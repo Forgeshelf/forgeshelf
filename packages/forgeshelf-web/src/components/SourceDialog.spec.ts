@@ -111,7 +111,7 @@ describe('SourceDialog', () => {
   it('refuses an invalid repository', async () => {
     const wrapper = mountDialog();
     await wrapper.get('[data-test="repository"] input').setValue('not a repo');
-    expect(wrapper.text()).toContain('Expected owner/repo or a GitHub URL');
+    expect(wrapper.text()).toContain('Expected owner/repo or https://github.com/owner/repo');
     expect(wrapper.get('[data-test="save-source"]').attributes('disabled')).toBeDefined();
   });
 
@@ -165,6 +165,13 @@ describe('SourceDialog', () => {
     expect(preview).toHaveBeenCalledWith('acme', 'tool', 'codeberg');
     await wrapper.get('form').trigger('submit');
     expect(submitted(wrapper)).toMatchObject({ forge: 'codeberg', owner: 'acme', repo: 'tool' });
+    // The field names the chosen forge, and takes its address without the scheme.
+    expect(wrapper.text()).toContain('Repository on codeberg.org');
+    expect(wrapper.text()).toContain('owner/repo, or https://codeberg.org/owner/repo');
+    await wrapper.get('[data-test="repository"] input').setValue('codeberg.org/acme/other');
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events.at(-1)?.[0]).toMatchObject({ forge: 'codeberg', owner: 'acme', repo: 'other' });
 
     await wrapper.get('[data-test="repository"] input').setValue('https://example.org/acme/tool');
     expect(wrapper.text()).toContain('No configured forge serves this address.');

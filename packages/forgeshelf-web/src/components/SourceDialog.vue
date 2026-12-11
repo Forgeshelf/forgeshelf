@@ -48,6 +48,8 @@ onMounted(async () => {
 const currentForge = computed(
   () => forges.value.find((f) => f.name === forgeName.value) ?? forges.value[0] ?? null
 );
+/** Host of the chosen forge, shown in the repository field. */
+const forgeHostName = computed(() => (currentForge.value && forgeHost(currentForge.value.webUrl)) || 'github.com');
 /** The forge to name in requests: none for the default one. */
 const forgeParam = computed(() =>
   currentForge.value && currentForge.value !== forges.value[0] ? currentForge.value.name : undefined
@@ -231,15 +233,15 @@ function submit() {
           />
           <v-text-field
             v-model="repository"
-            :label="t('sources.repository')"
-            :hint="t('sources.repositoryHint')"
+            :label="t('sources.repository', { host: forgeHostName })"
+            :hint="t('sources.repositoryHint', { host: forgeHostName })"
             persistent-hint
-            placeholder="sharkdp/bat"
+            placeholder="owner/repo"
             :prepend-inner-icon="forgeIcon(currentForge?.kind)"
             variant="outlined"
             density="comfortable"
             :error-messages="
-              unknownHost ? [t('sources.forgeUnknown')] : repository && !parsed ? [t('sources.repositoryInvalid')] : []
+              unknownHost ? [t('sources.forgeUnknown')] : repository && !parsed ? [t('sources.repositoryInvalid', { host: forgeHostName })] : []
             "
             autofocus
             class="mb-2"
