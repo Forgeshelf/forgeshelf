@@ -9,8 +9,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
 # Fewer parallel jobs on small build machines (the release build links
-# with LTO): `--build-arg CARGO_BUILD_JOBS=2`.
-ARG CARGO_BUILD_JOBS=""
+# with LTO): `--build-arg CARGO_BUILD_JOBS=2`. Cargo refuses an empty value:
+# `default` is one job per CPU.
+ARG CARGO_BUILD_JOBS=default
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
