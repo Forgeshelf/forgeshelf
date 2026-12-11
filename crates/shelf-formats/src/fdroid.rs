@@ -38,6 +38,8 @@ pub struct FdroidPackage {
     pub sha256: String,
     /// `owner/repo` of the source on the forge.
     pub repo: String,
+    /// The repository on its forge: `https://codeberg.org/owner/repo`.
+    pub source_url: String,
     pub published_at: DateTime<Utc>,
 }
 
@@ -53,7 +55,16 @@ impl FdroidPackage {
     }
 
     fn source_code(&self) -> String {
-        format!("https://github.com/{}", self.repo)
+        self.source_url.clone()
+    }
+
+    /// `codeberg.org`, for the summary.
+    fn forge_host(&self) -> &str {
+        let rest = self
+            .source_url
+            .split_once("://")
+            .map_or(self.source_url.as_str(), |(_, r)| r);
+        rest.split('/').next().unwrap_or(rest)
     }
 }
 
@@ -98,7 +109,7 @@ fn by_app(packages: &[FdroidPackage]) -> BTreeMap<&str, Vec<&FdroidPackage>> {
 }
 
 fn summary(newest: &FdroidPackage) -> String {
-    format!("{} releases on GitHub", newest.repo)
+    format!("{} releases on {}", newest.repo, newest.forge_host())
 }
 
 fn index_v2(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Value {

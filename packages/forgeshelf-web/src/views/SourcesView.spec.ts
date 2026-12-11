@@ -69,6 +69,21 @@ describe('SourcesView', () => {
     expect(text).toContain('apk');
   });
 
+  it('shows the icon of the forge of each source', async () => {
+    vi.spyOn(client, 'listSources').mockResolvedValue([
+      source({}),
+      source({ id: 's2', forgeId: 'f2', owner: 'acme', repo: 'tool' }),
+    ]);
+    vi.spyOn(client, 'listForges').mockResolvedValue([
+      { id: 'f', name: 'GitHub', kind: 'github', webUrl: 'https://github.com' },
+      { id: 'f2', name: 'gitlab', kind: 'gitlab', webUrl: 'https://gitlab.com' },
+    ]);
+    const wrapper = await mountView();
+    const icons = wrapper.findAll('[data-test="source-forge-icon"]').map((i) => i.classes());
+    expect(icons[0]).toContain('mdi-github');
+    expect(icons[1]).toContain('mdi-gitlab');
+  });
+
   it('shows the server message when polling is unavailable', async () => {
     vi.spyOn(client, 'listSources').mockResolvedValue([source({})]);
     vi.spyOn(client, 'pollSource').mockRejectedValue(

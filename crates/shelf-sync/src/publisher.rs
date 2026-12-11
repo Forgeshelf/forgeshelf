@@ -16,8 +16,8 @@ use shelf_core::environment::{
 use shelf_core::model::{Channel, ShelfFormat};
 use shelf_core::package::ParserVersions;
 use shelf_core::repository::{
-    EnvironmentRepository, PackageMetaRepository, PersistenceError, ReleaseRepository,
-    ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
+    EnvironmentRepository, ForgeRepository, PackageMetaRepository, PersistenceError,
+    ReleaseRepository, ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
@@ -69,7 +69,8 @@ pub enum PublishOutcome {
 
 /// Every repository the publisher needs.
 pub trait PublishRepository:
-    ShelfRepository
+    ForgeRepository
+    + ShelfRepository
     + SourceRepository
     + ReleaseRepository
     + PackageMetaRepository
@@ -80,7 +81,8 @@ pub trait PublishRepository:
 }
 
 impl<T> PublishRepository for T where
-    T: ShelfRepository
+    T: ForgeRepository
+        + ShelfRepository
         + SourceRepository
         + ReleaseRepository
         + PackageMetaRepository
@@ -351,6 +353,7 @@ impl<R: PublishRepository> Publisher<R> {
         jar: Option<&shelf_signing::jar::JarSigner>,
     ) -> Result<Vec<shelf_formats::File>, PublishError> {
         let manifests: Vec<shelf_formats::apk::ApkManifest> = self.meta(content).await?;
+        let forges = self.repo.list_forges().await?;
         let packages: Vec<FdroidPackage> = content
             .packages
             .iter()
@@ -361,6 +364,14 @@ impl<R: PublishRepository> Publisher<R> {
                 size: p.asset.size,
                 sha256: p.asset.sha256.clone(),
                 repo: p.repo.clone(),
+                source_url: format!(
+                    "{}/{}",
+                    forges
+                        .iter()
+                        .find(|f| f.id == p.forge_id)
+                        .map_or_else(|| "https://github.com".to_owned(), |f| f.web_url()),
+                    p.repo
+                ),
                 published_at: p.published_at,
             })
             .collect();

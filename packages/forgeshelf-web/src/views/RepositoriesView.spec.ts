@@ -71,7 +71,7 @@ describe('RepositoriesView', () => {
   it('shows each shelf with its channels and sources, and the signing key', async () => {
     vi.spyOn(client, 'listShelves').mockResolvedValue([
       shelf('apt', {
-        sources: [{ id: 's1', owner: 'cli', repo: 'cli', enabled: true }],
+        sources: [{ id: 's1', forgeId: 'f', owner: 'cli', repo: 'cli', enabled: true }],
         channels: {
           stable: {
             packages: 8,
@@ -159,7 +159,7 @@ describe('RepositoriesView', () => {
 
   it('marks disabled sources in words, not only by colour', async () => {
     vi.spyOn(client, 'listShelves').mockResolvedValue([
-      shelf('apt', { sources: [{ id: 's1', owner: 'cli', repo: 'cli', enabled: false }] }),
+      shelf('apt', { sources: [{ id: 's1', forgeId: 'f', owner: 'cli', repo: 'cli', enabled: false }] }),
     ]);
     vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
     const wrapper = await mountView();

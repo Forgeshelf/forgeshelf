@@ -57,15 +57,6 @@ pub struct ForgeView {
     web_url: String,
 }
 
-/// The web address of a forge from its API root.
-fn web_url(base_url: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    if base == "https://api.github.com" {
-        return "https://github.com".to_owned();
-    }
-    base.strip_suffix("/api/v3").unwrap_or(base).to_owned()
-}
-
 /// `GET /api/v1/forges`: the configured forges, GitHub first.
 pub async fn list(
     auth: AuthUser,
@@ -85,7 +76,7 @@ pub async fn list(
                 id: f.id,
                 name: f.name.clone(),
                 kind: f.kind.as_str(),
-                web_url: web_url(&f.base_url),
+                web_url: f.web_url(),
             })
             .collect(),
     ))
@@ -235,15 +226,15 @@ mod tests {
     #[test]
     fn web_addresses_come_from_api_roots() {
         assert_eq!(
-            super::web_url("https://api.github.com"),
+            shelf_core::repository::web_url("https://api.github.com"),
             "https://github.com"
         );
         assert_eq!(
-            super::web_url("https://ghe.example/api/v3/"),
+            shelf_core::repository::web_url("https://ghe.example/api/v3/"),
             "https://ghe.example"
         );
         assert_eq!(
-            super::web_url("https://codeberg.org"),
+            shelf_core::repository::web_url("https://codeberg.org"),
             "https://codeberg.org"
         );
     }

@@ -206,6 +206,8 @@ pub fn arch_matches(wanted: &[String], arch: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfPackage {
     pub source_id: Uuid,
+    /// The forge of the source: F-Droid links to the repository there.
+    pub forge_id: Uuid,
     pub repo: String,
     pub tag: String,
     /// When the release holding the package was published.
@@ -237,6 +239,7 @@ impl ShelfContent {
                 if arch_matches(&selected.source.rules.architectures, &summary.arch) {
                     self.packages.push(ShelfPackage {
                         source_id: selected.source.id,
+                        forge_id: selected.source.forge_id,
                         repo: format!("{}/{}", selected.source.owner, selected.source.repo),
                         tag: selected.release.tag.clone(),
                         published_at: selected.release.published_at,

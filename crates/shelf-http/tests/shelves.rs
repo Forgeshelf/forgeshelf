@@ -117,6 +117,10 @@ async fn shelves_list_their_sources_and_channel_contents() {
     assert_eq!(apt["slug"], "default");
     assert_eq!(apt["visibility"], "public");
     assert_eq!(apt["sources"][0]["repo"], "cli");
+    assert!(
+        apt["sources"][0]["forgeId"].is_string(),
+        "the UI shows its forge"
+    );
     assert_eq!(
         apt["channels"]["stable"],
         serde_json::json!({"packages": 1, "pending": 0, "invalid": 0, "published": null})

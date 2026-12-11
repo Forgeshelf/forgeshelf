@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Shelf, ShelfChannel, ShelfInput, SigningKey, Source } from '@forgeshelf/client';
+import type { ForgeInfo, Shelf, ShelfChannel, ShelfInput, SigningKey, Source } from '@forgeshelf/client';
 import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -11,7 +11,7 @@ import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { alpineKeyName, FORMAT_COLORS, SHELF_PACKAGE_FORMAT } from '@/services/formats';
-import { relativeTime } from '@/services/format';
+import { forgeIcon, relativeTime } from '@/services/format';
 import { fdroidAddUrl, fdroidRepoUrl, qrSvg } from '@/services/fdroid';
 import {
   alpineSnippet,
@@ -28,6 +28,7 @@ const { t, locale } = useI18n();
 
 const shelves = ref<Shelf[]>([]);
 const sources = ref<Source[]>([]);
+const forges = ref<ForgeInfo[]>([]);
 const signingKey = ref<SigningKey | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
@@ -87,6 +88,11 @@ async function load() {
   else loadError.value = errorMessage(list.reason, t);
   if (key.status === 'fulfilled') signingKey.value = key.value;
   else keyError.value = errorMessage(key.reason, t);
+  // For the sources' icons; GitHub's without them.
+  client.listForges().then(
+    (f) => (forges.value = f),
+    () => undefined
+  );
   // For the repository dialog; the page works without them.
   client.listSources().then(
     (s) => (sources.value = s),
@@ -422,7 +428,7 @@ function channelLabel(channel: ShelfChannel): string {
               variant="outlined"
               :to="{ name: 'source', params: { id: s.id } }"
               :class="{ 'text-disabled': !s.enabled }"
-              prepend-icon="mdi-github"
+              :prepend-icon="forgeIcon(forges.find((f) => f.id === s.forgeId)?.kind)"
             >
               {{ s.owner }}/{{ s.repo }}
               <span v-if="!s.enabled" class="ms-1">({{ t('repositories.sourceDisabled') }})</span>

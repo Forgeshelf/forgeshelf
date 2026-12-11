@@ -330,10 +330,14 @@ async fn a_failing_channel_does_not_stop_the_others() {
 #[tokio::test]
 async fn android_packages_make_an_fdroid_index() {
     let repo = Arc::new(repo().await);
-    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    // Not on GitHub: the index links to the repository on its own forge.
+    let codeberg = repo
+        .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+        .await
+        .unwrap();
     let src = repo
         .create_source(
-            github.id,
+            codeberg.id,
             SourceInput {
                 owner: "org".into(),
                 repo: "app".into(),
@@ -431,7 +435,18 @@ async fn android_packages_make_an_fdroid_index() {
     assert_eq!(v2["repo"]["address"], "https://pkg.example.org/fdroid/repo");
     let app = &v2["packages"]["org.example.app"];
     assert_eq!(app["metadata"]["name"]["en-US"], "app");
-    assert_eq!(app["metadata"]["sourceCode"], "https://github.com/org/app");
+    assert_eq!(
+        app["metadata"]["sourceCode"],
+        "https://codeberg.org/org/app"
+    );
+    assert_eq!(
+        app["metadata"]["issueTracker"],
+        "https://codeberg.org/org/app/issues"
+    );
+    assert_eq!(
+        app["metadata"]["summary"]["en-US"],
+        "org/app releases on codeberg.org"
+    );
     assert_eq!(
         app["metadata"]["icon"]["en-US"]["name"],
         format!("/icons/{}.png", "b".repeat(64))

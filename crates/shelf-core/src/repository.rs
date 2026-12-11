@@ -108,6 +108,22 @@ pub struct ForgeInfo {
     pub base_url: String,
 }
 
+impl ForgeInfo {
+    /// Where repositories are browsed: `{web_url}/{owner}/{repo}`.
+    pub fn web_url(&self) -> String {
+        web_url(&self.base_url)
+    }
+}
+
+/// The web address of a forge from its API root.
+pub fn web_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base == "https://api.github.com" {
+        return "https://github.com".to_owned();
+    }
+    base.strip_suffix("/api/v3").unwrap_or(base).to_owned()
+}
+
 #[async_trait]
 pub trait ForgeRepository: Send + Sync {
     async fn find_forge(&self, kind: ForgeKind) -> Result<ForgeInfo>;

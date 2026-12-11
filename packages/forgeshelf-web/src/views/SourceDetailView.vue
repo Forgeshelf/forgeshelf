@@ -20,6 +20,7 @@ const source = ref<Source | null>(null);
 const forges = ref<ForgeInfo[]>([]);
 /** The forge of the source, for its link. */
 const forge = computed(() => forges.value.find((f) => f.id === source.value?.forgeId) ?? null);
+const forgeName = computed(() => forge.value?.name ?? 'GitHub');
 onMounted(async () => {
   forges.value = await client.listForges().catch(() => []);
 });
@@ -62,7 +63,7 @@ function indexTitle(index: IndexStatus): string {
         ? t('detail.indexRetry', { error: index.error, when: relativeTime(index.retryAt, locale.value) })
         : t('detail.indexFinal', { error: index.error });
     case 'pending':
-      return t('detail.indexPendingHint');
+      return t('detail.indexPendingHint', { name: forgeName.value });
     case 'unsupported':
       return t('detail.indexUnsupportedHint');
   }
@@ -216,7 +217,7 @@ function rules(s: Source): { label: string; value: string }[] {
         :href="`${forge?.webUrl ?? 'https://github.com'}/${source.owner}/${source.repo}`"
         target="_blank"
         rel="noopener noreferrer"
-        :aria-label="t('detail.openOnForge', { name: forge?.name ?? 'GitHub' })"
+        :aria-label="t('detail.openOnForge', { name: forgeName })"
         data-test="forge-link"
       />
       <v-chip v-for="f in source.formats" :key="f" size="small" variant="tonal" :color="FORMAT_COLORS[f]">
@@ -410,7 +411,7 @@ function rules(s: Source): { label: string; value: string }[] {
                     :href="a.downloadUrl"
                     target="_blank"
                     rel="noopener noreferrer"
-                    :aria-label="t('detail.download')"
+                    :aria-label="t('detail.download', { name: forgeName })"
                   />
                 </td>
               </tr>
