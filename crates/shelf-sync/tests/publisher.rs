@@ -384,6 +384,8 @@ async fn android_packages_make_an_fdroid_index() {
             permissions: vec!["android.permission.INTERNET".into()],
             native_code: abi.split(',').map(str::to_owned).collect(),
             signer_sha256: Some("c".repeat(64)),
+            icon_sha256: Some("d".repeat(64)),
+            icon_size: Some(1234),
         };
         let key = shelf_formats::parser_versions()
             .key(PackageFormat::Apk, &sha.to_string().repeat(64))
@@ -434,6 +436,8 @@ async fn android_packages_make_an_fdroid_index() {
         app["metadata"]["icon"]["en-US"]["name"],
         format!("/icons/{}.png", "b".repeat(64))
     );
+    assert_eq!(app["metadata"]["icon"]["en-US"]["sha256"], "d".repeat(64));
+    assert_eq!(app["metadata"]["icon"]["en-US"]["size"], 1234);
     let v = &app["versions"][&"b".repeat(64)];
     assert_eq!(v["file"]["name"], format!("/{}_app-v2.apk", "b".repeat(64)));
     assert_eq!(v["manifest"]["versionCode"], 2);

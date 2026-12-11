@@ -37,7 +37,7 @@ After each poll, the **headers of new packages are indexed**: read by HTTP `Rang
 
 Android packages (`.apk`) are read from their end: the ZIP central directory, the APK Signing Block (the SHA-256 of the signer certificate, as F-Droid shows it) and the binary `AndroidManifest.xml` (application id, version code and name, SDK levels, permissions), plus the ABIs of the native libraries. That takes a few requests of a few kilobytes, whatever the size of the APK.
 
-The **launcher icon** is extracted on its first request: the highest density PNG or WebP that `resources.arsc` lists for the manifest's icon, since adaptive XML icons cannot be shown as they are. It is then kept in the binary cache storage, and so is the fact that an APK has no bitmap icon. `GET /api/v1/assets/{sha256}/icon` serves it, with `read` on the instance; the source page shows it next to each indexed APK.
+The **launcher icon** is hashed when the APK is indexed (the F-Droid index lists its SHA-256 and size), and extracted again on its first request: the highest density PNG or WebP that `resources.arsc` lists for the manifest's icon, since adaptive XML icons cannot be shown as they are. It is then kept in the binary cache storage, and so is the fact that an APK has no bitmap icon. `GET /api/v1/assets/{sha256}/icon` serves it, with `read` on the instance; the source page shows it next to each indexed APK.
 
 ## Signing
 
@@ -82,7 +82,7 @@ Metadata is served from the current snapshot (`InRelease`, `repomd.xml`: one-min
 
 ### F-Droid index
 
-The F-Droid shelf publishes an **F-Droid index** for each channel: `index-v2.json` with its `entry.json` for current clients, and `index-v1.json` for older ones. Every version of an application is listed under its application id, with its file in `pool/`, its signer, SDK levels, permissions and native code. The name is the manifest label, or else the repository name. The application page links to the source repository, and the icon is that of its newest APK.
+The F-Droid shelf publishes an **F-Droid index** for each channel: `index-v2.json` with its `entry.json` for current clients, and `index-v1.json` for older ones. Every version of an application is listed under its application id, with its file in `pool/`, its signer, SDK levels, permissions and native code. The name is the manifest label, or else the repository name. The application page links to the source repository, and the icon is that of its newest APK, with the SHA-256 and size that current F-Droid clients check. After an upgrade from a version without icon hashes, every APK is parsed again (a few ranged reads each).
 
 ## Binary cache
 

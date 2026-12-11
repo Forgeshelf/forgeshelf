@@ -64,7 +64,8 @@ pub fn apk_path(sha256: &str, file_name: &str) -> String {
     format!("{sha256}_{file_name}")
 }
 
-/// Where clients fetch the icon of an APK: extracted on its first request.
+/// Where clients fetch the icon of an APK: extracted on its first request,
+/// the same bytes the index hashed while parsing the APK.
 pub fn icon_path(apk_sha256: &str) -> String {
     format!("icons/{apk_sha256}.png")
 }
@@ -117,9 +118,14 @@ fn index_v2(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Value {
             "sourceCode": newest.source_code(),
             "issueTracker": format!("{}/issues", newest.source_code()),
         });
-        if newest.manifest.icon_resource.is_some() {
-            metadata["icon"] =
-                json!({ LOCALE: { "name": format!("/{}", icon_path(&newest.sha256)) } });
+        if let (Some(sha256), Some(size)) =
+            (&newest.manifest.icon_sha256, newest.manifest.icon_size)
+        {
+            metadata["icon"] = json!({ LOCALE: {
+                "name": format!("/{}", icon_path(&newest.sha256)),
+                "sha256": sha256,
+                "size": size,
+            } });
         }
         let mut entries = serde_json::Map::new();
         for v in versions {
@@ -190,7 +196,7 @@ fn index_v1(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Value {
             "suggestedVersionCode": newest.manifest.version_code.to_string(),
             "suggestedVersionName": newest.manifest.version(),
         });
-        if newest.manifest.icon_resource.is_some() {
+        if newest.manifest.icon_sha256.is_some() {
             app["icon"] = json!(format!("{}.png", newest.sha256));
         }
         apps.push(app);
