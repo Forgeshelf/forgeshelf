@@ -9,6 +9,8 @@ describe('parseRepository', () => {
     ['git@github.com:cli/cli.git', 'cli', 'cli', 'github.com'],
     ['https://codeberg.org/forgejo/forgejo', 'forgejo', 'forgejo', 'codeberg.org'],
     ['https://gitlab.com/group/sub/tool/-/releases', 'group/sub', 'tool', 'gitlab.com'],
+    ['codeberg.org/forgejo/forgejo', 'forgejo', 'forgejo', 'codeberg.org'],
+    ['git.example.org:3000/acme/tool', 'acme', 'tool', 'git.example.org:3000'],
   ])('reads %j', (input, owner, repo, host) => {
     expect(parseRepository(input)).toEqual({ owner, repo, host });
   });

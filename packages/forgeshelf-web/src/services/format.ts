@@ -15,15 +15,20 @@ export function relativeTime(iso: string, locale: string, now: Date = new Date()
   return rtf.format(seconds, 'second');
 }
 
-/** `owner/repo` from user input: `owner/repo`, a web URL or a clone URL;
- *  `host` is the forge's host when the input names one. */
+/** `owner/repo` from user input: `owner/repo`, a web URL (with or without
+ *  its scheme) or a clone URL; `host` is the forge's host when the input
+ *  names one. */
 export function parseRepository(input: string): { owner: string; repo: string; host?: string } | null {
   let text = input.trim();
   let host: string | undefined;
   const ssh = /^git@([^:/]+):(.*)$/.exec(text);
   const web = /^https?:\/\/([^/]+)\/(.*)$/.exec(text);
+  // `codeberg.org/owner/repo`: a first segment with a dot is a host, as
+  // owners and groups seldom hold one.
+  const bare = /^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?)\/([^/]+\/.+)$/.exec(text);
   if (ssh) [, host, text] = ssh;
   else if (web) [, host, text] = web;
+  else if (bare) [, host, text] = bare;
   // GitLab pages (`/-/releases`) and subgroups (`group/sub/project`).
   text = text.replace(/\/-\/.*$/, '').replace(/\.git$/, '').replace(/\/+$/, '');
   const match = /^((?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(text);

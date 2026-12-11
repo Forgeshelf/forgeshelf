@@ -65,9 +65,9 @@
     "title": "Sources",
     "add": "Add a source",
     "edit": "Edit the source",
-    "repository": "GitHub repository",
-    "repositoryHint": "owner/repo, or the repository URL",
-    "repositoryInvalid": "Expected owner/repo or a GitHub URL",
+    "repository": "Repository on {host}",
+    "repositoryHint": "owner/repo, or https://{host}/owner/repo",
+    "repositoryInvalid": "Expected owner/repo or https://{host}/owner/repo",
     "formats": "Package formats",
     "architectures": "Architectures",
     "architecturesHint": "Empty: every architecture",
@@ -86,7 +86,7 @@
     "statusPending": "Pending",
     "disabled": "disabled",
     "pollNow": "Check now",
-    "empty": "No source yet: add a GitHub repository to start.",
+    "empty": "No source yet: add a forge repository to start.",
     "created": "{name} added, first check queued.",
     "saved": "{name} saved.",
     "deleted": "{name} deleted.",
@@ -167,7 +167,7 @@
     "published": "published {when}",
     "attention": "Needs attention",
     "noFailing": "Every source is checked without error.",
-    "noSources": "No source yet: add a GitHub repository to start."
+    "noSources": "No source yet: add a forge repository to start."
   },
   "repositories": {
     "title": "Repositories",

@@ -65,9 +65,9 @@
     "title": "Sources",
     "add": "Ajouter une source",
     "edit": "Modifier la source",
-    "repository": "Dépôt GitHub",
-    "repositoryHint": "owner/repo, ou l'URL du dépôt",
-    "repositoryInvalid": "Attendu : owner/repo ou une URL GitHub",
+    "repository": "Dépôt sur {host}",
+    "repositoryHint": "owner/repo, ou https://{host}/owner/repo",
+    "repositoryInvalid": "Attendu : owner/repo ou https://{host}/owner/repo",
     "formats": "Formats de paquets",
     "architectures": "Architectures",
     "architecturesHint": "Vide : toutes les architectures",
@@ -86,7 +86,7 @@
     "statusPending": "En attente",
     "disabled": "désactivée",
     "pollNow": "Vérifier maintenant",
-    "empty": "Aucune source : ajoutez un dépôt GitHub pour commencer.",
+    "empty": "Aucune source : ajoutez le dépôt d'une forge pour commencer.",
     "created": "{name} ajoutée, première vérification lancée.",
     "saved": "{name} enregistrée.",
     "deleted": "{name} supprimée.",
@@ -167,7 +167,7 @@
     "published": "publiée {when}",
     "attention": "À surveiller",
     "noFailing": "Toutes les sources sont vérifiées sans erreur.",
-    "noSources": "Aucune source : ajoutez un dépôt GitHub pour commencer."
+    "noSources": "Aucune source : ajoutez le dépôt d'une forge pour commencer."
   },
   "repositories": {
     "title": "Dépôts",
