@@ -261,7 +261,7 @@ fn manifest(obfuscated: bool) -> Vec<u8> {
         "application",
         &[
             (names("label"), V::Str("Example Tool")),
-            (names("icon"), V::Ref(0x7f08_0001)),
+            (names("icon"), V::Ref(0x7f01_0000)),
         ],
     );
     x.end("application");
@@ -408,7 +408,14 @@ async fn manifest_signer_and_native_code_are_read() {
         (Some(24), Some(35), None)
     );
     assert_eq!(m.label.as_deref(), Some("Example Tool"));
-    assert_eq!(m.icon_resource, Some(0x7f08_0001));
+    assert_eq!(m.icon_resource, Some(0x7f01_0000));
+    // The icon served beside the APK, hashed for the F-Droid index.
+    let icon_sha256: String = Sha256::digest(b"\x89PNG xxxhdpi")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(m.icon_sha256, Some(icon_sha256));
+    assert_eq!(m.icon_size, Some(12));
     assert_eq!(
         m.permissions,
         ["android.permission.CAMERA", "android.permission.INTERNET"]
@@ -448,9 +455,11 @@ async fn v1_only_apks_have_no_signer_and_requests_stay_few() {
     assert_eq!(meta.summary.arch, "arm64-v8a,armeabi-v7a");
     let data: serde_json::Value = serde_json::from_str(&meta.data).unwrap();
     assert!(data["signerSha256"].is_null());
-    // Tail (with the central directory), signing block footer, manifest
-    // header and data: never the 300 kB payload.
-    assert!(requests <= 4, "{requests} requests");
+    assert_eq!(data["iconSize"], 12);
+    // Tail (with the central directory), signing block footer, then the
+    // header and data of the manifest, the resource table and the icon:
+    // never the 300 kB payload.
+    assert!(requests <= 8, "{requests} requests");
 }
 
 #[tokio::test]

@@ -64,6 +64,13 @@ pub struct ApkManifest {
     /// SHA-256 of the first signer's certificate (DER), as F-Droid shows
     /// it; None for APKs signed only with the v1 (JAR) scheme.
     pub signer_sha256: Option<String>,
+    /// SHA-256 and size of the launcher icon served beside the APK: F-Droid
+    /// clients refuse an index whose icon has no hash. None without a
+    /// bitmap icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_size: Option<u64>,
 }
 
 impl ApkManifest {
@@ -256,6 +263,13 @@ pub async fn read_manifest<R: RangeReader + ?Sized>(
     let mut manifest = parse_binary_manifest(&xml)?;
     manifest.native_code = native_code(archive.entries.keys());
     manifest.signer_sha256 = signer(reader, archive.central_directory_offset).await?;
+    if let Some(id) = manifest.icon_resource {
+        // A broken resource table loses the icon, not the package.
+        if let Ok(Some(icon)) = icon_in(reader, &archive, id).await {
+            manifest.icon_sha256 = Some(crate::output::sha256_hex(&icon.bytes));
+            manifest.icon_size = Some(icon.bytes.len() as u64);
+        }
+    }
     Ok(manifest)
 }
 
@@ -539,6 +553,8 @@ fn parse_binary_manifest(xml: &[u8]) -> Result<ApkManifest, FormatError> {
         permissions: Vec::new(),
         native_code: Vec::new(),
         signer_sha256: None,
+        icon_sha256: None,
+        icon_size: None,
     };
     let mut version_code = None;
     walk_xml(xml, |path, attrs| match path {
@@ -776,6 +792,14 @@ pub async fn read_icon<R: RangeReader + ?Sized>(
     icon_resource: u32,
 ) -> Result<Option<Icon>, FormatError> {
     let archive = read_archive(reader, size).await?;
+    icon_in(reader, &archive, icon_resource).await
+}
+
+async fn icon_in<R: RangeReader + ?Sized>(
+    reader: &R,
+    archive: &Archive,
+    icon_resource: u32,
+) -> Result<Option<Icon>, FormatError> {
     let Some(table_entry) = archive.entries.get("resources.arsc") else {
         return Ok(None);
     };
