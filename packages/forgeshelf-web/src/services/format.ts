@@ -48,7 +48,7 @@ export function forgeHost(webUrl: string): string {
 
 /** Icon of a forge kind. */
 export function forgeIcon(kind: string | undefined): string {
-  return kind === 'gitlab' ? 'mdi-gitlab' : kind === 'forgejo' ? 'mdi-source-repository' : 'mdi-github';
+  return kind === 'gitlab' ? 'mdi-gitlab' : kind === 'forgejo' ? 'mdi-git' : 'mdi-github';
 }
 
 /** File size with binary units ("1.5 MiB"), in the UI locale. */

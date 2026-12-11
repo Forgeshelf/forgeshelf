@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatBytes, parseRepository, relativeTime } from '@/services/format';
+import { forgeIcon, formatBytes, parseRepository, relativeTime } from '@/services/format';
 
 describe('parseRepository', () => {
   it.each([
@@ -40,5 +40,16 @@ describe('formatBytes', () => {
     expect(formatBytes(5_000_000_000, 'en')).toBe('4.7 GiB');
     expect(formatBytes(1536, 'fr')).toBe('1,5 KiB');
     expect(formatBytes(150 * 1024 * 1024, 'en')).toBe('150 MiB');
+  });
+});
+
+describe('forgeIcon', () => {
+  it.each([
+    ['github', 'mdi-github'],
+    ['gitlab', 'mdi-gitlab'],
+    ['forgejo', 'mdi-git'],
+    [undefined, 'mdi-github'],
+  ])('shows %j as %s', (kind, icon) => {
+    expect(forgeIcon(kind)).toBe(icon);
   });
 });
