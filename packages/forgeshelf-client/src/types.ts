@@ -202,7 +202,7 @@ export interface Shelf {
   sourceId: string | null;
   /** Its own signing key, when it does not use the instance's. */
   ownKey: { fingerprint: string; algorithm: string; createdAt: string } | null;
-  sources: { id: string; owner: string; repo: string; enabled: boolean }[];
+  sources: { id: string; forgeId: string; owner: string; repo: string; enabled: boolean }[];
   channels: { stable: ShelfChannel; prerelease: ShelfChannel };
 }
 

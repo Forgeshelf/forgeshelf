@@ -25,6 +25,7 @@ use shelf_sync::Publisher;
 #[serde(rename_all = "camelCase")]
 pub struct ShelfSourceView {
     id: Uuid,
+    forge_id: Uuid,
     owner: String,
     repo: String,
     enabled: bool,
@@ -125,6 +126,7 @@ async fn view(repo: &SeaOrmRepository, shelf: Shelf) -> Result<ShelfView, ApiErr
             .into_iter()
             .map(|s| ShelfSourceView {
                 id: s.id,
+                forge_id: s.forge_id,
                 owner: s.owner,
                 repo: s.repo,
                 enabled: s.enabled,

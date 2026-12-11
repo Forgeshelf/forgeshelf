@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Source, SourceInput } from '@forgeshelf/client';
+import type { ForgeInfo, Source, SourceInput } from '@forgeshelf/client';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -9,13 +9,16 @@ import SourceDialog from '@/components/SourceDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { FORMAT_COLORS } from '@/services/formats';
-import { relativeTime } from '@/services/format';
+import { forgeIcon, relativeTime } from '@/services/format';
 import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
 const auth = useAuth();
 
 const sources = ref<Source[]>([]);
+/** For each source's icon; GitHub's without them. */
+const forges = ref<ForgeInfo[]>([]);
+const sourceIcon = (s: Source) => forgeIcon(forges.value.find((f) => f.id === s.forgeId)?.kind);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 
@@ -51,6 +54,9 @@ async function load() {
   }
 }
 onMounted(load);
+onMounted(async () => {
+  forges.value = await client.listForges().catch(() => []);
+});
 
 function openCreate() {
   editing.value = null;
@@ -152,7 +158,7 @@ const headers = [
     >
       <template #[`item.repo`]="{ item }">
         <div class="d-flex align-center">
-          <v-icon icon="mdi-github" size="small" class="me-2" />
+          <v-icon :icon="sourceIcon(item)" size="small" class="me-2" data-test="source-forge-icon" />
           <router-link
             :to="{ name: 'source', params: { id: item.id } }"
             class="font-weight-medium text-high-emphasis text-decoration-none"
