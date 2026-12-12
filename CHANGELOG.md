@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.1.0...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **config:** read any setting from a NAME_FILE file ([5f3aa8f](https://github.com/Forgeshelf/forgeshelf/commit/5f3aa8f8a0dc275bce0498c23bc5bdecb2f19988))
+* **http:** serve the web interface with FORGESHELF_WEB_DIR ([835a988](https://github.com/Forgeshelf/forgeshelf/commit/835a9884674e30d1cacbb18b834d9e443e29854a))
+* native .deb and .rpm packages ([ea319f6](https://github.com/Forgeshelf/forgeshelf/commit/ea319f68298bb8228260067ae5655166fc47b673))
+* **packaging:** static binary, .deb and .rpm with a systemd service ([0bb993c](https://github.com/Forgeshelf/forgeshelf/commit/0bb993c1fe9797635622afce0e0028bae18b0eb3))
+
 ## 0.1.0 (2026-12-12)
 
 
