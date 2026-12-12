@@ -3,8 +3,8 @@ version: "3"
 dotenv: [".env"]
 
 vars:
-  DOCKER_HTTP_IMAGE: "{{.DOCKER_HTTP_IMAGE | default \"git.plopoyop.me/clement/forgeshelf/forgeshelf-http\"}}"
-  DOCKER_WEB_IMAGE: "{{.DOCKER_WEB_IMAGE | default \"git.plopoyop.me/clement/forgeshelf/forgeshelf-web\"}}"
+  DOCKER_HTTP_IMAGE: "{{.DOCKER_HTTP_IMAGE | default \"ghcr.io/forgeshelf/forgeshelf-http\"}}"
+  DOCKER_WEB_IMAGE: "{{.DOCKER_WEB_IMAGE | default \"ghcr.io/forgeshelf/forgeshelf-web\"}}"
   DOCKER_TAG: "{{.DOCKER_TAG | default \"local\"}}"
   # Release version, from the workspace Cargo.toml.
   VERSION:
