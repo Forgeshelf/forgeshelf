@@ -15,5 +15,7 @@
     "test:unit": "bun run --filter '*' test:unit",
     "build": "bun run --filter '*' build"
   },
-  "workspaces": ["packages/*"]
+  "workspaces": [
+    "packages/*"
+  ]
 }
