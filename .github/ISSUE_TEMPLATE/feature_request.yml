@@ -1,0 +1,21 @@
+name: "Feature request"
+description: "A new forge, package format or capability."
+labels: ["enhancement"]
+body:
+  - type: "textarea"
+    id: "need"
+    attributes:
+      label: "What you need"
+      description: "The problem to solve, and who runs into it."
+    validations:
+      required: true
+  - type: "textarea"
+    id: "proposal"
+    attributes:
+      label: "Proposal"
+      description: "How it could work. Mention the clients or forges involved."
+  - type: "textarea"
+    id: "alternatives"
+    attributes:
+      label: "Alternatives"
+      description: "Workarounds or other tools you considered."
