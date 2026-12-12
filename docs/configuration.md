@@ -47,11 +47,14 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
 | `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
 | `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read tokens created by such accounts must expire within this many days |
+| `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 ## Secrets
 
 `JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_FORGE_*_TOKEN`, `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+
+Every variable can also be read from a file: `JWT_SECRET_FILE=/run/secrets/jwt` stands for `JWT_SECRET` set to the content of that file, without its trailing newline. This keeps secrets out of the environment, with Docker or Kubernetes secrets and systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`). Setting both `NAME` and `NAME_FILE` is an error; an empty `NAME` next to `NAME_FILE` counts as unset.
 
 ## Signing keys
 
