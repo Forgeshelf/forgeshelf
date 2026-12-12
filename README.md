@@ -1,5 +1,7 @@
 # Forgeshelf
 
+[![CI](https://github.com/Forgeshelf/forgeshelf/actions/workflows/ci.yml/badge.svg)](https://github.com/Forgeshelf/forgeshelf/actions/workflows/ci.yml)
+
 Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repositories (more forges later), detects new releases and exposes their packages as signed **apt**, **rpm** and **F-Droid** repositories. Binaries are fetched from the forge and cached only when a client requests them.
 
 ## Features
@@ -70,6 +72,8 @@ task                  # list every task
 ```
 
 Git hooks are managed by [prek](https://github.com/j178/prek) (`prek.toml`).
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox on every push to `main` and every pull request: `task lint`, `task test`, `task test:rust:pg`, and `task audit`, also weekly.
 
 ### Checking with real clients
 

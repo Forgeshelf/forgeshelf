@@ -1,0 +1,94 @@
+# Lint, unit tests on SQLite and PostgreSQL, and dependency audit. Every
+# tool comes from devbox.json, as on a workstation, through the same tasks.
+name: "CI"
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, for advisories published since the last change.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: "read"
+
+concurrency:
+  group: "ci-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: "always"
+  CARGO_INCREMENTAL: "0"
+  # No debug info: the runners have little disk space for the target dir.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  DEVBOX_VERSION: "0.23.0"
+
+jobs:
+  lint:
+    name: "Lint"
+    if: "github.event_name != 'schedule'"
+    runs-on: "ubuntu-24.04"
+    timeout-minutes: 60
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      - uses: "Swatinem/rust-cache@v2"
+        with:
+          shared-key: "lint"
+      - name: "task lint"
+        run: "devbox run -- task lint"
+
+  test:
+    name: "Tests (SQLite, web)"
+    if: "github.event_name != 'schedule'"
+    runs-on: "ubuntu-24.04"
+    timeout-minutes: 60
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      - uses: "Swatinem/rust-cache@v2"
+        with:
+          shared-key: "test"
+      - name: "task test"
+        run: "devbox run -- task test"
+
+  test-postgres:
+    name: "Tests (PostgreSQL)"
+    if: "github.event_name != 'schedule'"
+    runs-on: "ubuntu-24.04"
+    timeout-minutes: 60
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      - uses: "Swatinem/rust-cache@v2"
+        with:
+          shared-key: "test-postgres"
+      # PostgreSQL in a throwaway podman container, as on a workstation
+      # (podman ships with the Ubuntu runners).
+      - name: "task test:rust:pg"
+        run: "devbox run -- task test:rust:pg"
+
+  audit:
+    name: "Audit"
+    runs-on: "ubuntu-24.04"
+    timeout-minutes: 20
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      - name: "task audit"
+        run: "devbox run -- task audit"
