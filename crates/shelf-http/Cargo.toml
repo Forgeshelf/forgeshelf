@@ -32,6 +32,7 @@ futures-util.workspace = true
 rand.workspace = true
 sha2.workspace = true
 actix-cors.workspace = true
+actix-files.workspace = true
 actix-web.workspace = true
 argon2.workspace = true
 casbin.workspace = true

@@ -24,6 +24,7 @@ pub mod signing;
 pub mod task_hub;
 pub mod throttle;
 pub mod tokens;
+pub mod web_ui;
 pub mod worker;
 
 /// Register every route. Shared by `main` and the integration tests.

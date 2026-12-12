@@ -71,6 +71,7 @@ impl std::fmt::Debug for Config {
             .field("ldap", &self.ldap)
             .field("external_session_hours", &self.external_session_hours)
             .field("external_token_max_days", &self.external_token_max_days)
+            .field("web_dir", &self.web_dir)
             .finish()
     }
 }
@@ -191,6 +192,10 @@ pub struct Config {
     /// `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS`: read tokens of such accounts
     /// must expire within this many days (90 by default).
     pub external_token_max_days: u32,
+    /// `FORGESHELF_WEB_DIR`: directory of the built web interface, served
+    /// by the server itself (native packages). Unset by default: the
+    /// container images serve the interface with Caddy.
+    pub web_dir: Option<std::path::PathBuf>,
 }
 
 /// Where release emails leave from.
@@ -403,6 +408,10 @@ impl Config {
         };
 
         let forges = forges_config(&lookup)?;
+        let web_dir = lookup("FORGESHELF_WEB_DIR")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
 
         let config = Self {
             bind_addr,
@@ -429,6 +438,7 @@ impl Config {
             ldap,
             external_session_hours,
             external_token_max_days,
+            web_dir,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)

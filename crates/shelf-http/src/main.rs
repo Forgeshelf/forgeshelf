@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use actix_web::middleware::{Logger, from_fn};
+use actix_web::middleware::{Condition, Logger, from_fn};
 use actix_web::{App, HttpServer, web};
 use shelf_core::model::{ForgeKind, Role};
 use shelf_core::repository::{ForgeRepository, UserRepository};
@@ -64,6 +64,10 @@ async fn main() -> std::io::Result<()> {
     }
     if config.database_url == IN_MEMORY_DATABASE_URL {
         log::warn!("using an in-memory database, wiped on every restart");
+    }
+    if let Some(dir) = &config.web_dir {
+        shelf_http::web_ui::check_dir(dir).map_err(fatal)?;
+        log::info!("serving the web interface from {}", dir.display());
     }
     if config.jwt_secret == DEV_JWT_SECRET {
         log::warn!("JWT_SECRET not set: signing sessions with the public dev key");
@@ -283,8 +287,13 @@ async fn main() -> std::io::Result<()> {
         config.bind_addr
     );
     let bind_addr = config.bind_addr.clone();
+    let web_dir = config.web_dir.clone();
     HttpServer::new(move || {
         App::new()
+            .wrap(Condition::new(
+                web_dir.is_some(),
+                shelf_http::web_ui::security_headers(),
+            ))
             .wrap(build_cors(&config))
             .wrap(from_fn(shelf_http::metrics::track))
             .wrap(from_fn(request_id::assign))
@@ -322,6 +331,12 @@ async fn main() -> std::io::Result<()> {
                 }
             })
             .configure(configure)
+            // Last: the interface answers every path no route took.
+            .configure(|cfg| {
+                if let Some(dir) = &web_dir {
+                    shelf_http::web_ui::configure(cfg, dir);
+                }
+            })
     })
     .bind(&bind_addr)?
     .run()
