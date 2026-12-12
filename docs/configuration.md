@@ -54,6 +54,8 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 
 `JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_FORGE_*_TOKEN`, `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
 
+Every variable can also be read from a file: `JWT_SECRET_FILE=/run/secrets/jwt` stands for `JWT_SECRET` set to the content of that file, without its trailing newline. This keeps secrets out of the environment, with Docker or Kubernetes secrets and systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`). Setting both `NAME` and `NAME_FILE` is an error; an empty `NAME` next to `NAME_FILE` counts as unset.
+
 ## Signing keys
 
 Two keys are created at the first start and stored in the database:

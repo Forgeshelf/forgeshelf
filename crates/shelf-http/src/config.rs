@@ -108,6 +108,28 @@ fn storage_config(
     }
 }
 
+/// The value of `key`, or the content of the file named by `{key}_FILE`
+/// (without its trailing newline). Setting both is an error; next to a
+/// file, an empty value counts as unset, as Compose passes unset variables
+/// that way.
+fn resolve_file(
+    lookup: &impl Fn(&str) -> Option<String>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let value = lookup(key);
+    let file_key = format!("{key}_FILE");
+    let Some(path) = lookup(&file_key).filter(|v| !v.trim().is_empty()) else {
+        return Ok(value);
+    };
+    if value.is_some_and(|v| !v.trim().is_empty()) {
+        return Err(format!("set {key} or {file_key}, not both"));
+    }
+    let path = path.trim();
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("{file_key}: cannot read {path}: {e}"))?;
+    Ok(Some(content.trim_end_matches(['\n', '\r']).to_owned()))
+}
+
 /// Dev-mode default: wiped on every restart.
 pub const IN_MEMORY_DATABASE_URL: &str = "sqlite::memory:";
 
@@ -222,8 +244,24 @@ impl Config {
     }
 
     /// Read the configuration through `lookup`, so tests never touch the
-    /// process environment.
+    /// process environment. Every setting `NAME` may instead be given as
+    /// `NAME_FILE`, the path of a file holding the value (Docker and
+    /// Kubernetes secrets, systemd credentials).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let file_error = std::cell::RefCell::new(None);
+        let config = Self::read(|key| {
+            resolve_file(&lookup, key).unwrap_or_else(|message| {
+                file_error.borrow_mut().get_or_insert(message);
+                None
+            })
+        });
+        match file_error.into_inner() {
+            Some(message) => Err(message),
+            None => config,
+        }
+    }
+
+    fn read(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let bind_addr = lookup("BIND_ADDR")
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -751,6 +789,51 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    /// A file holding `content`, in a fresh directory.
+    fn secret_file(content: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("forgeshelf-secret-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secret");
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn any_setting_can_come_from_a_file() {
+        let jwt = secret_file("fedcba9876543210fedcba9876543210\n");
+        let db = secret_file("postgres://forgeshelf:pw@db/forgeshelf");
+        let c = config(&[
+            ("DATABASE_URL_FILE", &db),
+            ("JWT_SECRET_FILE", &jwt),
+            (
+                "FORGESHELF_GITHUB_TOKEN_FILE",
+                &secret_file("ghp_token\r\n"),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(c.jwt_secret, "fedcba9876543210fedcba9876543210");
+        assert_eq!(c.database_url, "postgres://forgeshelf:pw@db/forgeshelf");
+        assert_eq!(c.github_token.as_deref(), Some("ghp_token"));
+    }
+
+    #[test]
+    fn an_empty_value_gives_way_to_its_file_but_both_set_is_an_error() {
+        let jwt = secret_file("fedcba9876543210fedcba9876543210");
+        let c = config(&[DB, ("JWT_SECRET", ""), ("JWT_SECRET_FILE", &jwt)]).unwrap();
+        assert_eq!(c.jwt_secret, "fedcba9876543210fedcba9876543210");
+        let err = config(&[DB, JWT, ("JWT_SECRET_FILE", &jwt)]).unwrap_err();
+        assert!(err.contains("JWT_SECRET or JWT_SECRET_FILE"), "{err}");
+    }
+
+    #[test]
+    fn an_unreadable_file_is_an_error() {
+        let err = config(&[DB, ("JWT_SECRET_FILE", "/nonexistent/forgeshelf")]).unwrap_err();
+        assert!(
+            err.starts_with("JWT_SECRET_FILE: cannot read /nonexistent/forgeshelf"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn external_accounts_get_short_sessions_and_tokens() {
