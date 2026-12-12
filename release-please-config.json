@@ -4,6 +4,7 @@
   "include-component-in-tag": false,
   "include-v-in-tag": true,
   "bump-minor-pre-major": true,
+  "initial-version": "0.1.0",
   "pull-request-title-pattern": "chore: release ${version}",
   "changelog-sections": [
     {
@@ -66,7 +67,7 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name === 'shelf-core' || @.name === 'shelf-forge' || @.name === 'shelf-formats' || @.name === 'shelf-http' || @.name === 'shelf-persistence' || @.name === 'shelf-signing' || @.name === 'shelf-storage' || @.name === 'shelf-sync')].version"
+          "jsonpath": "$.package[?(@.name.value === 'shelf-core' || @.name.value === 'shelf-forge' || @.name.value === 'shelf-formats' || @.name.value === 'shelf-http' || @.name.value === 'shelf-persistence' || @.name.value === 'shelf-signing' || @.name.value === 'shelf-storage' || @.name.value === 'shelf-sync')].version"
         },
         {
           "type": "json",
