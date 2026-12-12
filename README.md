@@ -35,7 +35,7 @@ Then sign in as `admin`, add a source such as `cli/cli`, and copy the install co
 | [docs/configuration.md](docs/configuration.md) | Every setting, secrets and signing keys |
 | [docs/reference.md](docs/reference.md) | How it works, and the HTTP API |
 | [docs/external-auth.md](docs/external-auth.md) | Sign-in with OIDC, GitHub and LDAP: design, group rules, security |
-| [docs/PLAN.md](docs/PLAN.md) | Design plan and task list (French) |
+| [docs/architecture.md](docs/architecture.md) | Design principles, domain model, components, permissions and decisions |
 
 ## Repository layout
 
