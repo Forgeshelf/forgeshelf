@@ -181,6 +181,8 @@ jobs:
           platforms: "linux/${{ matrix.arch }}"
           build-args: "VERSION=${{ needs.release-please.outputs.version }}"
           outputs: "type=local,dest=dist/packages"
+          # Only the packages: no provenance.json among the release files.
+          provenance: false
           cache-from: "type=gha,scope=packages-${{ matrix.arch }}"
           cache-to: "type=gha,mode=max,scope=packages-${{ matrix.arch }}"
       - name: "Install in Debian, Ubuntu and Fedora"
@@ -215,3 +217,6 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           gh release upload --repo "${{ github.repository }}" --clobber "$TAG" -- *
+          # Releases are immutable once published: release-please creates
+          # them as drafts, published here with their files.
+          gh release edit --repo "${{ github.repository }}" --draft=false --latest "$TAG"
