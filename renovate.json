@@ -24,6 +24,30 @@
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "web packages",
       "groupSlug": "web-non-major"
+    },
+    {
+      "description": "Updates are tooling by default (devbox, GitHub Actions, dev dependencies, test and builder images): chore commits, which never trigger a release, even for a major update",
+      "matchPackageNames": ["*"],
+      "semanticCommitType": "chore",
+      "commitMessagePrefix": "{{semanticCommitType}}({{semanticCommitScope}}):"
+    },
+    {
+      "description": "Rust crates compiled into the server: fix commits, so a patch release ships them",
+      "matchManagers": ["cargo"],
+      "matchDepTypes": ["dependencies", "workspace.dependencies"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Web packages bundled into the interface: fix commits, so a patch release ships them",
+      "matchManagers": ["bun", "npm"],
+      "matchDepTypes": ["dependencies"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Runtime base images of the published images: fix commits, so a patch release ships them",
+      "matchManagers": ["dockerfile"],
+      "matchDepNames": ["docker.io/library/debian", "docker.io/library/caddy"],
+      "semanticCommitType": "fix"
     }
   ],
   "customManagers": [

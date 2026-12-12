@@ -20,7 +20,8 @@
     },
     {
       "type": "docs",
-      "section": "Documentation"
+      "section": "Documentation",
+      "hidden": true
     },
     {
       "type": "ci",
@@ -40,6 +41,16 @@
     {
       "type": "refactor",
       "section": "Refactoring",
+      "hidden": true
+    },
+    {
+      "type": "build",
+      "section": "Build",
+      "hidden": true
+    },
+    {
+      "type": "style",
+      "section": "Style",
       "hidden": true
     }
   ],
