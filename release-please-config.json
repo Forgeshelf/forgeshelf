@@ -71,11 +71,6 @@
         },
         {
           "type": "json",
-          "path": "package.json",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "json",
           "path": "packages/forgeshelf-client/package.json",
           "jsonpath": "$.version"
         },
