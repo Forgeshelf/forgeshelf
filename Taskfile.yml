@@ -269,6 +269,18 @@ tasks:
       - task: "docker:build:web"
         vars: { DOCKER_TAG: "{{.DOCKER_TAG}}" }
 
+  package:build:
+    desc: "Paquets natifs (.tar.gz, .deb, .rpm) de l'architecture de la machine dans dist/packages : binaire statique et interface web"
+    cmds:
+      - "rm -rf dist/packages"
+      - "nice {{.CONTAINER_CLI}} build {{if .CARGO_BUILD_JOBS}}--build-arg CARGO_BUILD_JOBS={{.CARGO_BUILD_JOBS}}{{end}} --build-arg VERSION={{.VERSION}} -f docker/package.Dockerfile --target packages --output type=local,dest=dist/packages ."
+      - "ls -l dist/packages"
+
+  test:packages:
+    desc: "Installe les paquets de dist/packages dans Debian 13, Ubuntu 24.04 et Fedora 43, lance le serveur puis les désinstalle (podman, réseau)"
+    cmds:
+      - "bash scripts/package-test.sh"
+
   docker:push:
     desc: "Pousser les deux images vers le registry (build au prealable)"
     cmds:

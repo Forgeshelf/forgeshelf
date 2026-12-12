@@ -54,9 +54,9 @@
     {
       "description": "Container images started by the Taskfile and the end-to-end scripts",
       "customType": "regex",
-      "managerFilePatterns": ["/^Taskfile\\.yml$/", "/^scripts/.+\\.ts$/"],
+      "managerFilePatterns": ["/^Taskfile\\.yml$/", "/^scripts/.+\\.(ts|sh)$/"],
       "matchStrings": [
-        "(?<depName>(?:docker\\.io|ghcr\\.io|quay\\.io)/[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
+        "(?<depName>(?:docker\\.io|ghcr\\.io|quay\\.io|registry\\.fedoraproject\\.org)/[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
       ],
       "datasourceTemplate": "docker"
     }

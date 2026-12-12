@@ -1,0 +1,63 @@
+# Debian and RPM packages, from the static binary and the built interface
+# (docker/package.Dockerfile). VERSION and ARCH (amd64, arm64) come from the
+# environment.
+name: "forgeshelf"
+version: "${VERSION}"
+arch: "${ARCH}"
+platform: "linux"
+section: "net"
+priority: "optional"
+maintainer: "Forgeshelf <https://github.com/Forgeshelf/forgeshelf>"
+vendor: "Forgeshelf"
+homepage: "https://github.com/Forgeshelf/forgeshelf"
+license: "MPL-2.0"
+description: |
+  Release-driven, multi-forge package proxy cache.
+  Forgeshelf watches GitHub, GitLab and Forgejo repositories and exposes the
+  packages of their releases as signed apt, rpm, Alpine, pacman and F-Droid
+  repositories. Binaries are fetched from the forge and cached only when a
+  client requests them.
+
+contents:
+  - src: "./forgeshelf/forgeshelf"
+    dst: "/usr/bin/forgeshelf"
+    file_info:
+      mode: 0755
+  - src: "./forgeshelf/web"
+    dst: "/usr/share/forgeshelf/web"
+    type: "tree"
+  - src: "./packaging/forgeshelf.service"
+    dst: "/usr/lib/systemd/system/forgeshelf.service"
+    file_info:
+      mode: 0644
+  - src: "./packaging/forgeshelf.env"
+    dst: "/etc/forgeshelf/forgeshelf.env"
+    type: "config|noreplace"
+    file_info:
+      mode: 0640
+  - src: "./forgeshelf/LICENSE"
+    dst: "/usr/share/doc/forgeshelf/LICENSE"
+  - src: "./forgeshelf/README.md"
+    dst: "/usr/share/doc/forgeshelf/README.md"
+
+scripts:
+  preinstall: "./packaging/scripts/preinstall.sh"
+  postinstall: "./packaging/scripts/postinstall.sh"
+  preremove: "./packaging/scripts/preremove.sh"
+  postremove: "./packaging/scripts/postremove.sh"
+
+overrides:
+  deb:
+    depends:
+      - "ca-certificates"
+  rpm:
+    depends:
+      - "ca-certificates"
+      - "shadow-utils"
+
+rpm:
+  group: "Applications/Internet"
+  compression: "zstd"
+
+deb:
+  compression: "zstd"
