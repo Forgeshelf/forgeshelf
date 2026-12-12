@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@forgeshelf/web",
   "description": "Forgeshelf Vue 3 + Vuetify administration frontend",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MPL-2.0",
   "type": "module",
   "private": true,

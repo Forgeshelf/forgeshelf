@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/Forgeshelf/forgeshelf/compare/v0.2.0...v0.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **release:** attach the native packages before publishing the release ([2fee134](https://github.com/Forgeshelf/forgeshelf/commit/2fee134d1160fb3dda470b908dc9a18c96d55777))
+* **release:** attach the native packages before publishing the release ([c655d36](https://github.com/Forgeshelf/forgeshelf/commit/c655d36bd8d0c64165569ae3a2e424ddf6753004))
+
 ## [0.2.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.1.0...v0.2.0) (2026-12-12)
 
 
