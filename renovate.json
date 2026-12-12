@@ -1,0 +1,40 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>plopoyop/renovate-config",
+    ":maintainLockFilesMonthly"
+  ],
+  "packageRules": [
+    {
+      "description": "Rust toolchain: the devbox packages and the builder image move together",
+      "matchDepNames": ["rustc", "cargo", "clippy", "rustfmt", "docker.io/library/rust"],
+      "groupName": "Rust toolchain",
+      "groupSlug": "rust-toolchain"
+    },
+    {
+      "description": "One pull request for the minor and patch updates of the Rust crates",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Rust crates",
+      "groupSlug": "cargo-non-major"
+    },
+    {
+      "description": "One pull request for the minor and patch updates of the web packages",
+      "matchManagers": ["bun", "npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "web packages",
+      "groupSlug": "web-non-major"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Container images started by the Taskfile and the end-to-end scripts",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Taskfile\\.yml$/", "/^scripts/.+\\.ts$/"],
+      "matchStrings": [
+        "(?<depName>(?:docker\\.io|ghcr\\.io|quay\\.io)/[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}
