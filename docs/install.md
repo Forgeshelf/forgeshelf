@@ -2,6 +2,8 @@
 
 Forgeshelf runs as two containers: `forgeshelf-http` (the server) and `forgeshelf-web` (the web interface, behind Caddy, which also forwards the API and the package repositories to the server). This guide sets them up with Docker Compose, behind a TLS reverse proxy.
 
+Without containers, Forgeshelf also installs as a native package on Debian, Ubuntu, Fedora and other systemd distributions: see [Native packages](#native-packages).
+
 ## Requirements
 
 - Docker with Compose, or Podman with `podman-compose`.
@@ -127,3 +129,49 @@ scrape_configs:
 ## Storage on S3
 
 Package files can live in an S3-compatible bucket (AWS, MinIO, Garage, SeaweedFS…) instead of the data volume. Set `FORGESHELF_STORAGE=s3` and the `FORGESHELF_S3_*` settings (see [configuration.md](configuration.md)). The database stays where it is.
+
+## Native packages
+
+Each release attaches, for amd64 (`x86_64`) and arm64 (`aarch64`):
+
+| File | For |
+|---|---|
+| `forgeshelf_X.Y.Z_amd64.deb` | Debian 12 and later, Ubuntu 22.04 and later |
+| `forgeshelf-X.Y.Z-1.x86_64.rpm` | Fedora, RHEL, Rocky and AlmaLinux 9 and later, openSUSE |
+| `forgeshelf-X.Y.Z-linux-x86_64.tar.gz` | Any other Linux: the binary and the web interface |
+| `SHA256SUMS` | Checksums of all of them |
+
+The binary is static: it does not depend on the distribution's libraries. The server serves the web interface itself (`FORGESHELF_WEB_DIR`), so there is no second service.
+
+### Install
+
+```bash
+VERSION=0.1.0
+curl -LO "https://github.com/Forgeshelf/forgeshelf/releases/download/v${VERSION}/forgeshelf_${VERSION}_amd64.deb"
+sudo apt install "./forgeshelf_${VERSION}_amd64.deb"
+# or: sudo dnf install "https://github.com/Forgeshelf/forgeshelf/releases/download/v${VERSION}/forgeshelf-${VERSION}-1.x86_64.rpm"
+```
+
+The installation:
+
+- creates the `forgeshelf` system account;
+- installs `/usr/bin/forgeshelf`, the interface in `/usr/share/forgeshelf/web`, and the `forgeshelf` systemd service, hardened (read-only system, no privileges);
+- writes the configuration to `/etc/forgeshelf/forgeshelf.env` (readable by root and the service only), with a generated `JWT_SECRET` and a generated password for the first administrator, `admin`, printed once;
+- starts the service on `127.0.0.1:8080`, with SQLite and the cache in `/var/lib/forgeshelf`.
+
+### Configure
+
+1. Edit `/etc/forgeshelf/forgeshelf.env`: set `FORGESHELF_PUBLIC_URL`, and the other settings you need ([configuration.md](configuration.md)). Secrets can come from files: `JWT_SECRET_FILE=…`.
+2. `sudo systemctl restart forgeshelf`, and follow the logs with `journalctl -u forgeshelf -f`.
+3. Put a TLS reverse proxy in front, as in [step 4](#4-put-tls-in-front), but towards `127.0.0.1:8080`: the server answers the interface, the API and the repositories on that single port.
+4. Sign in as `admin` with the generated password (`FORGESHELF_ADMIN_PASSWORD` in the configuration), then follow the [first steps](#5-first-steps).
+
+For PostgreSQL, set `DATABASE_URL=postgres://user:password@host/forgeshelf`.
+
+The service is sandboxed by systemd (`systemd-analyze security forgeshelf`). Inside a container that may not create namespaces, such as an unprivileged LXC or rootless Podman container, it fails to start with `status=217/USER`; relax the sandbox there with `systemctl edit forgeshelf` (`PrivateDevices=no`, `ProtectKernelTunables=no`…).
+
+### Upgrade and removal
+
+Install the new package over the old one: the configuration is kept, migrations run when the service restarts. Removing the package stops the service but keeps `/var/lib/forgeshelf` and the configuration; back them up as described in [Backups](#backups) (the database is `/var/lib/forgeshelf/forgeshelf.db` with SQLite).
+
+A Forgeshelf instance can serve its own packages: add `Forgeshelf/forgeshelf` as a source, and upgrades come with `apt upgrade` or `dnf upgrade`.

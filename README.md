@@ -26,11 +26,13 @@ docker compose -f compose.sqlite.yml up -d    # http://localhost:8081
 
 Then sign in as `admin`, add a source such as `cli/cli`, and copy the install commands from the Repositories page.
 
+Without containers, install the `.deb` or `.rpm` attached to each [release](https://github.com/Forgeshelf/forgeshelf/releases): it sets up a `forgeshelf` systemd service ([docs/install.md](docs/install.md#native-packages)).
+
 ## Documentation
 
 | Document | Content |
 |---|---|
-| [docs/install.md](docs/install.md) | Installation with Docker Compose, TLS proxy, first steps, backups, upgrades, monitoring |
+| [docs/install.md](docs/install.md) | Installation with Docker Compose or native packages, TLS proxy, first steps, backups, upgrades, monitoring |
 | [docs/clients.md](docs/clients.md) | apt, dnf and F-Droid configuration, anonymous or with a read token; channels and environments |
 | [docs/configuration.md](docs/configuration.md) | Every setting, secrets and signing keys |
 | [docs/reference.md](docs/reference.md) | How it works, and the HTTP API |
@@ -100,9 +102,13 @@ The image tasks use Docker when available, Podman otherwise:
 - `task docker:release` builds them, tags them with the version from `Cargo.toml` and `latest`, and pushes them (by hand; releases normally go through GitHub, below).
 - `task docker:smoke` builds them, starts `deploy/compose.sqlite.yml` with `podman-compose`, and checks the front, sign-in and the apt, rpm and F-Droid repositories through Caddy.
 
+### Native packages
+
+`task package:build` builds, in containers, a static binary (musl) and the web interface, and packs them with [nfpm](https://nfpm.goreleaser.com/) ([`packaging/`](packaging)) as a tarball, a `.deb` and a `.rpm` for the machine's architecture, in `dist/packages`. `task test:packages` installs them in Debian 13, Ubuntu 24.04 and Fedora 43, runs the server, signs in and removes them.
+
 ### Releases
 
-[release-please](https://github.com/googleapis/release-please) keeps a release pull request open on GitHub, with the changelog written from the Conventional Commits merged into `main` and the version bumped in `Cargo.toml`, `Cargo.lock` and the `package.json` files of the packages. Merging it tags `vX.Y.Z`, publishes the GitHub release, and builds both images for amd64 and arm64 on native runners before pushing them to ghcr.io (`.github/workflows/release.yml`). Only `feat`, `fix` and `perf` commits, or a breaking change, lead to a release; `chore`, `ci`, `docs`, `test`, `refactor`, `build` and `style` commits do not.
+[release-please](https://github.com/googleapis/release-please) keeps a release pull request open on GitHub, with the changelog written from the Conventional Commits merged into `main` and the version bumped in `Cargo.toml`, `Cargo.lock` and the `package.json` files of the packages. Merging it tags `vX.Y.Z`, publishes the GitHub release, and builds both images for amd64 and arm64 on native runners before pushing them to ghcr.io, and attaches the tested native packages of both architectures to the release (`.github/workflows/release.yml`). Only `feat`, `fix` and `perf` commits, or a breaking change, lead to a release; `chore`, `ci`, `docs`, `test`, `refactor`, `build` and `style` commits do not.
 
 Dependencies are kept up to date by [Renovate](https://docs.renovatebot.com/), run every night by `.github/workflows/renovate.yml` with the shared `plopoyop/renovate-config` presets (`renovate.json`): Rust crates, web packages and devbox packages are grouped, and minor devbox and GitHub Actions updates merge on their own once CI passes. Updates of what ships (Rust crates in `[dependencies]`, web packages in `dependencies`, the runtime base images) are `fix(deps)` commits and lead to a patch release; every other update (devbox, GitHub Actions, dev dependencies, test and builder images) is a `chore` commit and leads to none.
 
