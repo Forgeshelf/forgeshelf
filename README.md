@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Forgeshelf/forgeshelf/actions/workflows/ci.yml/badge.svg)](https://github.com/Forgeshelf/forgeshelf/actions/workflows/ci.yml)
 
-Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repositories (more forges later), detects new releases and exposes their packages as signed **apt**, **rpm** and **F-Droid** repositories. Binaries are fetched from the forge and cached only when a client requests them.
+Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub, GitLab and Forgejo repositories, detects new releases and exposes their packages as signed **apt**, **rpm**, **Alpine**, **pacman** and **F-Droid** repositories, and an AppImage index. Binaries are fetched from the forge and cached only when a client requests them.
 
 ## Features
 
@@ -18,8 +18,8 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub repos
 
 ```bash
 mkdir -p /srv/forgeshelf && cd /srv/forgeshelf
-curl -fsSLO https://git.plopoyop.me/clement/Forgeshelf/raw/branch/main/deploy/compose.sqlite.yml
-curl -fsSL https://git.plopoyop.me/clement/Forgeshelf/raw/branch/main/deploy/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/compose.sqlite.yml
+curl -fsSL https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/.env.example -o .env
 $EDITOR .env    # JWT_SECRET, FORGESHELF_PUBLIC_URL, FORGESHELF_ADMIN_PASSWORD
 docker compose -f compose.sqlite.yml up -d    # http://localhost:8081
 ```
@@ -92,13 +92,21 @@ Two images, built from [`docker/`](docker):
 - **`forgeshelf-http`**: the `forgeshelf` binary (Debian trixie slim, non-root, data in `/app/data`, SQLite by default).
 - **`forgeshelf-web`**: the built front served by Caddy, which also proxies `/api/*`, `/health`, `/apt/*`, `/rpm/*`, `/fdroid/*`, `/alpine/*`, `/arch/*`, `/appimage/*`, `/gh/*` and `/s/*` to the backend.
 
-They are published to `git.plopoyop.me/clement/forgeshelf/forgeshelf-http` and `…/forgeshelf-web`, tagged with the version (`v0.1.0`) and `latest`. [`deploy/`](deploy) runs the published images; [`docker-compose.yml`](docker-compose.yml) builds them from this checkout, with PostgreSQL 19 (`task docker:up`, with `POSTGRES_PASSWORD`, `JWT_SECRET` and `FORGESHELF_ADMIN_PASSWORD` set).
+They are published to `ghcr.io/forgeshelf/forgeshelf-http` and `ghcr.io/forgeshelf/forgeshelf-web` for amd64 and arm64, tagged with the version (`v0.1.0`), the minor version (`v0.1`) and `latest`. [`deploy/`](deploy) runs the published images; [`docker-compose.yml`](docker-compose.yml) builds them from this checkout, with PostgreSQL 19 (`task docker:up`, with `POSTGRES_PASSWORD`, `JWT_SECRET` and `FORGESHELF_ADMIN_PASSWORD` set).
 
 The image tasks use Docker when available, Podman otherwise:
 
 - `task docker:build` builds both images. `CARGO_BUILD_JOBS` limits the parallel jobs of the release build.
-- `task docker:release` builds them, tags them with the version from `Cargo.toml` and `latest`, and pushes them.
+- `task docker:release` builds them, tags them with the version from `Cargo.toml` and `latest`, and pushes them (by hand; releases normally go through GitHub, below).
 - `task docker:smoke` builds them, starts `deploy/compose.sqlite.yml` with `podman-compose`, and checks the front, sign-in and the apt, rpm and F-Droid repositories through Caddy.
+
+### Releases
+
+[release-please](https://github.com/googleapis/release-please) keeps a release pull request open on GitHub, with the changelog written from the Conventional Commits merged into `main` and the version bumped in `Cargo.toml`, `Cargo.lock` and the `package.json` files. Merging it tags `vX.Y.Z`, publishes the GitHub release, and builds both images for amd64 and arm64 on native runners before pushing them to ghcr.io (`.github/workflows/release.yml`). Only `feat`, `fix` and `perf` commits, or a breaking change, lead to a release; `chore`, `ci`, `docs`, `test`, `refactor`, `build` and `style` commits do not.
+
+Dependencies are kept up to date by [Renovate](https://docs.renovatebot.com/), run every night by `.github/workflows/renovate.yml` with the shared `plopoyop/renovate-config` presets (`renovate.json`): Rust crates, web packages and devbox packages are grouped, and minor devbox and GitHub Actions updates merge on their own once CI passes. Updates of what ships (Rust crates in `[dependencies]`, web packages in `dependencies`, the runtime base images) are `fix(deps)` commits and lead to a patch release; every other update (devbox, GitHub Actions, dev dependencies, test and builder images) is a `chore` commit and leads to none.
+
+Both workflows run as the `forgeshelf-bot` GitHub App, so CI runs on the pull requests they open. They read the app ID from the `BOT_APP_ID` organization variable and its private key from the `BOT_PRIVATE_KEY` organization secret.
 
 ## License
 

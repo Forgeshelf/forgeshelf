@@ -28,7 +28,7 @@ services:
     build:
       context: "."
       dockerfile: "docker/http.Dockerfile"
-    image: "${DOCKER_HTTP_IMAGE:-git.plopoyop.me/clement/forgeshelf/forgeshelf-http}:${DOCKER_TAG:-local}"
+    image: "${DOCKER_HTTP_IMAGE:-ghcr.io/forgeshelf/forgeshelf-http}:${DOCKER_TAG:-local}"
     restart: "unless-stopped"
     depends_on:
       db:
@@ -59,7 +59,7 @@ services:
       dockerfile: "docker/web.Dockerfile"
       args:
         VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
-    image: "${DOCKER_WEB_IMAGE:-git.plopoyop.me/clement/forgeshelf/forgeshelf-web}:${DOCKER_TAG:-local}"
+    image: "${DOCKER_WEB_IMAGE:-ghcr.io/forgeshelf/forgeshelf-web}:${DOCKER_TAG:-local}"
     restart: "unless-stopped"
     depends_on:
       http:

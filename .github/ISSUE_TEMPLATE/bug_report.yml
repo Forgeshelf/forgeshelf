@@ -1,0 +1,41 @@
+name: "Bug report"
+description: "Something does not work as documented."
+labels: ["bug"]
+body:
+  - type: "textarea"
+    id: "what"
+    attributes:
+      label: "What happened"
+      description: "What you did, what you expected, and what happened instead."
+    validations:
+      required: true
+  - type: "textarea"
+    id: "reproduce"
+    attributes:
+      label: "How to reproduce"
+      description: "Steps, the source repository or package involved, and the client (apt, dnf, F-Droid…) if relevant."
+    validations:
+      required: true
+  - type: "input"
+    id: "version"
+    attributes:
+      label: "Version"
+      description: "Image tag or commit, e.g. v0.1.0."
+    validations:
+      required: true
+  - type: "dropdown"
+    id: "deployment"
+    attributes:
+      label: "Deployment"
+      options:
+        - "Docker / compose with SQLite"
+        - "Docker / compose with PostgreSQL"
+        - "Other"
+    validations:
+      required: true
+  - type: "textarea"
+    id: "logs"
+    attributes:
+      label: "Logs"
+      description: "Relevant server logs. Remove tokens and passwords."
+      render: "text"

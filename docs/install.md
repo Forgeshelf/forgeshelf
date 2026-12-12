@@ -19,8 +19,8 @@ Copy the file you chose, and the environment template, to the server:
 
 ```bash
 mkdir -p /srv/forgeshelf && cd /srv/forgeshelf
-curl -fsSLO https://git.plopoyop.me/clement/Forgeshelf/raw/branch/main/deploy/compose.sqlite.yml
-curl -fsSL https://git.plopoyop.me/clement/Forgeshelf/raw/branch/main/deploy/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/compose.sqlite.yml
+curl -fsSL https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/.env.example -o .env
 ```
 
 ## 2. Fill in `.env`

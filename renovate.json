@@ -1,0 +1,64 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>plopoyop/renovate-config",
+    ":maintainLockFilesMonthly"
+  ],
+  "packageRules": [
+    {
+      "description": "Rust toolchain: the devbox packages and the builder image move together",
+      "matchDepNames": ["rustc", "cargo", "clippy", "rustfmt", "docker.io/library/rust"],
+      "groupName": "Rust toolchain",
+      "groupSlug": "rust-toolchain"
+    },
+    {
+      "description": "One pull request for the minor and patch updates of the Rust crates",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Rust crates",
+      "groupSlug": "cargo-non-major"
+    },
+    {
+      "description": "One pull request for the minor and patch updates of the web packages",
+      "matchManagers": ["bun", "npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "web packages",
+      "groupSlug": "web-non-major"
+    },
+    {
+      "description": "Updates are tooling by default (devbox, GitHub Actions, dev dependencies, test and builder images): chore commits, which never trigger a release, even for a major update",
+      "matchPackageNames": ["*"],
+      "semanticCommitType": "chore",
+      "commitMessagePrefix": "{{semanticCommitType}}({{semanticCommitScope}}):"
+    },
+    {
+      "description": "Rust crates compiled into the server: fix commits, so a patch release ships them",
+      "matchManagers": ["cargo"],
+      "matchDepTypes": ["dependencies", "workspace.dependencies"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Web packages bundled into the interface: fix commits, so a patch release ships them",
+      "matchManagers": ["bun", "npm"],
+      "matchDepTypes": ["dependencies"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Runtime base images of the published images: fix commits, so a patch release ships them",
+      "matchManagers": ["dockerfile"],
+      "matchDepNames": ["docker.io/library/debian", "docker.io/library/caddy"],
+      "semanticCommitType": "fix"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Container images started by the Taskfile and the end-to-end scripts",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Taskfile\\.yml$/", "/^scripts/.+\\.ts$/"],
+      "matchStrings": [
+        "(?<depName>(?:docker\\.io|ghcr\\.io|quay\\.io)/[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}

@@ -16,7 +16,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "MPL-2.0"
 version = "0.1.0"
-repository = "https://git.plopoyop.me/clement/Forgeshelf"
+repository = "https://github.com/Forgeshelf/forgeshelf"
 
 [workspace.dependencies]
 # Internal crates
