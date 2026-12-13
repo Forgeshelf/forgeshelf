@@ -156,6 +156,12 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                     web::put().to(handlers::shelves::set_visibility),
                 )
                 .service(
+                    web::scope("/api-tokens")
+                        .route("", web::get().to(handlers::api_tokens::list))
+                        .route("", web::post().to(handlers::api_tokens::create))
+                        .route("/{id}", web::delete().to(handlers::api_tokens::revoke)),
+                )
+                .service(
                     web::scope("/read-tokens")
                         .route("", web::get().to(handlers::tokens::list))
                         .route("", web::post().to(handlers::tokens::create))

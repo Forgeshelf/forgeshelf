@@ -166,7 +166,7 @@ pub async fn create(
         "source {}/{} created by {}",
         source.owner,
         source.repo,
-        auth.0.username
+        auth.actor()
     );
     if let Some(trigger) = trigger
         && source.enabled
@@ -205,6 +205,7 @@ pub async fn update(
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     })?;
+    log::info!("source {id} updated by {}", auth.actor());
     Ok(web::Json(source.into()))
 }
 
@@ -222,7 +223,7 @@ pub async fn delete(
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     })?;
-    log::info!("source {id} deleted by {}", auth.0.username);
+    log::info!("source {id} deleted by {}", auth.actor());
     Ok(HttpResponse::NoContent().finish())
 }
 

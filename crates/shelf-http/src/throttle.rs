@@ -31,6 +31,18 @@ impl LoginThrottle {
         self.record_failure_at(account, address, Instant::now());
     }
 
+    /// `Err(wait)` when the address has too many recent failures: for
+    /// credentials tied to no account name (API tokens).
+    pub fn check_address(&self, address: &str) -> Result<(), Duration> {
+        self.check_keys(&[(address_key(address), PER_ADDRESS)], Instant::now())
+    }
+
+    /// A failure counted against the address only: a wrong API token locks
+    /// no account.
+    pub fn record_address_failure(&self, address: &str) {
+        self.record_at(&[address_key(address)], Instant::now());
+    }
+
     /// A successful login clears the account's failures (not the address').
     pub fn record_success(&self, account: &str) {
         self.lock().remove(&account_key(account));
@@ -41,13 +53,21 @@ impl LoginThrottle {
     }
 
     fn check_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
+        self.check_keys(
+            &[
+                (account_key(account), PER_ACCOUNT),
+                (address_key(address), PER_ADDRESS),
+            ],
+            now,
+        )
+    }
+
+    fn check_keys(&self, keys: &[(String, usize)], now: Instant) -> Result<(), Duration> {
         let mut map = self.lock();
         let mut wait = Duration::ZERO;
-        for (key, limit) in [
-            (account_key(account), PER_ACCOUNT),
-            (address_key(address), PER_ADDRESS),
-        ] {
-            if let Some(times) = map.get_mut(&key) {
+        for (key, limit) in keys {
+            let limit = *limit;
+            if let Some(times) = map.get_mut(key) {
                 prune(times, now);
                 if times.len() >= limit {
                     let oldest = times[times.len() - limit];
@@ -63,6 +83,10 @@ impl LoginThrottle {
     }
 
     fn record_failure_at(&self, account: &str, address: &str, now: Instant) {
+        self.record_at(&[account_key(account), address_key(address)], now);
+    }
+
+    fn record_at(&self, keys: &[String], now: Instant) {
         let mut map = self.lock();
         if map.len() >= MAX_KEYS {
             map.retain(|_, times| {
@@ -73,8 +97,8 @@ impl LoginThrottle {
                 map.clear();
             }
         }
-        for key in [account_key(account), address_key(address)] {
-            let times = map.entry(key).or_default();
+        for key in keys {
+            let times = map.entry(key.clone()).or_default();
             prune(times, now);
             times.push_back(now);
         }
@@ -137,5 +161,22 @@ mod tests {
         }
         t.record_success("admin");
         assert!(t.check_at("admin", "10.0.0.9", now).is_ok());
+    }
+
+    #[test]
+    fn address_failures_lock_the_address_but_no_account() {
+        let t = LoginThrottle::default();
+        for _ in 0..PER_ADDRESS {
+            assert!(t.check_address("10.0.0.1").is_ok());
+            t.record_address_failure("10.0.0.1");
+        }
+        assert!(t.check_address("10.0.0.1").is_err());
+        assert!(t.check_address("10.0.0.2").is_ok());
+        assert!(t.check("admin", "10.0.0.2").is_ok());
+        // Blank-name login failures do not reach token checks.
+        for _ in 0..PER_ACCOUNT {
+            t.record_failure("", "10.0.0.3");
+        }
+        assert!(t.check_address("10.0.0.4").is_ok());
     }
 }

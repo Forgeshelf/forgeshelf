@@ -78,6 +78,7 @@ pub struct CreatedView {
 }
 
 async fn require_maintain(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> {
+    auth.require_management()?;
     auth.require(rbac, &[Object::Instance], GrantLevel::Maintain)
         .await
 }

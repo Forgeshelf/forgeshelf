@@ -13,8 +13,9 @@ use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::{Object, Subject};
+use shelf_core::api_token::{API_TOKEN_PREFIX, ApiToken};
 use shelf_core::model::GrantLevel;
-use shelf_core::repository::UserRepository;
+use shelf_core::repository::{ApiTokenRepository, UserRepository};
 use shelf_core::user::User;
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
@@ -143,21 +144,73 @@ pub const SESSION_COOKIE: &str = "forgeshelf_session";
 /// without passing CORS, so a forged form or link is refused.
 pub const CSRF_HEADER: &str = "x-forgeshelf-csrf";
 
-/// The signed-in user of the request: the session cookie (web front), or
-/// `Authorization: Bearer <jwt>` (API clients). Disabled or deleted
-/// accounts are rejected.
+/// The signed-in user of the request: the session cookie (web front),
+/// `Authorization: Bearer <jwt>` (API clients), or `Authorization: Bearer
+/// fsa_…` (an API token, the second field). Disabled or deleted accounts
+/// are rejected, and so are the tokens they created.
 #[derive(Debug, Clone)]
-pub struct AuthUser(pub User);
+pub struct AuthUser(pub User, pub Option<ApiToken>);
 
 impl AuthUser {
     pub fn subject(&self) -> Subject {
         Subject::User(self.0.id)
     }
 
+    /// The API token behind the request, if any.
+    pub fn token(&self) -> Option<&ApiToken> {
+        self.1.as_ref()
+    }
+
+    /// Who acts, for the logs: `alice`, or `alice (token "ci-ansible")`.
+    pub fn actor(&self) -> String {
+        match &self.1 {
+            Some(token) => format!("{} (token {:?})", self.0.username, token.name),
+            None => self.0.username.clone(),
+        }
+    }
+
     /// Allow the request when the user is an instance admin, or holds
     /// `level` on any of `objects` (e.g. the source itself or the whole
     /// instance). Otherwise 403, whether the object exists or not.
+    ///
+    /// Through an API token, the token's scope must also hold `level` on
+    /// one of `objects`, whatever the account: an admin's token is limited
+    /// to its scope too.
     pub async fn require(
+        &self,
+        rbac: &Rbac,
+        objects: &[Object],
+        level: GrantLevel,
+    ) -> Result<(), ApiError> {
+        if let Some(token) = &self.1
+            && !token.covers(objects, level)
+        {
+            return Err(ApiError::forbidden());
+        }
+        self.require_account(rbac, objects, level).await
+    }
+
+    /// Refuse an API token unless its scope administers the whole
+    /// instance: tokens reach no token, account or grant management
+    /// otherwise, whatever their creator may do.
+    pub fn require_management(&self) -> Result<(), ApiError> {
+        match &self.1 {
+            Some(token) if !token.administers_instance() => Err(ApiError::forbidden()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse any API token: for what only a signed-in person may do.
+    pub fn require_session(&self) -> Result<(), ApiError> {
+        match self.1 {
+            Some(_) => Err(ApiError::forbidden()),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the account itself, ignoring any token scope, holds `level`
+    /// on one of `objects`.
+    pub async fn require_account(
         &self,
         rbac: &Rbac,
         objects: &[Object],
@@ -192,11 +245,28 @@ impl FromRequest for AuthUser {
             (None, cookie) => Ok(cookie),
         };
 
+        let address = settings
+            .as_ref()
+            .map(|s| crate::handlers::auth::client_address(req, s.trust_proxy))
+            .unwrap_or_default();
+        let throttle = req
+            .app_data::<web::Data<crate::throttle::LoginThrottle>>()
+            .cloned();
+
         Box::pin(async move {
             let (Some(settings), Some(repo)) = (settings, repo) else {
                 return Err(ApiError::Internal("auth is not configured".into()));
             };
             let token = token?;
+            if let Some(secret) = token.as_deref().filter(|t| t.starts_with(API_TOKEN_PREFIX)) {
+                return api_token_user(
+                    &repo,
+                    secret,
+                    &address,
+                    throttle.as_ref().map(|t| t.get_ref()),
+                )
+                .await;
+            }
             let user_id = token
                 .as_deref()
                 .and_then(|t| settings.verify(t))
@@ -206,9 +276,62 @@ impl FromRequest for AuthUser {
                 .await?
                 .filter(|u| !u.is_disabled())
                 .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
-            Ok(AuthUser(user))
+            Ok(AuthUser(user, None))
         })
     }
+}
+
+/// `last_used_at` of an API token is written at most this often.
+const TOUCH_EVERY_SECS: i64 = 60;
+
+/// The account behind an API token, with the token. An unknown, revoked or
+/// expired token, or one whose creator is disabled, is a 401 that counts
+/// against the client address only: no account is locked by it.
+async fn api_token_user(
+    repo: &SeaOrmRepository,
+    secret: &str,
+    address: &str,
+    throttle: Option<&crate::throttle::LoginThrottle>,
+) -> Result<AuthUser, ApiError> {
+    if let Some(throttle) = throttle
+        && let Err(wait) = throttle.check_address(address)
+    {
+        return Err(ApiError::TooManyRequests(
+            "too many failed authentication attempts, retry later".into(),
+            wait.as_secs(),
+        ));
+    }
+    let now = Utc::now();
+    let refused = || {
+        if let Some(throttle) = throttle {
+            throttle.record_address_failure(address);
+        }
+        ApiError::unauthorized("authentication required")
+    };
+    let Some(token) = repo
+        .find_api_token_by_hash(&crate::tokens::hash(secret))
+        .await?
+        .filter(|t| t.is_active(now))
+    else {
+        return Err(refused());
+    };
+    let Some(user) = repo
+        .find_user(token.created_by)
+        .await?
+        .filter(|u| !u.is_disabled())
+    else {
+        return Err(refused());
+    };
+    if token
+        .last_used_at
+        .is_none_or(|at| now - at >= Duration::seconds(TOUCH_EVERY_SECS))
+    {
+        // Best effort: a busy database must not fail the call.
+        if let Err(e) = repo.touch_api_token(token.id, now).await {
+            log::warn!("recording the use of API token {} failed: {e}", token.id);
+        }
+    }
+    Ok(AuthUser(user, Some(token)))
 }
 
 /// The session token of a request: bearer, else cookie.
