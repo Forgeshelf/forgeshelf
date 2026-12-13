@@ -23,7 +23,7 @@ RUN bun run --filter '@forgeshelf/web' build
 
 # Alpine builds for musl natively: the binary is static and runs on any
 # distribution, whatever its glibc. Same compiler as the devbox toolchain.
-FROM docker.io/library/rust:1.99-alpine AS builder
+FROM docker.io/library/rust:1.100-alpine AS builder
 
 RUN apk add --no-cache musl-dev binutils
 
