@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::access::{Grant, Object, ShelfAccess, TokenCreator};
+use crate::api_token::{ApiToken, NewApiToken};
 use crate::cache::CacheEntry;
 use crate::environment::{Environment, EnvironmentVersion, NewEnvironmentVersion};
 use crate::event::{Event, NewEvent};
@@ -292,6 +293,20 @@ pub trait ReadTokenRepository: Send + Sync {
     /// The shelves each token is limited to, by token id; tokens that read
     /// every shelf are absent.
     async fn read_token_shelves(&self) -> Result<std::collections::HashMap<Uuid, Vec<Uuid>>>;
+}
+
+#[async_trait]
+pub trait ApiTokenRepository: Send + Sync {
+    /// Store a token with its scope.
+    async fn create_api_token(&self, token: NewApiToken) -> Result<ApiToken>;
+    /// Tokens created by `created_by`, or every token with `None`; newest
+    /// first, revoked ones included.
+    async fn list_api_tokens(&self, created_by: Option<Uuid>) -> Result<Vec<ApiToken>>;
+    async fn find_api_token(&self, id: Uuid) -> Result<Option<ApiToken>>;
+    async fn find_api_token_by_hash(&self, token_hash: &str) -> Result<Option<ApiToken>>;
+    /// Mark revoked; keeps the first date. `NotFound` if unknown.
+    async fn revoke_api_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<ApiToken>;
+    async fn touch_api_token(&self, id: Uuid, at: DateTime<Utc>) -> Result<()>;
 }
 
 #[async_trait]
