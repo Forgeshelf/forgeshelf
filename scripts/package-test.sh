@@ -56,7 +56,7 @@ run() {
 run docker.io/library/debian:13 \
   "apt-get update -qq && apt-get install -y -qq curl >/dev/null" \
   "apt-get install -y -qq" "dpkg --remove forgeshelf" "$deb"
-run docker.io/library/ubuntu:24.04 \
+run docker.io/library/ubuntu:24.10 \
   "apt-get update -qq && apt-get install -y -qq curl >/dev/null" \
   "apt-get install -y -qq" "dpkg --remove forgeshelf" "$deb"
 run registry.fedoraproject.org/fedora:43 \
