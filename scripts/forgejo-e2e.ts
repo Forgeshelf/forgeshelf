@@ -316,7 +316,7 @@ try {
     await Bun.sleep(1000);
   }
   await run([
-    'podman', 'run', '--rm', '--network', 'host', 'docker.io/library/alpine:3.22', 'sh', '-euc',
+    'podman', 'run', '--rm', '--network', 'host', 'docker.io/library/alpine:3.25', 'sh', '-euc',
     `wget -qO /etc/apk/keys/${keyName}.rsa.pub ${API}/alpine/${keyName}.rsa.pub
      echo '${API}/alpine/stable' > /etc/apk/repositories
      apk update
