@@ -47,7 +47,7 @@ FROM docker.io/goreleaser/nfpm:v2.49.2 AS nfpm
 # A tarball for any distribution (the binary and the interface, to run with
 # FORGESHELF_WEB_DIR pointing to web/), and Debian and RPM packages with a
 # systemd service (packaging/).
-FROM docker.io/library/alpine:3.24 AS archive
+FROM docker.io/library/alpine:3.25 AS archive
 
 RUN apk add --no-cache tar
 COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm
