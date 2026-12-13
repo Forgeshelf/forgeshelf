@@ -182,6 +182,11 @@ pub async fn set_visibility(
         .parse()
         .map_err(|_| ApiError::bad_request("visibility must be public or private"))?;
     let shelf = repo.set_shelf_visibility(id, visibility).await?;
+    log::info!(
+        "shelf {id} made {} by {}",
+        visibility.as_str(),
+        auth.actor()
+    );
     crate::handlers::tokens::reload(&rbac, &repo).await?;
     Ok(web::Json(view(&repo, shelf).await?))
 }
@@ -266,6 +271,7 @@ pub async fn create(
     }
     let input = input(&repo, &body).await?;
     let shelf = repo.create_shelf(format, &slug, input).await?;
+    log::info!("shelf {} created by {}", shelf.id, auth.actor());
     tokens::reload(&rbac, &repo).await?;
     publish_now(&publisher, &shelf).await;
     Ok(HttpResponse::Created().json(view(&repo, shelf).await?))
@@ -332,6 +338,7 @@ pub async fn update(
         input
     };
     let shelf = repo.update_shelf(id, input).await?;
+    log::info!("shelf {id} updated by {}", auth.actor());
     tokens::reload(&rbac, &repo).await?;
     publish_now(&publisher, &shelf).await;
     Ok(web::Json(view(&repo, shelf).await?))
@@ -365,6 +372,7 @@ pub async fn delete(
         ));
     }
     repo.delete_shelf(id).await?;
+    log::info!("shelf {id} deleted by {}", auth.actor());
     tokens::reload(&rbac, &repo).await?;
     Ok(HttpResponse::NoContent().finish())
 }
@@ -444,6 +452,7 @@ pub async fn create_signing_key(
     .map_err(|e| ApiError::Internal(e.to_string()))?
     .map_err(ApiError::Internal)?;
     repo.save_shelf_signing_key(id, kind, key).await?;
+    log::info!("signing key of shelf {id} created by {}", auth.actor());
     publish_now(&publisher, &shelf).await;
     Ok(web::Json(view(&repo, shelf).await?))
 }
@@ -466,6 +475,7 @@ pub async fn delete_signing_key(
     .await?;
     let shelf = shelf_by_id(&repo, id).await?;
     repo.delete_shelf_signing_key(id).await?;
+    log::info!("signing key of shelf {id} deleted by {}", auth.actor());
     publish_now(&publisher, &shelf).await;
     Ok(web::Json(view(&repo, shelf).await?))
 }

@@ -134,6 +134,25 @@ describe('ForgeshelfClient', () => {
     expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual(['/api/v1/shelves', '/api/v1/signing-key']);
   });
 
+  it('manages API tokens', async () => {
+    const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
+    const client = new ForgeshelfClient({ fetchImpl });
+    const scopes = [{ object: 'source' as const, id: 's1', level: 'maintain' as const }];
+    await client.createApiToken('ci-ansible', scopes, 30);
+    await client.listApiTokens();
+    await client.revokeApiToken('t1');
+    const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
+    expect(calls).toEqual([
+      [
+        '/api/v1/api-tokens',
+        'POST',
+        JSON.stringify({ name: 'ci-ansible', scopes, expiresInDays: 30 }),
+      ],
+      ['/api/v1/api-tokens', 'GET', undefined],
+      ['/api/v1/api-tokens/t1', 'DELETE', undefined],
+    ]);
+  });
+
   it('manages read tokens and shelf visibility', async () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });

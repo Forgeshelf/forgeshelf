@@ -41,6 +41,8 @@ const allNav = [
     exact: true,
     visible: () => auth.canMaintainInstance,
   },
+  // Anyone signed in: a token never does more than its creator.
+  { to: { name: 'api-tokens' }, icon: 'mdi-api', label: 'nav.apiTokens', exact: true },
   {
     to: { name: 'notifications' },
     icon: 'mdi-bell-outline',

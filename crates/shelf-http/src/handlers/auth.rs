@@ -116,7 +116,7 @@ const BAD_CREDENTIALS: &str = "invalid username or password";
 
 /// The client address: the peer, or the address a trusted reverse proxy
 /// reports (`FORGESHELF_TRUSTED_PROXY`).
-fn client_address(req: &HttpRequest, trust_proxy: bool) -> String {
+pub(crate) fn client_address(req: &HttpRequest, trust_proxy: bool) -> String {
     let info = req.connection_info();
     let address = if trust_proxy {
         info.realip_remote_addr()

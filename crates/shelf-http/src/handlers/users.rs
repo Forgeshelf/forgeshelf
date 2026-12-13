@@ -175,6 +175,8 @@ pub async fn create(
     body: web::Json<CreateRequest>,
 ) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
+    // The new account has a password: a token must not open sessions.
+    auth.require_session()?;
     let body = body.into_inner();
     let username = body.username.trim().to_owned();
     check_username(&username)?;
@@ -197,6 +199,7 @@ pub async fn create(
             role: parse_role(&body.role)?,
         })
         .await?;
+    log::info!("user {} created by {}", user.username, auth.actor());
     Ok(HttpResponse::Created().json(view(user, &[])))
 }
 
@@ -235,7 +238,11 @@ pub async fn update(
         return Err(ApiError::bad_request("the last administrator must stay"));
     }
     let password_hash = match body.password {
-        Some(p) => Some(hash(p).await?),
+        // Setting a password opens a session: not for a token.
+        Some(p) => {
+            auth.require_session()?;
+            Some(hash(p).await?)
+        }
         None => None,
     };
     let user = repo
@@ -251,6 +258,7 @@ pub async fn update(
             Utc::now(),
         )
         .await?;
+    log::info!("user {} updated by {}", user.username, auth.actor());
     // A disabled or demoted user's read tokens lose access: permissions change.
     reload(&rbac, &repo).await?;
     let grants = repo.list_grants_with_origin().await?;
@@ -313,6 +321,7 @@ pub async fn set_grants(
     }
     let grants = wanted.into_values().collect();
     repo.replace_user_grants(id, grants, auth.0.id).await?;
+    log::info!("grants of user {id} replaced by {}", auth.actor());
     reload(&rbac, &repo).await?;
     let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
@@ -337,6 +346,8 @@ pub async fn link_identity(
     body: web::Json<IdentityRequest>,
 ) -> Result<web::Json<UserAdminView>, ApiError> {
     require_admin(&auth, &rbac).await?;
+    // The identity then signs in to the account: not for a token.
+    auth.require_session()?;
     let IdentityRequest { provider, subject } = body.into_inner();
     if !crate::handlers::group_rules::PROVIDERS.contains(&provider.as_str()) {
         return Err(ApiError::bad_request(
@@ -353,6 +364,11 @@ pub async fn link_identity(
             Some(ExternalIdentity { provider, subject }),
         )
         .await?;
+    log::info!(
+        "identity of user {} linked by {}",
+        user.username,
+        auth.actor()
+    );
     let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
 }
@@ -377,6 +393,11 @@ pub async fn unlink_identity(
         ));
     }
     let user = repo.link_external_identity(id, None).await?;
+    log::info!(
+        "identity of user {} unlinked by {}",
+        user.username,
+        auth.actor()
+    );
     let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
 }

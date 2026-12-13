@@ -1,5 +1,7 @@
 //! One sea-orm entity per table, as created by the migrations.
 
+pub mod api_token;
+pub mod api_token_scope;
 pub mod asset;
 pub mod blob;
 pub mod cache_entry;

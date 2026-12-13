@@ -4,6 +4,7 @@
 //! their own crates and depend on it.
 
 pub mod access;
+pub mod api_token;
 pub mod cache;
 pub mod environment;
 pub mod event;

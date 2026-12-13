@@ -159,6 +159,13 @@ pub async fn create(
         }
     };
     let rule = repo.create_group_rule(&body.provider, group, gives).await?;
+    log::info!(
+        "group rule {} ({} {}) created by {}",
+        rule.id,
+        rule.provider,
+        rule.group,
+        auth.actor()
+    );
     Ok(HttpResponse::Created().json(view(rule)))
 }
 
@@ -170,7 +177,9 @@ pub async fn delete(
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
-    if repo.delete_group_rule(id.into_inner()).await? {
+    let id = id.into_inner();
+    if repo.delete_group_rule(id).await? {
+        log::info!("group rule {id} deleted by {}", auth.actor());
         Ok(HttpResponse::NoContent().finish())
     } else {
         Err(ApiError::not_found("rule not found"))

@@ -12,8 +12,8 @@ use shelf_core::model::{
     TaskStatus, Visibility,
 };
 use shelf_persistence::entity::{
-    asset, cache_entry, forge, grant, package_meta, read_token, release, shelf, shelf_source,
-    snapshot, source, task, user,
+    api_token, api_token_scope, asset, cache_entry, forge, grant, package_meta, read_token,
+    release, shelf, shelf_source, snapshot, source, task, user,
 };
 use shelf_persistence::{Migrator, connect, run_migrations};
 use uuid::Uuid;
@@ -243,6 +243,30 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
         created_by: Set(Some(admin.id)),
         origin: sea_orm::ActiveValue::Set("local".into()),
         created_at: Set(now),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+
+    let api = api_token::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        name: Set("ci-ansible".into()),
+        token_hash: Set("c".repeat(64)),
+        created_by: Set(admin.id),
+        created_at: Set(now),
+        last_used_at: Set(None),
+        expires_at: Set(Some(now)),
+        revoked_at: Set(None),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+    api_token_scope::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        api_token_id: Set(api.id),
+        object_kind: Set(ObjectKind::Instance.as_str().into()),
+        object_id: Set(Uuid::nil()),
+        level: Set(GrantLevel::Maintain.as_str().into()),
     }
     .insert(conn)
     .await

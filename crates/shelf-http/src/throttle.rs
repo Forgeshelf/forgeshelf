@@ -31,6 +31,19 @@ impl LoginThrottle {
         self.record_failure_at(account, address, Instant::now());
     }
 
+    /// `Err(wait)` when the address sent too many wrong API tokens lately.
+    /// Kept apart from sign-in failures: a CI job looping on a revoked
+    /// token does not lock people out of signing in, nor the reverse.
+    pub fn check_api_token(&self, address: &str) -> Result<(), Duration> {
+        self.check_keys(&[(api_token_key(address), PER_ADDRESS)], Instant::now())
+    }
+
+    /// A wrong API token, counted against the address only: it locks no
+    /// account.
+    pub fn record_api_token_failure(&self, address: &str) {
+        self.record_at(&[api_token_key(address)], Instant::now());
+    }
+
     /// A successful login clears the account's failures (not the address').
     pub fn record_success(&self, account: &str) {
         self.lock().remove(&account_key(account));
@@ -41,13 +54,21 @@ impl LoginThrottle {
     }
 
     fn check_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
+        self.check_keys(
+            &[
+                (account_key(account), PER_ACCOUNT),
+                (address_key(address), PER_ADDRESS),
+            ],
+            now,
+        )
+    }
+
+    fn check_keys(&self, keys: &[(String, usize)], now: Instant) -> Result<(), Duration> {
         let mut map = self.lock();
         let mut wait = Duration::ZERO;
-        for (key, limit) in [
-            (account_key(account), PER_ACCOUNT),
-            (address_key(address), PER_ADDRESS),
-        ] {
-            if let Some(times) = map.get_mut(&key) {
+        for (key, limit) in keys {
+            let limit = *limit;
+            if let Some(times) = map.get_mut(key) {
                 prune(times, now);
                 if times.len() >= limit {
                     let oldest = times[times.len() - limit];
@@ -63,6 +84,10 @@ impl LoginThrottle {
     }
 
     fn record_failure_at(&self, account: &str, address: &str, now: Instant) {
+        self.record_at(&[account_key(account), address_key(address)], now);
+    }
+
+    fn record_at(&self, keys: &[String], now: Instant) {
         let mut map = self.lock();
         if map.len() >= MAX_KEYS {
             map.retain(|_, times| {
@@ -73,8 +98,8 @@ impl LoginThrottle {
                 map.clear();
             }
         }
-        for key in [account_key(account), address_key(address)] {
-            let times = map.entry(key).or_default();
+        for key in keys {
+            let times = map.entry(key.clone()).or_default();
             prune(times, now);
             times.push_back(now);
         }
@@ -89,6 +114,10 @@ fn prune(times: &mut VecDeque<Instant>, now: Instant) {
 
 fn account_key(account: &str) -> String {
     format!("account:{}", account.trim().to_lowercase())
+}
+
+fn api_token_key(address: &str) -> String {
+    format!("api-token:{address}")
 }
 
 fn address_key(address: &str) -> String {
@@ -137,5 +166,24 @@ mod tests {
         }
         t.record_success("admin");
         assert!(t.check_at("admin", "10.0.0.9", now).is_ok());
+    }
+
+    #[test]
+    fn wrong_api_tokens_lock_their_address_apart_from_sign_in() {
+        let t = LoginThrottle::default();
+        for _ in 0..PER_ADDRESS {
+            assert!(t.check_api_token("10.0.0.1").is_ok());
+            t.record_api_token_failure("10.0.0.1");
+        }
+        assert!(t.check_api_token("10.0.0.1").is_err());
+        assert!(t.check_api_token("10.0.0.2").is_ok());
+        // Neither accounts nor sign-in from that address are locked.
+        assert!(t.check("admin", "10.0.0.1").is_ok());
+        // And sign-in failures do not block tokens from their address.
+        for i in 0..PER_ADDRESS {
+            t.record_failure(&format!("user{i}"), "10.0.0.3");
+        }
+        assert!(t.check("someone", "10.0.0.3").is_err());
+        assert!(t.check_api_token("10.0.0.3").is_ok());
     }
 }

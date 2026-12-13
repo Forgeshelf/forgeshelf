@@ -8,6 +8,7 @@
     "sources": "Sources",
     "repositories": "Repositories",
     "tokens": "Read tokens",
+    "apiTokens": "API tokens",
     "settings": "Settings",
     "users": "Users",
     "tasks": "Tasks",
@@ -260,6 +261,28 @@
     "deletedRepository": "deleted repository",
     "externalLimit": "Your account comes from an identity provider: its tokens expire within {n} days.",
     "noRepository": "No repository any more (deleted)"
+  },
+  "apiTokens": {
+    "title": "API tokens",
+    "intro": "Automation (CI, Ansible, GitOps) calls the API with a token, without signing in: Authorization: Bearer fsa_…. A token does only what its scope allows, and never more than you can do at the time of the call.",
+    "empty": "No API token yet.",
+    "nameHint": "Who or what uses it, e.g. ci-ansible.",
+    "createdBy": "Created by",
+    "scope": "Scope",
+    "scopeHint": "What the token may do. It never manages tokens, accounts or grants unless given admin on the whole instance.",
+    "objectLabel": "On",
+    "object": {
+      "instance": "Instance",
+      "shelf": "Repository",
+      "source": "Source"
+    },
+    "addScope": "Add a grant",
+    "removeScope": "Remove this grant",
+    "deleted": "(deleted)",
+    "usage": "Send it as a header: curl -H \"Authorization: Bearer TOKEN\" https://HOST/api/v1/sources",
+    "revokeMessage": "Calls with “{name}” fail at once.",
+    "revoked": "API token “{name}” revoked.",
+    "nothingToDelegate": "You hold no grant to give a token: ask an administrator for one."
   },
   "errors": {
     "server": {

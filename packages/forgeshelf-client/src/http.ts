@@ -3,6 +3,9 @@ import type { FetchLike } from './fetch';
 import type {
   ActivityEvent,
   CacheStats,
+  ApiToken,
+  ApiTokenScope,
+  CreatedApiToken,
   CreatedReadToken,
   Environment,
   AuthProviders,
@@ -230,6 +233,24 @@ export class ForgeshelfClient {
 
   revokeReadToken(id: string): Promise<void> {
     return this.request<void>(`/api/v1/read-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** The caller's API tokens; every token for an instance admin. */
+  listApiTokens(): Promise<ApiToken[]> {
+    return this.request<ApiToken[]>('/api/v1/api-tokens');
+  }
+
+  /** The secret of the new token is in the answer, and nowhere else.
+   *  `expiresInDays`: counted on the server's clock; null for no expiry. */
+  createApiToken(name: string, scopes: ApiTokenScope[], expiresInDays: number | null): Promise<CreatedApiToken> {
+    return this.request<CreatedApiToken>('/api/v1/api-tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, scopes, expiresInDays }),
+    });
+  }
+
+  revokeApiToken(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/api-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   /** The configured forges, GitHub first. */

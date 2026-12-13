@@ -1,4 +1,4 @@
-//! Read tokens: generation, hashing, and the HTTP Basic credentials of
+//! Read and API tokens: generation, hashing, and the HTTP Basic credentials of
 //! package clients.
 
 use actix_web::HttpRequest;
@@ -8,18 +8,28 @@ use chrono::{Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use shelf_core::access::Subject;
+use shelf_core::api_token::API_TOKEN_PREFIX;
 use shelf_core::repository::{ReadTokenRepository, Result, UserRepository};
 use shelf_core::token::TOKEN_PREFIX;
 
 /// `last_used_at` is written at most this often per token.
 const TOUCH_EVERY_SECS: i64 = 60;
 
-/// A new random token: prefix + 32 random bytes in URL-safe base64.
+/// A new random read token: prefix + 32 random bytes in URL-safe base64.
 pub fn generate() -> String {
+    with_prefix(TOKEN_PREFIX)
+}
+
+/// A new random API token, made the same way with its own prefix.
+pub fn generate_api() -> String {
+    with_prefix(API_TOKEN_PREFIX)
+}
+
+fn with_prefix(prefix: &str) -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
     format!(
-        "{TOKEN_PREFIX}{}",
+        "{prefix}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
     )
 }
@@ -97,6 +107,8 @@ mod tests {
         assert_ne!(a, generate());
         assert_eq!(hash(&a).len(), 64);
         assert_eq!(hash(&a), hash(&a));
+        let api = generate_api();
+        assert!(api.starts_with("fsa_") && api.len() == 4 + 43);
     }
 
     #[test]

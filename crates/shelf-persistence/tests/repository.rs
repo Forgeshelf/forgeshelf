@@ -1850,3 +1850,99 @@ mod group_rules {
         assert_eq!(repo.list_grants().await.unwrap().len(), 1);
     }
 }
+
+mod api_tokens {
+    use chrono::Utc;
+    use shelf_core::access::Object;
+    use shelf_core::api_token::{ApiScope, NewApiToken};
+    use shelf_core::model::{GrantLevel, Role};
+    use shelf_core::repository::{
+        AccessRepository, ApiTokenRepository, PersistenceError, UserRepository,
+    };
+    use shelf_core::user::NewUser;
+
+    use super::repo;
+
+    fn user(name: &str) -> NewUser {
+        NewUser {
+            username: name.into(),
+            display_name: name.into(),
+            password_hash: "x".into(),
+            role: Role::User,
+        }
+    }
+
+    #[tokio::test]
+    async fn tokens_keep_their_scope_and_are_revoked() {
+        let repo = repo().await;
+        let (alice, bob) = (
+            repo.create_user(user("alice")).await.unwrap(),
+            repo.create_user(user("bob")).await.unwrap(),
+        );
+        let source = uuid::Uuid::now_v7();
+        let maintain = ApiScope {
+            object: Object::Source(source),
+            level: GrantLevel::Maintain,
+        };
+        let read = ApiScope {
+            object: Object::Instance,
+            level: GrantLevel::Read,
+        };
+        let token = repo
+            .create_api_token(NewApiToken {
+                name: "ci-ansible".into(),
+                created_by: alice.id,
+                token_hash: "h1".into(),
+                // The duplicate is stored once.
+                scopes: vec![read, maintain, read],
+                expires_at: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(token.scopes, [read, maintain]);
+        repo.create_api_token(NewApiToken {
+            name: "other".into(),
+            created_by: bob.id,
+            token_hash: "h2".into(),
+            scopes: vec![read],
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+
+        let found = repo.find_api_token_by_hash("h1").await.unwrap().unwrap();
+        assert_eq!(found, token);
+        assert_eq!(
+            repo.find_api_token(token.id).await.unwrap(),
+            Some(token.clone())
+        );
+        assert!(repo.find_api_token_by_hash("h3").await.unwrap().is_none());
+        // API tokens are no casbin subjects: no stored grant.
+        assert!(repo.list_grants().await.unwrap().is_empty());
+
+        assert_eq!(repo.list_api_tokens(None).await.unwrap().len(), 2);
+        let own = repo.list_api_tokens(Some(alice.id)).await.unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].scopes.len(), 2);
+
+        let at = Utc::now();
+        repo.touch_api_token(token.id, at).await.unwrap();
+        let touched = repo.find_api_token(token.id).await.unwrap().unwrap();
+        assert_eq!(touched.last_used_at.unwrap().timestamp(), at.timestamp());
+
+        let revoked = repo.revoke_api_token(token.id, at).await.unwrap();
+        assert!(revoked.revoked_at.is_some() && !revoked.is_active(Utc::now()));
+        assert_eq!(revoked.scopes.len(), 2);
+        let again = repo
+            .revoke_api_token(token.id, at + chrono::Duration::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(again.revoked_at, revoked.revoked_at, "first date kept");
+        assert_eq!(
+            repo.revoke_api_token(uuid::Uuid::now_v7(), at)
+                .await
+                .unwrap_err(),
+            PersistenceError::NotFound
+        );
+    }
+}

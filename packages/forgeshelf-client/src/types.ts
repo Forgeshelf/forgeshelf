@@ -246,6 +246,35 @@ export interface CreatedReadToken extends ReadToken {
   secret: string;
 }
 
+/** One grant of an API token's scope: a level on the instance, a shelf or
+ *  a source. */
+export interface ApiTokenScope {
+  object: GrantObject;
+  /** The shelf or source; absent for `instance`. */
+  id?: string;
+  level: GrantLevel;
+}
+
+/** An API token for automation (`/api/v1/api-tokens`), sent as
+ *  `Authorization: Bearer fsa_…`. */
+export interface ApiToken {
+  id: string;
+  name: string;
+  scopes: ApiTokenScope[];
+  createdBy: { id: string; username: string };
+  createdAt: string;
+  /** Null: never expires. */
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  active: boolean;
+}
+
+/** A new API token, with its secret: shown this once. */
+export interface CreatedApiToken extends ApiToken {
+  secret: string;
+}
+
 export type GrantObject = 'instance' | 'shelf' | 'source';
 
 /** A permission grant: a level on the whole instance, a shelf or a source. */
