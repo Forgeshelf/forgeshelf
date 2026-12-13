@@ -1,6 +1,7 @@
 //! Persistence: sea-orm entities, migrations and repository
 //! implementations for SQLite and PostgreSQL.
 
+mod api_tokens;
 mod cache_entries;
 pub mod db;
 pub mod entity;
