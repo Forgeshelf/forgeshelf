@@ -31,16 +31,17 @@ impl LoginThrottle {
         self.record_failure_at(account, address, Instant::now());
     }
 
-    /// `Err(wait)` when the address has too many recent failures: for
-    /// credentials tied to no account name (API tokens).
-    pub fn check_address(&self, address: &str) -> Result<(), Duration> {
-        self.check_keys(&[(address_key(address), PER_ADDRESS)], Instant::now())
+    /// `Err(wait)` when the address sent too many wrong API tokens lately.
+    /// Kept apart from sign-in failures: a CI job looping on a revoked
+    /// token does not lock people out of signing in, nor the reverse.
+    pub fn check_api_token(&self, address: &str) -> Result<(), Duration> {
+        self.check_keys(&[(api_token_key(address), PER_ADDRESS)], Instant::now())
     }
 
-    /// A failure counted against the address only: a wrong API token locks
-    /// no account.
-    pub fn record_address_failure(&self, address: &str) {
-        self.record_at(&[address_key(address)], Instant::now());
+    /// A wrong API token, counted against the address only: it locks no
+    /// account.
+    pub fn record_api_token_failure(&self, address: &str) {
+        self.record_at(&[api_token_key(address)], Instant::now());
     }
 
     /// A successful login clears the account's failures (not the address').
@@ -115,6 +116,10 @@ fn account_key(account: &str) -> String {
     format!("account:{}", account.trim().to_lowercase())
 }
 
+fn api_token_key(address: &str) -> String {
+    format!("api-token:{address}")
+}
+
 fn address_key(address: &str) -> String {
     format!("address:{address}")
 }
@@ -164,19 +169,21 @@ mod tests {
     }
 
     #[test]
-    fn address_failures_lock_the_address_but_no_account() {
+    fn wrong_api_tokens_lock_their_address_apart_from_sign_in() {
         let t = LoginThrottle::default();
         for _ in 0..PER_ADDRESS {
-            assert!(t.check_address("10.0.0.1").is_ok());
-            t.record_address_failure("10.0.0.1");
+            assert!(t.check_api_token("10.0.0.1").is_ok());
+            t.record_api_token_failure("10.0.0.1");
         }
-        assert!(t.check_address("10.0.0.1").is_err());
-        assert!(t.check_address("10.0.0.2").is_ok());
-        assert!(t.check("admin", "10.0.0.2").is_ok());
-        // Blank-name login failures do not reach token checks.
-        for _ in 0..PER_ACCOUNT {
-            t.record_failure("", "10.0.0.3");
+        assert!(t.check_api_token("10.0.0.1").is_err());
+        assert!(t.check_api_token("10.0.0.2").is_ok());
+        // Neither accounts nor sign-in from that address are locked.
+        assert!(t.check("admin", "10.0.0.1").is_ok());
+        // And sign-in failures do not block tokens from their address.
+        for i in 0..PER_ADDRESS {
+            t.record_failure(&format!("user{i}"), "10.0.0.3");
         }
-        assert!(t.check_address("10.0.0.4").is_ok());
+        assert!(t.check("someone", "10.0.0.3").is_err());
+        assert!(t.check_api_token("10.0.0.3").is_ok());
     }
 }

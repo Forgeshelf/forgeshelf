@@ -249,6 +249,7 @@ pub async fn poll(
         ));
     };
     trigger.request(id);
+    log::info!("poll of source {id} queued by {}", auth.actor());
     Ok(HttpResponse::Accepted().json(serde_json::json!({ "queued": true })))
 }
 

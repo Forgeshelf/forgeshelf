@@ -123,6 +123,8 @@ pub async fn create(
     body: web::Json<CreateRequest>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
+    // A read token would outlive the API token that made it.
+    auth.require_session()?;
     let body = body.into_inner();
     let name = body.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 100 {
@@ -160,6 +162,12 @@ pub async fn create(
             shelf_ids: body.shelf_ids.clone(),
         })
         .await?;
+    log::info!(
+        "read token {:?} ({}) created by {}",
+        token.name,
+        token.id,
+        auth.actor()
+    );
     reload(&rbac, &repo).await?;
     Ok(HttpResponse::Created().json(CreatedView {
         token: TokenView::new(token, body.shelf_ids.clone(), body.shelf_ids.is_empty()),
@@ -175,7 +183,13 @@ pub async fn revoke(
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    repo.revoke_read_token(id.into_inner(), Utc::now()).await?;
+    let token = repo.revoke_read_token(id.into_inner(), Utc::now()).await?;
+    log::info!(
+        "read token {:?} ({}) revoked by {}",
+        token.name,
+        token.id,
+        auth.actor()
+    );
     reload(&rbac, &repo).await?;
     Ok(HttpResponse::NoContent().finish())
 }

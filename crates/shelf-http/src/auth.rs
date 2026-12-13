@@ -239,10 +239,15 @@ impl FromRequest for AuthUser {
         let cookie = req.cookie(SESSION_COOKIE).map(|c| c.value().to_owned());
         // Safe methods change nothing: only the others need the CSRF header.
         let csrf_ok = req.method().is_safe() || req.headers().contains_key(CSRF_HEADER);
+        // API tokens come as a bearer only: one in the cookie is no session.
+        let api_token = bearer
+            .as_deref()
+            .filter(|t| t.starts_with(API_TOKEN_PREFIX))
+            .map(str::to_owned);
         let token = match (bearer, cookie) {
             (Some(bearer), _) => Ok(Some(bearer)),
             (None, Some(_)) if !csrf_ok => Err(ApiError::forbidden()),
-            (None, cookie) => Ok(cookie),
+            (None, cookie) => Ok(cookie.filter(|c| !c.starts_with(API_TOKEN_PREFIX))),
         };
 
         let address = settings
@@ -258,10 +263,10 @@ impl FromRequest for AuthUser {
                 return Err(ApiError::Internal("auth is not configured".into()));
             };
             let token = token?;
-            if let Some(secret) = token.as_deref().filter(|t| t.starts_with(API_TOKEN_PREFIX)) {
+            if let Some(secret) = api_token {
                 return api_token_user(
                     &repo,
-                    secret,
+                    &secret,
                     &address,
                     throttle.as_ref().map(|t| t.get_ref()),
                 )
@@ -293,18 +298,18 @@ async fn api_token_user(
     address: &str,
     throttle: Option<&crate::throttle::LoginThrottle>,
 ) -> Result<AuthUser, ApiError> {
-    if let Some(throttle) = throttle
-        && let Err(wait) = throttle.check_address(address)
-    {
-        return Err(ApiError::TooManyRequests(
-            "too many failed authentication attempts, retry later".into(),
-            wait.as_secs(),
-        ));
-    }
     let now = Utc::now();
+    // Only failures are throttled: a valid token always gets through, even
+    // from an address that sent wrong ones.
     let refused = || {
         if let Some(throttle) = throttle {
-            throttle.record_address_failure(address);
+            if let Err(wait) = throttle.check_api_token(address) {
+                return ApiError::TooManyRequests(
+                    "too many failed authentication attempts, retry later".into(),
+                    wait.as_secs(),
+                );
+            }
+            throttle.record_api_token_failure(address);
         }
         ApiError::unauthorized("authentication required")
     };

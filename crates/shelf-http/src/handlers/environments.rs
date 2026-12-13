@@ -170,6 +170,12 @@ pub async fn create(
         .parse()
         .map_err(|_| ApiError::bad_request("channel must be stable or prerelease"))?;
     let env = repo.create_environment(shelf.id, &name, channel).await?;
+    log::info!(
+        "environment {} of shelf {} created by {}",
+        env.name,
+        shelf.id,
+        auth.actor()
+    );
     match publisher
         .promote(&shelf, &env, Some(auth.0.id), Utc::now())
         .await
@@ -200,6 +206,12 @@ pub async fn promote(
         .promote(&shelf, &env, Some(auth.0.id), Utc::now())
         .await
         .map_err(publish_error)?;
+    log::info!(
+        "environment {} of shelf {} promoted by {}",
+        env.name,
+        shelf.id,
+        auth.actor()
+    );
     Ok(web::Json(view(&repo, env).await?))
 }
 
@@ -223,6 +235,12 @@ pub async fn rollback(
         .rollback(&shelf, &env, Some(auth.0.id), Utc::now())
         .await
         .map_err(publish_error)?;
+    log::info!(
+        "environment {} of shelf {} rolled back by {}",
+        env.name,
+        shelf.id,
+        auth.actor()
+    );
     Ok(web::Json(view(&repo, env).await?))
 }
 
@@ -241,5 +259,11 @@ pub async fn delete(
     )
     .await?;
     repo.delete_environment(env.id).await?;
+    log::info!(
+        "environment {} of shelf {} deleted by {}",
+        env.name,
+        shelf.id,
+        auth.actor()
+    );
     Ok(HttpResponse::NoContent().finish())
 }

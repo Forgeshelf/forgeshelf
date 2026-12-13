@@ -456,10 +456,16 @@ async fn creation_checks_the_request_and_revocation_its_owner() {
 }
 
 #[actix_web::test]
-async fn wrong_tokens_lock_no_account_but_slow_the_address() {
+async fn wrong_tokens_slow_their_address_but_lock_nothing_else() {
     let repo = common::repo().await;
-    common::create_user(&repo, "admin", Role::Admin).await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
     let app = common::app(repo.clone()).await;
+    let valid = create(
+        &app,
+        &admin,
+        json!([{"object": "instance", "level": "read"}]),
+    )
+    .await;
     for _ in 0..shelf_http::throttle::PER_ADDRESS {
         assert_eq!(
             status(&app, Method::GET, "/api/v1/sources", "fsa_wrong", None).await,
@@ -470,12 +476,140 @@ async fn wrong_tokens_lock_no_account_but_slow_the_address() {
         status(&app, Method::GET, "/api/v1/sources", "fsa_wrong", None).await,
         429
     );
-    // The account itself is not locked: its password still signs in from
-    // another address.
+    // A valid token from the same address still gets through.
+    assert_eq!(
+        status(&app, Method::GET, "/api/v1/sources", &valid, None).await,
+        200
+    );
+    // Nor are the account or sign-in from that address locked.
     let login = test::TestRequest::post()
         .uri("/api/v1/auth/login")
-        .peer_addr("10.0.0.9:4242".parse().unwrap())
         .set_json(json!({"username": "admin", "password": common::PASSWORD}))
         .to_request();
     assert_eq!(test::call_service(&app, login).await.status(), 200);
+}
+
+#[actix_web::test]
+async fn an_admin_token_gets_no_lasting_credential() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let ops = common::create_user(&repo, "ops", Role::User).await;
+    let app = common::app(repo.clone()).await;
+    let root = create(
+        &app,
+        &admin,
+        json!([{"object": "instance", "level": "admin"}]),
+    )
+    .await;
+    let account = format!("/api/v1/users/{}", ops.id);
+
+    for (method, uri, body) in [
+        // A read token would outlive the API token.
+        (
+            Method::POST,
+            "/api/v1/read-tokens".to_owned(),
+            json!({"name": "x"}),
+        ),
+        // A password or an identity opens a session.
+        (
+            Method::POST,
+            "/api/v1/users".to_owned(),
+            json!({"username": "eve", "password": "a long enough password", "role": "admin"}),
+        ),
+        (
+            Method::PUT,
+            account.clone(),
+            json!({"displayName": "ops", "role": "user", "disabled": false, "password": "a long enough password"}),
+        ),
+        (
+            Method::PUT,
+            format!("{account}/identity"),
+            json!({"provider": "oidc", "subject": "eve"}),
+        ),
+    ] {
+        assert_eq!(
+            status(&app, method.clone(), &uri, &root, Some(body)).await,
+            403,
+            "{method} {uri}"
+        );
+    }
+    // What leaves no credential stays possible with that scope.
+    assert_eq!(
+        status(
+            &app,
+            Method::PUT,
+            &account,
+            &root,
+            Some(json!({"displayName": "Ops", "role": "user", "disabled": false}))
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        status(&app, Method::GET, "/api/v1/read-tokens", &root, None).await,
+        200
+    );
+}
+
+#[actix_web::test]
+async fn tokens_come_as_a_bearer_only() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let secret = create(
+        &app,
+        &admin,
+        json!([{"object": "instance", "level": "read"}]),
+    )
+    .await;
+    let cookie = test::TestRequest::get()
+        .uri("/api/v1/sources")
+        .cookie(actix_web::cookie::Cookie::new(
+            shelf_http::auth::SESSION_COOKIE,
+            secret.clone(),
+        ))
+        .to_request();
+    assert_eq!(test::call_service(&app, cookie).await.status(), 401);
+}
+
+#[actix_web::test]
+async fn expiry_is_a_date_or_a_number_of_days() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let scopes = json!([{"object": "instance", "level": "read"}]);
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/api-tokens",
+            &admin,
+            Some(json!({"name": "ci", "scopes": scopes, "expiresInDays": 30})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let body: Value = test::read_body_json(resp).await;
+    let at = chrono::DateTime::parse_from_rfc3339(body["expiresAt"].as_str().unwrap()).unwrap();
+    let days = (at.with_timezone(&Utc) - Utc::now()).num_hours();
+    assert!((29 * 24..=30 * 24).contains(&days), "{days} hours");
+    let at = (Utc::now() + Duration::days(1)).to_rfc3339();
+    for body in [
+        json!({"name": "x", "scopes": scopes, "expiresInDays": 0}),
+        json!({"name": "x", "scopes": scopes, "expiresInDays": 4_000_000_000u32}),
+        json!({"name": "x", "scopes": scopes, "expiresInDays": 3, "expiresAt": at}),
+    ] {
+        assert_eq!(
+            status(
+                &app,
+                Method::POST,
+                "/api/v1/api-tokens",
+                &admin,
+                Some(body.clone())
+            )
+            .await,
+            400,
+            "{body}"
+        );
+    }
 }

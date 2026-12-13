@@ -262,6 +262,11 @@ pub async fn create(
     require_maintain(&auth, &rbac).await?;
     let input = validate(&repo, body.into_inner(), None).await?;
     let channel = repo.create_channel(input).await?;
+    log::info!(
+        "notification channel {} created by {}",
+        channel.id,
+        auth.actor()
+    );
     Ok(HttpResponse::Created().json(ChannelView::from(channel)))
 }
 
@@ -280,7 +285,9 @@ pub async fn update(
         .await?
         .ok_or_else(|| ApiError::not_found("channel not found"))?;
     let input = validate(&repo, body.into_inner(), Some(&existing.input.target)).await?;
-    Ok(web::Json(repo.update_channel(id, input).await?.into()))
+    let channel = repo.update_channel(id, input).await?;
+    log::info!("notification channel {id} updated by {}", auth.actor());
+    Ok(web::Json(channel.into()))
 }
 
 /// `DELETE /api/v1/notifications/{id}`: 204.
@@ -291,7 +298,9 @@ pub async fn delete(
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    repo.delete_channel(id.into_inner()).await?;
+    let id = id.into_inner();
+    repo.delete_channel(id).await?;
+    log::info!("notification channel {id} deleted by {}", auth.actor());
     Ok(HttpResponse::NoContent().finish())
 }
 

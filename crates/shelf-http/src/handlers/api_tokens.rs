@@ -117,8 +117,10 @@ impl TokenView {
 pub struct CreateRequest {
     name: String,
     scopes: Vec<ScopeView>,
-    /// None: never expires.
+    /// When it expires; with neither this nor `expires_in_days`, never.
     expires_at: Option<DateTime<Utc>>,
+    /// Or: in how many days, counted on the server's clock.
+    expires_in_days: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -196,13 +198,26 @@ pub async fn create(
         .collect::<Result<Vec<_>, _>>()?;
 
     let now = Utc::now();
-    if body.expires_at.is_some_and(|at| at <= now) {
+    let expires_at = match (body.expires_at, body.expires_in_days) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::bad_request(
+                "set expiresAt or expiresInDays, not both",
+            ));
+        }
+        (_, Some(0)) => return Err(ApiError::bad_request("expiresInDays must be at least 1")),
+        // Checked first: a huge count would overflow the date.
+        (_, Some(days)) if i64::from(days) > MAX_EXPIRY_DAYS => {
+            return Err(ApiError::bad_request(format!(
+                "expiresInDays must be at most {MAX_EXPIRY_DAYS}"
+            )));
+        }
+        (_, Some(days)) => Some(now + Duration::days(i64::from(days))),
+        (at, None) => at,
+    };
+    if expires_at.is_some_and(|at| at <= now) {
         return Err(ApiError::bad_request("expiresAt must be in the future"));
     }
-    if body
-        .expires_at
-        .is_some_and(|at| at > now + Duration::days(MAX_EXPIRY_DAYS))
-    {
+    if expires_at.is_some_and(|at| at > now + Duration::days(MAX_EXPIRY_DAYS)) {
         return Err(ApiError::bad_request(format!(
             "expiresAt must be within {MAX_EXPIRY_DAYS} days"
         )));
@@ -211,9 +226,7 @@ pub async fn create(
     // accounts must expire.
     let max = settings.external_token_max_days;
     if auth.0.external.is_some()
-        && body
-            .expires_at
-            .is_none_or(|at| at > now + Duration::days(i64::from(max)))
+        && expires_at.is_none_or(|at| at > now + Duration::days(i64::from(max)))
     {
         return Err(ApiError::bad_request(format!(
             "accounts from an identity provider create tokens expiring within {max} days"
@@ -244,7 +257,7 @@ pub async fn create(
             created_by: auth.0.id,
             token_hash: crate::tokens::hash(&secret),
             scopes,
-            expires_at: body.expires_at,
+            expires_at,
         })
         .await?;
     log::info!(
