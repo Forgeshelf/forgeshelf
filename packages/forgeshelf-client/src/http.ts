@@ -241,11 +241,11 @@ export class ForgeshelfClient {
   }
 
   /** The secret of the new token is in the answer, and nowhere else.
-   *  `expiresAt`: an ISO 8601 date, or null for no expiry. */
-  createApiToken(name: string, scopes: ApiTokenScope[], expiresAt: string | null): Promise<CreatedApiToken> {
+   *  `expiresInDays`: counted on the server's clock; null for no expiry. */
+  createApiToken(name: string, scopes: ApiTokenScope[], expiresInDays: number | null): Promise<CreatedApiToken> {
     return this.request<CreatedApiToken>('/api/v1/api-tokens', {
       method: 'POST',
-      body: JSON.stringify({ name, scopes, expiresAt }),
+      body: JSON.stringify({ name, scopes, expiresInDays }),
     });
   }
 

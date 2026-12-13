@@ -138,7 +138,7 @@ describe('ForgeshelfClient', () => {
     const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})));
     const client = new ForgeshelfClient({ fetchImpl });
     const scopes = [{ object: 'source' as const, id: 's1', level: 'maintain' as const }];
-    await client.createApiToken('ci-ansible', scopes, '2027-01-01T00:00:00.000Z');
+    await client.createApiToken('ci-ansible', scopes, 30);
     await client.listApiTokens();
     await client.revokeApiToken('t1');
     const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
@@ -146,7 +146,7 @@ describe('ForgeshelfClient', () => {
       [
         '/api/v1/api-tokens',
         'POST',
-        JSON.stringify({ name: 'ci-ansible', scopes, expiresAt: '2027-01-01T00:00:00.000Z' }),
+        JSON.stringify({ name: 'ci-ansible', scopes, expiresInDays: 30 }),
       ],
       ['/api/v1/api-tokens', 'GET', undefined],
       ['/api/v1/api-tokens/t1', 'DELETE', undefined],

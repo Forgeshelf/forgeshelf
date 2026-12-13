@@ -91,16 +91,10 @@ describe('ApiTokensView', () => {
     await wrapper.get('[data-test="create-api-token"]').trigger('click');
     await wrapper.get('[data-test="api-token-name"] input').setValue(' ci ');
     list.mockResolvedValue([token('ci')]);
-    const before = Date.now();
     await wrapper.get('form').trigger('submit');
     await flushPromises();
-    expect(create).toHaveBeenCalledTimes(1);
-    const [name, scopes, expiresAt] = create.mock.calls[0];
-    expect(name).toBe('ci');
-    expect(scopes).toEqual([{ object: 'instance', level: 'read' }]);
-    // 90 days by default.
-    const days = (Date.parse(expiresAt!) - before) / 86_400_000;
-    expect(Math.round(days)).toBe(90);
+    // 90 days by default, counted by the server.
+    expect(create).toHaveBeenCalledWith('ci', [{ object: 'instance', level: 'read' }], 90);
 
     expect(wrapper.get('[data-test="api-token-secret"]').text()).toBe('fsa_secret');
     expect(wrapper.find('[persistent="true"]').exists()).toBe(true);
@@ -128,5 +122,49 @@ describe('ApiTokensView', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('offers a user without instance grant only what they hold', async () => {
+    vi.spyOn(client, 'listApiTokens').mockResolvedValue([]);
+    const shelves = vi.spyOn(client, 'listShelves');
+    const getSource = vi.spyOn(client, 'getSource').mockResolvedValue({ id: 's', owner: 'cli', repo: 'cli' } as never);
+    const create = vi.spyOn(client, 'createApiToken').mockResolvedValue({ ...token('ci'), secret: 'fsa_x' });
+    const wrapper = await mountView({ instance: null, sources: { s: 'maintain' } });
+    // The lists need the instance: not even asked for.
+    expect(shelves).not.toHaveBeenCalled();
+    expect(getSource).toHaveBeenCalledWith('s');
+    await wrapper.get('[data-test="create-api-token"]').trigger('click');
+    const vm = wrapper.vm as unknown as {
+      objects: string[];
+      rows: { object: string; id: string | null; level: string }[];
+      targets: (o: string) => { value: string; title: string }[];
+      levels: (r: unknown) => string[];
+    };
+    expect(vm.objects).toEqual(['source']);
+    expect(vm.rows).toEqual([{ object: 'source', id: null, level: 'read' }]);
+    expect(vm.targets('source')).toEqual([{ value: 's', title: 'cli/cli' }]);
+    // Before a target is picked, the levels held on any source.
+    expect(vm.levels(vm.rows[0])).toEqual(['read', 'maintain']);
+    vm.rows[0].id = 's';
+    expect(vm.levels(vm.rows[0])).toEqual(['read', 'maintain']);
+    vm.rows[0].level = 'maintain';
+    await wrapper.get('[data-test="api-token-name"] input').setValue('ci');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith('ci', [{ object: 'source', id: 's', level: 'maintain' }], 90);
+  });
+
+  it('shows a shelf by its id when the user cannot list shelves', async () => {
+    vi.spyOn(client, 'listApiTokens').mockResolvedValue([token('ci', { scopes: [{ object: 'shelf', id: 'x1', level: 'read' }] })]);
+    const wrapper = await mountView({ instance: null, shelves: { x1: 'read' } });
+    expect(wrapper.get('[data-test="api-token-ci"] [data-test="api-token-scope"]').text()).toBe('Repository x1: Read');
+  });
+
+  it('says so when there is nothing to give', async () => {
+    vi.spyOn(client, 'listApiTokens').mockResolvedValue([]);
+    const wrapper = await mountView({ instance: null });
+    await wrapper.get('[data-test="create-api-token"]').trigger('click');
+    expect(wrapper.find('[data-test="nothing-to-delegate"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="save-api-token"]').attributes('disabled')).toBeDefined();
   });
 });

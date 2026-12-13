@@ -281,7 +281,8 @@
     "deleted": "(deleted)",
     "usage": "Send it as a header: curl -H \"Authorization: Bearer TOKEN\" https://HOST/api/v1/sources",
     "revokeMessage": "Calls with “{name}” fail at once.",
-    "revoked": "API token “{name}” revoked."
+    "revoked": "API token “{name}” revoked.",
+    "nothingToDelegate": "You hold no grant to give a token: ask an administrator for one."
   },
   "errors": {
     "server": {

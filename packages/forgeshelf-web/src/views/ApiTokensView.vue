@@ -40,8 +40,37 @@ const confirmOpen = ref(false);
 const revoking = ref(false);
 
 const EXPIRIES: (number | null)[] = [30, 90, 365, null];
-const OBJECTS: GrantObject[] = ['instance', 'shelf', 'source'];
 const LEVELS: GrantLevel[] = ['read', 'maintain', 'admin'];
+
+/** What the signed-in user holds: a token can be given nothing more. An
+ *  instance admin holds everything. */
+const perms = computed(() => {
+  const p = auth.user?.permissions;
+  return {
+    instance: auth.isAdmin ? ('admin' as GrantLevel) : (p?.instance ?? null),
+    shelves: p?.shelves ?? {},
+    sources: p?.sources ?? {},
+  };
+});
+const objects = computed<GrantObject[]>(() => {
+  const p = perms.value;
+  if (p.instance) return ['instance', 'shelf', 'source'];
+  const out: GrantObject[] = [];
+  if (Object.keys(p.shelves).length) out.push('shelf');
+  if (Object.keys(p.sources).length) out.push('source');
+  return out;
+});
+
+/** Levels the user may give on `row`: up to what they hold there, or on the
+ *  whole instance. */
+function levels(row: ScopeRow): GrantLevel[] {
+  const p = perms.value;
+  const held = row.object === 'shelf' ? p.shelves : row.object === 'source' ? p.sources : {};
+  // No target yet: the best held on any object of that kind.
+  const own = row.id ? [held[row.id]] : Object.values(held);
+  const best = [p.instance, ...own].reduce<number>((max, l) => (l ? Math.max(max, LEVELS.indexOf(l)) : max), -1);
+  return LEVELS.slice(0, best + 1);
+}
 
 /** Accounts from an identity provider: tokens must expire within a limit. */
 const maxDays = computed(() => auth.user?.tokenMaxDays ?? null);
@@ -68,8 +97,15 @@ async function load() {
   loadError.value = null;
   try {
     tokens.value = await client.listApiTokens();
-    shelves.value = await client.listShelves().catch(() => []);
-    sources.value = await client.listSources().catch(() => []);
+    if (perms.value.instance) {
+      shelves.value = await client.listShelves().catch(() => []);
+      sources.value = await client.listSources().catch(() => []);
+    } else {
+      // The lists need a grant on the whole instance: fetch the user's
+      // sources one by one. Shelves have no such route and show their id.
+      const own = await Promise.all(Object.keys(perms.value.sources).map((id) => client.getSource(id).catch(() => null)));
+      sources.value = own.filter((s): s is Source => s !== null);
+    }
   } catch (e) {
     loadError.value = errorMessage(e, t);
   } finally {
@@ -81,19 +117,37 @@ onMounted(load);
 function openCreate() {
   name.value = '';
   expiry.value = defaultExpiry();
-  rows.value = [{ object: 'instance', id: null, level: 'read' }];
+  rows.value = objects.value.length ? [{ object: objects.value[0], id: null, level: 'read' }] : [];
   createError.value = null;
   created.value = null;
   createOpen.value = true;
 }
 
 function addRow() {
-  rows.value.push({ object: 'source', id: null, level: 'maintain' });
+  const object = objects.value.includes('source') ? 'source' : objects.value[0];
+  if (object) rows.value.push({ object, id: null, level: 'read' });
+}
+
+/** A level the row's new target does not allow falls back to the highest
+ *  it does. */
+function clampLevel(row: ScopeRow) {
+  const allowed = levels(row);
+  if (!allowed.includes(row.level)) row.level = allowed[allowed.length - 1] ?? 'read';
 }
 
 function targets(object: GrantObject): { value: string; title: string }[] {
-  if (object === 'shelf') return shelves.value.map((s) => ({ value: s.id, title: shelfLabel(s) }));
-  if (object === 'source') return sources.value.map((s) => ({ value: s.id, title: `${s.owner}/${s.repo}` }));
+  const p = perms.value;
+  if (object === 'shelf') {
+    if (p.instance) return shelves.value.map((s) => ({ value: s.id, title: shelfLabel(s) }));
+    return Object.keys(p.shelves).map((id) => {
+      const s = shelves.value.find((x) => x.id === id);
+      return { value: id, title: s ? shelfLabel(s) : id };
+    });
+  }
+  if (object === 'source') {
+    const own = p.instance ? sources.value : sources.value.filter((s) => s.id in p.sources);
+    return own.map((s) => ({ value: s.id, title: `${s.owner}/${s.repo}` }));
+  }
   return [];
 }
 
@@ -103,9 +157,9 @@ async function create() {
   const scopes: ApiTokenScope[] = rows.value.map((r) =>
     r.object === 'instance' ? { object: r.object, level: r.level } : { object: r.object, id: r.id!, level: r.level },
   );
-  const expiresAt = expiry.value === null ? null : new Date(Date.now() + expiry.value * 86_400_000).toISOString();
   try {
-    created.value = await client.createApiToken(name.value.trim(), scopes, expiresAt);
+    // In days: counted on the server's clock, whatever the browser's.
+    created.value = await client.createApiToken(name.value.trim(), scopes, expiry.value);
     await load();
   } catch (e) {
     createError.value = errorMessage(e, t);
@@ -165,8 +219,11 @@ function scopeLabel(scope: ApiTokenScope): string {
     scope.object === 'shelf'
       ? shelves.value.find((s) => s.id === scope.id)
       : sources.value.find((s) => s.id === scope.id);
+  // Without the instance lists, an unknown shelf is no proof of deletion.
   const label = !target
-    ? t('apiTokens.deleted')
+    ? perms.value.instance
+      ? t('apiTokens.deleted')
+      : scope.id!
     : 'owner' in target
       ? `${target.owner}/${target.repo}`
       : shelfLabel(target as Shelf);
@@ -271,16 +328,22 @@ function date(iso: string | null, fallback: string): string {
           />
           <div class="text-subtitle-2 mb-1">{{ t('apiTokens.scope') }}</div>
           <p class="text-body-2 text-medium-emphasis mb-3">{{ t('apiTokens.scopeHint') }}</p>
+          <v-alert v-if="!objects.length" type="info" variant="tonal" class="mb-3" data-test="nothing-to-delegate">
+            {{ t('apiTokens.nothingToDelegate') }}
+          </v-alert>
           <div v-for="(row, i) in rows" :key="i" class="d-flex flex-wrap align-center ga-2 mb-2" :data-test="`scope-${i}`">
             <v-select
               v-model="row.object"
-              :items="OBJECTS.map((o) => ({ value: o, title: t(`apiTokens.object.${o}`) }))"
+              :items="objects.map((o) => ({ value: o, title: t(`apiTokens.object.${o}`) }))"
               :label="t('apiTokens.objectLabel')"
               density="compact"
               hide-details
               style="max-width: 150px"
               data-test="scope-object"
-              @update:model-value="row.id = null"
+              @update:model-value="
+                row.id = null;
+                clampLevel(row);
+              "
             />
             <v-autocomplete
               v-if="row.object !== 'instance'"
@@ -292,11 +355,12 @@ function date(iso: string | null, fallback: string): string {
               class="flex-grow-1"
               style="min-width: 180px"
               data-test="scope-target"
+              @update:model-value="clampLevel(row)"
             />
             <v-spacer v-else />
             <v-select
               v-model="row.level"
-              :items="LEVELS.map((l) => ({ value: l, title: t(`users.level.${l}`) }))"
+              :items="levels(row).map((l) => ({ value: l, title: t(`users.level.${l}`) }))"
               :label="t('users.levelLabel')"
               density="compact"
               hide-details
@@ -312,7 +376,7 @@ function date(iso: string | null, fallback: string): string {
               @click="rows.splice(i, 1)"
             />
           </div>
-          <v-btn variant="text" prepend-icon="mdi-plus" size="small" data-test="add-scope" @click="addRow">
+          <v-btn v-if="objects.length" variant="text" prepend-icon="mdi-plus" size="small" data-test="add-scope" @click="addRow">
             {{ t('apiTokens.addScope') }}
           </v-btn>
         </v-card-text>

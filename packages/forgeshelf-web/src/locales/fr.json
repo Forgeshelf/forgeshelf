@@ -281,7 +281,8 @@
     "deleted": "(supprimé)",
     "usage": "À envoyer en en-tête : curl -H \"Authorization: Bearer TOKEN\" https://HÔTE/api/v1/sources",
     "revokeMessage": "Les appels avec « {name} » échouent aussitôt.",
-    "revoked": "Jeton d'API « {name} » révoqué."
+    "revoked": "Jeton d'API « {name} » révoqué.",
+    "nothingToDelegate": "Vous n'avez aucun droit à confier à un jeton : demandez-en un à un administrateur."
   },
   "errors": {
     "server": {
