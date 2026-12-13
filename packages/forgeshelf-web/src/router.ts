@@ -30,6 +30,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'sources', name: 'sources', component: () => import('@/views/SourcesView.vue') },
       { path: 'repositories', name: 'repositories', component: () => import('@/views/RepositoriesView.vue') },
       { path: 'tokens', name: 'tokens', component: () => import('@/views/TokensView.vue') },
+      { path: 'api-tokens', name: 'api-tokens', component: () => import('@/views/ApiTokensView.vue') },
       { path: 'cache', name: 'cache', component: () => import('@/views/CacheView.vue') },
       { path: 'notifications', name: 'notifications', component: () => import('@/views/NotificationsView.vue') },
       { path: 'tasks', name: 'tasks', component: () => import('@/views/TasksView.vue') },

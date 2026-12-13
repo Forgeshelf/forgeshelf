@@ -1,5 +1,8 @@
 export type {
   ActivityEvent,
+  ApiToken,
+  ApiTokenScope,
+  CreatedApiToken,
   CacheStats,
   CreatedReadToken,
   AuthProvider,

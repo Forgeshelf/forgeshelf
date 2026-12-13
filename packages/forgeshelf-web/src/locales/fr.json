@@ -8,6 +8,7 @@
     "sources": "Sources",
     "repositories": "Dépôts",
     "tokens": "Tokens de lecture",
+    "apiTokens": "Jetons d'API",
     "settings": "Paramètres",
     "users": "Utilisateurs",
     "tasks": "Tâches",
@@ -260,6 +261,27 @@
     "deletedRepository": "dépôt supprimé",
     "externalLimit": "Votre compte vient d’un fournisseur d’identité : ses tokens expirent sous {n} jours.",
     "noRepository": "Plus aucun dépôt (supprimés)"
+  },
+  "apiTokens": {
+    "title": "Jetons d'API",
+    "intro": "L'automatisation (CI, Ansible, GitOps) appelle l'API avec un jeton, sans connexion : Authorization: Bearer fsa_…. Un jeton ne fait que ce que permet sa portée, et jamais plus que vous au moment de l'appel.",
+    "empty": "Aucun jeton d'API pour l'instant.",
+    "nameHint": "Qui ou quoi l'utilise, par exemple ci-ansible.",
+    "createdBy": "Créé par",
+    "scope": "Portée",
+    "scopeHint": "Ce que le jeton peut faire. Il ne gère ni les jetons, ni les comptes, ni les droits, sauf avec admin sur toute l'instance.",
+    "objectLabel": "Sur",
+    "object": {
+      "instance": "Instance",
+      "shelf": "Dépôt",
+      "source": "Source"
+    },
+    "addScope": "Ajouter un droit",
+    "removeScope": "Retirer ce droit",
+    "deleted": "(supprimé)",
+    "usage": "À envoyer en en-tête : curl -H \"Authorization: Bearer TOKEN\" https://HÔTE/api/v1/sources",
+    "revokeMessage": "Les appels avec « {name} » échouent aussitôt.",
+    "revoked": "Jeton d'API « {name} » révoqué."
   },
   "errors": {
     "server": {
