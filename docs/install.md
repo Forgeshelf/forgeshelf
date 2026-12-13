@@ -80,6 +80,7 @@ The server trusts the `X-Forwarded-For` header it receives from Caddy (`FORGESHE
 4. Optional:
    - **Users**: add accounts and their permissions.
    - **Read tokens**: create tokens for private repositories.
+   - **API tokens**: let CI or Ansible call the API without a password.
    - **Notifications**: announce new releases by webhook, ntfy or email.
    - **Environments**: pin a `prod` state of a repository and promote it when you choose.
 

@@ -11,7 +11,7 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub, GitL
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
 - **Environments**: pin a state as `prod`, promote it or roll it back, with metadata dated and signed again.
-- **Web interface**: sources with repository search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, live tasks, cache statistics, notifications.
+- **Web interface**: sources with repository search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, API tokens for automation (CI, Ansible), live tasks, cache statistics, notifications.
 - **Operations**: webhook, ntfy and email notifications; Prometheus metrics and readiness probe; Docker images; SQLite or PostgreSQL.
 
 ## Quick start

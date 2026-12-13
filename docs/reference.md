@@ -4,7 +4,7 @@ How Forgeshelf works, and its HTTP API. Every endpoint lives under `/api/v1` and
 
 ## Authentication
 
-Authentication: `POST /api/v1/auth/login` with `{"username","password"}` opens a session: a JWT in the `forgeshelf_session` cookie (httpOnly, `SameSite=Strict`, scoped to `/api`, `Secure` over HTTPS), never readable by scripts; the body gives its expiry and the user. Requests that change data with that cookie must carry the `X-Forgeshelf-Csrf` header (any value), which a cross-site page cannot add. `POST /api/v1/auth/logout` clears the cookie; `GET /api/v1/auth/me` returns the signed-in user with their effective `permissions` (highest level on the instance, and per shelf and source), so clients show only the actions they may take. API clients may send the JWT as `Authorization: Bearer <jwt>` instead. After 5 failed attempts on an account (or 20 from one client address) within 15 minutes, sign-in answers `429` with `Retry-After`, before checking any password. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
+Authentication: `POST /api/v1/auth/login` with `{"username","password"}` opens a session: a JWT in the `forgeshelf_session` cookie (httpOnly, `SameSite=Strict`, scoped to `/api`, `Secure` over HTTPS), never readable by scripts; the body gives its expiry and the user. Requests that change data with that cookie must carry the `X-Forgeshelf-Csrf` header (any value), which a cross-site page cannot add. `POST /api/v1/auth/logout` clears the cookie; `GET /api/v1/auth/me` returns the signed-in user with their effective `permissions` (highest level on the instance, and per shelf and source), so clients show only the actions they may take. API clients may send the JWT as `Authorization: Bearer <jwt>` instead, or an [API token](#api-tokens). After 5 failed attempts on an account (or 20 from one client address) within 15 minutes, sign-in answers `429` with `Retry-After`, before checking any password. Permissions are checked with [casbin](https://casbin.org) (`crates/shelf-http/casbin/model.conf`).
 
 ## Users and permissions
 
@@ -111,6 +111,24 @@ Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files,
 Private shelves are read with a **read token** as HTTP Basic password (any user name): apt `/etc/apt/auth.conf.d/forgeshelf.conf` (`machine <host> login token password <token>`; apt sends these credentials over plain HTTP only if the line reads `machine http://<host>`), dnf `username=token` and `password=<token>` in the `.repo` file. Tokens are created (`POST /api/v1/read-tokens`, optional expiry, optional `shelfIds` to read only those shelves; the token is shown once and only its SHA-256 is stored), listed with their last use, and revoked (`DELETE /api/v1/read-tokens/{id}`) from the API or the Read tokens page; a token reads every shelf, or only those it was created for (`shelfIds` in the list); `scope` tells which: `all`, `shelves`, or `none` once its shelves were deleted, and stops working when the account that created it is disabled. A token never reads more than its creator does now: when the creator loses access to a shelf (fewer grants, `user` role), the token loses it too, and gets it back if the creator does. Without valid credentials, a private shelf answers `401` with a Basic challenge; its `public.key` stays public, since dnf fetches `gpgkey` without credentials.
 
 The Repositories page also gives **installation commands** for each APT and RPM repository and channel, anonymous or with a read token: a deb822 `.sources` file with the key in `/etc/apt/keyrings`, or a dnf `.repo` file. For F-Droid, it gives the address to add, carrying the fingerprint, as text and as a QR code. With a token, the address carries the credentials and no QR code is shown.
+
+## API tokens
+
+Automation (CI, Ansible, GitOps) calls `/api/v1` with an **API token** instead of signing in: `Authorization: Bearer fsa_…`. The `fsa_` prefix tells it apart from a session JWT sent the same way; it is never put in a cookie, so no CSRF header is needed. Read tokens (`fsr_`, HTTP Basic) stay the credentials of package clients and are not accepted on the API.
+
+- **Format**: `fsa_` followed by 32 random bytes in URL-safe base64. The token is shown once, at creation; only its SHA-256 is stored.
+- **Scope**: a token carries a list of grants, `{"object": "instance" | "shelf" | "source", "id": "<uuid>", "level": "read" | "maintain" | "admin"}` (no `id` for the instance). A grant on the instance covers every shelf and source, as for users; a higher level implies the lower ones.
+- **Intersection**: at each call, the token may do what its scope allows **and** its creator may do at that moment. A token created by an instance administrator is limited to its scope as well. When the creator loses a grant, the token loses it too, and gets it back if the creator does; when the creator's account is disabled or deleted, the token stops working.
+- **No escalation**: creating a token requires a session, never a token, and each grant of its scope must be one its creator holds (`403` otherwise). A token reaches neither token management (API or read tokens), nor accounts, grants, group rules or identities, unless its scope holds `admin` on the instance; even then it cannot create a token. It cannot open a session either.
+- **Lifecycle**: a free name (1 to 100 characters), an optional `expiresAt` (at most 10 years; required and at most `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` days for an account from an identity provider), `lastUsedAt` written at most once a minute, and revocation one by one.
+- **Errors**: an unknown, revoked or expired token answers `401`. Failures count against the client address (20 within 15 minutes, then `429` with `Retry-After`), never against an account: a wrong token locks nobody out.
+- **Logs**: actions done with a token name it, e.g. `source cli/cli created by admin (token "ci-ansible")`.
+
+API: `GET /api/v1/api-tokens` lists the caller's tokens, every token for an instance administrator, each with `id`, `name`, `scopes`, `createdBy`, `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt` and `active`, never the token itself. `POST /api/v1/api-tokens` with `{"name", "scopes", "expiresAt"?}` answers `201` with the same fields plus `secret`, the token, this once. `DELETE /api/v1/api-tokens/{id}` revokes it (`204`), by its creator or an instance administrator. The **API tokens** page does the same.
+
+```sh
+curl -H "Authorization: Bearer fsa_…" https://packages.example.org/api/v1/sources
+```
 
 ## Tasks
 
