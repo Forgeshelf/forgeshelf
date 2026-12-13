@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.2.1...v0.3.0) (2026-12-13)
+
+
+### Features
+
+* API tokens for automation ([f6a3162](https://github.com/Forgeshelf/forgeshelf/commit/f6a31621252d7758fc2a32160eec3ac2459fb2d3))
+* **core:** add API token model and repository trait ([5859d2a](https://github.com/Forgeshelf/forgeshelf/commit/5859d2a04b8f76b7a9022f016e77595154d88323))
+* **http:** authenticate API calls with scoped API tokens ([f40c894](https://github.com/Forgeshelf/forgeshelf/commit/f40c89492cbf4f5ff32f58e67e03fc491c64883a))
+* **persistence:** store API tokens and their scopes ([4934747](https://github.com/Forgeshelf/forgeshelf/commit/49347478ab446ea3631483d94b065775b7c01025))
+* **web:** add the API tokens page ([d229988](https://github.com/Forgeshelf/forgeshelf/commit/d229988958073ebb69d71ec41640e3a359090660))
+
+
+### Bug Fixes
+
+* **http:** harden API tokens after review ([4483af1](https://github.com/Forgeshelf/forgeshelf/commit/4483af10b3714138431f61aa787d9cfcf1ab5f6f))
+* **web:** offer only held grants when creating an API token ([62d4807](https://github.com/Forgeshelf/forgeshelf/commit/62d48073a9595af858ceadc9f1e07df05846b785))
+
 ## [0.2.1](https://github.com/Forgeshelf/forgeshelf/compare/v0.2.0...v0.2.1) (2026-12-12)
 
 
