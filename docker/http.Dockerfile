@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Same compiler as the devbox toolchain.
-FROM docker.io/library/rust:1.99-slim-trixie AS builder
+FROM docker.io/library/rust:1.100-slim-trixie AS builder
 
 WORKDIR /build
 
