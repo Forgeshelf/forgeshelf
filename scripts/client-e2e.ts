@@ -23,7 +23,7 @@ const REPO = { owner: 'cli', repo: 'cli', binary: 'gh' };
 const APK = { owner: 'LibChecker', repo: 'LibChecker', id: 'com.absinthe.libchecker' };
 const DEBIAN = 'docker.io/library/debian:13';
 const GOLANG = 'docker.io/library/golang:1-trixie';
-const JDK = 'docker.io/library/eclipse-temurin:25-jdk';
+const JDK = 'docker.io/library/eclipse-temurin:27-jdk';
 const FEDORA = 'registry.fedoraproject.org/fedora:43';
 const PUBLISH_TIMEOUT_MS = 5 * 60_000;
 
