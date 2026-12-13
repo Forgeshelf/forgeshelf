@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 
 # Native packages: a static binary (musl) and the built web interface,
 # packed for any Linux distribution. `task package:build` writes the result
