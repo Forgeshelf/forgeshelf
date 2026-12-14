@@ -3,7 +3,7 @@
 // Starts a Forgeshelf instance on a throw-away SQLite database, watches real
 // GitHub repositories (cli/cli: .deb and .rpm; LibChecker: .apk), waits
 // until the repositories are published, then in podman containers:
-// installs the package with apt (Debian 13) and dnf (Fedora 43), reads the
+// installs the package with apt (Debian 13) and dnf (Fedora 45), reads the
 // F-Droid repository with fdroidcl (index, then the APK) and checks the JAR
 // signatures of the F-Droid index with the JVM against the published
 // fingerprint. Anonymously, then with a read token once the repositories
@@ -24,7 +24,7 @@ const APK = { owner: 'LibChecker', repo: 'LibChecker', id: 'com.absinthe.libchec
 const DEBIAN = 'docker.io/library/debian:13';
 const GOLANG = 'docker.io/library/golang:1-trixie';
 const JDK = 'docker.io/library/eclipse-temurin:27-jdk';
-const FEDORA = 'registry.fedoraproject.org/fedora:46';
+const FEDORA = 'registry.fedoraproject.org/fedora:45';
 const PUBLISH_TIMEOUT_MS = 5 * 60_000;
 
 function log(message: string) {
@@ -244,7 +244,7 @@ try {
 
   log('apt on Debian 13, anonymous');
   await container(DEBIAN, aptScript());
-  log('dnf on Fedora 43, anonymous');
+  log('dnf on Fedora 45, anonymous');
   await container(FEDORA, dnfScript());
   log('apt on Debian 13, from a "prod" environment (re-signed suite)');
   const allShelves = await api<{ id: string; format: string }[]>('/api/v1/shelves', { token: session });
@@ -277,7 +277,7 @@ try {
 
   log('apt on Debian 13, with the token');
   await container(DEBIAN, aptScript(secret));
-  log('dnf on Fedora 43, with the token');
+  log('dnf on Fedora 45, with the token');
   await container(FEDORA, dnfScript(secret));
   log('fdroidcl, with the token');
   await container(GOLANG, fdroidclScript(secret));

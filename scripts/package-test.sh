@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the native packages of dist/packages in clean containers (Debian
-# 13, Ubuntu 24.04, Fedora 43), checks what the installation set up, runs the
+# 13, Ubuntu 26.04, Fedora 45), checks what the installation set up, runs the
 # server as its service would, then removes the package. Needs podman and the
 # network (distribution mirrors).
 set -euo pipefail
@@ -56,10 +56,10 @@ run() {
 run docker.io/library/debian:13 \
   "apt-get update -qq && apt-get install -y -qq curl >/dev/null" \
   "apt-get install -y -qq" "dpkg --remove forgeshelf" "$deb"
-run docker.io/library/ubuntu:27.04 \
+run docker.io/library/ubuntu:26.04 \
   "apt-get update -qq && apt-get install -y -qq curl >/dev/null" \
   "apt-get install -y -qq" "dpkg --remove forgeshelf" "$deb"
-run registry.fedoraproject.org/fedora:46 \
+run registry.fedoraproject.org/fedora:45 \
   "dnf install -y -q systemd util-linux >/dev/null" \
   "dnf install -y -q" "systemd-analyze verify /usr/lib/systemd/system/forgeshelf.service && rpm -e forgeshelf" "$rpm"
 echo "package test passed"

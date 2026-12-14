@@ -174,7 +174,7 @@ tasks:
       - "FORGESHELF_TEST_S3_ENDPOINT=http://127.0.0.1:{{.S3_PORT}} FORGESHELF_TEST_S3_BUCKET=forgeshelf-test FORGESHELF_TEST_S3_KEY=test FORGESHELF_TEST_S3_SECRET=test-secret cargo test -p shelf-storage -- --ignored --nocapture"
 
   test:clients:
-    desc: "apt (Debian 13) et dnf (Fedora 43) installent un vrai paquet, fdroidcl lit le dépôt F-Droid et la JVM vérifie ses signatures, en anonyme puis avec un token (podman, réseau)"
+    desc: "apt (Debian 13) et dnf (Fedora 45) installent un vrai paquet, fdroidcl lit le dépôt F-Droid et la JVM vérifie ses signatures, en anonyme puis avec un token (podman, réseau)"
     cmds:
       - "bun scripts/client-e2e.ts"
 
@@ -277,7 +277,7 @@ tasks:
       - "ls -l dist/packages"
 
   test:packages:
-    desc: "Installe les paquets de dist/packages dans Debian 13, Ubuntu 24.04 et Fedora 43, lance le serveur puis les désinstalle (podman, réseau)"
+    desc: "Installe les paquets de dist/packages dans Debian 13, Ubuntu 26.04 et Fedora 45, lance le serveur puis les désinstalle (podman, réseau)"
     cmds:
       - "bash scripts/package-test.sh"
 
