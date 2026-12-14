@@ -113,7 +113,7 @@ opendal = { version = "0.60.0", default-features = false, features = [
 bytes = "1.12.2"
 futures-util = "0.3.34"
 # Held back on 0.8: the RNG handed to pgp must implement its rand_core.
-rand = "0.10.0"
+rand = "0.8.6"
 casbin = { version = "3.0", default-features = false, features = [
   "runtime-tokio",
   "incremental",
