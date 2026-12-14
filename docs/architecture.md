@@ -92,6 +92,7 @@ casbin uses a `sub, obj, act` model with strict equality. Implied levels are **e
 3. **Version ordering**: Debian versions (epoch:upstream-revision), rpmvercmp, Alpine and pacman versions and the Android versionCode each follow their own rules, checked against reference tests.
 4. **Cache integrity**: a binary enters the cache only once its SHA256 matches. If it does not, the file is dropped and the next request fails.
 5. **No package re-signing** by default (`gpgcheck=0`, `repo_gpgcheck=1`): re-signing would require downloading every package and defeat lazy caching.
+6. **Built packages**: a recipe turns a bare binary into a `.deb` when the release is detected. Such a package cannot be downloaded again, so it is stored apart from the cache (`built/` keys) and its row in `assets` (`forge_asset_id` starting with `built:`) is left alone by synchronizations. It is deleted only once its source no longer publishes it and no kept snapshot's `Packages` file lists it; a release gone from the forge is kept (`removed_at`) until then. Recipes are declarative: no package script, since scripts run as root on every client.
 
 ## Decisions
 

@@ -25,9 +25,39 @@ Accounts can also come from an identity provider (see [external-auth.md](externa
 
 Sources: `GET`/`POST /api/v1/sources` and `GET`/`PUT`/`DELETE /api/v1/sources/{id}` manage the watched repositories and their selection rules (formats, architectures, include/exclude regexes, number of releases kept, prereleases, polling interval). Reading needs `read` on the instance or the source, writing needs `maintain`; administrators pass every check. A new source is polled right away; `POST /api/v1/sources/{id}/poll` queues a poll on demand. To help add a source, `GET /api/v1/forge/repositories?q=` searches GitHub repositories (`name`, or `owner/name` within one owner; suggested as you type) and `GET /api/v1/forge/preview?owner=&repo=` lists the assets of the latest release with their detected format, flagging packages without a published SHA-256, which are never served. Both need `maintain` on the instance. Polls send the last ETag (an unchanged repository costs no GitHub quota) and stop before the quota runs out, until it resets.
 
-Each poll stores the published releases (drafts excluded) and their **package assets**: `.deb`, `.rpm` (not `.src.rpm`) and `.apk` files with a SHA-256 published by the forge (GitHub publishes it for assets uploaded since June 2025). A release deleted upstream, or past the number of kept releases, is removed. `GET /api/v1/sources/{id}/releases` lists them.
+Each poll stores the published releases (drafts excluded) and their **package assets**: `.deb`, `.rpm` (not `.src.rpm`) and `.apk` files with a SHA-256 published by the forge (GitHub publishes it for assets uploaded since June 2025). A release deleted upstream, or past the number of kept releases, is removed (unless it holds [built packages](#built-packages)). With a recipe, the assets it matches are kept too, as `raw` assets. `GET /api/v1/sources/{id}/releases` lists them.
 
 A new release of an already synchronized source becomes a `release_published` event (the first import of a source emits none): stored for the activity feed, `GET /api/v1/events?limit=50` (counts over a period: `GET /api/v1/events/summary?days=7`), and broadcast in-process for the upcoming notifications. The source rules (formats, patterns, prereleases) apply when repositories are published, so editing them takes effect without a new download.
+
+## Built packages
+
+Some projects only publish a bare binary, or an archive holding one. A **recipe** on the source tells Forgeshelf how to build a Debian package from it. `GET`, `PUT` and `DELETE /api/v1/sources/{id}/recipe` read, set and remove it (`read` to read, `maintain` to write):
+
+```json
+{
+  "packageName": "tool",
+  "description": "A tool\n\nLonger description.",
+  "license": "MIT",
+  "homepage": "https://example.org",
+  "binaryName": "tool",
+  "binaryPath": "tool-*/tool",
+  "assets": [
+    { "pattern": "linux_amd64\\.tar\\.gz$", "architecture": "amd64" },
+    { "pattern": "linux_arm64\\.tar\\.gz$", "architecture": "arm64" }
+  ],
+  "depends": ["ca-certificates"],
+  "conflicts": []
+}
+```
+
+- **Assets**: each regex picks the release asset of one Debian architecture. It can be a bare binary, a compressed one (`.gz`, `.xz`, `.zst`) or an archive (`.tar`, `.tar.gz`, `.tar.xz`, `.tar.zst`, `.zip`). Like packages, an asset needs a SHA-256 published by the forge. When several assets match one architecture, nothing is built for it and the build task says so.
+- **Binary**: in an archive, the one regular file matching `binaryPath` (`*` within a path segment, `**` across segments), or by default the one named like the installed binary. It must be an ELF file or a script. It is installed as `/usr/bin/<binaryName>` (the package name by default).
+- **Package**: version from the tag (`v1.2.3` gives `1.2.3-1`, `1.2.3-rc1` gives `1.2.3~rc1-1`). The package revision is the recipe revision: every change of the recipe raises it, and the kept releases are built again. `Maintainer` defaults to Forgeshelf. With `license`, the package ships `/usr/share/doc/<name>/copyright`.
+- **No scripts**: a package script runs as root on every client, so recipes are declarative and an unknown field is refused.
+
+A recipe builds Debian packages when the source publishes the `deb` format. They are built when the release is detected, not on the first request: the build task downloads the asset, checks its SHA-256, extracts the binary and writes the package, reproducibly (sorted entries, owned by root, dated like the release). The package is **stored, not cached**: the janitor never evicts it, and it is served from the store. It is then indexed and published like any other package, whatever the source's name patterns. A failed build is tried again after an hour. In `GET /api/v1/sources/{id}/releases`, built packages carry `"built": true` and the assets they come from the `raw` format.
+
+The source's **number of kept releases** bounds the storage. A built package is deleted once its release is outside that window, or built from an older recipe, or its recipe is gone, **and** no kept snapshot (or environment version) lists it any more, so rollbacks keep working. A release gone from the forge stays hidden until then.
 
 ## Package headers
 
@@ -88,7 +118,7 @@ The F-Droid shelf publishes an **F-Droid index** for each channel: `index-v2.jso
 
 Package files (`pool/…`) come from the **lazy binary cache**: the first request downloads the file from the forge once, even when many clients ask at the same time, and streams it while it is stored; the file is served from the cache only after its size and SHA-256 matched, so a partial or corrupt download is never kept (the client gets an error, the next request downloads again). `X-Cache: HIT|MISS` tells which. Package files answer `HEAD` without downloading, single byte ranges (`Range`, `If-Range`, `206`/`416`), and `If-None-Match` against their `ETag` (the SHA-256); `Last-Modified` is the date the file entered the cache. A file gone from the forge answers `502`.
 
-An hourly **janitor** keeps the cache within `FORGESHELF_CACHE_MAX_SIZE` and `FORGESHELF_CACHE_MAX_IDLE_DAYS` (an evicted file is downloaded again on its next request) and keeps the last 20 snapshots of each shelf channel, deleting older ones with the metadata files no remaining snapshot lists.
+An hourly **janitor** keeps the cache within `FORGESHELF_CACHE_MAX_SIZE` and `FORGESHELF_CACHE_MAX_IDLE_DAYS` (an evicted file is downloaded again on its next request) and keeps the last 20 snapshots of each shelf channel, deleting older ones with the metadata files no remaining snapshot lists. It then deletes the [built packages](#built-packages) nothing serves any more.
 
 Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files, total size, the configured limits, downloads in progress, and, since the server started, hits, downloads from the forge, requests that joined a download, and the hit rate. It also lists the 100 most requested packages, with their name, source, size, hits and last request. It needs `read` on the instance and backs the Cache page.
 
@@ -132,7 +162,7 @@ curl -H "Authorization: Bearer fsa_…" https://packages.example.org/api/v1/sour
 
 ## Tasks
 
-Tasks: polls, header indexing, publications and the janitor run as **tasks**. `GET /api/v1/tasks` lists the running ones and the recent history, and `GET /api/v1/tasks/{id}` returns one with its log lines. `GET /api/v1/tasks/events` streams every change as server-sent events: a `task` event when a task starts or ends, and a `log` event for each log line. Behind a reverse proxy, the stream must not be buffered; the response says so with `X-Accel-Buffering: no`. Only rounds that did something, or failed, are kept, for 7 days. All of this needs `read` on the instance, and the Tasks page follows it live.
+Tasks: polls, package builds, header indexing, publications and the janitor run as **tasks**. `GET /api/v1/tasks` lists the running ones and the recent history, and `GET /api/v1/tasks/{id}` returns one with its log lines. `GET /api/v1/tasks/events` streams every change as server-sent events: a `task` event when a task starts or ends, and a `log` event for each log line. Behind a reverse proxy, the stream must not be buffered; the response says so with `X-Accel-Buffering: no`. Only rounds that did something, or failed, are kept, for 7 days. All of this needs `read` on the instance, and the Tasks page follows it live.
 
 ## Notifications
 
