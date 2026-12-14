@@ -81,7 +81,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox o
 
 `task test:clients` starts an instance on a throw-away database and watches `cli/cli` (deb and rpm) and LibChecker (APK). It waits for the packages to be indexed and published, then runs these checks in podman containers:
 
-- it installs `gh` with **apt in Debian 13** and **dnf in Fedora 43**;
+- it installs `gh` with **apt in Debian 13** and **dnf in Fedora 45**;
 - it reads the F-Droid repository with **fdroidcl**: index, application details, and the APK, checked against its SHA-256;
 - it checks the **JAR signatures** of `entry.jar` and `index-v1.jar` with the JVM, against the published F-Droid fingerprint.
 
@@ -104,7 +104,7 @@ The image tasks use Docker when available, Podman otherwise:
 
 ### Native packages
 
-`task package:build` builds, in containers, a static binary (musl) and the web interface, and packs them with [nfpm](https://nfpm.goreleaser.com/) ([`packaging/`](packaging)) as a tarball, a `.deb` and a `.rpm` for the machine's architecture, in `dist/packages`. `task test:packages` installs them in Debian 13, Ubuntu 24.04 and Fedora 43, runs the server, signs in and removes them.
+`task package:build` builds, in containers, a static binary (musl) and the web interface, and packs them with [nfpm](https://nfpm.goreleaser.com/) ([`packaging/`](packaging)) as a tarball, a `.deb` and a `.rpm` for the machine's architecture, in `dist/packages`. `task test:packages` installs them in Debian 13, Ubuntu 26.04 and Fedora 45, runs the server, signs in and removes them.
 
 ### Releases
 
