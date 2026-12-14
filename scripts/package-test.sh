@@ -59,7 +59,7 @@ run docker.io/library/debian:13 \
 run docker.io/library/ubuntu:24.04 \
   "apt-get update -qq && apt-get install -y -qq curl >/dev/null" \
   "apt-get install -y -qq" "dpkg --remove forgeshelf" "$deb"
-run registry.fedoraproject.org/fedora:43 \
+run registry.fedoraproject.org/fedora:46 \
   "dnf install -y -q systemd util-linux >/dev/null" \
   "dnf install -y -q" "systemd-analyze verify /usr/lib/systemd/system/forgeshelf.service && rpm -e forgeshelf" "$rpm"
 echo "package test passed"
