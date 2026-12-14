@@ -105,15 +105,22 @@ export interface Source {
   updatedAt: string;
 }
 
+/** Format of a stored asset: a package, or a raw asset (bare binary or
+ *  archive) kept as the input of a recipe. */
+export type AssetFormat = PackageFormat | 'raw';
+
 /** A package file of a release. */
 export interface Asset {
   id: string;
   name: string;
-  format: PackageFormat;
+  format: AssetFormat;
   size: number;
   /** Lowercase hex SHA-256 published by the forge. */
   sha256: string;
+  /** On the forge; a store address (`built:…`) for a built package. */
   downloadUrl: string;
+  /** Built by Forgeshelf from the source's recipe. */
+  built: boolean;
   /** Where the package header stands in indexing. */
   index: IndexStatus;
 }
@@ -377,7 +384,7 @@ export interface ReleasePreview {
   }[];
 }
 
-export type TaskKind = 'poll' | 'index' | 'publish' | 'janitor' | 'notify';
+export type TaskKind = 'poll' | 'build' | 'index' | 'publish' | 'janitor' | 'notify';
 export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
 export interface TaskLog {
@@ -510,4 +517,35 @@ export interface ShelfInput {
   /** Every source of the package format, instead of `sourceIds`. */
   autoInclude: boolean;
   sourceIds: string[];
+}
+
+/** Which release asset to package for one architecture. */
+export interface RecipeAsset {
+  /** Regex on asset names. */
+  pattern: string;
+  /** Debian architecture: `amd64`, `arm64`… */
+  architecture: string;
+}
+
+/** How to build a native package from the bare binary a source releases
+ *  (`PUT /api/v1/sources/{id}/recipe`). Declarative only: no scripts. */
+export interface Recipe {
+  packageName: string;
+  description?: string | null;
+  license?: string | null;
+  homepage?: string | null;
+  maintainer?: string | null;
+  /** Installed as `/usr/bin/<binaryName>`; the package name when unset. */
+  binaryName?: string | null;
+  /** Path inside an archive (`*`, `**`); unset: the file named like the binary. */
+  binaryPath?: string | null;
+  assets: RecipeAsset[];
+  depends?: string[];
+  conflicts?: string[];
+}
+
+/** A stored recipe: raised revision on every change. */
+export interface SourceRecipe extends Recipe {
+  revision: number;
+  updatedAt: string;
 }
