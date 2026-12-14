@@ -12,6 +12,9 @@ shelf-core.workspace = true
 shelf-forge.workspace = true
 shelf-formats.workspace = true
 shelf-signing.workspace = true
+shelf-storage.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 log.workspace = true
@@ -24,5 +27,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 shelf-persistence.workspace = true
+flate2.workspace = true
 serde_json.workspace = true
 tar.workspace = true

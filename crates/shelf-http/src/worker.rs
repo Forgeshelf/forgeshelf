@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use shelf_persistence::SeaOrmRepository;
-use shelf_sync::{Indexer, PollOutcome, PollSummary, Poller, PublishOutcome, Publisher};
+use shelf_sync::{Builder, Indexer, PollOutcome, PollSummary, Poller, PublishOutcome, Publisher};
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
@@ -124,6 +124,7 @@ fn poll_outcome(outcome: &PollOutcome) -> String {
 /// The janitor runs in the same loop, at most every `JANITOR_EVERY`: never
 /// alongside a publication, which may reuse a blob it would delete.
 pub fn spawn_indexer(
+    builder: Arc<Builder>,
     indexer: Arc<Indexer>,
     publisher: Arc<Publisher<SeaOrmRepository>>,
     janitor: Arc<crate::janitor::Janitor>,
@@ -139,6 +140,30 @@ pub fn spawn_indexer(
                 _ = tick.tick() => {}
                 () = trigger.0.notified() => {}
             }
+            let (builder, task_hub) = (builder.clone(), hub.clone());
+            round("build", async move {
+                let task = task_hub.begin("build", None);
+                let outcome = match builder.build_pending(Utc::now()).await {
+                    Ok(summary) => {
+                        for name in &summary.built {
+                            task.info(format!("built {name}"));
+                        }
+                        for failure in &summary.failed {
+                            task.error(failure.clone());
+                        }
+                        match (summary.built.len(), summary.failed.len()) {
+                            (0, 0) => Ok(None),
+                            (built, 0) => Ok(Some(format!("{built} packages built"))),
+                            (built, failed) => {
+                                Err(format!("{built} packages built, {failed} failed"))
+                            }
+                        }
+                    }
+                    Err(e) => Err(format!("building packages failed: {e}")),
+                };
+                task.finish(outcome).await;
+            })
+            .await;
             let (indexer, task_hub) = (indexer.clone(), hub.clone());
             round("indexing", async move {
                 let task = task_hub.begin("index", None);
@@ -167,8 +192,8 @@ pub fn spawn_indexer(
                     let task = task_hub.begin("janitor", None);
                     let outcome = match janitor.run(Utc::now()).await {
                         Ok(s) if s != Default::default() => Ok(Some(format!(
-                            "{} cached files evicted ({} bytes), {} snapshots and {} blobs pruned, {} old tasks deleted",
-                            s.evicted_files, s.evicted_bytes, s.snapshots.snapshots, s.snapshots.blobs, s.tasks
+                            "{} cached files evicted ({} bytes), {} snapshots and {} blobs pruned, {} built packages and {} old tasks deleted",
+                            s.evicted_files, s.evicted_bytes, s.snapshots.snapshots, s.snapshots.blobs, s.built, s.tasks
                         ))),
                         Ok(_) => Ok(None),
                         Err(e) => Err(format!("janitor failed: {e}")),

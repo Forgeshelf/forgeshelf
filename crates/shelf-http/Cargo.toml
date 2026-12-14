@@ -47,6 +47,8 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
+tar.workspace = true
 rsa.workspace = true
 rand10 = { package = "rand", version = "0.10.4" }
 pgp.workspace = true

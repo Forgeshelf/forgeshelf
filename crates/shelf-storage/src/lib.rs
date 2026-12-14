@@ -178,6 +178,12 @@ pub fn package_key(sha256: &str) -> String {
     format!("packages/{}/{sha256}", &sha256[..2.min(sha256.len())])
 }
 
+/// Where a package Forgeshelf built lives in the store: apart from the
+/// cache, which evicts, since a built package cannot be downloaded again.
+pub fn built_key(sha256: &str) -> String {
+    format!("built/{}/{sha256}", &sha256[..2.min(sha256.len())])
+}
+
 pub struct BlobWriter {
     inner: opendal::Writer,
     written: u64,

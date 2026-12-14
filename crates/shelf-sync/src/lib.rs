@@ -2,12 +2,16 @@
 //! forge, and hands new release lists to a `ReleaseSink`; then indexes the
 //! headers of their packages.
 
+mod builder;
 mod events;
 mod indexer;
 mod poller;
 mod publisher;
 mod sink;
 
+pub use builder::{
+    BUILD_RETRY, BuildRepository, BuildSummary, Builder, BuiltStore, MAX_INPUT_SIZE, PruneBuilt,
+};
 pub use events::EventBus;
 pub use indexer::{DEFAULT_BATCH, DEFAULT_CONCURRENCY, IndexSummary, Indexer};
 pub use poller::{PollOutcome, PollSummary, Poller, ReleaseSink};

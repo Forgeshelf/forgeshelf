@@ -304,6 +304,7 @@ async fn the_database_sink_stores_package_assets() {
         Arc::new(DbReleaseSink::new(
             Arc::new(repo.clone()),
             Arc::new(repo.clone()),
+            Arc::new(repo.clone()),
             shelf_sync::EventBus::default(),
         )),
     );
@@ -367,6 +368,7 @@ async fn only_releases_after_the_first_import_become_events() {
         forge.clone(),
         github.id,
         Arc::new(DbReleaseSink::new(
+            Arc::new(repo.clone()),
             Arc::new(repo.clone()),
             Arc::new(repo.clone()),
             bus,

@@ -34,6 +34,15 @@ pub struct AptPackage {
     pub sha256: String,
 }
 
+/// The `SHA256:` of every package a `Packages` file lists.
+pub fn listed_hashes(packages: &[u8]) -> impl Iterator<Item = &str> {
+    packages
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.strip_prefix(b"SHA256: "))
+        .filter_map(|sha| std::str::from_utf8(sha).ok())
+        .map(str::trim)
+}
+
 /// Where a package file is served: by content, so two sources publishing
 /// the same file name never collide.
 pub fn pool_path(sha256: &str, file_name: &str) -> String {

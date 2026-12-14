@@ -13,6 +13,7 @@ pub mod ldap;
 pub mod metrics;
 pub mod notifications;
 pub mod oidc;
+pub mod recipes;
 pub mod repos;
 pub mod shelves;
 pub mod signing;

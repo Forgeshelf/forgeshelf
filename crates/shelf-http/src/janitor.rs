@@ -1,12 +1,15 @@
-//! The janitor: keeps the binary cache within its limits and drops the
-//! snapshots (and their blobs) clients no longer need.
+//! The janitor: keeps the binary cache within its limits, drops the
+//! snapshots (and their blobs) clients no longer need, then the packages
+//! built from recipes that no source publishes and no kept snapshot lists.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use shelf_core::cache::CachePolicy;
 use shelf_core::repository::{SnapshotRepository, TaskRepository};
 use shelf_core::snapshot::{KEPT_SNAPSHOTS, PruneSummary};
+use shelf_sync::Builder;
 
 use crate::cache::{CacheError, PackageCache};
 
@@ -18,6 +21,8 @@ pub struct JanitorSummary {
     pub snapshots: PruneSummary,
     /// Finished tasks older than `TASK_RETENTION_DAYS`, deleted.
     pub tasks: u64,
+    /// Built packages deleted.
+    pub built: u64,
 }
 
 /// Days the task history is kept.
@@ -28,6 +33,7 @@ pub struct Janitor {
     snapshots: Arc<dyn SnapshotRepository>,
     tasks: Arc<dyn TaskRepository>,
     policy: CachePolicy,
+    builder: Option<Arc<Builder>>,
 }
 
 impl Janitor {
@@ -42,7 +48,14 @@ impl Janitor {
             snapshots,
             tasks,
             policy,
+            builder: None,
         }
+    }
+
+    /// Also delete the built packages nothing serves any more.
+    pub fn with_builder(mut self, builder: Arc<Builder>) -> Self {
+        self.builder = Some(builder);
+        self
     }
 
     /// One round. Run it where snapshots are published, never alongside a
@@ -50,6 +63,23 @@ impl Janitor {
     pub async fn run(&self, now: DateTime<Utc>) -> Result<JanitorSummary, CacheError> {
         let (evicted_files, evicted_bytes) = self.cache.evict(&self.policy, now).await?;
         let snapshots = self.snapshots.prune_snapshots(KEPT_SNAPSHOTS).await?;
+        // After the snapshots: those just pruned no longer hold anything.
+        let built = match &self.builder {
+            Some(builder) => {
+                let packages = self.snapshots.listed_files("/Packages").await?;
+                let listed: HashSet<String> = packages
+                    .iter()
+                    .flat_map(|file| shelf_formats::apt::listed_hashes(file))
+                    .map(str::to_owned)
+                    .collect();
+                let pruned = builder.prune(&listed).await.map_err(CacheError::Build)?;
+                for name in &pruned.deleted {
+                    log::info!("deleted built package {name}: nothing serves it any more");
+                }
+                pruned.deleted.len() as u64
+            }
+            None => 0,
+        };
         let tasks = self
             .tasks
             .prune_tasks(now - chrono::Duration::days(TASK_RETENTION_DAYS))
@@ -59,6 +89,7 @@ impl Janitor {
             evicted_bytes,
             snapshots,
             tasks,
+            built,
         })
     }
 }

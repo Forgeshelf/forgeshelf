@@ -1,0 +1,360 @@
+//! Writing Debian packages: an `ar` archive of `debian-binary`,
+//! `control.tar.gz` and `data.tar.gz`. The output only depends on its
+//! input: entries are sorted, owned by root and dated `mtime`.
+
+use std::collections::BTreeSet;
+
+use shelf_core::recipe::Recipe;
+
+use crate::output::gzip;
+
+/// A file installed by the package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebFile {
+    /// Absolute path, such as `/usr/bin/tool`.
+    pub path: String,
+    pub mode: u32,
+    pub data: Vec<u8>,
+}
+
+/// Default maintainer of built packages.
+pub const BUILT_MAINTAINER: &str = "Forgeshelf <noreply@forgeshelf.invalid>";
+
+/// Control file text: one `Name: value` line per field. A multi-line
+/// value (the description) continues on lines starting with a space, an
+/// empty line written ` .`.
+fn control_text(fields: &[(&str, String)]) -> String {
+    let mut out = String::new();
+    for (name, value) in fields {
+        let mut lines = value.lines();
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(lines.next().unwrap_or_default().trim());
+        out.push('\n');
+        for line in lines {
+            let line = line.trim_end();
+            out.push(' ');
+            out.push_str(if line.is_empty() { "." } else { line });
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn tar_header(path: &str, kind: tar::EntryType, mode: u32, size: u64, mtime: u64) -> tar::Header {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_mode(mode);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_username("root").expect("short name");
+    header.set_groupname("root").expect("short name");
+    header.set_mtime(mtime);
+    header.set_size(size);
+    // Paths are ASCII and short: a recipe validates them.
+    header.set_path(path).expect("valid path");
+    header.set_cksum();
+    header
+}
+
+/// A tar archive of `files` under `./`, with every parent directory.
+fn tar(files: &[DebFile], mtime: u64) -> Vec<u8> {
+    let dirs: BTreeSet<String> = files
+        .iter()
+        .flat_map(|f| std::path::Path::new(&f.path).ancestors().skip(1))
+        .map(|d| d.to_string_lossy().trim_start_matches('/').to_owned())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut append = |header: tar::Header, data: &[u8]| {
+        builder.append(&header, data).expect("writing to memory");
+    };
+    append(
+        tar_header("./", tar::EntryType::Directory, 0o755, 0, mtime),
+        &[],
+    );
+    for dir in &dirs {
+        append(
+            tar_header(
+                &format!("./{dir}/"),
+                tar::EntryType::Directory,
+                0o755,
+                0,
+                mtime,
+            ),
+            &[],
+        );
+    }
+    let mut sorted: Vec<&DebFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    for file in sorted {
+        append(
+            tar_header(
+                &format!(".{}", file.path),
+                tar::EntryType::Regular,
+                file.mode,
+                file.data.len() as u64,
+                mtime,
+            ),
+            &file.data,
+        );
+    }
+    builder.into_inner().expect("writing to memory")
+}
+
+fn ar_member(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
+    out.extend_from_slice(
+        format!(
+            "{name:<16}{mtime:<12}{uid:<6}{gid:<6}{mode:<8}{size:<10}`\n",
+            uid = 0,
+            gid = 0,
+            mode = "100644",
+            size = data.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(b'\n');
+    }
+}
+
+/// A Debian package from its control fields (without `Installed-Size`,
+/// computed here) and files.
+pub fn build_deb(fields: &[(&str, String)], files: &[DebFile], mtime: u64) -> Vec<u8> {
+    let installed_kib: u64 = files
+        .iter()
+        .map(|f| (f.data.len() as u64).div_ceil(1024))
+        .sum();
+    let mut fields = fields.to_vec();
+    let at = fields
+        .iter()
+        .position(|(n, _)| *n == "Description")
+        .unwrap_or(fields.len());
+    fields.insert(at, ("Installed-Size", installed_kib.max(1).to_string()));
+    let control = DebFile {
+        path: "/control".into(),
+        mode: 0o644,
+        data: control_text(&fields).into_bytes(),
+    };
+
+    let mut out = b"!<arch>\n".to_vec();
+    ar_member(&mut out, "debian-binary", b"2.0\n", mtime);
+    ar_member(
+        &mut out,
+        "control.tar.gz",
+        &gzip(&tar(&[control], mtime)),
+        mtime,
+    );
+    ar_member(&mut out, "data.tar.gz", &gzip(&tar(files, mtime)), mtime);
+    out
+}
+
+/// What a recipe needs besides itself to build a package.
+pub struct RecipeBuild<'a> {
+    pub recipe: &'a Recipe,
+    /// Debian version, from [`shelf_core::recipe::deb_version`].
+    pub version: &'a str,
+    pub architecture: &'a str,
+    /// The repository the binary comes from, `owner/repo`.
+    pub repository: &'a str,
+    pub binary: Vec<u8>,
+    /// Release date, as seconds since the epoch.
+    pub mtime: u64,
+}
+
+/// The Debian package a recipe describes.
+pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Vec<u8> {
+    let recipe = build.recipe;
+    let name = &recipe.package_name;
+    let mut fields: Vec<(&str, String)> = vec![
+        ("Package", name.clone()),
+        ("Version", build.version.to_owned()),
+        ("Architecture", build.architecture.to_owned()),
+        (
+            "Maintainer",
+            recipe
+                .maintainer
+                .clone()
+                .unwrap_or_else(|| BUILT_MAINTAINER.to_owned()),
+        ),
+        ("Section", "misc".into()),
+        ("Priority", "optional".into()),
+    ];
+    if !recipe.depends.is_empty() {
+        fields.push(("Depends", recipe.depends.join(", ")));
+    }
+    if !recipe.conflicts.is_empty() {
+        fields.push(("Conflicts", recipe.conflicts.join(", ")));
+    }
+    if let Some(homepage) = &recipe.homepage {
+        fields.push(("Homepage", homepage.clone()));
+    }
+    fields.push((
+        "Description",
+        recipe.description.clone().unwrap_or_else(|| {
+            format!(
+                "{name}, from the releases of {}\nBuilt by Forgeshelf from the binary published on the forge.",
+                build.repository
+            )
+        }),
+    ));
+
+    let mut files = vec![DebFile {
+        path: format!("/usr/bin/{}", recipe.binary_name()),
+        mode: 0o755,
+        data: build.binary,
+    }];
+    if let Some(license) = &recipe.license {
+        let mut copyright = format!(
+            "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nUpstream-Name: {}\n",
+            build.repository
+        );
+        if let Some(homepage) = &recipe.homepage {
+            copyright.push_str(&format!("Source: {homepage}\n"));
+        }
+        copyright.push_str(&format!(
+            "\nFiles: *\nCopyright: the {} authors\nLicense: {license}\n",
+            build.repository
+        ));
+        files.push(DebFile {
+            path: format!("/usr/share/doc/{name}/copyright"),
+            mode: 0o644,
+            data: copyright.into_bytes(),
+        });
+    }
+    build_deb(&fields, &files, build.mtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use shelf_core::model::PackageFormat;
+    use shelf_core::recipe::RecipeAsset;
+
+    use super::*;
+    use crate::deb::DebControl;
+
+    fn recipe() -> Recipe {
+        Recipe {
+            package_name: "tool".into(),
+            description: Some("A tool\n\nIt does things.\nWell.".into()),
+            license: Some("MIT".into()),
+            homepage: Some("https://example.org".into()),
+            maintainer: None,
+            binary_name: Some("tl".into()),
+            binary_path: None,
+            assets: vec![RecipeAsset {
+                pattern: "amd64".into(),
+                architecture: "amd64".into(),
+            }],
+            depends: vec!["libc6 (>= 2.34)".into(), "ca-certificates".into()],
+            conflicts: vec![],
+        }
+    }
+
+    fn build() -> Vec<u8> {
+        build_recipe_deb(RecipeBuild {
+            recipe: &recipe(),
+            version: "1.2.3~rc1-1",
+            architecture: "amd64",
+            repository: "owner/tool",
+            binary: b"\x7fELF program".to_vec(),
+            mtime: 1_700_000_000,
+        })
+    }
+
+    /// Members of an ar archive.
+    fn members(deb: &[u8]) -> Vec<(String, Vec<u8>)> {
+        assert!(deb.starts_with(b"!<arch>\n"));
+        let mut at = 8;
+        let mut out = Vec::new();
+        while at < deb.len() {
+            let header = &deb[at..at + 60];
+            assert_eq!(&header[58..], b"`\n");
+            let name = String::from_utf8_lossy(&header[..16]).trim().to_owned();
+            let size: usize = String::from_utf8_lossy(&header[48..58])
+                .trim()
+                .parse()
+                .unwrap();
+            out.push((name, deb[at + 60..at + 60 + size].to_vec()));
+            at += 60 + size + size % 2;
+        }
+        out
+    }
+
+    fn entries(tar_gz: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tar_gz));
+        archive
+            .entries()
+            .unwrap()
+            .map(|e| {
+                let mut e = e.unwrap();
+                let path = e.path().unwrap().to_string_lossy().into_owned();
+                let mode = e.header().mode().unwrap();
+                let mut data = Vec::new();
+                e.read_to_end(&mut data).unwrap();
+                (path, mode, data)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn packages_are_reproducible() {
+        assert_eq!(build(), build());
+    }
+
+    #[tokio::test]
+    async fn the_parser_reads_what_is_written() {
+        let deb = build();
+        let size = deb.len() as u64;
+        let (meta, _) = crate::parse_package(PackageFormat::Deb, Box::new(deb), size).await;
+        let meta = meta.unwrap();
+        assert_eq!(meta.summary.name, "tool");
+        assert_eq!(meta.summary.version, "1.2.3~rc1-1");
+        assert_eq!(meta.summary.arch, "amd64");
+        let control: DebControl = serde_json::from_str(&meta.data).unwrap();
+        assert_eq!(
+            control.get("Depends"),
+            Some("libc6 (>= 2.34), ca-certificates")
+        );
+        assert_eq!(control.get("Maintainer"), Some(BUILT_MAINTAINER));
+        assert_eq!(control.get("Installed-Size"), Some("2"));
+        assert_eq!(control.get("Homepage"), Some("https://example.org"));
+    }
+
+    #[test]
+    fn the_layout_is_the_one_dpkg_expects() {
+        let deb = build();
+        let members = members(&deb);
+        let names: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["debian-binary", "control.tar.gz", "data.tar.gz"]);
+        assert_eq!(members[0].1, b"2.0\n");
+
+        let control = entries(&members[1].1);
+        let text = String::from_utf8(control.last().unwrap().2.clone()).unwrap();
+        assert!(
+            text.ends_with("Description: A tool\n .\n It does things.\n Well.\n"),
+            "{text}"
+        );
+
+        let data = entries(&members[2].1);
+        let paths: Vec<(&str, u32)> = data.iter().map(|(p, m, _)| (p.as_str(), *m)).collect();
+        assert_eq!(
+            paths,
+            [
+                ("./", 0o755),
+                ("usr/", 0o755),
+                ("usr/bin/", 0o755),
+                ("usr/share/", 0o755),
+                ("usr/share/doc/", 0o755),
+                ("usr/share/doc/tool/", 0o755),
+                ("usr/bin/tl", 0o755),
+                ("usr/share/doc/tool/copyright", 0o644),
+            ]
+        );
+        let copyright = String::from_utf8(data[7].2.clone()).unwrap();
+        assert!(copyright.contains("License: MIT"), "{copyright}");
+    }
+}
