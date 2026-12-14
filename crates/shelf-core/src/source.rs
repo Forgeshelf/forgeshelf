@@ -130,6 +130,12 @@ impl SourceInput {
         if rules.formats.is_empty() {
             return Err(InvalidSource("select at least one package format".into()));
         }
+        if rules.formats.contains(&PackageFormat::Raw) {
+            return Err(InvalidSource(
+                "raw is not a package format: describe how to package raw assets with a recipe"
+                    .into(),
+            ));
+        }
         rules.architectures = {
             let mut archs: Vec<String> = rules
                 .architectures
@@ -190,6 +196,11 @@ mod tests {
             },
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
         }
+    }
+
+    #[test]
+    fn raw_assets_are_not_a_published_format() {
+        rejects(|i| i.rules.formats = vec![PackageFormat::Raw], "recipe");
     }
 
     fn rejects(change: impl FnOnce(&mut SourceInput), message: &str) {

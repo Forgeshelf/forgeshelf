@@ -13,6 +13,8 @@ pub struct Model {
     pub prerelease: bool,
     pub published_at: DateTimeUtc,
     pub created_at: DateTimeUtc,
+    /// Gone from the forge, kept for the packages Forgeshelf built from it.
+    pub removed_at: Option<DateTimeUtc>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

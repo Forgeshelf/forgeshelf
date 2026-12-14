@@ -118,6 +118,9 @@ string_enum! {
         /// Arch Linux package (`.pkg.tar.zst`, `.pkg.tar.xz`).
         Arch => "arch",
         AppImage => "appimage",
+        /// A release asset that is not a package (a bare binary or an
+        /// archive), kept as the input of a recipe.
+        Raw => "raw",
     }
 }
 

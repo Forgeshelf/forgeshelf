@@ -13,6 +13,7 @@ pub mod model;
 pub mod notify;
 pub mod package;
 pub mod range;
+pub mod recipe;
 pub mod release;
 pub mod repository;
 pub mod shelf;

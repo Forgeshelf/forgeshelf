@@ -276,6 +276,47 @@ impl SnapshotRepository for SeaOrmRepository {
         Ok(summary)
     }
 
+    async fn listed_files(&self, suffix: &str) -> Result<Vec<Vec<u8>>> {
+        let db = self.connection();
+        let mut manifests: Vec<Value> = snapshot::Entity::find()
+            .select_only()
+            .column(snapshot::Column::Manifest)
+            .into_tuple()
+            .all(db)
+            .await
+            .map_err(map_db_err)?;
+        manifests.extend(
+            environment_version::Entity::find()
+                .select_only()
+                .column(environment_version::Column::Manifest)
+                .into_tuple::<Value>()
+                .all(db)
+                .await
+                .map_err(map_db_err)?,
+        );
+        let wanted: HashSet<String> = manifests
+            .iter()
+            .filter_map(|m| m["files"].as_object())
+            .flat_map(|files| files.iter())
+            .filter(|(path, _)| path.ends_with(suffix))
+            .filter_map(|(_, sha)| sha.as_str().map(str::to_owned))
+            .collect();
+        let mut contents = Vec::with_capacity(wanted.len());
+        let wanted: Vec<String> = wanted.into_iter().collect();
+        for shas in wanted.chunks(100) {
+            contents.extend(
+                blob::Entity::find()
+                    .filter(blob::Column::Sha256.is_in(shas.iter().cloned()))
+                    .all(db)
+                    .await
+                    .map_err(map_db_err)?
+                    .into_iter()
+                    .map(|b| b.data),
+            );
+        }
+        Ok(contents)
+    }
+
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
         Ok(blob::Entity::find_by_id(sha256.to_owned())
             .one(self.connection())

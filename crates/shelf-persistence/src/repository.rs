@@ -1,6 +1,9 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use std::collections::HashSet;
+
 use sea_orm::ActiveValue::Set;
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
     QueryOrder, QuerySelect, TransactionTrait,
@@ -10,6 +13,7 @@ use shelf_core::access::{Grant, Object, ShelfAccess, Subject, TokenCreator};
 use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::{ForgeKind, PackageFormat};
 use shelf_core::model::{GrantLevel, Role, SubjectKind};
+use shelf_core::recipe::BUILT_PREFIX;
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
@@ -20,7 +24,7 @@ use shelf_core::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpd
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{asset, event, forge, grant, read_token, release, shelf, source, user};
+use crate::entity::{asset, event, forge, grant, read_token, recipe, release, shelf, source, user};
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
 #[derive(Clone)]
@@ -551,7 +555,7 @@ fn to_i64(size: u64) -> i64 {
     i64::try_from(size).unwrap_or(i64::MAX)
 }
 
-fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::ActiveModel {
+pub(crate) fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::ActiveModel {
     asset::ActiveModel {
         id: Set(Uuid::now_v7()),
         release_id: Set(release_id),
@@ -588,7 +592,11 @@ async fn sync_assets<C: sea_orm::ConnectionTrait>(
         .await
         .map_err(map_db_err)?;
     let mut changed = false;
-    for row in &existing {
+    // Packages built from a recipe are not the forge's: leave them.
+    for row in existing
+        .iter()
+        .filter(|r| !r.forge_asset_id.starts_with(BUILT_PREFIX))
+    {
         match wanted
             .iter()
             .find(|a| a.forge_asset_id == row.forge_asset_id)
@@ -630,7 +638,7 @@ async fn sync_assets<C: sea_orm::ConnectionTrait>(
     Ok(changed)
 }
 
-fn asset_from_row(row: asset::Model) -> Result<Asset> {
+pub(crate) fn asset_from_row(row: asset::Model) -> Result<Asset> {
     Ok(Asset {
         id: row.id,
         forge_asset_id: row.forge_asset_id,
@@ -674,7 +682,8 @@ impl ReleaseRepository for SeaOrmRepository {
                 .find(|r| r.forge_release_id == data.forge_release_id)
             {
                 Some(row) => {
-                    let fields_changed = row.tag != data.tag
+                    let fields_changed = row.removed_at.is_some()
+                        || row.tag != data.tag
                         || row.name != data.name
                         || row.prerelease != data.prerelease
                         // PostgreSQL keeps microseconds: compare at that precision.
@@ -685,6 +694,7 @@ impl ReleaseRepository for SeaOrmRepository {
                         active.name = Set(data.name.clone());
                         active.prerelease = Set(data.prerelease);
                         active.published_at = Set(data.published_at);
+                        active.removed_at = Set(None);
                         active.update(&txn).await.map_err(map_db_err)?;
                     }
                     let assets_changed = sync_assets(&txn, row.id, &data.assets).await?;
@@ -703,6 +713,7 @@ impl ReleaseRepository for SeaOrmRepository {
                         prerelease: Set(data.prerelease),
                         published_at: Set(data.published_at),
                         created_at: Set(Utc::now()),
+                        removed_at: Set(None),
                     }
                     .insert(&txn)
                     .await
@@ -718,23 +729,55 @@ impl ReleaseRepository for SeaOrmRepository {
             }
         }
 
-        let gone: Vec<Uuid> = existing
+        let gone: Vec<&release::Model> = existing
             .iter()
+            .filter(|r| r.removed_at.is_none())
             .filter(|r| {
                 !releases
                     .iter()
                     .any(|d| d.forge_release_id == r.forge_release_id)
             })
-            .map(|r| r.id)
             .collect();
         if !gone.is_empty() {
-            // Assets go with their release (ON DELETE CASCADE).
-            release::Entity::delete_many()
-                .filter(release::Column::Id.is_in(gone.clone()))
-                .exec(&txn)
-                .await
-                .map_err(map_db_err)?;
             report.removed = gone.len();
+            let ids: Vec<Uuid> = gone.iter().map(|r| r.id).collect();
+            // Releases holding built packages stay, marked, with only those:
+            // the janitor deletes them once no snapshot lists the packages.
+            let holding: HashSet<Uuid> = asset::Entity::find()
+                .select_only()
+                .column(asset::Column::ReleaseId)
+                .filter(asset::Column::ReleaseId.is_in(ids.clone()))
+                .filter(asset::Column::ForgeAssetId.starts_with(BUILT_PREFIX))
+                .into_tuple::<Uuid>()
+                .all(&txn)
+                .await
+                .map_err(map_db_err)?
+                .into_iter()
+                .collect();
+            let (kept, deleted): (Vec<Uuid>, Vec<Uuid>) =
+                ids.into_iter().partition(|id| holding.contains(id));
+            if !kept.is_empty() {
+                asset::Entity::delete_many()
+                    .filter(asset::Column::ReleaseId.is_in(kept.clone()))
+                    .filter(asset::Column::ForgeAssetId.not_like(format!("{BUILT_PREFIX}%")))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+                release::Entity::update_many()
+                    .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
+                    .filter(release::Column::Id.is_in(kept))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+            }
+            if !deleted.is_empty() {
+                // Assets go with their release (ON DELETE CASCADE).
+                release::Entity::delete_many()
+                    .filter(release::Column::Id.is_in(deleted))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+            }
         }
 
         txn.commit().await.map_err(map_db_err)?;
@@ -806,17 +849,33 @@ impl ReleaseRepository for SeaOrmRepository {
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
         let rows = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))
+            .filter(release::Column::RemovedAt.is_null())
             .order_by_desc(release::Column::PublishedAt)
             .all(&self.conn)
             .await
             .map_err(map_db_err)?;
         let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-        let mut assets = asset::Entity::find()
+        // Built packages of the current recipe only: older revisions stay
+        // stored for the snapshots listing them, but are not published.
+        let current = recipe::Entity::find_by_id(source_id)
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .map(|r| crate::recipes::built_asset_prefix(r.revision));
+        let mut assets: Vec<asset::Model> = asset::Entity::find()
             .filter(asset::Column::ReleaseId.is_in(ids))
             .order_by_asc(asset::Column::Name)
             .all(&self.conn)
             .await
-            .map_err(map_db_err)?;
+            .map_err(map_db_err)?
+            .into_iter()
+            .filter(|a| {
+                !a.forge_asset_id.starts_with(BUILT_PREFIX)
+                    || current
+                        .as_deref()
+                        .is_some_and(|prefix| a.forge_asset_id.starts_with(prefix))
+            })
+            .collect();
 
         rows.into_iter()
             .map(|row| {

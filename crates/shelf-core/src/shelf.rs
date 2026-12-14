@@ -137,31 +137,16 @@ pub fn select<'a>(
         .exclude_pattern
         .as_deref()
         .and_then(|p| Regex::new(p).ok());
-    let keep = rules
-        .keep_releases
-        .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-
-    // The N newest stable releases, and in the prerelease channel the
-    // prereleases published since the oldest of them: prereleases never push
-    // stable releases out.
-    let mut stable_seen = 0;
-    releases
-        .iter()
-        .take_while(|r| {
-            let more = stable_seen < keep;
-            if !r.prerelease {
-                stable_seen += 1;
-            }
-            more
-        })
-        .filter(|r| with_prereleases || !r.prerelease)
+    kept_releases(source, releases, with_prereleases)
         .flat_map(|release| {
             release
                 .assets
                 .iter()
                 .filter(|a| a.format == format)
-                .filter(|a| include.as_ref().is_none_or(|re| re.is_match(&a.name)))
-                .filter(|a| exclude.as_ref().is_none_or(|re| !re.is_match(&a.name)))
+                // The patterns pick among the forge's assets; a built
+                // package was already picked by its recipe.
+                .filter(|a| a.is_built() || include.as_ref().is_none_or(|re| re.is_match(&a.name)))
+                .filter(|a| a.is_built() || exclude.as_ref().is_none_or(|re| !re.is_match(&a.name)))
                 .map(move |asset| Selected {
                     source,
                     release,
@@ -169,6 +154,31 @@ pub fn select<'a>(
                 })
         })
         .collect()
+}
+
+/// The releases a source keeps, newest first: the N newest stable
+/// releases and, with `with_prereleases`, the prereleases published since
+/// the oldest of them. Prereleases never push stable releases out.
+pub fn kept_releases<'a>(
+    source: &Source,
+    releases: &'a [Release],
+    with_prereleases: bool,
+) -> impl Iterator<Item = &'a Release> {
+    let keep = source
+        .rules
+        .keep_releases
+        .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let mut stable_seen = 0;
+    releases
+        .iter()
+        .take_while(move |r| {
+            let more = stable_seen < keep;
+            if !r.prerelease {
+                stable_seen += 1;
+            }
+            more
+        })
+        .filter(move |r| with_prereleases || !r.prerelease)
 }
 
 /// Debian and RPM names of the same architectures.

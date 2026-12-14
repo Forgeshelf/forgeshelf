@@ -122,6 +122,7 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
         prerelease: Set(false),
         published_at: Set(now),
         created_at: Set(now),
+        removed_at: Set(None),
     }
     .insert(conn)
     .await
