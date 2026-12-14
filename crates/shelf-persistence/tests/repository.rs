@@ -1946,3 +1946,240 @@ mod api_tokens {
         );
     }
 }
+
+mod recipes {
+    use chrono::{Duration, Utc};
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::recipe::{BUILT_PREFIX, Recipe, RecipeAsset, built_asset_id};
+    use shelf_core::release::{AssetData, ReleaseData};
+    use shelf_core::repository::{
+        ForgeRepository, PersistenceError, RecipeRepository, ReleaseRepository, SourceRepository,
+    };
+    use shelf_core::source::{PollRecord, SelectionRules, SourceInput};
+    use uuid::Uuid;
+
+    use super::repo;
+
+    fn recipe(name: &str) -> Recipe {
+        Recipe {
+            package_name: name.into(),
+            description: None,
+            license: None,
+            homepage: None,
+            maintainer: None,
+            binary_name: None,
+            binary_path: None,
+            assets: vec![RecipeAsset {
+                pattern: "linux_amd64".into(),
+                architecture: "amd64".into(),
+            }],
+            depends: vec![],
+            conflicts: vec![],
+        }
+    }
+
+    fn raw(id: &str) -> AssetData {
+        AssetData {
+            forge_asset_id: id.into(),
+            name: format!("tool_{id}_linux_amd64.tar.gz"),
+            size: 10,
+            sha256: "a".repeat(64),
+            download_url: format!("https://example.test/{id}"),
+            content_type: None,
+            format: PackageFormat::Raw,
+        }
+    }
+
+    fn built(revision: u32, input: &str, sha: char) -> AssetData {
+        let sha256 = sha.to_string().repeat(64);
+        AssetData {
+            forge_asset_id: built_asset_id(revision, input),
+            name: format!("tool_1.0-{revision}_amd64.deb"),
+            size: 20,
+            download_url: format!("{BUILT_PREFIX}built/{}/{sha256}", &sha256[..2]),
+            sha256,
+            content_type: None,
+            format: PackageFormat::Deb,
+        }
+    }
+
+    fn release(id: &str, age_days: i64, assets: Vec<AssetData>) -> ReleaseData {
+        ReleaseData {
+            forge_release_id: id.into(),
+            tag: format!("v{id}"),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now() - Duration::days(age_days),
+            assets,
+        }
+    }
+
+    async fn source(repo: &shelf_persistence::SeaOrmRepository) -> Uuid {
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        repo.create_source(
+            github.id,
+            SourceInput {
+                owner: "o".into(),
+                repo: "r".into(),
+                enabled: true,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn a_change_raises_the_revision_and_forgets_the_etag() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        assert_eq!(repo.find_recipe(src).await.unwrap(), None);
+        assert_eq!(
+            repo.set_recipe(Uuid::now_v7(), recipe("tool"))
+                .await
+                .unwrap_err(),
+            PersistenceError::NotFound
+        );
+
+        let first = repo.set_recipe(src, recipe("tool")).await.unwrap();
+        assert_eq!(first.revision, 1);
+        repo.record_poll(
+            src,
+            Utc::now(),
+            PollRecord::Changed {
+                etag: Some("\"e\"".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let same = repo.set_recipe(src, recipe("tool")).await.unwrap();
+        assert_eq!(same.revision, 1, "an unchanged recipe keeps its revision");
+        let changed = repo.set_recipe(src, recipe("tool2")).await.unwrap();
+        assert_eq!(changed.revision, 2);
+        assert_eq!(changed.recipe.package_name, "tool2");
+        assert_eq!(repo.find_source(src).await.unwrap().unwrap().etag, None);
+        assert_eq!(repo.list_recipes().await.unwrap(), vec![changed]);
+
+        assert!(repo.delete_recipe(src).await.unwrap());
+        assert!(!repo.delete_recipe(src).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn built_packages_survive_synchronizations_and_follow_the_revision() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let v1 = release("1", 1, vec![raw("r1")]);
+        repo.sync_releases(src, vec![v1.clone()]).await.unwrap();
+        let rel = repo.list_releases(src).await.unwrap()[0].id;
+
+        let asset = repo
+            .record_built_asset(rel, built(1, "r1", 'b'))
+            .await
+            .unwrap();
+        assert!(asset.is_built());
+        // Synchronizing the same forge list leaves the built package alone.
+        repo.sync_releases(src, vec![v1.clone()]).await.unwrap();
+        let assets = &repo.list_releases(src).await.unwrap()[0].assets;
+        assert_eq!(assets.len(), 2);
+
+        // A new revision hides the older package from the releases, but it
+        // stays stored and listed among the built ones.
+        repo.set_recipe(src, recipe("tool2")).await.unwrap();
+        let assets = &repo.list_releases(src).await.unwrap()[0].assets;
+        assert_eq!(assets.len(), 1, "only the raw asset: {assets:?}");
+        repo.record_built_asset(rel, built(2, "r1", 'c'))
+            .await
+            .unwrap();
+        let assets = &repo.list_releases(src).await.unwrap()[0].assets;
+        assert_eq!(assets.iter().filter(|a| a.is_built()).count(), 1);
+        assert_eq!(repo.list_built_assets().await.unwrap().len(), 2);
+
+        // Without a recipe, no built package is published.
+        repo.delete_recipe(src).await.unwrap();
+        let assets = &repo.list_releases(src).await.unwrap()[0].assets;
+        assert!(assets.iter().all(|a| !a.is_built()));
+
+        assert!(
+            repo.record_built_asset(rel, raw("r2")).await.is_err(),
+            "a forge asset is not a built package"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_release_gone_from_the_forge_stays_for_its_built_packages() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let v1 = release("1", 2, vec![raw("r1")]);
+        let v2 = release("2", 1, vec![raw("r2")]);
+        repo.sync_releases(src, vec![v2.clone(), v1.clone()])
+            .await
+            .unwrap();
+        let v1_id = repo.list_releases(src).await.unwrap()[1].id;
+        let pkg = repo
+            .record_built_asset(v1_id, built(1, "r1", 'b'))
+            .await
+            .unwrap();
+
+        // v1 leaves the forge list: hidden, but its package is still there.
+        let report = repo.sync_releases(src, vec![v2.clone()]).await.unwrap();
+        assert_eq!(report.removed, 1);
+        let tags: Vec<String> = repo
+            .list_releases(src)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.tag)
+            .collect();
+        assert_eq!(tags, ["v2"]);
+        let built = repo.list_built_assets().await.unwrap();
+        assert_eq!(built.len(), 1);
+        assert_eq!((built[0].source_id, built[0].release_id), (src, v1_id));
+        assert_eq!(built[0].asset.id, pkg.id);
+
+        // Synchronizing again does not count it as removed twice.
+        let report = repo.sync_releases(src, vec![v2.clone()]).await.unwrap();
+        assert_eq!(report.removed, 0);
+
+        // Deleting its last package deletes the release.
+        repo.delete_built_asset(pkg.id).await.unwrap();
+        assert!(repo.list_built_assets().await.unwrap().is_empty());
+        let report = repo
+            .sync_releases(src, vec![v2.clone(), v1.clone()])
+            .await
+            .unwrap();
+        assert_eq!(report.added, ["v1"], "v1 was deleted, so it is new again");
+    }
+
+    #[tokio::test]
+    async fn a_release_back_on_the_forge_is_published_again() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let v1 = release("1", 1, vec![raw("r1")]);
+        repo.sync_releases(src, vec![v1.clone()]).await.unwrap();
+        let rel = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(rel, built(1, "r1", 'b'))
+            .await
+            .unwrap();
+
+        repo.sync_releases(src, vec![]).await.unwrap();
+        assert!(repo.list_releases(src).await.unwrap().is_empty());
+        let report = repo.sync_releases(src, vec![v1]).await.unwrap();
+        assert_eq!(report.updated, 1);
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].assets.len(), 2, "raw asset back, package kept");
+    }
+}

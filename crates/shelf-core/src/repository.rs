@@ -12,7 +12,8 @@ use crate::event::{Event, NewEvent};
 use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
 use crate::notify::{ChannelInput, NotificationChannel};
 use crate::package::{IndexJob, IndexState, MetaKey, ParsedMeta, ParserVersions};
-use crate::release::{Release, ReleaseData, SyncReport};
+use crate::recipe::{Recipe, SourceRecipe};
+use crate::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use crate::shelf::{Shelf, ShelfInput, SourceShelf};
 use crate::signing::{NewSigningKey, SigningKey};
 use crate::snapshot::{NewSnapshot, PruneSummary, Snapshot};
@@ -145,7 +146,9 @@ pub trait ReleaseRepository: Send + Sync {
         source_id: Uuid,
         releases: Vec<ReleaseData>,
     ) -> Result<SyncReport>;
-    /// Stored releases of a source with their assets, newest first.
+    /// Stored releases of a source with their assets, newest first. Built
+    /// packages appear only for the current revision of the source's
+    /// recipe.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
     /// A stored package asset with these bytes, whichever release holds it.
     async fn find_asset_by_sha256(
@@ -156,6 +159,38 @@ pub trait ReleaseRepository: Send + Sync {
     /// Name and source of the assets with these hashes (the newest asset
     /// when several share one).
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
+}
+
+/// A package built from a recipe, with where it belongs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltAsset {
+    pub source_id: Uuid,
+    pub release_id: Uuid,
+    pub asset: Asset,
+}
+
+#[async_trait]
+pub trait RecipeRepository: Send + Sync {
+    /// The recipe of a source, if it has one.
+    async fn find_recipe(&self, source_id: Uuid) -> Result<Option<SourceRecipe>>;
+    /// Every recipe.
+    async fn list_recipes(&self) -> Result<Vec<SourceRecipe>>;
+    /// Create or replace the recipe of a source. A change raises its
+    /// revision and forgets the source's ETag, so the next poll fetches
+    /// every release again and keeps the assets the recipe now wants.
+    async fn set_recipe(&self, source_id: Uuid, recipe: Recipe) -> Result<SourceRecipe>;
+    /// Remove the recipe of a source; false when it had none. Its packages
+    /// stop being published; the janitor deletes them once no kept
+    /// snapshot lists them.
+    async fn delete_recipe(&self, source_id: Uuid) -> Result<bool>;
+    /// Store a package built for a release. `asset.forge_asset_id` comes
+    /// from [`crate::recipe::built_asset_id`]: synchronizations with the
+    /// forge leave it alone.
+    async fn record_built_asset(&self, release_id: Uuid, asset: AssetData) -> Result<Asset>;
+    /// Every built package, whatever its revision.
+    async fn list_built_assets(&self) -> Result<Vec<BuiltAsset>>;
+    /// Forget a built package (its stored file is the caller's to delete).
+    async fn delete_built_asset(&self, asset_id: Uuid) -> Result<()>;
 }
 
 #[async_trait]
@@ -276,6 +311,10 @@ pub trait SnapshotRepository: Send + Sync {
     /// Delete the published snapshots of each shelf channel but the `keep`
     /// last ones, then the blobs no remaining snapshot lists.
     async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary>;
+    /// Contents of the files whose path ends with `suffix` (each blob once)
+    /// in every stored snapshot and environment version: what a client can
+    /// still be served, a rollback included.
+    async fn listed_files(&self, suffix: &str) -> Result<Vec<Vec<u8>>>;
 }
 
 #[async_trait]

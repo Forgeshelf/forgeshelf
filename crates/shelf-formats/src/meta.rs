@@ -156,6 +156,9 @@ async fn parse_prefix<R: RangeReader + ?Sized>(
             })
         }
         PackageFormat::Apk => unreachable!("APKs are read from their end"),
+        PackageFormat::Raw => Err(FormatError::Unsupported(
+            "a raw asset is not a package".into(),
+        )),
     }
 }
 

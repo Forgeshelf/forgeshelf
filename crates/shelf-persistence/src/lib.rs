@@ -11,6 +11,7 @@ pub mod migration;
 mod notifications;
 mod package_index;
 mod read_tokens;
+mod recipes;
 mod repository;
 mod shelves;
 mod signing_keys;

@@ -14,6 +14,7 @@ mod m0011_external_accounts;
 mod m0012_group_rules;
 mod m0013_new_formats;
 mod m0014_api_tokens;
+mod m0015_recipes;
 
 pub struct Migrator;
 
@@ -35,6 +36,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0012_group_rules::Migration),
             Box::new(m0013_new_formats::Migration),
             Box::new(m0014_api_tokens::Migration),
+            Box::new(m0015_recipes::Migration),
         ]
     }
 }

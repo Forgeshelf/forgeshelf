@@ -14,6 +14,7 @@ pub mod group_rule;
 pub mod notification_channel;
 pub mod package_meta;
 pub mod read_token;
+pub mod recipe;
 pub mod release;
 pub mod shelf;
 pub mod shelf_source;
