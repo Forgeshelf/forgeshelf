@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@forgeshelf/e2e",
   "description": "Forgeshelf end-to-end tests (Playwright) against the HTTP backend and the web front",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MPL-2.0",
   "type": "module",
   "private": true,

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.1](https://github.com/Forgeshelf/forgeshelf/compare/v0.3.0...v0.3.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** bump ecdsa to 0.17.1 (RUSTSEC-2026-0675) ([df733b9](https://github.com/Forgeshelf/forgeshelf/commit/df733b9b564059f82f606131ebb28082cc9ae0bd))
+* **deps:** Update Rust crate casbin (2.20.0 → 3.0.0) ([#26](https://github.com/Forgeshelf/forgeshelf/issues/26)) ([ec074ec](https://github.com/Forgeshelf/forgeshelf/commit/ec074ec56fa2e6db8367273aa869c5f71057935f))
+* **deps:** Update Rust crates ([abe9bfe](https://github.com/Forgeshelf/forgeshelf/commit/abe9bfe77735ba140b8fc83403638c7d7649cfbf))
+* **deps:** Update Rust crates ([#15](https://github.com/Forgeshelf/forgeshelf/issues/15)) ([94d847f](https://github.com/Forgeshelf/forgeshelf/commit/94d847f06d88c961ee80217d5e614d1e715ec1fe))
+
 ## [0.3.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.2.1...v0.3.0) (2026-12-13)
 
 
