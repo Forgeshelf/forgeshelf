@@ -48,6 +48,28 @@
       "matchManagers": ["dockerfile"],
       "matchDepNames": ["docker.io/library/debian", "docker.io/library/caddy"],
       "semanticCommitType": "fix"
+    },
+    {
+      "description": "rand stays on 0.8: the RNG handed to pgp must implement its rand_core (rand10 tracks 0.10 apart)",
+      "matchManagers": ["cargo"],
+      "matchDepNames": ["rand"],
+      "allowedVersions": "<0.9"
+    },
+    {
+      "description": "TypeScript stays on 6: vue-tsc loads typescript/lib/tsc, which TypeScript 7 no longer ships",
+      "matchManagers": ["bun", "npm"],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<7"
+    },
+    {
+      "description": "Ubuntu: LTS releases only, for the test images and the GitHub runners (the interim and devel tags are not targets)",
+      "matchDepNames": ["docker.io/library/ubuntu", "ubuntu"],
+      "allowedVersions": "/^\\d[02468]\\.04$/"
+    },
+    {
+      "description": "Fedora: the tag of the next release points to rawhide until it ships; raise this bound at each Fedora release",
+      "matchDepNames": ["registry.fedoraproject.org/fedora"],
+      "allowedVersions": "<=45"
     }
   ],
   "customManagers": [
