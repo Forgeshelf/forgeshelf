@@ -3,8 +3,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::PackageFormat;
+use shelf_core::recipe::Recipe;
 use shelf_core::release::{AssetData, ReleaseData};
-use shelf_core::repository::{EventRepository, ReleaseRepository};
+use shelf_core::repository::{EventRepository, RecipeRepository, ReleaseRepository};
 use shelf_core::source::Source;
 use shelf_forge::{ForgeAsset, ForgeRelease};
 
@@ -15,7 +16,8 @@ use crate::poller::ReleaseSink;
 ///
 /// Only package assets are kept: a recognized format (`.deb`, `.rpm`,
 /// `.apk`) and a SHA-256 published by the forge, without which clients
-/// could not verify the download. The source's own rules (formats,
+/// could not verify the download. With a recipe, the other assets its
+/// patterns match are kept too, as raw assets to build packages from. The source's own rules (formats,
 /// patterns, prereleases) apply when repositories are published, so
 /// changing them never needs a new fetch.
 ///
@@ -24,6 +26,7 @@ use crate::poller::ReleaseSink;
 /// a source emits nothing: its releases are history, not news.
 pub struct DbReleaseSink {
     releases: Arc<dyn ReleaseRepository>,
+    recipes: Arc<dyn RecipeRepository>,
     events: Arc<dyn EventRepository>,
     bus: EventBus,
 }
@@ -31,19 +34,25 @@ pub struct DbReleaseSink {
 impl DbReleaseSink {
     pub fn new(
         releases: Arc<dyn ReleaseRepository>,
+        recipes: Arc<dyn RecipeRepository>,
         events: Arc<dyn EventRepository>,
         bus: EventBus,
     ) -> Self {
         Self {
             releases,
+            recipes,
             events,
             bus,
         }
     }
 }
 
-fn package_asset(asset: ForgeAsset) -> Option<AssetData> {
-    let format = PackageFormat::from_file_name(&asset.name)?;
+fn package_asset(asset: ForgeAsset, recipe: Option<&Recipe>) -> Option<AssetData> {
+    let format = PackageFormat::from_file_name(&asset.name).or_else(|| {
+        recipe
+            .is_some_and(|r| r.wants(&asset.name))
+            .then_some(PackageFormat::Raw)
+    })?;
     Some(AssetData {
         sha256: asset.sha256?,
         forge_asset_id: asset.id,
@@ -55,8 +64,9 @@ fn package_asset(asset: ForgeAsset) -> Option<AssetData> {
     })
 }
 
-/// Map a forge release to what is stored.
-pub fn release_data(release: ForgeRelease) -> ReleaseData {
+/// Map a forge release to what is stored, keeping the raw assets `recipe`
+/// wants.
+pub fn release_data(release: ForgeRelease, recipe: Option<&Recipe>) -> ReleaseData {
     ReleaseData {
         forge_release_id: release.id,
         tag: release.tag,
@@ -66,9 +76,18 @@ pub fn release_data(release: ForgeRelease) -> ReleaseData {
         assets: release
             .assets
             .into_iter()
-            .filter_map(package_asset)
+            .filter_map(|a| package_asset(a, recipe))
             .collect(),
     }
+}
+
+/// Packages of a release, raw assets aside.
+fn package_count(release: &ReleaseData) -> usize {
+    release
+        .assets
+        .iter()
+        .filter(|a| a.format != PackageFormat::Raw)
+        .count()
 }
 
 #[async_trait]
@@ -79,8 +98,19 @@ impl ReleaseSink for DbReleaseSink {
             .iter()
             .filter_map(|r| r.url.clone().map(|u| (r.tag.clone(), u)))
             .collect();
-        let data: Vec<ReleaseData> = releases.into_iter().map(release_data).collect();
-        let packages: usize = data.iter().map(|r| r.assets.len()).sum();
+        // Without its recipe, raw assets would be dropped: fail the poll
+        // instead, it is retried.
+        let recipe = self
+            .recipes
+            .find_recipe(source.id)
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|r| r.recipe);
+        let data: Vec<ReleaseData> = releases
+            .into_iter()
+            .map(|r| release_data(r, recipe.as_ref()))
+            .collect();
+        let packages: usize = data.iter().map(package_count).sum();
         let report = self
             .releases
             .sync_releases(source.id, data.clone())
@@ -113,7 +143,7 @@ impl ReleaseSink for DbReleaseSink {
                     name: r.name.clone(),
                     prerelease: r.prerelease,
                     published_at: r.published_at,
-                    packages: r.assets.len(),
+                    packages: package_count(r),
                     url: pages.get(&r.tag).cloned(),
                 }),
             })
@@ -152,23 +182,77 @@ mod tests {
     #[test]
     fn keeps_only_verifiable_package_assets() {
         let sha = "a".repeat(64);
-        let data = release_data(ForgeRelease {
-            id: "1".into(),
-            tag: "v1".into(),
-            name: None,
-            prerelease: false,
-            published_at: Utc::now(),
-            assets: vec![
-                asset("tool_amd64.deb", Some(&sha)),
-                asset("tool.x86_64.rpm", None),
-                asset("tool.src.rpm", Some(&sha)),
-                asset("checksums.txt", Some(&sha)),
-                asset("app.apk", Some(&sha)),
-            ],
-            url: None,
-        });
+        let data = release_data(
+            ForgeRelease {
+                id: "1".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                assets: vec![
+                    asset("tool_amd64.deb", Some(&sha)),
+                    asset("tool.x86_64.rpm", None),
+                    asset("tool.src.rpm", Some(&sha)),
+                    asset("checksums.txt", Some(&sha)),
+                    asset("app.apk", Some(&sha)),
+                    asset("tool_linux_amd64.tar.gz", Some(&sha)),
+                ],
+                url: None,
+            },
+            None,
+        );
         let names: Vec<_> = data.assets.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["tool_amd64.deb", "app.apk"]);
         assert_eq!(data.assets[1].format, PackageFormat::Apk);
+    }
+
+    #[test]
+    fn a_recipe_keeps_the_raw_assets_it_matches() {
+        let sha = "a".repeat(64);
+        let recipe = Recipe {
+            package_name: "tool".into(),
+            description: None,
+            license: None,
+            homepage: None,
+            maintainer: None,
+            binary_name: None,
+            binary_path: None,
+            assets: vec![shelf_core::recipe::RecipeAsset {
+                pattern: "linux_amd64".into(),
+                architecture: "amd64".into(),
+            }],
+            depends: vec![],
+            conflicts: vec![],
+        };
+        let data = release_data(
+            ForgeRelease {
+                id: "1".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                assets: vec![
+                    asset("tool_linux_amd64.tar.gz", Some(&sha)),
+                    asset("tool_linux_amd64.zip", None),
+                    asset("tool_darwin_arm64.tar.gz", Some(&sha)),
+                    asset("tool_linux_amd64.deb", Some(&sha)),
+                ],
+                url: None,
+            },
+            Some(&recipe),
+        );
+        let kept: Vec<_> = data
+            .assets
+            .iter()
+            .map(|a| (a.name.as_str(), a.format))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("tool_linux_amd64.tar.gz", PackageFormat::Raw),
+                ("tool_linux_amd64.deb", PackageFormat::Deb),
+            ]
+        );
+        assert_eq!(package_count(&data), 1);
     }
 }

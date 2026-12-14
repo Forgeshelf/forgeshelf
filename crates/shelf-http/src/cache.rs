@@ -56,6 +56,8 @@ pub enum CacheError {
     Index(#[from] shelf_core::repository::PersistenceError),
     #[error("spool: {0}")]
     Spool(#[from] std::io::Error),
+    #[error("built packages: {0}")]
+    Build(String),
 }
 
 /// How far a download got.
@@ -209,6 +211,22 @@ impl PackageCache {
         range: std::ops::Range<u64>,
     ) -> Result<Served, CacheError> {
         use std::sync::atomic::Ordering::Relaxed;
+        // A package Forgeshelf built is stored, not cached: read it there.
+        if let Some(key) = asset.built_storage_key() {
+            let body = self
+                .store
+                .read(key, range.clone())
+                .await?
+                .map_err(std::io::Error::other)
+                .boxed();
+            return Ok(Served {
+                size: asset.size,
+                range,
+                body,
+                hit: true,
+                cached_at: None,
+            });
+        }
         if let Some(served) = self.cached(asset, range.clone()).await? {
             self.counters.hits.fetch_add(1, Relaxed);
             return Ok(served);

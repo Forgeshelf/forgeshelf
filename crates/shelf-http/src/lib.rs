@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::handlers::error::ApiError;
 
 pub mod auth;
+pub mod built;
 pub mod cache;
 pub mod config;
 pub mod github_login;
@@ -218,6 +219,9 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}", web::put().to(handlers::sources::update))
                         .route("/{id}", web::delete().to(handlers::sources::delete))
                         .route("/{id}/poll", web::post().to(handlers::sources::poll))
+                        .route("/{id}/recipe", web::get().to(handlers::recipes::get))
+                        .route("/{id}/recipe", web::put().to(handlers::recipes::put))
+                        .route("/{id}/recipe", web::delete().to(handlers::recipes::delete))
                         .route("/{id}/releases", web::get().to(handlers::sources::releases)),
                 )
                 .default_service(web::to(api_not_found)),

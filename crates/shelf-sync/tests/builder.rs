@@ -1,0 +1,416 @@
+//! Builder against a forge serving in-memory archives, an in-memory store
+//! and a real (in-memory SQLite) repository.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use chrono::{Duration, Utc};
+use sha2::{Digest, Sha256};
+use shelf_core::model::{ForgeKind, PackageFormat};
+use shelf_core::package::{IndexState, MetaKey};
+use shelf_core::range::RangeReader;
+use shelf_core::recipe::{Recipe, RecipeAsset};
+use shelf_core::release::{AssetData, ReleaseData};
+use shelf_core::repository::{
+    ForgeRepository, PackageMetaRepository, RecipeRepository, ReleaseRepository, SourceRepository,
+};
+use shelf_core::source::{SelectionRules, SourceInput};
+use shelf_forge::{Download, Forge, ForgeError, ReleaseList, RepoRef};
+use shelf_persistence::{SeaOrmRepository, connect, run_migrations};
+use shelf_sync::{BUILD_RETRY, Builder, BuiltStore};
+use uuid::Uuid;
+
+const ELF: &[u8] = b"\x7fELF a program";
+
+fn hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, data) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, path, *data).unwrap();
+    }
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&tar.into_inner().unwrap()).unwrap();
+    gz.finish().unwrap()
+}
+
+/// Serves files by URL and counts downloads.
+#[derive(Default)]
+struct FileForge {
+    files: HashMap<String, Vec<u8>>,
+    downloads: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Forge for FileForge {
+    fn kind(&self) -> ForgeKind {
+        ForgeKind::Github
+    }
+    async fn list_releases(
+        &self,
+        _: &RepoRef,
+        _: Option<&str>,
+        _: usize,
+    ) -> Result<ReleaseList, ForgeError> {
+        unimplemented!("the builder never lists releases")
+    }
+    async fn download(&self, url: &str) -> Result<Download, ForgeError> {
+        self.downloads.lock().unwrap().push(url.to_owned());
+        let bytes = self
+            .files
+            .get(url)
+            .cloned()
+            .ok_or(ForgeError::Status { status: 404 })?;
+        Ok(Download {
+            content_length: Some(bytes.len() as u64),
+            body: Box::pin(futures_util::stream::iter(
+                bytes
+                    .chunks(7)
+                    .map(|c| Ok(Bytes::copy_from_slice(c)))
+                    .collect::<Vec<_>>(),
+            )),
+        })
+    }
+    fn range_reader(&self, _: &str) -> Box<dyn RangeReader> {
+        unimplemented!("the builder never reads ranges")
+    }
+}
+
+#[derive(Default)]
+struct MemoryStore(Mutex<HashMap<String, Vec<u8>>>);
+
+#[async_trait]
+impl BuiltStore for MemoryStore {
+    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.0.lock().unwrap().insert(key.to_owned(), bytes);
+        Ok(())
+    }
+    async fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+impl MemoryStore {
+    fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.0.lock().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+}
+
+fn recipe() -> Recipe {
+    Recipe {
+        package_name: "tool".into(),
+        description: None,
+        license: None,
+        homepage: None,
+        maintainer: None,
+        binary_name: None,
+        binary_path: None,
+        assets: vec![
+            RecipeAsset {
+                pattern: r"linux_amd64\.tar\.gz$".into(),
+                architecture: "amd64".into(),
+            },
+            RecipeAsset {
+                pattern: r"linux_arm64".into(),
+                architecture: "arm64".into(),
+            },
+        ],
+        depends: vec![],
+        conflicts: vec![],
+    }
+}
+
+struct Fixture {
+    repo: SeaOrmRepository,
+    forge: Arc<FileForge>,
+    store: Arc<MemoryStore>,
+    builder: Builder,
+    source: Uuid,
+}
+
+/// A raw asset served by the forge; `digest` is what the forge publishes.
+fn raw(forge: &mut FileForge, name: &str, bytes: Vec<u8>, digest: Option<String>) -> AssetData {
+    let url = format!("https://example.test/{name}");
+    let data = AssetData {
+        forge_asset_id: name.into(),
+        name: name.into(),
+        size: bytes.len() as u64,
+        sha256: digest.unwrap_or_else(|| hex(&bytes)),
+        download_url: url.clone(),
+        content_type: None,
+        format: PackageFormat::Raw,
+    };
+    forge.files.insert(url, bytes);
+    data
+}
+
+fn release(tag: &str, age_days: i64, assets: Vec<AssetData>) -> ReleaseData {
+    ReleaseData {
+        forge_release_id: tag.into(),
+        tag: tag.into(),
+        name: None,
+        prerelease: false,
+        published_at: Utc::now() - Duration::days(age_days),
+        assets,
+    }
+}
+
+async fn fixture(keep: u32, releases: impl FnOnce(&mut FileForge) -> Vec<ReleaseData>) -> Fixture {
+    let conn = connect("sqlite::memory:").await.unwrap();
+    run_migrations(&conn).await.unwrap();
+    let repo = SeaOrmRepository::new(conn);
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "o".into(),
+                repo: "tool".into(),
+                enabled: true,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: Some("nothing-matches".into()),
+                    exclude_pattern: None,
+                    keep_releases: Some(keep),
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    repo.set_recipe(source, recipe()).await.unwrap();
+    let mut forge = FileForge::default();
+    let releases = releases(&mut forge);
+    repo.sync_releases(source, releases).await.unwrap();
+    let forge = Arc::new(forge);
+    let store = Arc::new(MemoryStore::default());
+    let builder = Builder::new(Arc::new(repo.clone()), forge.clone(), store.clone());
+    Fixture {
+        repo,
+        forge,
+        store,
+        builder,
+        source,
+    }
+}
+
+#[tokio::test]
+async fn kept_releases_are_built_once_stored_and_indexed() {
+    let f = fixture(1, |forge| {
+        vec![
+            release(
+                "v1.1.0",
+                1,
+                vec![raw(
+                    forge,
+                    "tool_1.1.0_linux_amd64.tar.gz",
+                    tar_gz(&[("tool-1.1.0/tool", ELF), ("tool-1.1.0/README", b"hi")]),
+                    None,
+                )],
+            ),
+            // Outside the one release kept: not built.
+            release(
+                "v1.0.0",
+                9,
+                vec![raw(
+                    forge,
+                    "tool_1.0.0_linux_amd64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                )],
+            ),
+        ]
+    })
+    .await;
+
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(summary.failed, Vec::<String>::new());
+    assert_eq!(summary.built, ["tool_1.1.0-1_amd64.deb"]);
+
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let built = releases[0].assets.iter().find(|a| a.is_built()).unwrap();
+    assert_eq!(built.format, PackageFormat::Deb);
+    assert_eq!(f.store.keys(), [built.built_storage_key().unwrap()]);
+    let stored = f.store.0.lock().unwrap()[built.built_storage_key().unwrap()].clone();
+    assert_eq!(hex(&stored), built.sha256);
+    assert_eq!(stored.len() as u64, built.size);
+    let states = f
+        .repo
+        .index_states(&[MetaKey {
+            format: PackageFormat::Deb,
+            parser_version: shelf_formats::DEB_PARSER_VERSION,
+            sha256: built.sha256.clone(),
+        }])
+        .await
+        .unwrap();
+    let IndexState::Indexed(summary) = &states[0] else {
+        panic!("not indexed: {states:?}");
+    };
+    assert_eq!(
+        (
+            summary.name.as_str(),
+            summary.version.as_str(),
+            summary.arch.as_str()
+        ),
+        ("tool", "1.1.0-1", "amd64")
+    );
+
+    // Built packages escape the source's name patterns.
+    let source = f.repo.find_source(f.source).await.unwrap().unwrap();
+    let selected = shelf_core::shelf::select(
+        &source,
+        &releases,
+        PackageFormat::Deb,
+        shelf_core::model::Channel::Stable,
+    );
+    assert_eq!(selected.len(), 1);
+
+    // Nothing left to do.
+    let again = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(again, Default::default());
+    assert_eq!(f.forge.downloads.lock().unwrap().len(), 1);
+
+    // A new recipe revision builds again, with a new package revision.
+    let mut changed = recipe();
+    changed.description = Some("Tool".into());
+    f.repo.set_recipe(f.source, changed).await.unwrap();
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(summary.built, ["tool_1.1.0-2_amd64.deb"]);
+}
+
+#[tokio::test]
+async fn failures_are_reported_then_retried_later() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v2",
+            1,
+            vec![
+                raw(
+                    forge,
+                    "tool_linux_amd64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    Some("0".repeat(64)),
+                ),
+                raw(
+                    forge,
+                    "tool_linux_arm64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                ),
+                raw(forge, "tool_linux_arm64.zip", vec![1, 2, 3], None),
+            ],
+        )]
+    })
+    .await;
+
+    let now = Utc::now();
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert!(summary.built.is_empty());
+    assert_eq!(summary.failed.len(), 2, "{:?}", summary.failed);
+    assert!(
+        summary
+            .failed
+            .iter()
+            .any(|m| m.contains("does not match the digest")),
+        "{:?}",
+        summary.failed
+    );
+    assert!(
+        summary
+            .failed
+            .iter()
+            .any(|m| m.contains("several assets match") && m.contains("(arm64)")),
+        "{:?}",
+        summary.failed
+    );
+    assert!(f.store.keys().is_empty());
+
+    // The failed download is not tried again before the delay.
+    f.builder
+        .build_pending(now + Duration::minutes(5))
+        .await
+        .unwrap();
+    assert_eq!(f.forge.downloads.lock().unwrap().len(), 1);
+    f.builder
+        .build_pending(now + BUILD_RETRY + Duration::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(f.forge.downloads.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn packages_go_once_unpublished_and_unlisted() {
+    let mut forge_files = FileForge::default();
+    let v1 = release(
+        "v1",
+        9,
+        vec![raw(
+            &mut forge_files,
+            "tool_v1_linux_amd64.tar.gz",
+            tar_gz(&[("tool", ELF)]),
+            None,
+        )],
+    );
+    let v2 = release(
+        "v2",
+        1,
+        vec![raw(
+            &mut forge_files,
+            "tool_v2_linux_amd64.tar.gz",
+            tar_gz(&[("tool", b"#!/bin/sh\necho v2\n")]),
+            None,
+        )],
+    );
+    let files = forge_files.files.clone();
+    let (first, second) = (v1.clone(), v2.clone());
+    let f = fixture(1, move |forge| {
+        forge.files = files;
+        vec![first]
+    })
+    .await;
+    f.builder.build_pending(Utc::now()).await.unwrap();
+    let v1_pkg = f.repo.list_built_assets().await.unwrap()[0].asset.clone();
+
+    // v2 comes out and pushes v1 out of the window (and of the forge list).
+    f.repo.sync_releases(f.source, vec![second]).await.unwrap();
+    f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 2);
+
+    // A kept snapshot still lists v1's package: it stays.
+    let listed: HashSet<String> = [v1_pkg.sha256.clone()].into();
+    let pruned = f.builder.prune(&listed).await.unwrap();
+    assert!(pruned.deleted.is_empty());
+    assert_eq!(f.store.keys().len(), 2);
+
+    // Once no snapshot lists it, it goes, with its release.
+    let pruned = f.builder.prune(&HashSet::new()).await.unwrap();
+    assert_eq!(pruned.deleted, std::slice::from_ref(&v1_pkg.name));
+    let left = f.repo.list_built_assets().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(f.store.keys(), [left[0].asset.built_storage_key().unwrap()]);
+
+    // Without a recipe, the last one goes too.
+    f.repo.delete_recipe(f.source).await.unwrap();
+    let pruned = f.builder.prune(&HashSet::new()).await.unwrap();
+    assert_eq!(pruned.deleted.len(), 1);
+    assert!(f.store.keys().is_empty());
+    let _ = v2;
+}

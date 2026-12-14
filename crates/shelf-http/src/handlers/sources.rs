@@ -262,6 +262,8 @@ pub struct AssetView {
     size: u64,
     sha256: String,
     download_url: String,
+    /// Built by Forgeshelf from a recipe, rather than published on the forge.
+    built: bool,
     index: IndexView,
 }
 
@@ -305,6 +307,7 @@ impl From<IndexState> for IndexView {
 impl AssetView {
     fn new(a: Asset, index: IndexView) -> Self {
         Self {
+            built: a.is_built(),
             id: a.id,
             name: a.name,
             format: a.format.as_str(),

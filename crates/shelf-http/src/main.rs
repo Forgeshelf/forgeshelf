@@ -158,17 +158,28 @@ async fn main() -> std::io::Result<()> {
         forge.clone(),
         Arc::new(repo.clone()),
     ));
+    let builder = Arc::new(shelf_sync::Builder::new(
+        Arc::new(repo.clone()),
+        forge.clone(),
+        Arc::new(store.clone()),
+    ));
+    let built_forge: Arc<dyn shelf_forge::Forge> = Arc::new(
+        shelf_http::built::BuiltAwareForge::new(forge.clone(), store.clone()),
+    );
     let cache = Arc::new(shelf_http::cache::PackageCache::new(
         store,
         forge.clone(),
         Arc::new(repo.clone()),
     ));
-    let janitor = Arc::new(shelf_http::janitor::Janitor::new(
-        cache.clone(),
-        Arc::new(repo.clone()),
-        Arc::new(repo.clone()),
-        config.cache_policy,
-    ));
+    let janitor = Arc::new(
+        shelf_http::janitor::Janitor::new(
+            cache.clone(),
+            Arc::new(repo.clone()),
+            Arc::new(repo.clone()),
+            config.cache_policy,
+        )
+        .with_builder(builder.clone()),
+    );
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);
     let hub_data = web::Data::new(hub.clone());
@@ -222,9 +233,10 @@ async fn main() -> std::io::Result<()> {
     // what is already stored.
     let index = IndexTrigger::default();
     worker::spawn_indexer(
+        builder,
         Arc::new(shelf_sync::Indexer::new(
             Arc::new(repo.clone()),
-            forge.clone(),
+            built_forge,
         )),
         publisher.clone(),
         janitor,
@@ -251,6 +263,7 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             forges.clone(),
             Arc::new(shelf_sync::DbReleaseSink::new(
+                Arc::new(repo.clone()),
                 Arc::new(repo.clone()),
                 Arc::new(repo.clone()),
                 events.clone(),
