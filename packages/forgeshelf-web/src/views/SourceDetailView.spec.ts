@@ -48,6 +48,7 @@ function release(tag: string, assets: number, prerelease = false, index: IndexSt
       size: 1536 * 1024,
       sha256: 'ab'.repeat(32),
       downloadUrl: `https://github.com/sharkdp/bat/releases/download/${tag}/bat_${i}.deb`,
+      built: false,
       index,
     })),
   };
@@ -198,6 +199,25 @@ describe('SourceDetailView', () => {
     expect(icons[0].attributes('src')).toBe(`/api/v1/assets/${'cd'.repeat(32)}/icon`);
     await icons[0].trigger('error');
     expect(wrapper.find('[data-test="apk-icon"]').exists()).toBe(false);
+  });
+
+  it('marks built packages and offers no forge download for them', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue(source);
+    const r = release('v1', 3);
+    r.assets[0] = { ...r.assets[0], name: 'bat_1.0_linux_amd64.tar.gz', format: 'raw' };
+    r.assets[1] = { ...r.assets[1], name: 'bat_1.0-1_amd64.deb', built: true, downloadUrl: 'built:built/ab/x' };
+    vi.spyOn(client, 'listReleases').mockResolvedValue([r]);
+    const wrapper = await mountDetail();
+    for (const title of wrapper.findAll('.v-expansion-panel-title')) await title.trigger('click');
+    await flushPromises();
+    const rows = wrapper.findAll('tbody tr').filter((row) => row.text().includes('bat_'));
+    const built = rows.find((row) => row.text().includes('bat_1.0-1_amd64.deb'))!;
+    expect(built.find('[data-test="built"]').exists()).toBe(true);
+    expect(built.find('.mdi-download').exists()).toBe(false);
+    const raw = rows.find((row) => row.text().includes('linux_amd64.tar.gz'))!;
+    expect(raw.text()).toContain('raw');
+    expect(raw.find('[data-test="built"]').exists()).toBe(false);
+    expect(raw.find('.mdi-download').exists()).toBe(true);
   });
 
   it("lists the source's own repositories", async () => {

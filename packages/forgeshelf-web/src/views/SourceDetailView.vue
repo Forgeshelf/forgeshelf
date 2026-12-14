@@ -368,7 +368,23 @@ function rules(s: Source): { label: string; value: string }[] {
                   </div>
                 </td>
                 <td>
-                  <v-chip size="x-small" variant="tonal" :color="FORMAT_COLORS[a.format]">{{ a.format }}</v-chip>
+                  <v-chip
+                    size="x-small"
+                    variant="tonal"
+                    :color="a.format === 'raw' ? undefined : FORMAT_COLORS[a.format]"
+                    :title="a.format === 'raw' ? t('detail.raw') : undefined"
+                    >{{ a.format }}</v-chip
+                  >
+                  <v-chip
+                    v-if="a.built"
+                    size="x-small"
+                    variant="outlined"
+                    class="ms-1"
+                    prepend-icon="mdi-package-variant-closed"
+                    :title="t('detail.built')"
+                    data-test="built"
+                    >{{ t('detail.builtShort') }}</v-chip
+                  >
                 </td>
                 <td class="text-end text-body-2">{{ formatBytes(a.size, locale) }}</td>
                 <td data-test="index-status">
@@ -405,6 +421,7 @@ function rules(s: Source): { label: string; value: string }[] {
                 </td>
                 <td class="text-end">
                   <v-btn
+                    v-if="!a.built"
                     icon="mdi-download"
                     size="small"
                     variant="text"

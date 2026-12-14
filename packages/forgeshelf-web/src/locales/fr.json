@@ -131,6 +131,9 @@
     "file": "Fichier",
     "format": "Format",
     "size": "Taille",
+    "built": "Construit par Forgeshelf à partir de la recette",
+    "builtShort": "construit",
+    "raw": "Entrée de recette",
     "copySha": "Copier le SHA-256",
     "copied": "Copié dans le presse-papiers.",
     "download": "Télécharger depuis {name}",
@@ -412,6 +415,7 @@
     "close": "Fermer",
     "kinds": {
       "poll": "Vérification",
+      "build": "Construction de paquets",
       "index": "Indexation des en-têtes",
       "publish": "Publication",
       "janitor": "Nettoyage",

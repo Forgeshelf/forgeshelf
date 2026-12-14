@@ -131,6 +131,9 @@
     "file": "File",
     "format": "Format",
     "size": "Size",
+    "built": "Built by Forgeshelf from the recipe",
+    "builtShort": "built",
+    "raw": "Recipe input",
     "copySha": "Copy the SHA-256",
     "copied": "Copied to the clipboard.",
     "download": "Download from {name}",
@@ -412,6 +415,7 @@
     "close": "Close",
     "kinds": {
       "poll": "Poll",
+      "build": "Package builds",
       "index": "Header indexing",
       "publish": "Publication",
       "janitor": "Janitor",

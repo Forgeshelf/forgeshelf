@@ -27,12 +27,14 @@ import type {
   TaskList,
   ReleasePreview,
   RepoSearchResult,
+  Recipe,
   Release,
   Shelf,
   ShelfInput,
   SigningKey,
   Source,
   SourceInput,
+  SourceRecipe,
   User,
 } from './types';
 
@@ -134,6 +136,26 @@ export class ForgeshelfClient {
   pollSource(id: string): Promise<{ queued: boolean }> {
     return this.request<{ queued: boolean }>(`/api/v1/sources/${encodeURIComponent(id)}/poll`, {
       method: 'POST',
+    });
+  }
+
+  /** The recipe of a source; 404 when it has none. */
+  getRecipe(sourceId: string): Promise<SourceRecipe> {
+    return this.request<SourceRecipe>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`);
+  }
+
+  /** Create or replace the recipe of a source: packages are built in the background. */
+  putRecipe(sourceId: string, recipe: Recipe): Promise<SourceRecipe> {
+    return this.request<SourceRecipe>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`, {
+      method: 'PUT',
+      body: JSON.stringify(recipe),
+    });
+  }
+
+  /** Remove the recipe of a source: its packages stop being published. */
+  deleteRecipe(sourceId: string): Promise<void> {
+    return this.request<void>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`, {
+      method: 'DELETE',
     });
   }
 

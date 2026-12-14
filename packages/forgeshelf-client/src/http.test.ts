@@ -79,6 +79,28 @@ describe('ForgeshelfClient', () => {
     ]);
   });
 
+  it('manages the recipe of a source', async () => {
+    const recipe = { packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] };
+    const stored = { ...recipe, revision: 1, updatedAt: '2026-12-14T00:00:00Z' };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(stored))
+      .mockResolvedValueOnce(jsonResponse(stored))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = new ForgeshelfClient({ fetchImpl });
+
+    await expect(client.putRecipe('a/b', recipe)).resolves.toEqual(stored);
+    await expect(client.getRecipe('a/b')).resolves.toEqual(stored);
+    await expect(client.deleteRecipe('a/b')).resolves.toBeUndefined();
+
+    const calls = fetchImpl.mock.calls.map(([url, init]) => [init.method ?? 'GET', url, init.body]);
+    expect(calls).toEqual([
+      ['PUT', '/api/v1/sources/a%2Fb/recipe', JSON.stringify(recipe)],
+      ['GET', '/api/v1/sources/a%2Fb/recipe', undefined],
+      ['DELETE', '/api/v1/sources/a%2Fb/recipe', undefined],
+    ]);
+  });
+
   it('manages sources through the REST endpoints', async () => {
     const source = { id: 'a/b', owner: 'neovim', repo: 'neovim', formats: ['deb'] };
     const fetchImpl = vi
