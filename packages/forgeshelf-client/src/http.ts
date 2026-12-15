@@ -28,13 +28,15 @@ import type {
   ReleasePreview,
   RepoSearchResult,
   Recipe,
+  RecipePreviewResult,
+  RecipeView,
   Release,
   Shelf,
   ShelfInput,
   SigningKey,
   Source,
   SourceInput,
-  SourceRecipe,
+  BuildState,
   User,
 } from './types';
 
@@ -140,13 +142,26 @@ export class ForgeshelfClient {
   }
 
   /** The recipe of a source; 404 when it has none. */
-  getRecipe(sourceId: string): Promise<SourceRecipe> {
-    return this.request<SourceRecipe>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`);
+  getRecipe(sourceId: string): Promise<RecipeView> {
+    return this.request<RecipeView>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`);
+  }
+
+  /** Whether the caller may write the recipe of a source, before there is one. */
+  getRecipeAccess(sourceId: string): Promise<{ editable: boolean }> {
+    return this.request<{ editable: boolean }>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe/access`);
+  }
+
+  /** What a recipe would build, without saving it. 400 with the reason when it is invalid. */
+  previewRecipe(sourceId: string, recipe: Recipe): Promise<RecipePreviewResult> {
+    return this.request<RecipePreviewResult>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe/preview`, {
+      method: 'POST',
+      body: JSON.stringify(recipe),
+    });
   }
 
   /** Create or replace the recipe of a source: packages are built in the background. */
-  putRecipe(sourceId: string, recipe: Recipe): Promise<SourceRecipe> {
-    return this.request<SourceRecipe>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`, {
+  putRecipe(sourceId: string, recipe: Recipe): Promise<RecipeView> {
+    return this.request<RecipeView>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`, {
       method: 'PUT',
       body: JSON.stringify(recipe),
     });
@@ -156,6 +171,18 @@ export class ForgeshelfClient {
   deleteRecipe(sourceId: string): Promise<void> {
     return this.request<void>(`/api/v1/sources/${encodeURIComponent(sourceId)}/recipe`, {
       method: 'DELETE',
+    });
+  }
+
+  /** Where each package of the recipe stands. 503 when the server builds nothing. */
+  listBuilds(sourceId: string): Promise<BuildState[]> {
+    return this.request<BuildState[]>(`/api/v1/sources/${encodeURIComponent(sourceId)}/builds`);
+  }
+
+  /** Forget the failed builds of a source and build again now. */
+  retryBuilds(sourceId: string): Promise<{ retried: number }> {
+    return this.request<{ retried: number }>(`/api/v1/sources/${encodeURIComponent(sourceId)}/builds/retry`, {
+      method: 'POST',
     });
   }
 

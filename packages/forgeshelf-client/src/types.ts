@@ -584,3 +584,108 @@ export interface SourceRecipe extends Recipe {
   revision: number;
   updatedAt: string;
 }
+
+/** A recipe as `GET` and `PUT /api/v1/sources/{id}/recipe` answer it. */
+export interface RecipeView extends SourceRecipe {
+  /** Whether the caller may change it. */
+  editable: boolean;
+  /** What the recipe may get wrong without being invalid. */
+  warnings: RecipeWarning[];
+}
+
+/** What a recipe may get wrong without being invalid. */
+export type RecipeWarning =
+  /** Debian, Ubuntu or Fedora ship a package of that name. */
+  | { code: 'distributionPackage'; name: string }
+  /** Other sources publish a package of that name. */
+  | {
+      code: 'otherSources';
+      name: string;
+      /** `owner/repo` of those the caller may read. */
+      sources: string[];
+      /** How many others the caller may not read. */
+      hidden: number;
+    };
+
+/** A file the package would install. */
+export interface RecipePreviewFile {
+  path: string;
+  /** Octal, such as `0644`. */
+  mode: string;
+  config: boolean;
+  origin: 'binary' | 'archive' | 'generated';
+  /** The path in the archive, for `archive`. */
+  source?: string;
+  /** The content of a generated file (unit, sysusers, tmpfiles…). */
+  content?: string;
+}
+
+/** A generated package script (`preinst`, `%post`…). */
+export interface RecipeScript {
+  name: string;
+  body: string;
+}
+
+/** What a recipe builds, for its first architecture. */
+export interface RecipePreview {
+  /** The Debian architecture shown. */
+  architecture: string;
+  files: RecipePreviewFile[];
+  /** The Debian control file. */
+  debControl: string;
+  debScripts: RecipeScript[];
+  rpm: {
+    name: string;
+    version: string;
+    release: string;
+    /** Null when RPM has no such architecture. */
+    architecture: string | null;
+    license: string;
+    summary: string;
+    packager: string;
+    requires: string[];
+    conflicts: string[];
+  };
+  rpmScripts: RecipeScript[];
+}
+
+/** `POST /api/v1/sources/{id}/recipe/preview`. */
+export interface RecipePreviewResult {
+  /** The recipe as it would be stored (trimmed, normalized). */
+  recipe: Recipe;
+  /** The tag the versions come from: the newest kept release, if any. */
+  tag: string | null;
+  preview: RecipePreview;
+  warnings: RecipeWarning[];
+}
+
+/** Where one built package of a source stands. */
+export type BuildState = {
+  releaseId: string;
+  tag: string;
+  /** Debian architecture; empty when the whole release is skipped. */
+  architecture: string;
+  format: 'deb' | 'rpm' | null;
+  /** The raw asset built from. */
+  input: string | null;
+} & (
+  | { status: 'built'; name: string }
+  | { status: 'failed'; error: string; retryAt: string }
+  | { status: 'pending' }
+  | { status: 'skipped'; reason: BuildSkipReason }
+);
+
+/** Why a package is not built. */
+export type BuildSkipReason =
+  | { code: 'sourceDisabled' }
+  /** The source publishes neither deb nor rpm. */
+  | { code: 'noFormat' }
+  /** The source's architectures leave this one out. */
+  | { code: 'architectureNotKept' }
+  /** No asset of the release matches. */
+  | { code: 'noAsset' }
+  /** RPM has no such architecture. */
+  | { code: 'noRpmArchitecture' }
+  /** An older release with the same version as the newer tag `newer`. */
+  | { code: 'versionAgain'; version: string; newer: string }
+  | { code: 'severalAssets'; assets: string[] };

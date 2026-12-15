@@ -72,6 +72,8 @@ describe('SourceDetailView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(client, 'listShelves').mockResolvedValue([]);
+    vi.spyOn(client, 'getRecipe').mockRejectedValue(new HttpError(404, 'this source has no recipe'));
+    vi.spyOn(client, 'getRecipeAccess').mockResolvedValue({ editable: false });
     signInAs();
   });
 
@@ -218,6 +220,25 @@ describe('SourceDetailView', () => {
     expect(raw.text()).toContain('raw');
     expect(raw.find('[data-test="built"]').exists()).toBe(false);
     expect(raw.find('.mdi-download').exists()).toBe(true);
+  });
+
+  it('shows the recipe of the source and its builds', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue(source);
+    vi.spyOn(client, 'listReleases').mockResolvedValue([]);
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({
+      packageName: 'bat',
+      assets: [{ pattern: 'amd64', architecture: 'amd64' }],
+      revision: 2,
+      updatedAt: new Date().toISOString(),
+      editable: true,
+      warnings: [],
+    });
+    vi.spyOn(client, 'listBuilds').mockResolvedValue([
+      { releaseId: 'r', tag: 'v1', architecture: 'amd64', format: 'deb', input: 'bat.tar.gz', status: 'built', name: 'bat_1-2_amd64.deb' },
+    ]);
+    const wrapper = await mountDetail();
+    expect(wrapper.get('[data-test="recipe-summary"]').text()).toContain('/usr/bin/bat');
+    expect(wrapper.get('[data-test="builds"]').text()).toContain('bat_1-2_amd64.deb');
   });
 
   it("lists the source's own repositories", async () => {

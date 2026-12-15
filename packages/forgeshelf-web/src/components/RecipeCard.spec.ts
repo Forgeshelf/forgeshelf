@@ -1,0 +1,148 @@
+import { HttpError, type RecipeView } from '@forgeshelf/client';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { createVuetify } from 'vuetify';
+
+import RecipeCard from '@/components/RecipeCard.vue';
+import i18n from '@/plugins/i18n';
+import { client } from '@/services/client';
+import { signInAs } from '@/test/session';
+
+const Inline = defineComponent({
+  setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
+});
+
+const stored: RecipeView = {
+  packageName: 'tool',
+  binaryName: 'toolctl',
+  assets: [
+    { pattern: 'linux_amd64\\.tar\\.gz$', architecture: 'amd64' },
+    { pattern: 'linux_arm64\\.tar\\.gz$', architecture: 'arm64' },
+  ],
+  user: { name: 'tool', home: '/var/lib/tool' },
+  service: { enable: true },
+  revision: 3,
+  updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+  editable: true,
+  warnings: [
+    { code: 'distributionPackage', name: 'tool' },
+    { code: 'otherSources', name: 'tool', sources: ['acme/a'], hidden: 2 },
+  ],
+};
+
+async function mountCard() {
+  const wrapper = mount(RecipeCard, {
+    props: { sourceId: 's1' },
+    global: {
+      plugins: [createVuetify(), i18n],
+      stubs: { VDialog: Inline, VTooltip: Inline, VSelect: Inline },
+    },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe('RecipeCard', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(client, 'listBuilds').mockResolvedValue([]);
+    signInAs();
+  });
+
+  it('sums up the recipe, its warnings and its revision', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue(stored);
+    const wrapper = await mountCard();
+
+    const summary = wrapper.get('[data-test="recipe-summary"]').text();
+    expect(summary).toContain('tool');
+    expect(summary).toContain('/usr/bin/toolctl');
+    expect(summary).toContain('tool (/var/lib/tool)');
+    expect(summary).toContain('tool.service, enabled on install');
+    expect(summary).toContain('3 ·');
+    const assets = wrapper.get('[data-test="recipe-assets"]').text();
+    expect(assets).toContain('amd64');
+    expect(assets).toContain('linux_arm64\\.tar\\.gz$');
+    const warnings = wrapper.get('[data-test="recipe-warnings"]').text();
+    expect(warnings).toContain('Debian, Ubuntu or Fedora ship a package named tool');
+    expect(warnings).toContain('acme/a and 2 other sources also publish a package named tool');
+    expect(wrapper.find('[data-test="edit-recipe"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="remove-recipe"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="create-recipe"]').exists()).toBe(false);
+    // The builds of the recipe are listed under it.
+    expect(wrapper.find('[data-test="no-builds"]').exists()).toBe(true);
+  });
+
+  it('offers no edit control when the recipe is not editable', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({ ...stored, editable: false, warnings: [] });
+    const wrapper = await mountCard();
+
+    expect(wrapper.find('[data-test="recipe-summary"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="recipe-warnings"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="edit-recipe"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="remove-recipe"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="save-recipe"]').exists()).toBe(false);
+  });
+
+  it('offers to create a recipe to those who may write one', async () => {
+    vi.spyOn(client, 'getRecipe').mockRejectedValue(new HttpError(404, 'this source has no recipe'));
+    const access = vi.spyOn(client, 'getRecipeAccess').mockResolvedValue({ editable: true });
+    const wrapper = await mountCard();
+
+    expect(access).toHaveBeenCalledWith('s1');
+    expect(wrapper.get('[data-test="no-recipe"]').text()).toContain('No recipe');
+    expect(wrapper.find('[data-test="create-recipe"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="builds"]').exists()).toBe(false);
+  });
+
+  it('shows nothing without a recipe to those who may not write one', async () => {
+    vi.spyOn(client, 'getRecipe').mockRejectedValue(new HttpError(404, 'this source has no recipe'));
+    vi.spyOn(client, 'getRecipeAccess').mockResolvedValue({ editable: false });
+    const wrapper = await mountCard();
+    expect(wrapper.find('[data-test="recipe-card"]').exists()).toBe(false);
+  });
+
+  it('saves a recipe through the editor and shows it', async () => {
+    vi.spyOn(client, 'getRecipe').mockRejectedValue(new HttpError(404, 'this source has no recipe'));
+    vi.spyOn(client, 'getRecipeAccess').mockResolvedValue({ editable: true });
+    const put = vi.spyOn(client, 'putRecipe').mockResolvedValue({ ...stored, revision: 1, warnings: [] });
+    const wrapper = await mountCard();
+
+    await wrapper.get('[data-test="create-recipe"]').trigger('click');
+    await wrapper.get('[data-test="recipe-package-name"] input').setValue('tool');
+    await wrapper.get('[data-test="recipe-asset-pattern-0"] input').setValue('amd64');
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    await flushPromises();
+
+    expect(put).toHaveBeenCalledWith('s1', { packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] });
+    expect(wrapper.get('[data-test="recipe-summary"]').text()).toContain('/usr/bin/toolctl');
+    expect(wrapper.emitted('notify')?.[0]?.[0]).toContain('Recipe saved (revision 1)');
+  });
+
+  it('shows the validation error of a save', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue(stored);
+    vi.spyOn(client, 'putRecipe').mockRejectedValue(new HttpError(400, 'service needs a user'));
+    const wrapper = await mountCard();
+
+    await wrapper.get('[data-test="edit-recipe"]').trigger('click');
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-test="recipe-error"]').text()).toContain('service needs a user');
+  });
+
+  it('removes the recipe after confirmation', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue(stored);
+    const remove = vi.spyOn(client, 'deleteRecipe').mockResolvedValue();
+    const wrapper = await mountCard();
+
+    await wrapper.get('[data-test="remove-recipe"]').trigger('click');
+    expect(remove).not.toHaveBeenCalled();
+    await wrapper.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+
+    expect(remove).toHaveBeenCalledWith('s1');
+    expect(wrapper.find('[data-test="recipe-summary"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="create-recipe"]').exists()).toBe(true);
+    expect(wrapper.emitted('notify')?.[0]).toEqual(['Recipe removed.']);
+  });
+});
