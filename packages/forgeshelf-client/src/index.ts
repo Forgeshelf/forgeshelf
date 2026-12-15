@@ -28,6 +28,8 @@ export type {
   PackageFormat,
   Recipe,
   RecipeAsset,
+  RecipeFile,
+  RecipeService,
   SourceRecipe,
   Permissions,
   NotificationChannel,
