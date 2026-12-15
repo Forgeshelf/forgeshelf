@@ -73,6 +73,68 @@ describe('RecipeCard', () => {
     expect(wrapper.find('[data-test="no-builds"]').exists()).toBe(true);
   });
 
+  it('sums up the upstream verification', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({
+      ...stored,
+      verify: { checksums: '^SHA256SUMS$', minisignKey: `RW${'Q'.repeat(54)}` },
+    });
+    const wrapper = await mountCard();
+    const summary = wrapper.get('[data-test="recipe-summary"]').text();
+    expect(summary).toContain('Upstream verification');
+    expect(summary).toContain('checksums (^SHA256SUMS$) + minisign');
+  });
+
+  it('shows no verification row without one', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue(stored);
+    const wrapper = await mountCard();
+    expect(wrapper.get('[data-test="recipe-summary"]').text()).not.toContain('Upstream verification');
+  });
+
+  it('exports the recipe as YAML for readers too', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({ ...stored, editable: false, verify: { cosignKey: 'PEM' } });
+    const wrapper = await mountCard();
+    await wrapper.get('[data-test="export-recipe"]').trigger('click');
+    const text = (wrapper.get('[data-test="recipe-yaml-text"] textarea').element as HTMLTextAreaElement).value;
+    expect(text).toContain('packageName: "tool"');
+    expect(text).toContain('cosignKey: "PEM"');
+    // Only the recipe: no revision, no warnings.
+    expect(text).not.toContain('revision');
+    expect(text).not.toContain('warnings');
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    try {
+      await wrapper.get('[data-test="recipe-yaml-copy"]').trigger('click');
+      await flushPromises();
+      expect(writeText).toHaveBeenCalledWith(text);
+      expect(wrapper.get('[data-test="recipe-yaml-copy"]').text()).toContain('Copied');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('downloads the exported recipe', async () => {
+    // Not editable: the editor and its own YAML dialog are not mounted.
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({ ...stored, editable: false });
+    const wrapper = await mountCard();
+    const createUrl = vi.fn(() => 'blob:recipe');
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revoke });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('tool.recipe.yaml');
+      expect(this.href).toBe('blob:recipe');
+    });
+    try {
+      await wrapper.get('[data-test="export-recipe"]').trigger('click');
+      await wrapper.get('[data-test="recipe-yaml-download"]').trigger('click');
+      expect(click).toHaveBeenCalled();
+      expect(createUrl).toHaveBeenCalled();
+      expect(revoke).toHaveBeenCalledWith('blob:recipe');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('offers no edit control when the recipe is not editable', async () => {
     vi.spyOn(client, 'getRecipe').mockResolvedValue({ ...stored, editable: false, warnings: [] });
     const wrapper = await mountCard();
@@ -91,6 +153,7 @@ describe('RecipeCard', () => {
 
     expect(access).toHaveBeenCalledWith('s1');
     expect(wrapper.get('[data-test="no-recipe"]').text()).toContain('No recipe');
+    expect(wrapper.find('[data-test="export-recipe"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="create-recipe"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="builds"]').exists()).toBe(false);
   });

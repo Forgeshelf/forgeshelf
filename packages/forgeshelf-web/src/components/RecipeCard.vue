@@ -7,6 +7,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import HintText from '@/components/HintText.vue';
 import RecipeBuilds from '@/components/RecipeBuilds.vue';
 import RecipeDialog from '@/components/RecipeDialog.vue';
+import RecipeYamlDialog from '@/components/RecipeYamlDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
@@ -24,6 +25,7 @@ const loaded = ref(false);
 const dialog = ref(false);
 const saving = ref(false);
 const saveError = ref<string | null>(null);
+const exporting = ref(false);
 const confirmRemove = ref(false);
 const removing = ref(false);
 
@@ -59,6 +61,14 @@ const summary = computed(() => {
   if (r.service) {
     const enabled = r.service.enable ? t('recipe.serviceEnabled') : t('recipe.serviceDisabled');
     rows.push({ label: t('recipe.service'), value: `${r.packageName}.service, ${enabled}` });
+  }
+  if (r.verify) {
+    const checks = [
+      r.verify.checksums ? t('recipe.verifyChecksums', { pattern: r.verify.checksums }) : null,
+      r.verify.minisignKey ? 'minisign' : null,
+      r.verify.cosignKey ? 'cosign' : null,
+    ].filter((c): c is string => !!c);
+    if (checks.length) rows.push({ label: t('recipe.verification'), value: checks.join(' + ') });
   }
   return rows;
 });
@@ -104,6 +114,16 @@ async function remove() {
     <v-card variant="outlined" class="mt-4" data-test="recipe-card">
       <v-card-item :title="t('recipe.title')">
         <template #append>
+          <v-btn
+            v-if="recipe"
+            variant="text"
+            prepend-icon="mdi-file-export-outline"
+            class="me-2"
+            data-test="export-recipe"
+            @click="exporting = true"
+          >
+            {{ t('recipe.yaml.export') }}
+          </v-btn>
           <template v-if="editable && recipe">
             <v-btn variant="text" color="error" prepend-icon="mdi-delete" data-test="remove-recipe" @click="confirmRemove = true">
               {{ t('recipe.remove') }}
@@ -167,6 +187,7 @@ async function remove() {
       :saving="saving"
       @submit="save"
     />
+    <RecipeYamlDialog v-if="recipe" v-model="exporting" mode="export" :recipe="recipe" />
     <ConfirmDialog
       v-model="confirmRemove"
       :title="t('recipe.removeTitle')"

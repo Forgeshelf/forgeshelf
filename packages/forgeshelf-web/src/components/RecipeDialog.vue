@@ -3,6 +3,7 @@ import type { Recipe, RecipePreviewResult, RecipeService } from '@forgeshelf/cli
 import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import RecipeYamlDialog from '@/components/RecipeYamlDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { warningText } from '@/services/recipe';
@@ -20,6 +21,16 @@ const emit = defineEmits<{ submit: [recipe: Recipe] }>();
 const { t, locale } = useI18n();
 
 const RESTARTS: NonNullable<RecipeService['restart']>[] = ['no', 'on-failure', 'always'];
+
+/** The relations of each package format, in the order of the form. */
+const RELATIONS = [
+  { format: 'deb', keys: ['depends', 'conflicts'] },
+  { format: 'rpm', keys: ['rpmRequires', 'rpmConflicts'] },
+  { format: 'arch', keys: ['archDepends', 'archConflicts'] },
+  { format: 'alpine', keys: ['alpineDepends', 'alpineConflicts'] },
+] as const;
+type RelationKey = (typeof RELATIONS)[number]['keys'][number];
+const RELATION_KEYS: RelationKey[] = RELATIONS.flatMap((r) => r.keys);
 
 interface AssetRow {
   pattern: string;
@@ -49,6 +60,13 @@ const form = reactive({
   conflicts: '',
   rpmRequires: '',
   rpmConflicts: '',
+  archDepends: '',
+  archConflicts: '',
+  alpineDepends: '',
+  alpineConflicts: '',
+  checksums: '',
+  minisignKey: '',
+  cosignKey: '',
   withUser: false,
   userName: '',
   userHome: '',
@@ -72,46 +90,55 @@ function touch(row: object) {
   touched.add(toRaw(row));
 }
 const preview = ref<RecipePreviewResult | null>(null);
+/** The YAML export or import dialog. */
+const yamlOpen = ref(false);
+const yamlMode = ref<'export' | 'import'>('export');
+const yamlRecipe = ref<Recipe | null>(null);
 const previewing = ref(false);
 const previewError = ref<string | null>(null);
+
+/** Fills the form with `r`, or empties it for a new recipe. */
+function fill(r: Recipe | null) {
+  Object.assign(form, {
+    packageName: r?.packageName ?? '',
+    description: r?.description ?? '',
+    license: r?.license ?? '',
+    homepage: r?.homepage ?? '',
+    maintainer: r?.maintainer ?? '',
+    binaryName: r?.binaryName ?? '',
+    binaryPath: r?.binaryPath ?? '',
+    assets: r?.assets.length ? r.assets.map((a) => ({ ...a })) : [{ pattern: '', architecture: 'amd64' }],
+    ...Object.fromEntries(RELATION_KEYS.map((key) => [key, (r?.[key] ?? []).join('\n')])),
+    checksums: r?.verify?.checksums ?? '',
+    minisignKey: r?.verify?.minisignKey ?? '',
+    cosignKey: r?.verify?.cosignKey ?? '',
+    withUser: !!r?.user,
+    userName: r?.user?.name ?? '',
+    userHome: r?.user?.home ?? '',
+    withService: !!r?.service,
+    arguments: (r?.service?.arguments ?? []).join('\n'),
+    environmentFile: r?.service?.environmentFile ?? '',
+    workingDirectory: r?.service?.workingDirectory ?? '',
+    restart: r?.service?.restart ?? 'on-failure',
+    enable: r?.service?.enable ?? false,
+    restartOnUpgrade: r?.service?.restartOnUpgrade ?? true,
+    directories: (r?.directories ?? []).map((d) => ({ path: d.path, mode: d.mode ?? '' })),
+    files: (r?.files ?? []).map((f) => ({
+      source: f.source,
+      destination: f.destination,
+      mode: f.mode ?? '',
+      config: f.config ?? false,
+    })),
+  });
+  touched.clear();
+}
 
 watch(
   open,
   (isOpen) => {
     if (!isOpen) return;
-    const r = props.recipe;
-    Object.assign(form, {
-      packageName: r?.packageName ?? '',
-      description: r?.description ?? '',
-      license: r?.license ?? '',
-      homepage: r?.homepage ?? '',
-      maintainer: r?.maintainer ?? '',
-      binaryName: r?.binaryName ?? '',
-      binaryPath: r?.binaryPath ?? '',
-      assets: r?.assets.map((a) => ({ ...a })) ?? [{ pattern: '', architecture: 'amd64' }],
-      depends: (r?.depends ?? []).join('\n'),
-      conflicts: (r?.conflicts ?? []).join('\n'),
-      rpmRequires: (r?.rpmRequires ?? []).join('\n'),
-      rpmConflicts: (r?.rpmConflicts ?? []).join('\n'),
-      withUser: !!r?.user,
-      userName: r?.user?.name ?? '',
-      userHome: r?.user?.home ?? '',
-      withService: !!r?.service,
-      arguments: (r?.service?.arguments ?? []).join('\n'),
-      environmentFile: r?.service?.environmentFile ?? '',
-      workingDirectory: r?.service?.workingDirectory ?? '',
-      restart: r?.service?.restart ?? 'on-failure',
-      enable: r?.service?.enable ?? false,
-      restartOnUpgrade: r?.service?.restartOnUpgrade ?? true,
-      directories: (r?.directories ?? []).map((d) => ({ path: d.path, mode: d.mode ?? '' })),
-      files: (r?.files ?? []).map((f) => ({
-        source: f.source,
-        destination: f.destination,
-        mode: f.mode ?? '',
-        config: f.config ?? false,
-      })),
-    });
-    touched.clear();
+    fill(props.recipe);
+    yamlOpen.value = false;
     previewRequest += 1;
     previewing.value = false;
     tab.value = 'edit';
@@ -180,11 +207,16 @@ function toRecipe(): Recipe {
       .filter((a) => !blank(a.pattern, a.architecture))
       .map((a) => ({ pattern: a.pattern.trim(), architecture: a.architecture.trim() })),
   };
-  const relations = ['depends', 'conflicts', 'rpmRequires', 'rpmConflicts'] as const;
-  for (const key of relations) {
+  for (const key of RELATION_KEYS) {
     const entries = list(form[key]);
     if (entries.length) recipe[key] = entries;
   }
+  const verify = {
+    checksums: text(form.checksums),
+    minisignKey: text(form.minisignKey),
+    cosignKey: text(form.cosignKey),
+  };
+  if (verify.checksums || verify.minisignKey || verify.cosignKey) recipe.verify = verify;
   if (form.withUser) recipe.user = { name: form.userName.trim(), home: text(form.userHome) };
   if (form.withService) {
     const args = list(form.arguments, /\n/);
@@ -268,6 +300,23 @@ const rpmRows = computed(() => {
     { label: t('recipe.rpmConflicts'), value: rpm.conflicts.join(', ') || '—' },
   ];
 });
+
+/** Alpine has no systemd: such a recipe builds no Alpine package. */
+const alpineSkipped = computed(
+  () => form.withUser || form.withService || form.directories.some((d) => !blank(d.path, d.mode))
+);
+
+function openYaml(mode: 'export' | 'import') {
+  yamlMode.value = mode;
+  yamlRecipe.value = mode === 'export' ? toRecipe() : null;
+  yamlOpen.value = true;
+}
+
+/** An imported recipe replaces the whole form. */
+function importRecipe(recipe: Recipe) {
+  fill(recipe);
+  tab.value = 'edit';
+}
 
 function submit() {
   if (valid.value) emit('submit', toRecipe());
@@ -423,17 +472,72 @@ function submit() {
 
           <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.relations') }}</h3>
           <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.relationsHint') }}</p>
+          <template v-for="group in RELATIONS" :key="group.format">
+            <div class="text-body-2 font-weight-medium mt-2 mb-1">{{ t(`recipe.relationsFormat.${group.format}`) }}</div>
+            <p v-if="group.format === 'alpine' && alpineSkipped" class="text-body-2 text-warning mb-2" data-test="recipe-alpine-skipped">
+              {{ t('recipe.alpineNoSystemd') }}
+            </p>
+            <p v-if="group.format === 'alpine'" class="text-body-2 text-medium-emphasis mb-2" data-test="recipe-alpine-musl">
+              {{ t('recipe.alpineMusl') }}
+            </p>
+            <v-row dense>
+              <v-col v-for="key in group.keys" :key="key" cols="12" sm="6">
+                <v-textarea
+                  v-model="form[key]"
+                  :label="t(`recipe.${key}`)"
+                  rows="1"
+                  auto-grow
+                  variant="outlined"
+                  density="comfortable"
+                  hide-details
+                  :data-test="`recipe-${key}`"
+                />
+              </v-col>
+            </v-row>
+          </template>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.verify') }}</h3>
+          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.verifyHint') }}</p>
           <v-row dense>
-            <v-col v-for="key in ['depends', 'conflicts', 'rpmRequires', 'rpmConflicts'] as const" :key="key" cols="12" sm="6">
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.checksums"
+                :label="t('recipe.checksums')"
+                :hint="t('recipe.checksumsHint')"
+                persistent-hint
+                placeholder="^SHA256SUMS$"
+                variant="outlined"
+                density="comfortable"
+                data-test="recipe-checksums"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.minisignKey"
+                :label="t('recipe.minisignKey')"
+                :hint="t('recipe.minisignKeyHint')"
+                persistent-hint
+                placeholder="RWQ…"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-minisign-key"
+              />
+            </v-col>
+            <v-col cols="12">
               <v-textarea
-                v-model="form[key]"
-                :label="t(`recipe.${key}`)"
-                rows="2"
+                v-model="form.cosignKey"
+                :label="t('recipe.cosignKey')"
+                :hint="t('recipe.cosignKeyHint')"
+                persistent-hint
+                :placeholder="'-----BEGIN PUBLIC KEY-----\n…\n-----END PUBLIC KEY-----'"
+                rows="3"
                 auto-grow
                 variant="outlined"
                 density="comfortable"
-                hide-details
-                :data-test="`recipe-${key}`"
+                spellcheck="false"
+                class="recipe-key"
+                data-test="recipe-cosign-key"
               />
             </v-col>
           </v-row>
@@ -676,6 +780,12 @@ function submit() {
         </div>
       </v-card-text>
       <v-card-actions>
+        <v-btn variant="text" prepend-icon="mdi-file-import-outline" data-test="recipe-import-yaml" @click="openYaml('import')">
+          {{ t('recipe.yaml.import') }}
+        </v-btn>
+        <v-btn variant="text" prepend-icon="mdi-file-export-outline" data-test="recipe-export-yaml" @click="openYaml('export')">
+          {{ t('recipe.yaml.export') }}
+        </v-btn>
         <v-spacer />
         <v-btn variant="text" @click="open = false">{{ t('common.cancel') }}</v-btn>
         <v-btn variant="outlined" :disabled="!valid" :loading="previewing" data-test="preview-recipe" @click="tab === 'preview' ? runPreview() : (tab = 'preview')">
@@ -694,9 +804,14 @@ function submit() {
       </v-card-actions>
     </v-card>
   </v-dialog>
+  <RecipeYamlDialog v-model="yamlOpen" :mode="yamlMode" :recipe="yamlRecipe" @apply="importRecipe" />
 </template>
 
 <style scoped>
+.recipe-key :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+}
 .recipe-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8125rem;

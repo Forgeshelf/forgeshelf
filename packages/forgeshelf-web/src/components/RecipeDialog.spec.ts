@@ -7,6 +7,7 @@ import { createVuetify } from 'vuetify';
 import RecipeDialog from '@/components/RecipeDialog.vue';
 import i18n from '@/plugins/i18n';
 import { client } from '@/services/client';
+import { recipeToYaml } from '@/services/recipeYaml';
 
 const Inline = defineComponent({
   setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
@@ -28,6 +29,15 @@ const full: Recipe = {
   conflicts: ['tool-legacy'],
   rpmRequires: ['ca-certificates'],
   rpmConflicts: ['tool-legacy'],
+  archDepends: ['glibc'],
+  archConflicts: ['tool-git'],
+  alpineDepends: ['musl >= 1.2'],
+  alpineConflicts: ['tool-edge'],
+  verify: {
+    checksums: '^SHA256SUMS$',
+    minisignKey: `RW${'Q'.repeat(54)}`,
+    cosignKey: '-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----',
+  },
   user: { name: 'tool', home: '/var/lib/tool' },
   service: {
     arguments: ['serve', '--config, with comma'],
@@ -103,6 +113,9 @@ describe('RecipeDialog', () => {
     await wrapper.get('[data-test="recipe-asset-pattern-1"] input').setValue('linux_arm64');
     await wrapper.get('[data-test="recipe-asset-arch-1"] input').setValue('arm64');
     await wrapper.get('[data-test="recipe-depends"] textarea').setValue('ca-certificates, libc6\ncurl');
+    await wrapper.get('[data-test="recipe-archDepends"] textarea').setValue('glibc, openssl >= 3');
+    await wrapper.get('[data-test="recipe-alpineConflicts"] textarea').setValue('tool-edge');
+    await wrapper.get('[data-test="recipe-checksums"] input').setValue(' ^checksums\\.txt$ ');
     await wrapper.get('[data-test="recipe-user"] input').setValue(true);
     await wrapper.get('[data-test="recipe-user-name"] input').setValue('tool');
     await wrapper.get('[data-test="recipe-service"] input').setValue(true);
@@ -123,6 +136,9 @@ describe('RecipeDialog', () => {
           { pattern: 'linux_arm64', architecture: 'arm64' },
         ],
         depends: ['ca-certificates', 'libc6', 'curl'],
+        archDepends: ['glibc', 'openssl >= 3'],
+        alpineConflicts: ['tool-edge'],
+        verify: { checksums: '^checksums\\.txt$' },
         user: { name: 'tool' },
         service: { arguments: ['serve', '--listen=:80, :443'], restart: 'on-failure', enable: true, restartOnUpgrade: true },
         directories: [{ path: '/var/lib/tool' }],
@@ -277,6 +293,64 @@ describe('RecipeDialog', () => {
     fail(new HttpError(400, 'a service needs a user'));
     await flushPromises();
     expect(wrapper.find('[data-test="recipe-error"]').exists()).toBe(false);
+  });
+
+  it('warns that a recipe with systemd parts builds no Alpine package', async () => {
+    const wrapper = await mountDialog({ packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] });
+    expect(wrapper.find('[data-test="recipe-alpine-skipped"]').exists()).toBe(false);
+    await wrapper.get('[data-test="recipe-user"] input').setValue(true);
+    expect(wrapper.get('[data-test="recipe-alpine-skipped"]').text()).toContain('Alpine has no systemd');
+  });
+
+  it('exports the form as YAML', async () => {
+    const wrapper = await mountDialog(full);
+    await wrapper.get('[data-test="recipe-package-name"] input').setValue('tool2');
+    await wrapper.get('[data-test="recipe-export-yaml"]').trigger('click');
+    const text = wrapper.get('[data-test="recipe-yaml-text"] textarea').element as HTMLTextAreaElement;
+    // What the form holds now, not the recipe it was opened with.
+    expect(text.value).toBe(recipeToYaml({ ...full, packageName: 'tool2' }));
+    expect(text.readOnly).toBe(true);
+    expect(wrapper.find('[data-test="recipe-yaml-apply"]').exists()).toBe(false);
+  });
+
+  it('fills the form from an imported YAML recipe', async () => {
+    const wrapper = await mountDialog(null);
+    await wrapper.get('[data-test="recipe-import-yaml"]').trigger('click');
+    await wrapper.get('[data-test="recipe-yaml-text"] textarea').setValue(recipeToYaml(full));
+    await wrapper.get('[data-test="recipe-yaml-apply"]').trigger('click');
+
+    expect((wrapper.get('[data-test="recipe-package-name"] input').element as HTMLInputElement).value).toBe('tool');
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    expect(wrapper.emitted('submit')?.[0]).toEqual([full]);
+  });
+
+  it('imports a YAML file', async () => {
+    const wrapper = await mountDialog(null);
+    await wrapper.get('[data-test="recipe-import-yaml"]').trigger('click');
+    const input = wrapper.get('[data-test="recipe-yaml-file"] input');
+    const file = new File([recipeToYaml(full)], 'tool.recipe.yaml', { type: 'application/yaml' });
+    Object.defineProperty(input.element, 'files', { value: [file] });
+    await input.trigger('change');
+    await flushPromises();
+    expect((wrapper.get('[data-test="recipe-yaml-text"] textarea').element as HTMLTextAreaElement).value).toContain(
+      'packageName: "tool"'
+    );
+  });
+
+  it.each([
+    ['packageName: [', 'Invalid YAML'],
+    ['packageName: "x"\nassets: []\nrevision: 3', 'Unknown key: revision.'],
+    ['packageName: "x"\nassets: []\ndirectories:\n  - path: "/x"\n    mode: 0750', 'directories[0].mode must be a string (quote values such as 0750).'],
+    ['- x', 'The document must be a mapping of recipe keys.'],
+  ])('refuses %j and leaves the form as it was', async (yaml, message) => {
+    const wrapper = await mountDialog(full);
+    await wrapper.get('[data-test="recipe-import-yaml"]').trigger('click');
+    await wrapper.get('[data-test="recipe-yaml-text"] textarea').setValue(yaml);
+    await wrapper.get('[data-test="recipe-yaml-apply"]').trigger('click');
+
+    expect(wrapper.get('[data-test="recipe-yaml-error"]').text()).toContain(message);
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    expect(wrapper.emitted('submit')?.[0]).toEqual([full]);
   });
 
   it('shows the error of the last save', async () => {
