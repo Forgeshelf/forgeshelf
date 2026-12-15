@@ -10,6 +10,9 @@ description = "Forgeshelf signing: OpenPGP repository metadata and F-Droid JAR i
 [dependencies]
 shelf-core.workspace = true
 pgp.workspace = true
+ed25519-dalek.workspace = true
+blake2.workspace = true
+p256.workspace = true
 rand.workspace = true
 thiserror.workspace = true
 base64.workspace = true

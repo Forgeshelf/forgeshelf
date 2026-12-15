@@ -5853,8 +5853,11 @@ name = "shelf-signing"
 version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
+ "blake2 0.10.6",
  "der 0.8.3",
+ "ed25519-dalek 2.2.0",
  "flate2",
+ "p256 0.13.2",
  "pgp",
  "pkcs8 0.11.0",
  "rand 0.10.5",
@@ -5885,11 +5888,15 @@ name = "shelf-sync"
 version = "0.3.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "chrono",
+ "ed25519-dalek 2.2.0",
  "flate2",
  "futures-util",
  "log",
+ "p256 0.13.2",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.11.3",

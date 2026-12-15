@@ -1,12 +1,15 @@
 // End-to-end check of built packages with the real package managers.
 //
-// Starts a Forgeshelf instance on a throw-away SQLite database, watches a
-// project that only publishes archives of its binary (junegunn/fzf), gives
-// it a recipe (system user, directory, systemd unit), waits until the
-// Debian and RPM packages are built and published, then in podman
-// containers installs the package with apt (Debian 13, Ubuntu 24.04) and
-// dnf (Fedora 45): the binary runs, the user and the directory exist, the
-// unit is valid.
+// Starts a Forgeshelf instance on a throw-away SQLite database and watches
+// two projects that only publish archives of their binary:
+// - junegunn/fzf, with a recipe holding a system user, a directory and a
+//   systemd unit, built for Debian, RPM and Arch Linux;
+// - jesseduffield/lazygit, with a plain recipe, built for Alpine (which
+//   has no systemd).
+// Once the packages are built and published, podman containers install
+// them with apt (Debian 13, Ubuntu 24.04), dnf (Fedora 45), pacman (Arch)
+// and apk (Alpine): the binaries run, the user and the directory exist,
+// the unit is valid.
 //
 // Needs network access (GitHub, distribution mirrors) and podman.
 // Run with `task test:recipes`.
@@ -23,6 +26,17 @@ const PACKAGE = 'fzf-bin';
 const DEBIAN = 'docker.io/library/debian:13';
 const UBUNTU = 'docker.io/library/ubuntu:24.04';
 const FEDORA = 'registry.fedoraproject.org/fedora:45';
+const ARCH = 'docker.io/library/archlinux:latest';
+const ALPINE = 'docker.io/library/alpine:3.23';
+const ALPINE_SOURCE = { owner: 'jesseduffield', repo: 'lazygit' };
+const ALPINE_PACKAGE = 'lazygit-bin';
+const ALPINE_RECIPE = {
+  packageName: ALPINE_PACKAGE,
+  license: 'MIT',
+  binaryName: ALPINE_PACKAGE,
+  binaryPath: 'lazygit',
+  assets: [{ pattern: 'linux_x86_64\\.tar\\.gz$', architecture: 'amd64' }],
+};
 const BUILD_TIMEOUT_MS = 10 * 60_000;
 
 const RECIPE = {
@@ -59,8 +73,9 @@ async function run(cmd: string[]): Promise<void> {
   if ((await proc.exited) !== 0) throw new Error(`failed: ${cmd.slice(0, 4).join(' ')} …`);
 }
 
-function container(image: string, script: string): Promise<void> {
-  return run(['podman', 'run', '--rm', '--network', 'host', image, 'bash', '-euo', 'pipefail', '-c', script]);
+function container(image: string, script: string, shell = 'bash'): Promise<void> {
+  const options = shell === 'bash' ? ['-euo', 'pipefail'] : ['-eu'];
+  return run(['podman', 'run', '--rm', '--network', 'host', image, shell, ...options, '-c', script]);
 }
 
 /** What every distribution checks once the package is installed. */
@@ -97,9 +112,35 @@ function dnfScript(): string {
   `;
 }
 
+function pacmanScript(fingerprint: string): string {
+  return `
+    pacman -Sy --noconfirm --needed systemd >/dev/null
+    pacman-key --init >/dev/null 2>&1
+    curl -fsS ${API}/arch/public.key | pacman-key --add - >/dev/null
+    pacman-key --lsign-key ${fingerprint} >/dev/null
+    printf '\\n[forgeshelf]\\nSigLevel = PackageNever DatabaseRequired\\nServer = ${API}/arch/stable/$arch\\n' >> /etc/pacman.conf
+    pacman -Sy --noconfirm ${PACKAGE}
+    ${CHECKS}
+    pacman -R --noconfirm ${PACKAGE}
+    ! test -e /usr/bin/${PACKAGE}
+  `;
+}
+
+function apkScript(keyName: string): string {
+  return `
+    wget -qO /etc/apk/keys/${keyName}.rsa.pub ${API}/alpine/${keyName}.rsa.pub
+    echo '${API}/alpine/stable' >> /etc/apk/repositories
+    apk update
+    apk add ${ALPINE_PACKAGE}
+    ${ALPINE_PACKAGE} --version
+    apk del ${ALPINE_PACKAGE}
+    ! test -e /usr/bin/${ALPINE_PACKAGE}
+  `;
+}
+
 type Build = { format: string | null; status: string; name?: string; error?: string; reason?: string };
 
-async function waitForBuilds(session: string, id: string) {
+async function waitForBuilds(session: string, id: string, formats: string[]) {
   const deadline = Date.now() + BUILD_TIMEOUT_MS;
   for (;;) {
     const builds = await api<Build[]>(`/api/v1/sources/${id}/builds`, { token: session });
@@ -107,7 +148,7 @@ async function waitForBuilds(session: string, id: string) {
     const failed = builds.find((b) => b.status === 'failed');
     if (failed) throw new Error(`build failed: ${failed.error}`);
     const built = (format: string) => builds.some((b) => b.format === format && b.status === 'built');
-    if (built('deb') && built('rpm')) return;
+    if (formats.every(built)) return;
     if (Date.now() > deadline) throw new Error('packages not built in time');
     await Bun.sleep(3000);
   }
@@ -119,7 +160,9 @@ async function waitForPublication(session: string) {
     const shelves = await api<
       { format: string; channels: { stable: { published: { packages: number } | null; pending: number } } }[]
     >('/api/v1/shelves', { token: session });
-    const ready = ['apt', 'rpm'].map((f) => shelves.find((s) => s.format === f)!.channels.stable);
+    const ready = ['apt', 'rpm', 'arch', 'alpine'].map(
+      (f) => shelves.find((s) => s.format === f)!.channels.stable,
+    );
     if (ready.every((c) => (c.published?.packages ?? 0) > 0 && c.pending === 0)) return;
     if (Date.now() > deadline) throw new Error('repositories not published in time');
     await Bun.sleep(3000);
@@ -166,15 +209,37 @@ try {
   const source = await api<{ id: string }>('/api/v1/sources', {
     method: 'POST',
     token: session,
-    body: JSON.stringify({ ...SOURCE, formats: ['deb', 'rpm'], architectures: ['amd64'], keepReleases: 1 }),
+    body: JSON.stringify({ ...SOURCE, formats: ['deb', 'rpm', 'arch'], architectures: ['amd64'], keepReleases: 1 }),
   });
   await api(`/api/v1/sources/${source.id}/recipe`, {
     method: 'PUT',
     token: session,
     body: JSON.stringify(RECIPE),
   });
-  await waitForBuilds(session, source.id);
+  log(`watching ${ALPINE_SOURCE.owner}/${ALPINE_SOURCE.repo} with a recipe for Alpine`);
+  const alpineSource = await api<{ id: string }>('/api/v1/sources', {
+    method: 'POST',
+    token: session,
+    body: JSON.stringify({ ...ALPINE_SOURCE, formats: ['alpine'], architectures: ['amd64'], keepReleases: 1 }),
+  });
+  await api(`/api/v1/sources/${alpineSource.id}/recipe`, {
+    method: 'PUT',
+    token: session,
+    body: JSON.stringify(ALPINE_RECIPE),
+  });
+  // The Alpine and Arch shelves start private.
+  const shelves = await api<{ id: string; format: string }[]>('/api/v1/shelves', { token: session });
+  for (const shelf of shelves.filter((s) => s.format === 'arch' || s.format === 'alpine')) {
+    await api(`/api/v1/shelves/${shelf.id}/visibility`, {
+      method: 'PUT',
+      token: session,
+      body: JSON.stringify({ visibility: 'public' }),
+    });
+  }
+  await waitForBuilds(session, source.id, ['deb', 'rpm', 'arch']);
+  await waitForBuilds(session, alpineSource.id, ['alpine']);
   await waitForPublication(session);
+  const key = await api<{ fingerprint: string; fdroid: { fingerprint: string } }>('/api/v1/signing-key');
 
   log('apt on Debian 13');
   await container(DEBIAN, aptScript());
@@ -182,6 +247,11 @@ try {
   await container(UBUNTU, aptScript());
   log('dnf on Fedora 45');
   await container(FEDORA, dnfScript());
+  log('pacman on Arch Linux');
+  await container(ARCH, pacmanScript(key.fingerprint));
+  log('apk on Alpine 3.23');
+  // The key name the Repositories page shows (services/formats.ts).
+  await container(ALPINE, apkScript(`forgeshelf-${key.fdroid.fingerprint.slice(0, 8)}`), 'sh');
   log('every distribution installed the built package');
 } catch (e) {
   console.error(`\nFAILED: ${(e as Error).message}\nbackend log: ${join(work, 'backend.log')}`);

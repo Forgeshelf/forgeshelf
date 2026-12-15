@@ -436,6 +436,55 @@ pub fn deb_scripts(recipe: &Recipe) -> Scripts {
     }
 }
 
+/// The `.INSTALL` script of an Arch package: the functions pacman calls
+/// (`pre_install`, `post_install`, `pre_upgrade`, `post_upgrade`,
+/// `pre_remove`, `post_remove`). pacman's own hooks also run sysusers,
+/// tmpfiles and `daemon-reload` for the files of those directories.
+pub fn arch_install(recipe: &Recipe) -> Option<String> {
+    let function = |name: &str, body: Vec<String>| {
+        (!body.is_empty()).then(|| {
+            let lines: String = indent(body).into_iter().map(|l| l + "\n").collect();
+            format!("{name}() {{\n{lines}}}\n")
+        })
+    };
+    let unit = unit_name(recipe);
+    let service = recipe.service.is_some();
+    let check = check_user(recipe);
+    let mut install = setup(recipe);
+    install.extend(service_install(recipe, "false"));
+    let mut upgrade = setup(recipe);
+    upgrade.extend(service_install(recipe, "true"));
+    let remove = if service {
+        service_remove(&unit)
+    } else {
+        Vec::new()
+    };
+    let after_remove = if service {
+        vec![
+            format!(
+                "rm -f {} {}",
+                marker(recipe, "seen"),
+                marker(recipe, "was-enabled")
+            ),
+            "if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi".to_owned(),
+        ]
+    } else {
+        Vec::new()
+    };
+    let functions: String = [
+        function("pre_install", check.clone()),
+        function("pre_upgrade", check),
+        function("post_install", install),
+        function("post_upgrade", upgrade),
+        function("pre_remove", remove),
+        function("post_remove", after_remove),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!functions.is_empty()).then_some(functions)
+}
+
 /// `%pre`, `%post`, `%preun` and `%postun` of an RPM package (`$1`: how
 /// many versions remain installed).
 pub fn rpm_scripts(recipe: &Recipe) -> Scripts {
@@ -486,6 +535,11 @@ mod tests {
             conflicts: vec![],
             rpm_requires: vec![],
             rpm_conflicts: vec![],
+            arch_depends: vec![],
+            arch_conflicts: vec![],
+            alpine_depends: vec![],
+            alpine_conflicts: vec![],
+            verify: None,
             user: Some(SystemUser {
                 name: "tool".into(),
                 home: Some("/var/lib/tool".into()),

@@ -172,7 +172,7 @@ tasks:
       - "bun scripts/client-e2e.ts"
 
   test:recipes:
-    desc: "Paquets construits par une recette (fzf) installés par apt (Debian 13, Ubuntu 24.04) et dnf (Fedora 45) : binaire, utilisateur, répertoire, unit (podman, réseau)"
+    desc: "Paquets construits par une recette (fzf, lazygit) installés par apt (Debian 13, Ubuntu 24.04), dnf (Fedora 45), pacman (Arch) et apk (Alpine) : binaire, utilisateur, répertoire, unit (podman, réseau)"
     cmds:
       - "bun scripts/recipe-e2e.ts"
 

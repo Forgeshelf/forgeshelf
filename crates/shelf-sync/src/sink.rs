@@ -48,13 +48,19 @@ impl DbReleaseSink {
 }
 
 fn package_asset(asset: ForgeAsset, recipe: Option<&AssetMatcher>) -> Option<AssetData> {
+    let check = recipe.is_some_and(|m| m.wants_for_checks(&asset.name));
     let format = PackageFormat::from_file_name(&asset.name).or_else(|| {
-        recipe
-            .is_some_and(|r| r.wants(&asset.name))
-            .then_some(PackageFormat::Raw)
+        (check || recipe.is_some_and(|m| m.wants(&asset.name))).then_some(PackageFormat::Raw)
     })?;
+    // A checksum or signature file is vouched for by the signature: kept
+    // without a digest (empty) when the forge publishes none.
+    let sha256 = match asset.sha256 {
+        Some(sha) => sha,
+        None if check && format == PackageFormat::Raw => String::new(),
+        None => return None,
+    };
     Some(AssetData {
-        sha256: asset.sha256?,
+        sha256,
         forge_asset_id: asset.id,
         name: asset.name,
         size: asset.size,
@@ -229,6 +235,11 @@ mod tests {
             conflicts: vec![],
             rpm_requires: vec![],
             rpm_conflicts: vec![],
+            arch_depends: vec![],
+            arch_conflicts: vec![],
+            alpine_depends: vec![],
+            alpine_conflicts: vec![],
+            verify: None,
             user: None,
             service: None,
             directories: vec![],
@@ -264,5 +275,38 @@ mod tests {
             ]
         );
         assert_eq!(package_count(&data), 1);
+
+        // The files the checks read are kept, without a forge digest too;
+        // an input still needs one.
+        let mut recipe = recipe;
+        recipe.verify = Some(shelf_core::recipe::Verify {
+            checksums: Some("^SHA256SUMS$".into()),
+            minisign_key: Some("RW".into()),
+            cosign_key: None,
+        });
+        let data = release_data(
+            ForgeRelease {
+                id: "1".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                assets: vec![
+                    asset("tool_linux_amd64.tar.gz", None),
+                    asset("SHA256SUMS", None),
+                    asset("SHA256SUMS.minisig", None),
+                    asset("NOTES.minisig", None),
+                ],
+                url: None,
+            },
+            Some(&recipe),
+        );
+        let kept: Vec<_> = data
+            .assets
+            .iter()
+            .map(|a| (a.name.as_str(), a.sha256.as_str()))
+            .collect();
+        assert_eq!(kept, [("SHA256SUMS", ""), ("SHA256SUMS.minisig", "")]);
+        assert_eq!(package_count(&data), 0);
     }
 }

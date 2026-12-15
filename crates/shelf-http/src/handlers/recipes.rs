@@ -200,10 +200,7 @@ pub async fn preview(
     let id = id.into_inner();
     auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
     let source = repo.find_source(id).await?.ok_or_else(no_source)?;
-    let recipe = body
-        .into_inner()
-        .validated()
-        .map_err(|e| ApiError::BadRequest(e.0))?;
+    let recipe = checked(body.into_inner())?;
     let releases = repo.list_releases(id).await?;
     let tag =
         shelf_core::shelf::kept_releases(&source, &releases, source.rules.include_prereleases)
@@ -263,6 +260,9 @@ pub enum SkipReasonView {
     NoAsset,
     SeveralAssets { assets: Vec<String> },
     NoRpmArchitecture,
+    NoArchArchitecture,
+    NoAlpineArchitecture,
+    AlpineNeedsSystemd,
 }
 
 impl From<shelf_sync::SkipReason> for SkipReasonView {
@@ -276,6 +276,9 @@ impl From<shelf_sync::SkipReason> for SkipReasonView {
             R::NoAsset => Self::NoAsset,
             R::SeveralAssets { assets } => Self::SeveralAssets { assets },
             R::NoRpmArchitecture => Self::NoRpmArchitecture,
+            R::NoArchArchitecture => Self::NoArchArchitecture,
+            R::NoAlpineArchitecture => Self::NoAlpineArchitecture,
+            R::AlpineNeedsSystemd => Self::AlpineNeedsSystemd,
         }
     }
 }
@@ -374,10 +377,7 @@ pub async fn put(
 ) -> Result<web::Json<RecipeView>, ApiError> {
     let id = id.into_inner();
     require_writer(&auth, &rbac, access, id).await?;
-    let recipe = body
-        .into_inner()
-        .validated()
-        .map_err(|e| ApiError::BadRequest(e.0))?;
+    let recipe = checked(body.into_inner())?;
     let before = repo.find_recipe(id).await?.map(|r| r.revision);
     let stored = repo.set_recipe(id, recipe).await.map_err(|e| match e {
         PersistenceError::NotFound => no_source(),
@@ -414,4 +414,14 @@ pub async fn delete(
     }
     log::info!("recipe of source {id} deleted by {}", auth.actor());
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// A valid recipe, its upstream keys included.
+fn checked(recipe: Recipe) -> Result<Recipe, ApiError> {
+    let recipe = recipe.validated().map_err(|e| ApiError::BadRequest(e.0))?;
+    if let Some(verify) = &recipe.verify {
+        shelf_signing::upstream::check_keys(verify)
+            .map_err(|e| ApiError::BadRequest(format!("verify: {}", e.0)))?;
+    }
+    Ok(recipe)
 }

@@ -134,6 +134,11 @@ fn recipe() -> Recipe {
         conflicts: vec![],
         rpm_requires: vec![],
         rpm_conflicts: vec![],
+        arch_depends: vec![],
+        arch_conflicts: vec![],
+        alpine_depends: vec![],
+        alpine_conflicts: vec![],
+        verify: None,
         user: None,
         service: None,
         directories: vec![],
@@ -765,4 +770,228 @@ async fn a_disabled_source_shows_why_nothing_is_built() {
             reason: shelf_sync::SkipReason::SourceDisabled
         }
     );
+}
+
+/// A minisign public key and the signature file of `data`.
+fn minisign(data: &[u8]) -> (String, String) {
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let id = [8, 7, 6, 5, 4, 3, 2, 1];
+    let mut public = b"Ed".to_vec();
+    public.extend(id);
+    public.extend(key.verifying_key().to_bytes());
+    let sig = key.sign(data).to_bytes();
+    let mut line = b"Ed".to_vec();
+    line.extend(id);
+    line.extend(sig);
+    let trusted = "timestamp:1\tfile:SHA256SUMS";
+    let mut comment = sig.to_vec();
+    comment.extend(trusted.as_bytes());
+    (
+        b64.encode(public),
+        format!(
+            "untrusted comment: x\n{}\ntrusted comment: {trusted}\n{}\n",
+            b64.encode(line),
+            b64.encode(key.sign(&comment).to_bytes())
+        ),
+    )
+}
+
+/// Build one release of `assets` (name, bytes, forge digest: `Some("")`
+/// for none, as Forgejo gives for files no checksum file lists) with
+/// `recipe`: the built packages, or the failure.
+async fn build_checked(
+    recipe: shelf_core::recipe::Recipe,
+    assets: Vec<(&'static str, Vec<u8>, Option<String>)>,
+) -> Result<Vec<String>, String> {
+    let f = fixture_with(vec![PackageFormat::Deb], recipe, 1, move |forge| {
+        let assets = assets
+            .into_iter()
+            .map(|(name, bytes, digest)| raw(forge, name, bytes, digest))
+            .collect();
+        vec![release("v1", 1, assets)]
+    })
+    .await;
+    // The check files are kept, and are not inputs.
+    let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+    let inputs: Vec<_> = states.iter().filter_map(|s| s.input.as_deref()).collect();
+    assert_eq!(inputs, ["tool_linux_amd64.tar.gz"], "{states:?}");
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    match summary.failed.as_slice() {
+        [] => Ok(summary.built),
+        failed => Err(failed.join("; ")),
+    }
+}
+
+#[tokio::test]
+async fn checksums_and_signatures_are_checked_before_building() {
+    const INPUT: &str = "tool_linux_amd64.tar.gz";
+    let archive = tar_gz(&[("tool", ELF)]);
+    let sums = format!("{}  {INPUT}\n", hex(&archive)).into_bytes();
+    let (key, sig) = minisign(&sums);
+    let mut recipe = recipe();
+    recipe.verify = Some(shelf_core::recipe::Verify {
+        checksums: Some("SHA256SUMS".into()),
+        minisign_key: Some(key),
+        cosign_key: None,
+    });
+    let other_sums = format!("{}  {INPUT}\n", "0".repeat(64)).into_bytes();
+    let none = || Some(String::new());
+    let input = || (INPUT, archive.clone(), None);
+    for (assets, expected) in [
+        // The checksum file and its signature without forge digests.
+        (
+            vec![
+                input(),
+                ("SHA256SUMS", sums.clone(), none()),
+                ("SHA256SUMS.minisig", sig.clone().into_bytes(), none()),
+            ],
+            Ok(()),
+        ),
+        (
+            vec![
+                input(),
+                ("SHA256SUMS", sums.clone(), None),
+                (
+                    "SHA256SUMS.minisig",
+                    b"untrusted comment: x\nbroken".to_vec(),
+                    None,
+                ),
+            ],
+            Err("SHA256SUMS.minisig: "),
+        ),
+        (
+            vec![
+                input(),
+                ("SHA256SUMS", other_sums, None),
+                ("SHA256SUMS.minisig", sig.clone().into_bytes(), None),
+            ],
+            Err("another SHA-256"),
+        ),
+        (
+            vec![input(), ("SHA256SUMS", sums.clone(), None)],
+            Err("no minisign signature"),
+        ),
+        (
+            vec![
+                input(),
+                ("SHA256SUMS.minisig", sig.clone().into_bytes(), None),
+            ],
+            Err("no checksum file"),
+        ),
+        (
+            vec![
+                input(),
+                ("SHA256SUMS", vec![b'x'; 2 << 20], none()),
+                ("SHA256SUMS.minisig", sig.clone().into_bytes(), None),
+            ],
+            Err("larger than"),
+        ),
+    ] {
+        let names: Vec<_> = assets.iter().map(|a| a.0).collect();
+        match (build_checked(recipe.clone(), assets).await, expected) {
+            (Ok(built), Ok(())) => assert_eq!(built, ["tool_1-1_amd64.deb"]),
+            (Err(failure), Err(message)) => {
+                assert!(failure.contains(message), "{names:?}: {failure}");
+            }
+            (got, _) => panic!("{names:?}: {got:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cosign_signature_of_the_input_is_checked() {
+    use base64::Engine;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{DerSignature, SigningKey};
+    use p256::pkcs8::{EncodePublicKey, LineEnding};
+    const INPUT: &str = "tool_linux_amd64.tar.gz";
+    let archive = tar_gz(&[("tool", ELF)]);
+    let key = SigningKey::from_slice(&[5; 32]).unwrap();
+    let sign = |data: &[u8]| {
+        let sig: DerSignature = key.sign(data);
+        base64::engine::general_purpose::STANDARD
+            .encode(sig.as_bytes())
+            .into_bytes()
+    };
+    let mut recipe = recipe();
+    recipe.verify = Some(shelf_core::recipe::Verify {
+        checksums: None,
+        minisign_key: None,
+        cosign_key: Some(
+            key.verifying_key()
+                .to_public_key_pem(LineEnding::LF)
+                .unwrap(),
+        ),
+    });
+    let built = build_checked(
+        recipe.clone(),
+        vec![
+            (INPUT, archive.clone(), None),
+            ("tool_linux_amd64.tar.gz.sig", sign(&archive), None),
+        ],
+    )
+    .await;
+    assert_eq!(built.unwrap(), ["tool_1-1_amd64.deb"]);
+    let failed = build_checked(
+        recipe,
+        vec![
+            (INPUT, archive.clone(), None),
+            ("tool_linux_amd64.tar.gz.sig", sign(b"other bytes"), None),
+        ],
+    )
+    .await;
+    assert!(failed.unwrap_err().contains(".sig: "));
+}
+
+#[tokio::test]
+async fn arch_and_alpine_packages_are_built_when_they_can_be() {
+    let mut with_user = recipe();
+    with_user.user = Some(shelf_core::recipe::SystemUser {
+        name: "tool".into(),
+        home: None,
+    });
+    let formats = vec![
+        PackageFormat::Deb,
+        PackageFormat::Rpm,
+        PackageFormat::Arch,
+        PackageFormat::Alpine,
+    ];
+    for (recipe, alpine) in [(recipe(), true), (with_user, false)] {
+        let f = fixture_with(formats.clone(), recipe, 1, |forge| {
+            vec![release(
+                "v2.0.0",
+                1,
+                vec![raw(
+                    forge,
+                    "tool_linux_amd64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                )],
+            )]
+        })
+        .await;
+        let mut built = f.builder.build_pending(Utc::now()).await.unwrap().built;
+        built.sort();
+        let mut expected = vec![
+            "tool-2.0.0-1-x86_64.pkg.tar.zst",
+            "tool-2.0.0-1.x86_64.rpm",
+            "tool_2.0.0-1_amd64.deb",
+        ];
+        if alpine {
+            expected.insert(0, "tool-2.0.0-r1.apk");
+        }
+        expected.sort();
+        assert_eq!(built, expected);
+        let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+        let skipped = states.iter().any(|s| {
+            s.status
+                == shelf_sync::BuildStatus::Skipped {
+                    reason: shelf_sync::SkipReason::AlpineNeedsSystemd,
+                }
+        });
+        assert_eq!(skipped, !alpine, "{states:?}");
+    }
 }

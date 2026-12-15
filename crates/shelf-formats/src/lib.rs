@@ -6,10 +6,12 @@
 //! package payload.
 
 pub mod alpine;
+pub mod alpine_writer;
 pub mod apk;
 pub mod appimage;
 pub mod apt;
 pub mod arch;
+pub mod arch_writer;
 pub mod deb;
 pub mod deb_writer;
 pub mod environment;
