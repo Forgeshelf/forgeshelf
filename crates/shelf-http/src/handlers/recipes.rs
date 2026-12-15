@@ -1,7 +1,10 @@
 //! `/api/v1/sources/{id}/recipe`: how Forgeshelf builds a native package
 //! from the bare binary a source releases.
 //!
-//! Read: `read` on the instance (or on the source). Write: `maintain`.
+//! Read: `read` on the instance (or on the source). Write: an instance
+//! administrator, or with `FORGESHELF_RECIPES=maintainers` `maintain` on
+//! the source. A recipe builds packages clients install as root: whoever
+//! writes one is trusted like an administrator.
 
 use actix_web::{HttpResponse, web};
 use chrono::{DateTime, Utc};
@@ -42,6 +45,27 @@ fn scope(id: Uuid) -> [Object; 2] {
     [Object::Source(id), Object::Instance]
 }
 
+/// Who writes recipes (`FORGESHELF_RECIPES`): instance administrators by
+/// default, or the maintainers of each source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecipeAccess {
+    pub maintainers: bool,
+}
+
+async fn require_writer(
+    auth: &AuthUser,
+    rbac: &Rbac,
+    access: Option<web::Data<RecipeAccess>>,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    if access.is_some_and(|a| a.maintainers) {
+        auth.require(rbac, &scope(id), GrantLevel::Maintain).await
+    } else {
+        auth.require(rbac, &[Object::Instance], GrantLevel::Admin)
+            .await
+    }
+}
+
 fn no_source() -> ApiError {
     ApiError::not_found("source not found")
 }
@@ -72,12 +96,12 @@ pub async fn put(
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     trigger: Option<web::Data<PollTrigger>>,
+    access: Option<web::Data<RecipeAccess>>,
     id: web::Path<Uuid>,
     body: web::Json<Recipe>,
 ) -> Result<web::Json<RecipeView>, ApiError> {
     let id = id.into_inner();
-    auth.require(&rbac, &scope(id), GrantLevel::Maintain)
-        .await?;
+    require_writer(&auth, &rbac, access, id).await?;
     let recipe = body
         .into_inner()
         .validated()
@@ -107,11 +131,11 @@ pub async fn delete(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    access: Option<web::Data<RecipeAccess>>,
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     let id = id.into_inner();
-    auth.require(&rbac, &scope(id), GrantLevel::Maintain)
-        .await?;
+    require_writer(&auth, &rbac, access, id).await?;
     repo.find_source(id).await?.ok_or_else(no_source)?;
     if !repo.delete_recipe(id).await? {
         return Err(no_recipe());

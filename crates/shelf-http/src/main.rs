@@ -217,6 +217,14 @@ async fn main() -> std::io::Result<()> {
     });
     let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
     let policy_data = web::Data::new(config.cache_policy);
+    let recipe_access = web::Data::new(shelf_http::handlers::recipes::RecipeAccess {
+        maintainers: config.recipes_for_maintainers,
+    });
+    if config.recipes_for_maintainers {
+        log::warn!(
+            "FORGESHELF_RECIPES=maintainers: the maintainers of a source write its recipe, so its clients run what they package as root"
+        );
+    }
     let forge_data: web::Data<dyn shelf_forge::Forge> = web::Data::from(forge.clone());
     let forges_data = web::Data::from(forges.clone());
 
@@ -321,6 +329,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(forges_data.clone())
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
+            .app_data(recipe_access.clone())
             .app_data(icons.clone())
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())

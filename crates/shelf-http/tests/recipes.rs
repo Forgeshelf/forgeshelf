@@ -73,6 +73,15 @@ fn call(method: &str, id: Uuid, token: &str) -> actix_http::Request {
 
 /// `read` on one source.
 async fn read_grant(repo: &SeaOrmRepository, user: Uuid, source: Uuid) {
+    grant(repo, user, source, shelf_core::model::GrantLevel::Read).await;
+}
+
+async fn grant(
+    repo: &SeaOrmRepository,
+    user: Uuid,
+    source: Uuid,
+    level: shelf_core::model::GrantLevel,
+) {
     use sea_orm::ActiveModelTrait;
     use sea_orm::ActiveValue::Set;
     use shelf_core::access::{Object, Subject};
@@ -83,7 +92,7 @@ async fn read_grant(repo: &SeaOrmRepository, user: Uuid, source: Uuid) {
         subject_id: Set(user),
         object_kind: Set(object.kind().as_str().into()),
         object_id: Set(object.id()),
-        level: Set(shelf_core::model::GrantLevel::Read.as_str().into()),
+        level: Set(level.as_str().into()),
         created_by: Set(None),
         origin: Set("local".into()),
         created_at: Set(Utc::now()),
@@ -166,8 +175,16 @@ fn hex(data: &[u8]) -> String {
         .collect()
 }
 
-#[actix_web::test]
-async fn built_packages_are_published_served_and_pruned() {
+type Built = (
+    SeaOrmRepository,
+    Uuid,
+    Arc<common::FileForge>,
+    shelf_storage::BlobStore,
+    Arc<shelf_sync::Builder>,
+);
+
+/// A source with a recipe and one release whose binary the forge serves.
+async fn built_setup() -> Built {
     let repo = common::repo().await;
     let id = source(&repo).await;
     repo.set_recipe(id, serde_json::from_value(recipe()).unwrap())
@@ -205,6 +222,12 @@ async fn built_packages_are_published_served_and_pruned() {
         forge.clone(),
         Arc::new(store.clone()),
     ));
+    (repo, id, forge, store, builder)
+}
+
+#[actix_web::test]
+async fn built_packages_are_published_served_and_pruned() {
+    let (repo, id, forge, store, builder) = built_setup().await;
     let built = builder.build_pending(Utc::now()).await.unwrap();
     assert_eq!(built.built, ["tool_1.0-1_amd64.deb"], "{:?}", built.failed);
     assert_eq!(forge.downloads(), 1);
@@ -286,4 +309,63 @@ async fn built_packages_are_published_served_and_pruned() {
     )
     .await;
     assert_eq!(resp.status(), 404);
+}
+
+#[actix_web::test]
+async fn deleting_a_source_deletes_its_built_files() {
+    let (repo, id, forge, store, builder) = built_setup().await;
+    builder.build_pending(Utc::now()).await.unwrap();
+    let key = repo.list_built_assets().await.unwrap()[0]
+        .asset
+        .built_storage_key()
+        .unwrap()
+        .to_owned();
+    assert!(store.size(&key).await.unwrap().is_some());
+
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let cache =
+        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_full(repo.clone(), None, cache, forge).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri(&format!("/api/v1/sources/{id}"))
+            .insert_header(("authorization", format!("Bearer {}", common::token(&admin))))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(store.size(&key).await.unwrap(), None);
+}
+
+#[actix_web::test]
+async fn maintainers_write_recipes_only_when_the_instance_allows_it() {
+    let repo = common::repo().await;
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    let id = source(&repo).await;
+    grant(
+        &repo,
+        maintainer.id,
+        id,
+        shelf_core::model::GrantLevel::Maintain,
+    )
+    .await;
+    let token = common::token(&maintainer);
+
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(&app, put(id, &token, &recipe())).await;
+    assert_eq!(resp.status(), 403, "administrators only by default");
+    let resp = test::call_service(&app, call("GET", id, &token)).await;
+    assert_eq!(resp.status(), 404, "reading needs no more than read");
+
+    // An instance administrator needs no grant on the source.
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let resp = test::call_service(&app, put(id, &common::token(&admin), &recipe())).await;
+    assert_eq!(resp.status(), 200);
+
+    let app = common::app_with_maintainer_recipes(repo.clone()).await;
+    let resp = test::call_service(&app, put(id, &token, &recipe())).await;
+    assert_eq!(resp.status(), 200);
+    let resp = test::call_service(&app, call("DELETE", id, &token)).await;
+    assert_eq!(resp.status(), 204);
 }
