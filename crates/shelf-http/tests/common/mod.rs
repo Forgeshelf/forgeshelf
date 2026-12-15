@@ -71,6 +71,25 @@ pub async fn app_full(
     build(repo, trigger, cache, forge, hub).await
 }
 
+/// The application with recipes open to the maintainers of each source
+/// (`FORGESHELF_RECIPES=maintainers`).
+pub async fn app_with_maintainer_recipes(
+    repo: SeaOrmRepository,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let forge = Arc::new(FileForge::default());
+    let cache = test_cache(&repo, forge.clone());
+    let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
+    build_with(
+        repo,
+        None,
+        cache,
+        forge,
+        hub,
+        shelf_http::handlers::recipes::RecipeAccess { maintainers: true },
+    )
+    .await
+}
+
 /// The application with a task hub the test drives.
 pub async fn app_with_hub(
     repo: SeaOrmRepository,
@@ -87,6 +106,17 @@ async fn build(
     cache: shelf_http::cache::PackageCache,
     forge: Arc<FileForge>,
     hub: shelf_http::task_hub::TaskHub,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    build_with(repo, trigger, cache, forge, hub, Default::default()).await
+}
+
+async fn build_with(
+    repo: SeaOrmRepository,
+    trigger: Option<PollTrigger>,
+    cache: shelf_http::cache::PackageCache,
+    forge: Arc<FileForge>,
+    hub: shelf_http::task_hub::TaskHub,
+    recipes: shelf_http::handlers::recipes::RecipeAccess,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     let github_id = {
@@ -111,6 +141,7 @@ async fn build(
             .app_data(web::Data::new(test_key()))
             .app_data(web::Data::new(cache))
             .app_data(web::Data::new(hub))
+            .app_data(web::Data::new(recipes))
             .app_data(web::Data::new(
                 shelf_sync::Publisher::new(Arc::new(repo_publish), test_key().signer)
                     .with_jar_signer(test_key().jar),

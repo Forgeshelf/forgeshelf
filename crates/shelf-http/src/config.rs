@@ -67,6 +67,7 @@ impl std::fmt::Debug for Config {
             .field("source_shelves", &self.source_shelves)
             .field("oidc", &self.oidc)
             .field("local_login_admins_only", &self.local_login_admins_only)
+            .field("recipes_for_maintainers", &self.recipes_for_maintainers)
             .field("github_login", &self.github_login)
             .field("ldap", &self.ldap)
             .field("external_session_hours", &self.external_session_hours)
@@ -204,6 +205,9 @@ pub struct Config {
     /// `FORGESHELF_LOCAL_LOGIN=admins`: only administrators sign in with a
     /// password (`all` by default).
     pub local_login_admins_only: bool,
+    /// `FORGESHELF_RECIPES=maintainers`: the maintainers of a source write
+    /// its recipe (`admins` by default: instance administrators only).
+    pub recipes_for_maintainers: bool,
     /// `FORGESHELF_GITHUB_LOGIN_*`: sign-in with GitHub (OAuth app).
     pub github_login: Option<crate::github_login::GithubLoginConfig>,
     /// `FORGESHELF_LDAP_*`: sign-in against an LDAP directory.
@@ -403,6 +407,18 @@ impl Config {
         let oidc = oidc_config(&lookup, public_url.as_deref())?;
         let github_login = github_login_config(&lookup, public_url.as_deref())?;
         let ldap = ldap_config(&lookup)?;
+        let recipes_for_maintainers = match lookup("FORGESHELF_RECIPES")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("" | "admins") => false,
+            Some("maintainers") => true,
+            Some(other) => {
+                return Err(format!(
+                    "FORGESHELF_RECIPES must be admins or maintainers, not {other:?}"
+                ));
+            }
+        };
         let local_login_admins_only = match lookup("FORGESHELF_LOCAL_LOGIN")
             .map(|v| v.trim().to_ascii_lowercase())
             .as_deref()
@@ -472,6 +488,7 @@ impl Config {
             source_shelves,
             oidc,
             local_login_admins_only,
+            recipes_for_maintainers,
             github_login,
             ldap,
             external_session_hours,
@@ -957,6 +974,17 @@ mod tests {
             "kind and URL needed"
         );
         assert!(config(&[DB, JWT, ("FORGESHELF_FORGES", "Bad Name")]).is_err());
+    }
+
+    #[test]
+    fn recipes_are_for_admins_unless_opened() {
+        assert!(!config(&[DB, JWT]).unwrap().recipes_for_maintainers);
+        assert!(
+            config(&[DB, JWT, ("FORGESHELF_RECIPES", "Maintainers")])
+                .unwrap()
+                .recipes_for_maintainers
+        );
+        assert!(config(&[DB, JWT, ("FORGESHELF_RECIPES", "all")]).is_err());
     }
 
     #[test]
