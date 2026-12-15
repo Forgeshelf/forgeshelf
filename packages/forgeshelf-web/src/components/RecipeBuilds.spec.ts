@@ -107,10 +107,13 @@ describe('RecipeBuilds', () => {
 
   it.each([
     [{ code: 'sourceDisabled' }, 'The source is disabled.'],
-    [{ code: 'noFormat' }, 'The source publishes neither deb nor rpm.'],
+    [{ code: 'noFormat' }, 'The source publishes none of the formats a recipe builds.'],
     [{ code: 'architectureNotKept' }, 'The architectures of the source leave this one out.'],
     [{ code: 'noAsset' }, 'No asset of the release matches the pattern.'],
     [{ code: 'noRpmArchitecture' }, 'RPM has no such architecture.'],
+    [{ code: 'noArchArchitecture' }, 'Arch Linux has no such architecture.'],
+    [{ code: 'noAlpineArchitecture' }, 'Alpine has no such architecture.'],
+    [{ code: 'alpineNeedsSystemd' }, 'Alpine has no systemd: a recipe with a system user, a service or directories is not built for Alpine.'],
     [{ code: 'severalAssets', assets: ['a.tar.gz', 'b.tar.gz'] }, 'Several assets match: a.tar.gz, b.tar.gz.'],
   ] as const)('explains a skipped build: %j', async (reason, expected) => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
@@ -118,6 +121,37 @@ describe('RecipeBuilds', () => {
     ]);
     const wrapper = await mountBuilds();
     expect(wrapper.get('[data-test="build-skipped"]').text()).toContain(expected);
+  });
+
+  it('explains the new skip reasons in French', async () => {
+    vi.spyOn(client, 'listBuilds').mockResolvedValue([
+      { ...base, format: 'alpine', input: null, status: 'skipped', reason: { code: 'alpineNeedsSystemd' } },
+      { ...base, architecture: 'mips', format: 'arch', input: null, status: 'skipped', reason: { code: 'noArchArchitecture' } },
+      { ...base, architecture: 'mips', format: 'alpine', input: null, status: 'skipped', reason: { code: 'noAlpineArchitecture' } },
+    ]);
+    i18n.global.locale.value = 'fr';
+    try {
+      const wrapper = await mountBuilds();
+      const text = wrapper.get('[data-test="builds"]').text();
+      expect(text).toContain("Alpine n'a pas systemd");
+      expect(text).toContain("Arch Linux n'a pas cette architecture.");
+      expect(text).toContain("Alpine n'a pas cette architecture.");
+    } finally {
+      i18n.global.locale.value = 'en';
+    }
+  });
+
+  it('lists Arch Linux and Alpine packages', async () => {
+    vi.spyOn(client, 'listBuilds').mockResolvedValue([
+      { ...base, format: 'arch', status: 'built', name: 'tool-1.2.0-1-x86_64.pkg.tar.zst' },
+      { ...base, format: 'alpine', status: 'built', name: 'tool-1.2.0-r0.apk' },
+    ]);
+    const wrapper = await mountBuilds();
+    const rows = wrapper.findAll('[data-test="build-built"]').map((r) => r.text());
+    expect(rows[0]).toContain('arch');
+    expect(rows[0]).toContain('tool-1.2.0-1-x86_64.pkg.tar.zst');
+    expect(rows[1]).toContain('alpine');
+    expect(rows[1]).toContain('tool-1.2.0-r0.apk');
   });
 
   it('lists skipped builds instead of saying there is none yet', async () => {

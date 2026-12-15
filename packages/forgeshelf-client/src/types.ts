@@ -546,6 +546,15 @@ export interface Recipe {
   /** RPM `Requires:` entries: `name` or `name >= version`. */
   rpmRequires?: string[];
   rpmConflicts?: string[];
+  /** Arch Linux `depends` entries: `name` or `name >= version`. */
+  archDepends?: string[];
+  archConflicts?: string[];
+  /** Alpine `depends` entries: `name` or `name >= version`. */
+  alpineDepends?: string[];
+  /** Written `!name` among the Alpine dependencies. */
+  alpineConflicts?: string[];
+  /** Checks of the upstream project's own checksums and signatures before building. */
+  verify?: RecipeVerify | null;
   /** System user and group the service runs as (`sysusers.d`). */
   user?: { name: string; home?: string | null } | null;
   service?: RecipeService | null;
@@ -553,6 +562,19 @@ export interface Recipe {
   directories?: { path: string; mode?: string | null }[];
   /** More files from the archive. */
   files?: RecipeFile[];
+}
+
+/** What a release must prove before its assets are packaged. With a key,
+ *  the signed file is the checksum file when set, else the input asset. */
+export interface RecipeVerify {
+  /** Regex naming the release's checksum file (`^SHA256SUMS$`): it must list
+   *  the input with the same SHA-256. */
+  checksums?: string | null;
+  /** Minisign public key (`RW…`, 56 characters): `<file>.minisig` must sign the file. */
+  minisignKey?: string | null;
+  /** Cosign public key (PEM): `<file>.sig`, the base64 `cosign sign-blob`
+   *  signature, must sign the file. */
+  cosignKey?: string | null;
 }
 
 /** A systemd service running the binary, hardened by default. */
@@ -665,7 +687,7 @@ export type BuildState = {
   tag: string;
   /** Debian architecture; empty when the whole release is skipped. */
   architecture: string;
-  format: 'deb' | 'rpm' | null;
+  format: 'deb' | 'rpm' | 'arch' | 'alpine' | null;
   /** The raw asset built from. */
   input: string | null;
 } & (
@@ -678,7 +700,7 @@ export type BuildState = {
 /** Why a package is not built. */
 export type BuildSkipReason =
   | { code: 'sourceDisabled' }
-  /** The source publishes neither deb nor rpm. */
+  /** The source publishes none of the formats a recipe builds. */
   | { code: 'noFormat' }
   /** The source's architectures leave this one out. */
   | { code: 'architectureNotKept' }
@@ -686,6 +708,12 @@ export type BuildSkipReason =
   | { code: 'noAsset' }
   /** RPM has no such architecture. */
   | { code: 'noRpmArchitecture' }
+  /** Arch Linux has no such architecture. */
+  | { code: 'noArchArchitecture' }
+  /** Alpine has no such architecture. */
+  | { code: 'noAlpineArchitecture' }
+  /** Alpine has no systemd: a recipe with a user, a service or directories. */
+  | { code: 'alpineNeedsSystemd' }
   /** An older release with the same version as the newer tag `newer`. */
   | { code: 'versionAgain'; version: string; newer: string }
   | { code: 'severalAssets'; assets: string[] };

@@ -33,6 +33,7 @@ export type {
   RecipePreviewFile,
   RecipePreviewResult,
   RecipeScript,
+  RecipeVerify,
   RecipeView,
   RecipeWarning,
   BuildState,
