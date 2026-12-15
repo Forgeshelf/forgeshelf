@@ -414,3 +414,91 @@ async fn packages_go_once_unpublished_and_unlisted() {
     assert!(f.store.keys().is_empty());
     let _ = v2;
 }
+
+#[tokio::test]
+async fn rounds_build_a_few_packages_and_report_colliding_versions_once() {
+    let f = fixture(10, |forge| {
+        let mut releases: Vec<ReleaseData> = (0..6)
+            .map(|i| {
+                release(
+                    &format!("v1.{i}"),
+                    i64::from(10 - i),
+                    vec![raw(
+                        forge,
+                        &format!("tool_1.{i}_linux_amd64.tar.gz"),
+                        tar_gz(&[("tool", ELF)]),
+                        None,
+                    )],
+                )
+            })
+            .collect();
+        // "1.0" and "v1.0" give the same version: the older is skipped.
+        releases.push(release(
+            "1.0",
+            20,
+            vec![raw(
+                forge,
+                "tool_old_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        ));
+        releases.reverse();
+        releases
+    })
+    .await;
+
+    let now = Utc::now();
+    let first = f.builder.build_pending(now).await.unwrap();
+    assert_eq!(first.built.len(), shelf_sync::MAX_BUILDS_PER_ROUND);
+    assert_eq!(first.deferred, 2);
+    assert_eq!(first.failed.len(), 1, "{:?}", first.failed);
+    assert!(
+        first.failed[0].contains("version 1.0-1 again"),
+        "{:?}",
+        first.failed
+    );
+
+    let second = f.builder.build_pending(now).await.unwrap();
+    assert_eq!(second.built.len(), 2);
+    assert_eq!(second.deferred, 0);
+    assert!(
+        second.failed.is_empty(),
+        "reported once: {:?}",
+        second.failed
+    );
+}
+
+#[tokio::test]
+async fn the_same_script_for_two_architectures_gives_two_packages() {
+    let script: &[u8] = b"#!/bin/sh\necho tool\n";
+    let f = fixture(1, |forge| {
+        vec![release(
+            "v1.0",
+            1,
+            vec![
+                raw(
+                    forge,
+                    "tool_linux_amd64.tar.gz",
+                    tar_gz(&[("tool", script)]),
+                    None,
+                ),
+                raw(
+                    forge,
+                    "tool_linux_arm64.tar.gz",
+                    tar_gz(&[("tool", script)]),
+                    None,
+                ),
+            ],
+        )]
+    })
+    .await;
+    let mut built = f.builder.build_pending(Utc::now()).await.unwrap().built;
+    built.sort();
+    assert_eq!(built, ["tool_1.0-1_amd64.deb", "tool_1.0-1_arm64.deb"]);
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    assert_eq!(
+        releases[0].assets.iter().filter(|a| a.is_built()).count(),
+        2
+    );
+}

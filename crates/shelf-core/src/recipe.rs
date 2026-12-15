@@ -103,15 +103,66 @@ fn valid_line(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
-/// A dependency entry: a package name, optionally with a version
-/// constraint and alternatives (`libc6 (>= 2.34) | musl`).
+/// A dependency entry as Debian parses it: alternatives separated by `|`,
+/// each a package name, an optional `:arch` and an optional version
+/// constraint (`libc6 (>= 2.34) | musl`). Anything else would make apt
+/// reject the whole `Packages` file.
 fn valid_relation(value: &str) -> bool {
-    valid_line(value, 200)
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " +-.:~()<>=|,_".contains(c))
-        && !value.contains(',')
+    fn name(n: &str) -> bool {
+        let (pkg, arch) = n.split_once(':').unwrap_or((n, ""));
+        valid_package_name(pkg)
+            && (n.len() == pkg.len()
+                || !arch.is_empty()
+                    && arch
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+    }
+    /// `[epoch:]upstream[-revision]`, as dpkg accepts it.
+    fn version(v: &str) -> bool {
+        let (epoch, rest) = match v.split_once(':') {
+            Some((e, rest)) => (Some(e), rest),
+            None => (None, v),
+        };
+        let (upstream, revision) = match rest.rsplit_once('-') {
+            Some((u, r)) => (u, Some(r)),
+            None => (rest, None),
+        };
+        epoch.is_none_or(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()))
+            && upstream.starts_with(|c: char| c.is_ascii_digit())
+            && upstream
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".+~:-".contains(c))
+            && (epoch.is_some() || !upstream.contains(':'))
+            && revision.is_none_or(|r| {
+                !r.is_empty()
+                    && r.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".+~".contains(c))
+            })
+    }
+    fn alternative(alt: &str) -> bool {
+        let alt = alt.trim();
+        match alt.split_once('(') {
+            None => name(alt),
+            Some((pkg, constraint)) => {
+                let Some(constraint) = constraint.strip_suffix(')') else {
+                    return false;
+                };
+                let constraint = constraint.trim();
+                let Some(op) = ["<<", "<=", ">=", ">>", "="]
+                    .into_iter()
+                    .find(|op| constraint.starts_with(op))
+                else {
+                    return false;
+                };
+                name(pkg.trim()) && version(constraint[op.len()..].trim())
+            }
+        }
+    }
+    valid_line(value, 200) && value.split('|').all(alternative)
 }
+
+/// Longest asset pattern.
+pub const MAX_PATTERN_LEN: usize = 256;
 
 fn trimmed(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
@@ -177,8 +228,10 @@ impl Recipe {
         for asset in &mut self.assets {
             asset.pattern = asset.pattern.trim().to_owned();
             asset.architecture = asset.architecture.trim().to_owned();
-            if asset.pattern.is_empty() {
-                return fail("an asset pattern must not be empty");
+            if asset.pattern.is_empty() || asset.pattern.len() > MAX_PATTERN_LEN {
+                return Err(InvalidRecipe(format!(
+                    "an asset pattern must have 1 to {MAX_PATTERN_LEN} characters"
+                )));
             }
             if let Err(e) = regex::Regex::new(&asset.pattern) {
                 return Err(InvalidRecipe(format!(
@@ -230,15 +283,41 @@ impl Recipe {
         self.binary_name.as_deref().unwrap_or(&self.package_name)
     }
 
-    /// The architecture whose pattern matches an asset name, if any.
-    pub fn architecture_of(&self, asset_name: &str) -> Option<&str> {
-        self.assets
-            .iter()
-            .find(|a| regex::Regex::new(&a.pattern).is_ok_and(|re| re.is_match(asset_name)))
-            .map(|a| a.architecture.as_str())
+    /// The asset patterns, compiled once to match many names.
+    pub fn matcher(&self) -> AssetMatcher {
+        AssetMatcher(
+            self.assets
+                .iter()
+                .filter_map(|a| {
+                    regex::Regex::new(&a.pattern)
+                        .ok()
+                        .map(|re| (re, a.architecture.clone()))
+                })
+                .collect(),
+        )
     }
 
-    /// Whether any asset pattern matches an asset name.
+    /// The architecture whose pattern matches an asset name, if any.
+    pub fn architecture_of(&self, asset_name: &str) -> Option<String> {
+        self.matcher()
+            .architecture_of(asset_name)
+            .map(str::to_owned)
+    }
+}
+
+/// Compiled asset patterns of a recipe.
+pub struct AssetMatcher(Vec<(regex::Regex, String)>);
+
+impl AssetMatcher {
+    /// The architecture whose pattern matches an asset name, if any.
+    pub fn architecture_of(&self, asset_name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(re, _)| re.is_match(asset_name))
+            .map(|(_, arch)| arch.as_str())
+    }
+
+    /// Whether any pattern matches an asset name.
     pub fn wants(&self, asset_name: &str) -> bool {
         self.architecture_of(asset_name).is_some()
     }
@@ -270,10 +349,35 @@ pub fn deb_version(tag: &str, revision: u32) -> String {
     format!("{upstream}-{revision}")
 }
 
-/// The `forge_asset_id` of the package built from asset `input` (its forge
-/// id) with recipe `revision`.
-pub fn built_asset_id(revision: u32, input: &str) -> String {
-    format!("{BUILT_PREFIX}{revision}:{input}")
+/// The `forge_asset_id` of the package for `architecture` built with
+/// recipe `revision` from the raw asset whose SHA-256 is `input`: a new
+/// upload of the same bytes is the same package, new bytes are a new one,
+/// and the same bytes for two architectures (a script) are two packages.
+pub fn built_asset_id(revision: u32, architecture: &str, input: &str) -> String {
+    format!("{BUILT_PREFIX}{revision}:{architecture}:{input}")
+}
+
+/// What a built asset id holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltId<'a> {
+    pub revision: u32,
+    pub architecture: &'a str,
+    /// SHA-256 of the raw asset it was built from.
+    pub input: &'a str,
+}
+
+/// Revision, architecture and input of a built asset id.
+pub fn parse_built_id(id: &str) -> Option<BuiltId<'_>> {
+    let rest = id.strip_prefix(BUILT_PREFIX)?;
+    let mut parts = rest.splitn(3, ':');
+    let revision = parts.next()?.parse().ok()?;
+    let architecture = parts.next()?;
+    let input = parts.next()?;
+    Some(BuiltId {
+        revision,
+        architecture,
+        input,
+    })
 }
 
 impl Asset {
@@ -282,11 +386,9 @@ impl Asset {
         self.forge_asset_id.starts_with(BUILT_PREFIX)
     }
 
-    /// Recipe revision and input asset of a built package.
-    pub fn built_from(&self) -> Option<(u32, &str)> {
-        let rest = self.forge_asset_id.strip_prefix(BUILT_PREFIX)?;
-        let (revision, input) = rest.split_once(':')?;
-        Some((revision.parse().ok()?, input))
+    /// Recipe revision, architecture and input SHA-256 of a built package.
+    pub fn built_from(&self) -> Option<BuiltId<'_>> {
+        parse_built_id(&self.forge_asset_id)
     }
 
     /// Storage key of a built package.
@@ -342,10 +444,10 @@ mod tests {
         assert_eq!(r.binary_name(), "tool");
         assert_eq!(r.depends, vec!["libc6 (>= 2.34)"]);
         assert_eq!(
-            r.architecture_of("tool_1.0_linux_arm64.tar.gz"),
+            r.architecture_of("tool_1.0_linux_arm64.tar.gz").as_deref(),
             Some("arm64")
         );
-        assert!(!r.wants("tool_1.0_darwin_arm64.tar.gz"));
+        assert!(!r.matcher().wants("tool_1.0_darwin_arm64.tar.gz"));
     }
 
     #[test]
@@ -371,8 +473,31 @@ mod tests {
             "maintainer",
         );
         rejects(|r| r.depends = vec!["a, b".into()], "depends");
+        rejects(|r| r.depends = vec!["foo (>= 1".into()], "depends");
+        rejects(|r| r.depends = vec!["libc6 (=> 2)".into()], "depends");
+        rejects(|r| r.depends = vec!["| |".into()], "depends");
+        rejects(|r| r.depends = vec!["(>> )".into()], "depends");
+        rejects(|r| r.depends = vec!["a (>= 1:)".into()], "depends");
+        rejects(|r| r.depends = vec!["a (>= 1-)".into()], "depends");
+        rejects(|r| r.depends = vec!["a (= 1::2)".into()], "depends");
+        rejects(|r| r.depends = vec!["a (= x:2)".into()], "depends");
+        rejects(|r| r.assets[0].pattern = "a".repeat(257), "pattern");
         rejects(|r| r.conflicts = vec!["a\nb".into()], "conflicts");
         rejects(|r| r.description = Some("a\rb".into()), "description");
+    }
+
+    #[test]
+    fn relations_are_what_debian_parses() {
+        for good in [
+            "libc6",
+            "libc6 (>= 2.34)",
+            "libc6(>=2.34)",
+            "libc6:amd64 (= 1:2.3-1)",
+            "musl | libc6 (<< 3)",
+            "ca-certificates",
+        ] {
+            assert!(valid_relation(good), "{good}");
+        }
     }
 
     #[test]
@@ -391,7 +516,7 @@ mod tests {
     fn built_assets_carry_their_revision_and_input() {
         let asset = Asset {
             id: Uuid::nil(),
-            forge_asset_id: built_asset_id(3, "12345"),
+            forge_asset_id: built_asset_id(3, "amd64", "12345"),
             name: "tool_1.0-3_amd64.deb".into(),
             size: 1,
             sha256: "ab".repeat(32),
@@ -400,7 +525,14 @@ mod tests {
             format: crate::model::PackageFormat::Deb,
         };
         assert!(asset.is_built());
-        assert_eq!(asset.built_from(), Some((3, "12345")));
+        assert_eq!(
+            asset.built_from(),
+            Some(BuiltId {
+                revision: 3,
+                architecture: "amd64",
+                input: "12345"
+            })
+        );
         assert_eq!(
             asset.built_storage_key(),
             Some(format!("built/ab/{}", "ab".repeat(32)).as_str())

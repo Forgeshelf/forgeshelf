@@ -10,7 +10,8 @@ mod publisher;
 mod sink;
 
 pub use builder::{
-    BUILD_RETRY, BuildRepository, BuildSummary, Builder, BuiltStore, MAX_INPUT_SIZE, PruneBuilt,
+    BUILD_RETRY, BUILD_TIMEOUT, BuildRepository, BuildSummary, Builder, BuiltStore,
+    MAX_BUILDS_PER_ROUND, MAX_INPUT_SIZE, PruneBuilt,
 };
 pub use events::EventBus;
 pub use indexer::{DEFAULT_BATCH, DEFAULT_CONCURRENCY, IndexSummary, Indexer};

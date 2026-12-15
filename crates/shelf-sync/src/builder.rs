@@ -7,6 +7,7 @@
 //! or went) **and** no kept snapshot lists it, so rollbacks keep working.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -16,7 +17,8 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use shelf_core::model::PackageFormat;
 use shelf_core::package::MetaKey;
-use shelf_core::recipe::{BUILT_PREFIX, SourceRecipe, built_asset_id, deb_version};
+use shelf_core::range::{RangeError, RangeReader};
+use shelf_core::recipe::{AssetMatcher, BUILT_PREFIX, SourceRecipe, built_asset_id, deb_version};
 use shelf_core::release::{Asset, AssetData, Release};
 use shelf_core::repository::{
     PackageMetaRepository, RecipeRepository, ReleaseRepository, SourceRepository,
@@ -25,11 +27,19 @@ use shelf_core::shelf::{arch_matches, kept_releases};
 use shelf_core::source::Source;
 use shelf_forge::Forge;
 use shelf_formats::deb_writer::{RecipeBuild, build_recipe_deb};
-use shelf_formats::extract::{MAX_BINARY_SIZE, extract_binary};
+use shelf_formats::extract::{MAX_BINARY_SIZE, extract_binary_cancellable};
 use shelf_storage::{BlobStore, built_key};
 
 /// A failed build is tried again after this long (or after a restart).
 pub const BUILD_RETRY: Duration = Duration::hours(1);
+
+/// Most packages built in one round.
+pub const MAX_BUILDS_PER_ROUND: usize = 4;
+/// After this long, a round starts no new build: indexing and publication
+/// of every source come next.
+pub const ROUND_TIME: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// Longest a build may take, download included.
+pub const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Largest asset downloaded to build a package.
 pub const MAX_INPUT_SIZE: u64 = MAX_BINARY_SIZE;
@@ -51,6 +61,8 @@ pub struct BuildSummary {
     pub built: Vec<String>,
     /// One message per failed build.
     pub failed: Vec<String>,
+    /// Builds left for the next rounds.
+    pub deferred: usize,
 }
 
 /// What a pruning round deleted.
@@ -101,6 +113,16 @@ pub struct Builder {
     failures: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
+/// Parses a package without copying it.
+struct Borrowed<'a>(&'a [u8]);
+
+#[async_trait]
+impl RangeReader for Borrowed<'_> {
+    async fn read_at(&self, offset: u64, len: u64) -> Result<Vec<u8>, RangeError> {
+        self.0.read_at(offset, len).await
+    }
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
@@ -122,9 +144,33 @@ impl Builder {
         }
     }
 
-    /// Build every package a recipe asks for and no one built yet.
+    fn backed_off(&self, key: &str, now: DateTime<Utc>) -> bool {
+        self.failures
+            .lock()
+            .expect("not poisoned")
+            .get(key)
+            .is_some_and(|retry_at| *retry_at > now)
+    }
+
+    fn back_off(&self, key: String, now: DateTime<Utc>) {
+        self.failures
+            .lock()
+            .expect("not poisoned")
+            .insert(key, now + BUILD_RETRY);
+    }
+
+    /// Build the packages recipes ask for and no one built yet, at most
+    /// `MAX_BUILDS_PER_ROUND`: the rest waits for the next round, so
+    /// indexing and publication of every source keep their pace.
     pub async fn build_pending(&self, now: DateTime<Utc>) -> Result<BuildSummary, String> {
         let mut summary = BuildSummary::default();
+        let mut budget = MAX_BUILDS_PER_ROUND;
+        let started = std::time::Instant::now();
+        // Forget the failures whose delay is over.
+        self.failures
+            .lock()
+            .expect("not poisoned")
+            .retain(|_, retry_at| *retry_at > now);
         let recipes = self.repo.list_recipes().await.map_err(|e| e.to_string())?;
         for recipe in &recipes {
             let Some(source) = self
@@ -143,32 +189,46 @@ impl Builder {
                 .list_releases(source.id)
                 .await
                 .map_err(|e| e.to_string())?;
+            let matcher = recipe.recipe.matcher();
+            // Two tags giving one version would publish two packages under
+            // one name and version: the newest release wins.
+            let mut versions: HashMap<String, &str> = HashMap::new();
             for release in kept_releases(&source, &releases, source.rules.include_prereleases) {
-                for job in self.jobs(&source, recipe, release, &mut summary) {
-                    let id = built_asset_id(recipe.revision, &job.input.forge_asset_id);
+                let version = deb_version(&release.tag, recipe.revision);
+                if let Some(newer) = versions.get(&version) {
+                    let key = format!("version:{}:{}", recipe.revision, release.id);
+                    if !self.backed_off(&key, now) {
+                        self.back_off(key, now);
+                        summary.failed.push(format!(
+                            "{}/{} {}: version {version} again (as {newer}), not built",
+                            source.owner, source.repo, release.tag
+                        ));
+                    }
+                    continue;
+                }
+                versions.insert(version, &release.tag);
+                for job in self.jobs(&source, recipe, &matcher, release, now, &mut summary) {
+                    let id = built_asset_id(recipe.revision, &job.architecture, &job.input.sha256);
                     if release.assets.iter().any(|a| a.forge_asset_id == id) {
                         continue;
                     }
-                    let attempt = format!("{id}@{}", job.input.sha256);
-                    if self
-                        .failures
-                        .lock()
-                        .expect("not poisoned")
-                        .get(&attempt)
-                        .is_some_and(|retry_at| *retry_at > now)
-                    {
+                    // The id holds the input's SHA-256: new bytes try again.
+                    if self.backed_off(&id, now) {
                         continue;
                     }
-                    match self.build(&job, id).await {
+                    if budget == 0 || started.elapsed() > ROUND_TIME {
+                        summary.deferred += 1;
+                        continue;
+                    }
+                    budget -= 1;
+                    let outcome = self.build(&job, id.clone()).await;
+                    match outcome {
                         Ok(asset) => {
-                            self.failures.lock().expect("not poisoned").remove(&attempt);
+                            self.failures.lock().expect("not poisoned").remove(&id);
                             summary.built.push(asset.name);
                         }
                         Err(e) => {
-                            self.failures
-                                .lock()
-                                .expect("not poisoned")
-                                .insert(attempt, now + BUILD_RETRY);
+                            self.back_off(id, now);
                             summary.failed.push(format!(
                                 "{}/{} {} ({}): {e}",
                                 source.owner, source.repo, release.tag, job.architecture
@@ -183,12 +243,15 @@ impl Builder {
 
     /// The raw assets to build for one release: one per architecture of the
     /// recipe that the source keeps. Several assets matching the same
-    /// architecture are reported rather than guessed between.
+    /// architecture are reported (once per `BUILD_RETRY`) rather than
+    /// guessed between.
     fn jobs<'a>(
         &self,
         source: &'a Source,
         recipe: &'a SourceRecipe,
+        matcher: &AssetMatcher,
         release: &'a Release,
+        now: DateTime<Utc>,
         summary: &mut BuildSummary,
     ) -> Vec<Job<'a>> {
         let mut by_arch: Vec<(String, Vec<&'a Asset>)> = Vec::new();
@@ -197,7 +260,7 @@ impl Builder {
             .iter()
             .filter(|a| a.format == PackageFormat::Raw)
         {
-            let Some(arch) = recipe.recipe.architecture_of(&asset.name) else {
+            let Some(arch) = matcher.architecture_of(&asset.name) else {
                 continue;
             };
             if !arch_matches(&source.rules.architectures, arch) {
@@ -208,29 +271,33 @@ impl Builder {
                 None => by_arch.push((arch.to_owned(), vec![asset])),
             }
         }
-        by_arch
-            .into_iter()
-            .filter_map(|(architecture, assets)| match assets.as_slice() {
-                [input] => Some(Job {
+        let mut jobs = Vec::new();
+        for (architecture, assets) in by_arch {
+            if let [input] = assets.as_slice() {
+                jobs.push(Job {
                     source,
                     recipe,
                     release,
                     input,
                     architecture,
-                }),
-                _ => {
-                    let names: Vec<&str> = assets.iter().map(|a| a.name.as_str()).collect();
-                    summary.failed.push(format!(
-                        "{}/{} {} ({architecture}): several assets match: {}; make the pattern stricter",
-                        source.owner,
-                        source.repo,
-                        release.tag,
-                        names.join(", ")
-                    ));
-                    None
-                }
-            })
-            .collect()
+                });
+                continue;
+            }
+            let key = format!("several:{}:{}:{architecture}", recipe.revision, release.id);
+            if self.backed_off(&key, now) {
+                continue;
+            }
+            self.back_off(key, now);
+            let names: Vec<&str> = assets.iter().map(|a| a.name.as_str()).collect();
+            summary.failed.push(format!(
+                "{}/{} {} ({architecture}): several assets match: {}; make the pattern stricter",
+                source.owner,
+                source.repo,
+                release.tag,
+                names.join(", ")
+            ));
+        }
+        jobs
     }
 
     async fn download(&self, input: &Asset) -> Result<Vec<u8>, String> {
@@ -273,7 +340,28 @@ impl Builder {
         Ok(data)
     }
 
+    /// Download, extract and package within `BUILD_TIMEOUT`, then store
+    /// and record the package (not cut short: a half stored package would
+    /// leave a file behind).
     async fn build(&self, job: &Job<'_>, id: String) -> Result<Asset, String> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let prepared = tokio::time::timeout(BUILD_TIMEOUT, self.prepare(job, cancelled.clone()))
+            .await
+            .unwrap_or_else(|_| {
+                // The packaging thread checks this between its steps.
+                cancelled.store(true, Ordering::Relaxed);
+                Err(format!("took more than {} s", BUILD_TIMEOUT.as_secs()))
+            });
+        let (deb, version) = prepared?;
+        self.store_deb(job, id, deb, version).await
+    }
+
+    /// The package, built from the downloaded input.
+    async fn prepare(
+        &self,
+        job: &Job<'_>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(Vec<u8>, String), String> {
         let data = self.download(job.input).await?;
         let recipe = job.recipe.recipe.clone();
         let version = deb_version(&job.release.tag, job.recipe.revision);
@@ -281,14 +369,20 @@ impl Builder {
         let repository = format!("{}/{}", job.source.owner, job.source.repo);
         let input_name = job.input.name.clone();
         let mtime = u64::try_from(job.release.published_at.timestamp()).unwrap_or(0);
-        let (deb, version) = tokio::task::spawn_blocking(move || {
-            let binary = extract_binary(
+        tokio::task::spawn_blocking(move || {
+            let binary = extract_binary_cancellable(
                 &input_name,
                 &data,
                 recipe.binary_path.as_deref(),
                 recipe.binary_name(),
+                cancelled.clone(),
             )
             .map_err(|e| e.to_string())?;
+            // The asset is no longer needed: free it before packaging.
+            drop(data);
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("cancelled".to_owned());
+            }
             let deb = build_recipe_deb(RecipeBuild {
                 recipe: &recipe,
                 version: &version,
@@ -296,16 +390,26 @@ impl Builder {
                 repository: &repository,
                 binary,
                 mtime,
-            });
+            })
+            .map_err(|e| e.to_string())?;
             Ok::<_, String>((deb, version))
         })
         .await
-        .map_err(|e| format!("build interrupted: {e}"))??;
+        .map_err(|e| format!("build interrupted: {e}"))?
+    }
 
+    /// Store, index and record a built package.
+    async fn store_deb(
+        &self,
+        job: &Job<'_>,
+        id: String,
+        deb: Vec<u8>,
+        version: String,
+    ) -> Result<Asset, String> {
         let sha256 = sha256_hex(&deb);
         let size = deb.len() as u64;
         let (meta, _) =
-            shelf_formats::parse_package(PackageFormat::Deb, Box::new(deb.clone()), size).await;
+            shelf_formats::parse_package(PackageFormat::Deb, Box::new(Borrowed(&deb)), size).await;
         let meta = meta.map_err(|e| format!("the built package does not parse: {e}"))?;
         let key = built_key(&sha256);
         self.store.put(&key, deb).await?;
@@ -320,7 +424,8 @@ impl Builder {
             )
             .await
             .map_err(|e| e.to_string())?;
-        self.repo
+        let recorded = self
+            .repo
             .record_built_asset(
                 job.release.id,
                 AssetData {
@@ -336,8 +441,21 @@ impl Builder {
                     format: PackageFormat::Deb,
                 },
             )
-            .await
-            .map_err(|e| e.to_string())
+            .await;
+        if recorded.is_err() {
+            // Nothing refers to the file, unless another package has the
+            // same bytes: do not leave it behind.
+            // When the list cannot be read, keep the file.
+            let shared = self.repo.list_built_assets().await.map_or(true, |built| {
+                built
+                    .iter()
+                    .any(|b| b.asset.built_storage_key() == Some(key.as_str()))
+            });
+            if !shared {
+                let _ = self.store.delete(&key).await;
+            }
+        }
+        recorded.map_err(|e| e.to_string())
     }
 
     /// Delete the built packages no source publishes any more and no kept
@@ -362,6 +480,14 @@ impl Builder {
                 continue;
             };
             if !source.enabled {
+                // A disabled source publishes nothing, but keeps what it
+                // built: enabling it again needs no download.
+                published.extend(
+                    built
+                        .iter()
+                        .filter(|b| b.source_id == source_id)
+                        .map(|b| b.asset.id),
+                );
                 continue;
             }
             let releases = self

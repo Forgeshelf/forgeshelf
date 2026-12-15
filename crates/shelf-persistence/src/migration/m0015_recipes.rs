@@ -23,6 +23,9 @@ impl MigrationTrait for Migration {
                     // Raised on every change: built packages carry it.
                     .col(integer("revision"))
                     .col(timestamp_with_time_zone("updated_at"))
+                    // A removed recipe stays, marked: its revision goes on
+                    // if it is set again, so no version is built twice.
+                    .col(timestamp_with_time_zone_null("deleted_at"))
                     .foreign_key(
                         ForeignKey::create()
                             .name("fk_recipes_source")

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::PackageFormat;
-use shelf_core::recipe::Recipe;
+use shelf_core::recipe::{AssetMatcher, Recipe};
 use shelf_core::release::{AssetData, ReleaseData};
 use shelf_core::repository::{EventRepository, RecipeRepository, ReleaseRepository};
 use shelf_core::source::Source;
@@ -47,7 +47,7 @@ impl DbReleaseSink {
     }
 }
 
-fn package_asset(asset: ForgeAsset, recipe: Option<&Recipe>) -> Option<AssetData> {
+fn package_asset(asset: ForgeAsset, recipe: Option<&AssetMatcher>) -> Option<AssetData> {
     let format = PackageFormat::from_file_name(&asset.name).or_else(|| {
         recipe
             .is_some_and(|r| r.wants(&asset.name))
@@ -67,6 +67,10 @@ fn package_asset(asset: ForgeAsset, recipe: Option<&Recipe>) -> Option<AssetData
 /// Map a forge release to what is stored, keeping the raw assets `recipe`
 /// wants.
 pub fn release_data(release: ForgeRelease, recipe: Option<&Recipe>) -> ReleaseData {
+    release_data_with(release, recipe.map(Recipe::matcher).as_ref())
+}
+
+fn release_data_with(release: ForgeRelease, recipe: Option<&AssetMatcher>) -> ReleaseData {
     ReleaseData {
         forge_release_id: release.id,
         tag: release.tag,
@@ -105,10 +109,10 @@ impl ReleaseSink for DbReleaseSink {
             .find_recipe(source.id)
             .await
             .map_err(|e| e.to_string())?
-            .map(|r| r.recipe);
+            .map(|r| r.recipe.matcher());
         let data: Vec<ReleaseData> = releases
             .into_iter()
-            .map(|r| release_data(r, recipe.as_ref()))
+            .map(|r| release_data_with(r, recipe.as_ref()))
             .collect();
         let packages: usize = data.iter().map(package_count).sum();
         let report = self

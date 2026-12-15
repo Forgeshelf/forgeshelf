@@ -13,7 +13,7 @@ use shelf_core::access::{Grant, Object, ShelfAccess, Subject, TokenCreator};
 use shelf_core::event::{Event, EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::{ForgeKind, PackageFormat};
 use shelf_core::model::{GrantLevel, Role, SubjectKind};
-use shelf_core::recipe::BUILT_PREFIX;
+use shelf_core::recipe::{BUILT_PREFIX, parse_built_id};
 use shelf_core::release::{Asset, AssetData, Release, ReleaseData, SyncReport};
 use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
@@ -555,6 +555,58 @@ fn to_i64(size: u64) -> i64 {
     i64::try_from(size).unwrap_or(i64::MAX)
 }
 
+/// Drop the built packages a release must not publish. Per release, input
+/// (raw asset SHA-256), architecture and format, the newest revision built
+/// so far, up to the recipe's current one, so a failed rebuild keeps the
+/// working package; and only while the current recipe still maps one of
+/// the release's raw assets with those bytes to that architecture. None
+/// without a recipe. Older revisions stay stored for the snapshots listing
+/// them.
+fn published_built(
+    assets: Vec<asset::Model>,
+    current: Option<(u32, shelf_core::recipe::AssetMatcher)>,
+) -> Vec<asset::Model> {
+    use std::collections::HashMap;
+    type Slot<'a> = (Uuid, &'a str, &'a str, Option<&'a str>);
+    fn slot(a: &asset::Model) -> Option<(Slot<'_>, u32)> {
+        let id = parse_built_id(&a.forge_asset_id)?;
+        Some((
+            (a.release_id, id.input, id.architecture, a.format.as_deref()),
+            id.revision,
+        ))
+    }
+    let mut newest: HashMap<Slot<'_>, u32> = HashMap::new();
+    if let Some((current, matcher)) = &current {
+        // (release, input bytes, architecture) the recipe builds today.
+        let wanted: HashSet<(Uuid, &str, &str)> = assets
+            .iter()
+            .filter(|a| a.format.as_deref() == Some(PackageFormat::Raw.as_str()))
+            .filter_map(|a| {
+                let arch = matcher.architecture_of(&a.name)?;
+                Some((a.release_id, a.sha256.as_deref()?, arch))
+            })
+            .collect();
+        for (key, rev) in assets.iter().filter_map(slot) {
+            if rev <= *current && wanted.contains(&(key.0, key.1, key.2)) {
+                let best = newest.entry(key).or_default();
+                *best = (*best).max(rev);
+            }
+        }
+    }
+    let keep: HashSet<Uuid> = assets
+        .iter()
+        .filter(|a| match slot(a) {
+            None => !a.forge_asset_id.starts_with(BUILT_PREFIX),
+            Some((key, rev)) => newest.get(&key) == Some(&rev),
+        })
+        .map(|a| a.id)
+        .collect();
+    assets
+        .into_iter()
+        .filter(|a| keep.contains(&a.id))
+        .collect()
+}
+
 pub(crate) fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::ActiveModel {
     asset::ActiveModel {
         id: Set(Uuid::now_v7()),
@@ -855,33 +907,40 @@ impl ReleaseRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?;
         let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-        // Built packages of the current recipe only: older revisions stay
-        // stored for the snapshots listing them, but are not published.
         let current = recipe::Entity::find_by_id(source_id)
+            .filter(recipe::Column::DeletedAt.is_null())
             .one(&self.conn)
             .await
             .map_err(map_db_err)?
-            .map(|r| crate::recipes::built_asset_prefix(r.revision));
-        let mut assets: Vec<asset::Model> = asset::Entity::find()
+            .and_then(|r| {
+                let recipe: shelf_core::recipe::Recipe = serde_json::from_value(r.recipe).ok()?;
+                Some((u32::try_from(r.revision).ok()?, recipe.matcher()))
+            });
+        let assets: Vec<asset::Model> = asset::Entity::find()
             .filter(asset::Column::ReleaseId.is_in(ids))
             .order_by_asc(asset::Column::Name)
             .all(&self.conn)
             .await
-            .map_err(map_db_err)?
-            .into_iter()
-            .filter(|a| {
-                !a.forge_asset_id.starts_with(BUILT_PREFIX)
-                    || current
-                        .as_deref()
-                        .is_some_and(|prefix| a.forge_asset_id.starts_with(prefix))
-            })
-            .collect();
+            .map_err(map_db_err)?;
+        let mut assets = published_built(assets, current);
+        // Two tags giving one version (`v1.0`, `1.0`): only the newest
+        // release publishes a built package under it.
+        let mut versions: HashSet<String> = HashSet::new();
 
         rows.into_iter()
             .map(|row| {
-                let (mine, rest): (Vec<_>, Vec<_>) =
+                let (mut mine, rest): (Vec<_>, Vec<_>) =
                     assets.drain(..).partition(|a| a.release_id == row.id);
                 assets = rest;
+                // A version goes to the newest release that publishes a
+                // built package under it.
+                if mine
+                    .iter()
+                    .any(|a| a.forge_asset_id.starts_with(BUILT_PREFIX))
+                    && !versions.insert(shelf_core::recipe::deb_version(&row.tag, 0))
+                {
+                    mine.retain(|a| !a.forge_asset_id.starts_with(BUILT_PREFIX));
+                }
                 Ok(Release {
                     id: row.id,
                     source_id: row.source_id,

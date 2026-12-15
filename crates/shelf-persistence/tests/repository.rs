@@ -1978,12 +1978,17 @@ mod recipes {
         }
     }
 
+    /// The SHA-256 of the raw asset `id`.
+    fn raw_sha(id: &str) -> String {
+        format!("{id:0>64}")
+    }
+
     fn raw(id: &str) -> AssetData {
         AssetData {
             forge_asset_id: id.into(),
             name: format!("tool_{id}_linux_amd64.tar.gz"),
             size: 10,
-            sha256: "a".repeat(64),
+            sha256: raw_sha(id),
             download_url: format!("https://example.test/{id}"),
             content_type: None,
             format: PackageFormat::Raw,
@@ -1993,7 +1998,7 @@ mod recipes {
     fn built(revision: u32, input: &str, sha: char) -> AssetData {
         let sha256 = sha.to_string().repeat(64);
         AssetData {
-            forge_asset_id: built_asset_id(revision, input),
+            forge_asset_id: built_asset_id(revision, "amd64", &raw_sha(input)),
             name: format!("tool_1.0-{revision}_amd64.deb"),
             size: 20,
             download_url: format!("{BUILT_PREFIX}built/{}/{sha256}", &sha256[..2]),
@@ -2072,6 +2077,13 @@ mod recipes {
 
         assert!(repo.delete_recipe(src).await.unwrap());
         assert!(!repo.delete_recipe(src).await.unwrap());
+        assert_eq!(repo.find_recipe(src).await.unwrap(), None);
+        assert!(repo.list_recipes().await.unwrap().is_empty());
+
+        // Even with no package left, the same recipe set again takes a new
+        // revision: a version is never built twice.
+        let again = repo.set_recipe(src, recipe("tool2")).await.unwrap();
+        assert_eq!(again.revision, 3);
     }
 
     #[tokio::test]
@@ -2093,22 +2105,43 @@ mod recipes {
         let assets = &repo.list_releases(src).await.unwrap()[0].assets;
         assert_eq!(assets.len(), 2);
 
-        // A new revision hides the older package from the releases, but it
-        // stays stored and listed among the built ones.
+        // A new revision keeps publishing the older package until its own
+        // is built (a failed rebuild loses nothing), then replaces it.
         repo.set_recipe(src, recipe("tool2")).await.unwrap();
-        let assets = &repo.list_releases(src).await.unwrap()[0].assets;
-        assert_eq!(assets.len(), 1, "only the raw asset: {assets:?}");
+        let built_ids = |assets: &[shelf_core::release::Asset]| -> Vec<String> {
+            assets
+                .iter()
+                .filter(|a| a.is_built())
+                .map(|a| a.sha256.clone())
+                .collect()
+        };
+        let assets = repo.list_releases(src).await.unwrap()[0].assets.clone();
+        assert_eq!(built_ids(&assets), ["b".repeat(64)]);
         repo.record_built_asset(rel, built(2, "r1", 'c'))
             .await
             .unwrap();
-        let assets = &repo.list_releases(src).await.unwrap()[0].assets;
-        assert_eq!(assets.iter().filter(|a| a.is_built()).count(), 1);
+        let assets = repo.list_releases(src).await.unwrap()[0].assets.clone();
+        assert_eq!(built_ids(&assets), ["c".repeat(64)]);
         assert_eq!(repo.list_built_assets().await.unwrap().len(), 2);
 
+        // New bytes for the input (re-uploaded, or under a new id): the
+        // package built from the old ones is no longer published.
+        let mut v1b = v1.clone();
+        v1b.assets = vec![raw("r1b")];
+        repo.sync_releases(src, vec![v1b]).await.unwrap();
+        let assets = repo.list_releases(src).await.unwrap()[0].assets.clone();
+        assert!(built_ids(&assets).is_empty(), "{assets:?}");
+
         // Without a recipe, no built package is published.
+        repo.sync_releases(src, vec![v1.clone()]).await.unwrap();
         repo.delete_recipe(src).await.unwrap();
         let assets = &repo.list_releases(src).await.unwrap()[0].assets;
         assert!(assets.iter().all(|a| !a.is_built()));
+
+        // A recipe set again carries on after the last revision built:
+        // no version is ever built twice with other bytes.
+        let again = repo.set_recipe(src, recipe("tool")).await.unwrap();
+        assert_eq!(again.revision, 3);
 
         assert!(
             repo.record_built_asset(rel, raw("r2")).await.is_err(),
@@ -2181,5 +2214,66 @@ mod recipes {
         let releases = repo.list_releases(src).await.unwrap();
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].assets.len(), 2, "raw asset back, package kept");
+    }
+
+    #[tokio::test]
+    async fn only_the_architectures_the_recipe_maps_are_published() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![release("1", 1, vec![raw("r1")])])
+            .await
+            .unwrap();
+        let rel = repo.list_releases(src).await.unwrap()[0].id;
+        // Built while the recipe mapped this asset to armhf, by mistake.
+        let mut wrong = built(1, "r1", 'b');
+        wrong.forge_asset_id = built_asset_id(1, "armhf", &raw_sha("r1"));
+        repo.record_built_asset(rel, wrong).await.unwrap();
+        repo.record_built_asset(rel, built(1, "r1", 'c'))
+            .await
+            .unwrap();
+        let shas: Vec<String> = repo.list_releases(src).await.unwrap()[0]
+            .assets
+            .iter()
+            .filter(|a| a.is_built())
+            .map(|a| a.sha256.clone())
+            .collect();
+        assert_eq!(
+            shas,
+            ["c".repeat(64)],
+            "the recipe maps the asset to amd64 only"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_version_is_published_by_the_newest_release_building_it() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let tagged = |id: &str, tag: &str, age: i64| {
+            let mut r = release(id, age, vec![raw(id)]);
+            r.tag = tag.into();
+            r
+        };
+        repo.sync_releases(src, vec![tagged("new", "v1.0", 1), tagged("old", "1.0", 9)])
+            .await
+            .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        let (new, old) = (releases[0].id, releases[1].id);
+        repo.record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        // The newest has nothing built yet: the older one keeps its package.
+        let count = |rs: &[shelf_core::release::Release], i: usize| {
+            rs[i].assets.iter().filter(|a| a.is_built()).count()
+        };
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!((count(&releases, 0), count(&releases, 1)), (0, 1));
+        // Once it has, it alone publishes the version.
+        repo.record_built_asset(new, built(1, "new", 'n'))
+            .await
+            .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!((count(&releases, 0), count(&releases, 1)), (1, 0));
     }
 }

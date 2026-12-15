@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::Utc;
 use sea_orm::ActiveValue::Set;
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect,
 };
-use shelf_core::recipe::{BUILT_PREFIX, Recipe, SourceRecipe};
+use shelf_core::recipe::{BUILT_PREFIX, Recipe, SourceRecipe, parse_built_id};
 use shelf_core::release::{Asset, AssetData};
 use shelf_core::repository::{BuiltAsset, PersistenceError, RecipeRepository, Result};
 use uuid::Uuid;
@@ -17,11 +18,6 @@ use crate::SeaOrmRepository;
 use crate::db::map_db_err;
 use crate::entity::{asset, recipe, release, source};
 use crate::repository::{asset_from_row, new_asset_row};
-
-/// Start of the `forge_asset_id` of the packages built with `revision`.
-pub(crate) fn built_asset_prefix(revision: i32) -> String {
-    format!("{BUILT_PREFIX}{revision}:")
-}
 
 fn from_row(row: recipe::Model) -> Result<SourceRecipe> {
     Ok(SourceRecipe {
@@ -34,6 +30,36 @@ fn from_row(row: recipe::Model) -> Result<SourceRecipe> {
     })
 }
 
+/// The highest revision of the packages built for a source, 0 if none.
+async fn last_built_revision<C: sea_orm::ConnectionTrait>(db: &C, source_id: Uuid) -> Result<i32> {
+    let releases: Vec<Uuid> = release::Entity::find()
+        .select_only()
+        .column(release::Column::Id)
+        .filter(release::Column::SourceId.eq(source_id))
+        .into_tuple()
+        .all(db)
+        .await
+        .map_err(map_db_err)?;
+    let mut last = 0;
+    for ids in releases.chunks(500) {
+        let built: Vec<String> = asset::Entity::find()
+            .select_only()
+            .column(asset::Column::ForgeAssetId)
+            .filter(asset::Column::ReleaseId.is_in(ids.iter().copied()))
+            .filter(asset::Column::ForgeAssetId.starts_with(BUILT_PREFIX))
+            .into_tuple()
+            .all(db)
+            .await
+            .map_err(map_db_err)?;
+        last = built
+            .iter()
+            .filter_map(|id| parse_built_id(id))
+            .map(|id| i32::try_from(id.revision).unwrap_or(i32::MAX))
+            .fold(last, i32::max);
+    }
+    Ok(last)
+}
+
 fn to_json(recipe: &Recipe) -> Result<serde_json::Value> {
     serde_json::to_value(recipe).map_err(|e| PersistenceError::Mapping(format!("recipe: {e}")))
 }
@@ -42,6 +68,7 @@ fn to_json(recipe: &Recipe) -> Result<serde_json::Value> {
 impl RecipeRepository for SeaOrmRepository {
     async fn find_recipe(&self, source_id: Uuid) -> Result<Option<SourceRecipe>> {
         recipe::Entity::find_by_id(source_id)
+            .filter(recipe::Column::DeletedAt.is_null())
             .one(self.connection())
             .await
             .map_err(map_db_err)?
@@ -51,6 +78,7 @@ impl RecipeRepository for SeaOrmRepository {
 
     async fn list_recipes(&self) -> Result<Vec<SourceRecipe>> {
         recipe::Entity::find()
+            .filter(recipe::Column::DeletedAt.is_null())
             .all(self.connection())
             .await
             .map_err(map_db_err)?
@@ -73,20 +101,26 @@ impl RecipeRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?;
         let json = to_json(&wanted)?;
+        // A recipe set again after its removal carries on after its last
+        // revision (and after any package still stored), never reusing one.
+        let next = |last: i32, built: i32| last.max(built).saturating_add(1);
         let row = match existing {
-            Some(row) if row.recipe == json => row,
+            Some(row) if row.deleted_at.is_none() && row.recipe == json => row,
             Some(row) => {
+                let built = last_built_revision(&txn, source_id).await?;
                 let mut active: recipe::ActiveModel = row.clone().into();
                 active.recipe = Set(json);
-                active.revision = Set(row.revision.saturating_add(1));
+                active.revision = Set(next(row.revision, built));
                 active.updated_at = Set(Utc::now());
+                active.deleted_at = Set(None);
                 active.update(&txn).await.map_err(map_db_err)?
             }
             None => recipe::ActiveModel {
                 source_id: Set(source_id),
                 recipe: Set(json),
-                revision: Set(1),
+                revision: Set(next(0, last_built_revision(&txn, source_id).await?)),
                 updated_at: Set(Utc::now()),
+                deleted_at: Set(None),
             }
             .insert(&txn)
             .await
@@ -103,11 +137,15 @@ impl RecipeRepository for SeaOrmRepository {
     }
 
     async fn delete_recipe(&self, source_id: Uuid) -> Result<bool> {
-        let deleted = recipe::Entity::delete_by_id(source_id)
+        // Marked, not deleted: the revision must survive.
+        let marked = recipe::Entity::update_many()
+            .col_expr(recipe::Column::DeletedAt, Expr::value(Utc::now()))
+            .filter(recipe::Column::SourceId.eq(source_id))
+            .filter(recipe::Column::DeletedAt.is_null())
             .exec(self.connection())
             .await
             .map_err(map_db_err)?;
-        Ok(deleted.rows_affected > 0)
+        Ok(marked.rows_affected > 0)
     }
 
     async fn record_built_asset(&self, release_id: Uuid, data: AssetData) -> Result<Asset> {
@@ -134,11 +172,15 @@ impl RecipeRepository for SeaOrmRepository {
 
     async fn list_built_assets(&self) -> Result<Vec<BuiltAsset>> {
         let db = self.connection();
-        let rows = asset::Entity::find()
+        // LIKE ignores case on SQLite: check the prefix exactly.
+        let rows: Vec<asset::Model> = asset::Entity::find()
             .filter(asset::Column::ForgeAssetId.starts_with(BUILT_PREFIX))
             .all(db)
             .await
-            .map_err(map_db_err)?;
+            .map_err(map_db_err)?
+            .into_iter()
+            .filter(|r| r.forge_asset_id.starts_with(BUILT_PREFIX))
+            .collect();
         let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
         let mut sources: HashMap<Uuid, Uuid> = HashMap::new();
         for ids in release_ids.chunks(500) {
