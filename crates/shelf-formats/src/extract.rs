@@ -76,6 +76,9 @@ fn read_limited(reader: impl Read, what: &str) -> Result<Vec<u8>, FormatError> {
 
 /// Most bytes an asset decompresses to: beyond, it is a bomb.
 pub const MAX_DECOMPRESSED_SIZE: u64 = 2 * MAX_BINARY_SIZE;
+/// Largest file taken besides the binary (licence, configuration, man
+/// page, completion).
+pub const MAX_EXTRA_SIZE: u64 = 64 << 20;
 /// Most entries read from an archive.
 pub const MAX_ENTRIES: usize = 100_000;
 
@@ -315,29 +318,44 @@ pub fn extract_binary(
     binary_path: Option<&str>,
     binary_name: &str,
 ) -> Result<Vec<u8>, FormatError> {
+    Ok(extract_files(asset_name, data, binary_path, binary_name, &[])?.0)
+}
+
+/// The binary, as [`extract_binary`] finds it, and one file per pattern of
+/// `extras` (each must match exactly one regular file of the archive).
+pub fn extract_files(
+    asset_name: &str,
+    data: &[u8],
+    binary_path: Option<&str>,
+    binary_name: &str,
+    extras: &[&str],
+) -> Result<(Vec<u8>, Vec<Vec<u8>>), FormatError> {
     extract_bounded(
         asset_name,
         data,
         binary_path,
         binary_name,
+        extras,
         MAX_DECOMPRESSED_SIZE,
         None,
     )
 }
 
-/// [`extract_binary`], stopping early once `cancel` is set.
-pub fn extract_binary_cancellable(
+/// [`extract_files`], stopping early once `cancel` is set.
+pub fn extract_files_cancellable(
     asset_name: &str,
     data: &[u8],
     binary_path: Option<&str>,
     binary_name: &str,
+    extras: &[&str],
     cancel: Cancel,
-) -> Result<Vec<u8>, FormatError> {
+) -> Result<(Vec<u8>, Vec<Vec<u8>>), FormatError> {
     extract_bounded(
         asset_name,
         data,
         binary_path,
         binary_name,
+        extras,
         MAX_DECOMPRESSED_SIZE,
         Some(cancel),
     )
@@ -348,97 +366,158 @@ fn extract_bounded(
     data: &[u8],
     binary_path: Option<&str>,
     binary_name: &str,
+    extras: &[&str],
     limit: u64,
     cancel: Option<Cancel>,
-) -> Result<Vec<u8>, FormatError> {
+) -> Result<(Vec<u8>, Vec<Vec<u8>>), FormatError> {
     let kind = AssetKind::of(asset_name);
-    let mut picker = Picker {
+    let mut pickers: Vec<Picker> = std::iter::once(Picker {
         pattern: binary_path,
         name: binary_name,
         found: Vec::new(),
         bytes: None,
-    };
+    })
+    .chain(extras.iter().map(|p| Picker {
+        pattern: Some(p),
+        name: "",
+        found: Vec::new(),
+        bytes: None,
+    }))
+    .collect();
     let too_many = || {
         FormatError::invalid(format!(
             "{asset_name}: more than {MAX_ENTRIES} entries in the archive"
         ))
     };
-    let binary = if !kind.is_archive() {
-        read_limited(decompress(kind, data, limit, cancel.clone())?, asset_name)?
-    } else if kind == AssetKind::Zip {
-        if zip_too_large(data) {
-            return Err(too_many());
-        }
-        let mut zip = zip::ZipArchive::new(Cursor::new(data))
-            .map_err(|e| FormatError::invalid(format!("{asset_name}: {e}")))?;
-        if zip.len() > MAX_ENTRIES {
-            return Err(too_many());
-        }
-        for i in 0..zip.len() {
-            let mut file = zip
-                .by_index(i)
-                .map_err(|e| FormatError::invalid(format!("{asset_name}: {e}")))?;
-            let Some(path) = file.enclosed_name() else {
-                continue;
-            };
-            let path = path.to_string_lossy().replace('\\', "/");
-            if !file.is_file() || file.is_symlink() || !picker.wants(&path) {
-                continue;
-            }
-            if file.size() > MAX_BINARY_SIZE {
-                return Err(FormatError::TooLarge {
-                    limit: MAX_BINARY_SIZE,
-                });
-            }
+    // Hands an archive entry to every picker that wants it; a second match
+    // for one of them settles it, so reading stops there.
+    let mut offer = |path: String,
+                     read: &mut dyn FnMut() -> Result<Vec<u8>, FormatError>|
+     -> Result<(), FormatError> {
+        let mut bytes: Option<Vec<u8>> = None;
+        for picker in pickers.iter_mut().filter(|p| p.wants(&path)) {
             if picker.found.is_empty() {
-                picker.bytes = Some(read_limited(&mut file, &path)?);
+                if bytes.is_none() {
+                    bytes = Some(read()?);
+                }
+                picker.bytes = bytes.clone();
             }
-            picker.found.push(path);
+            picker.found.push(path.clone());
             if picker.found.len() > 1 {
-                // A second match settles it: stop reading.
+                let picker = std::mem::replace(
+                    picker,
+                    Picker {
+                        pattern: None,
+                        name: "",
+                        found: Vec::new(),
+                        bytes: None,
+                    },
+                );
                 return Err(picker.finish().unwrap_err());
             }
         }
-        picker.finish()?
+        Ok(())
+    };
+    let mut files = if !kind.is_archive() {
+        if !extras.is_empty() {
+            return Err(FormatError::invalid(format!(
+                "{asset_name}: files can only be taken from an archive"
+            )));
+        }
+        vec![read_limited(
+            decompress(kind, data, limit, cancel.clone())?,
+            asset_name,
+        )?]
     } else {
-        let mut archive = tar::Archive::new(decompress(kind, data, limit, cancel.clone())?);
-        for (n, entry) in archive.entries().map_err(bad(asset_name))?.enumerate() {
-            if n >= MAX_ENTRIES {
+        if kind == AssetKind::Zip {
+            if zip_too_large(data) {
                 return Err(too_many());
             }
-            let mut entry = entry.map_err(bad(asset_name))?;
-            if !entry.header().entry_type().is_file() {
-                continue;
+            let unpacked = std::cell::Cell::new(0u64);
+            let mut zip = zip::ZipArchive::new(Cursor::new(data))
+                .map_err(|e| FormatError::invalid(format!("{asset_name}: {e}")))?;
+            if zip.len() > MAX_ENTRIES {
+                return Err(too_many());
             }
-            let path = entry.path().map_err(bad(asset_name))?;
-            let path = path.to_string_lossy().into_owned();
-            if !picker.wants(&path) {
-                continue;
-            }
-            if picker.found.is_empty() {
-                let size = entry.header().size().map_err(bad(asset_name))?;
-                let bytes = read_limited(&mut entry, &path)?;
-                // The archive ended inside this entry.
-                if bytes.len() as u64 != size {
-                    return Err(FormatError::invalid(format!(
-                        "{path}: truncated in the archive"
-                    )));
+            for i in 0..zip.len() {
+                let mut file = zip
+                    .by_index(i)
+                    .map_err(|e| FormatError::invalid(format!("{asset_name}: {e}")))?;
+                let Some(path) = file.enclosed_name() else {
+                    continue;
+                };
+                let path = path.to_string_lossy().replace('\\', "/");
+                if !file.is_file() || file.is_symlink() {
+                    continue;
                 }
-                picker.bytes = Some(bytes);
+                let size = file.size();
+                let what = path.clone();
+                let cancel = cancel.clone();
+                offer(path, &mut || {
+                    // Only the entries a picker wants are read, so only
+                    // they must fit, together within the limit.
+                    if size > MAX_BINARY_SIZE || unpacked.get() + size > limit {
+                        return Err(FormatError::TooLarge {
+                            limit: MAX_BINARY_SIZE.min(limit),
+                        });
+                    }
+                    unpacked.set(unpacked.get() + size);
+                    if cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                    {
+                        return Err(FormatError::invalid("cancelled"));
+                    }
+                    read_limited(&mut file, &what)
+                })?;
             }
-            picker.found.push(path);
-            if picker.found.len() > 1 {
-                return Err(picker.finish().unwrap_err());
+        } else {
+            let mut archive = tar::Archive::new(decompress(kind, data, limit, cancel.clone())?);
+            for (n, entry) in archive.entries().map_err(bad(asset_name))?.enumerate() {
+                if n >= MAX_ENTRIES {
+                    return Err(too_many());
+                }
+                let mut entry = entry.map_err(bad(asset_name))?;
+                if !entry.header().entry_type().is_file() {
+                    continue;
+                }
+                let path = entry
+                    .path()
+                    .map_err(bad(asset_name))?
+                    .to_string_lossy()
+                    .into_owned();
+                let what = path.clone();
+                offer(path, &mut || {
+                    let size = entry.header().size().map_err(bad(&what))?;
+                    let bytes = read_limited(&mut entry, &what)?;
+                    // The archive ended inside this entry.
+                    if bytes.len() as u64 != size {
+                        return Err(FormatError::invalid(format!(
+                            "{what}: truncated in the archive"
+                        )));
+                    }
+                    Ok(bytes)
+                })?;
             }
         }
-        picker.finish()?
+        pickers
+            .into_iter()
+            .map(Picker::finish)
+            .collect::<Result<Vec<_>, _>>()?
     };
+    let binary = files.remove(0);
+    if let Some(big) = files.iter().position(|f| f.len() as u64 > MAX_EXTRA_SIZE) {
+        return Err(FormatError::invalid(format!(
+            "{}: larger than {MAX_EXTRA_SIZE} bytes, too large for a configuration, licence or documentation file",
+            extras[big]
+        )));
+    }
     if !executable(&binary) {
         return Err(FormatError::invalid(format!(
             "{asset_name}: the binary is neither an ELF file nor a script"
         )));
     }
-    Ok(binary)
+    Ok((binary, files))
 }
 
 #[cfg(test)]
@@ -567,7 +646,7 @@ mod tests {
         let cancel = Cancel::default();
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         let err =
-            extract_binary_cancellable("tool.gz", &gz(ELF), None, "tool", cancel).unwrap_err();
+            extract_files_cancellable("tool.gz", &gz(ELF), None, "tool", &[], cancel).unwrap_err();
         assert!(err.to_string().contains("cancelled"), "{err}");
     }
 
@@ -586,7 +665,8 @@ mod tests {
             enc.write_all(&chunk).unwrap();
         }
         let bomb = enc.finish().unwrap();
-        let err = extract_bounded("tool.tar.gz", &bomb, None, "tool", 8 << 20, None).unwrap_err();
+        let err =
+            extract_bounded("tool.tar.gz", &bomb, None, "tool", &[], 8 << 20, None).unwrap_err();
         assert!(
             err.to_string().contains("decompresses to more than"),
             "{err}"
@@ -623,5 +703,36 @@ mod tests {
         let twice = gz(&tar(&[("a/tool", ELF), ("b/tool", ELF)]));
         let err = extract_binary("tool.tar.gz", &twice, None, "tool").unwrap_err();
         assert!(err.to_string().contains("a/tool, b/tool"), "{err}");
+    }
+
+    #[test]
+    fn extra_files_come_from_the_same_archive() {
+        let files: &[(&str, &[u8])] = &[
+            ("tool-1.0/tool", ELF),
+            ("tool-1.0/LICENSE", b"MIT"),
+            ("tool-1.0/config.toml", b"port = 1"),
+        ];
+        let (binary, extras) = extract_files(
+            "tool.tar.gz",
+            &gz(&tar(files)),
+            None,
+            "tool",
+            &["*/LICENSE", "**/config.toml"],
+        )
+        .unwrap();
+        assert_eq!(binary, ELF);
+        assert_eq!(extras, [b"MIT".to_vec(), b"port = 1".to_vec()]);
+        let (_, extras) =
+            extract_files("tool.zip", &zip(files), None, "tool", &["*/LICENSE"]).unwrap();
+        assert_eq!(extras, [b"MIT".to_vec()]);
+
+        let err =
+            extract_files("tool.tar.gz", &gz(&tar(files)), None, "tool", &["README*"]).unwrap_err();
+        assert!(err.to_string().contains("no file matching"), "{err}");
+        let err = extract_files("tool", ELF, None, "tool", &["LICENSE"]).unwrap_err();
+        assert!(
+            err.to_string().contains("only be taken from an archive"),
+            "{err}"
+        );
     }
 }

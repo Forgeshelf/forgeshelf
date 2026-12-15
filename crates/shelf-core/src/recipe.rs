@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::model::PackageFormat;
 use crate::release::Asset;
 
 /// Most architectures a recipe maps.
@@ -53,6 +54,274 @@ pub struct Recipe {
     /// Debian `Conflicts:` entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+    /// RPM `Requires:` entries: `name` or `name >= version`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rpm_requires: Vec<String>,
+    /// RPM `Conflicts:` entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rpm_conflicts: Vec<String>,
+    /// System user (and group of the same name) the service runs as,
+    /// created with `systemd-sysusers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<SystemUser>,
+    /// A systemd service running the binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<Service>,
+    /// Directories created with `systemd-tmpfiles`, owned by the system user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<RecipeDirectory>,
+    /// More files taken from the archive: licence, man pages, completions,
+    /// configuration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<RecipeFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SystemUser {
+    /// Lower case, as `useradd` accepts; never `root`.
+    pub name: String,
+    /// Home directory; created when under `/var/lib`. `/` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+}
+
+/// When systemd restarts the service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Restart {
+    No,
+    #[default]
+    OnFailure,
+    Always,
+}
+
+impl Restart {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::OnFailure => "on-failure",
+            Self::Always => "always",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Service {
+    /// Arguments after the binary on `ExecStart`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
+    /// Read if present, under `/etc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    #[serde(default)]
+    pub restart: Restart,
+    /// Enable and start the service on first install.
+    #[serde(default)]
+    pub enable: bool,
+    /// Restart a running service when the package is upgraded.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub restart_on_upgrade: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeDirectory {
+    /// Under `/var/lib`, `/var/log`, `/var/cache`, `/run` or `/etc`.
+    pub path: String,
+    /// Octal permissions; `0750` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeFile {
+    /// Path inside the archive, as `binaryPath`.
+    pub source: String,
+    /// Where it is installed: under `/etc`, `/usr/share` or `/usr/lib`.
+    pub destination: String,
+    /// Octal permissions; `0644` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// A configuration file the administrator may edit (under `/etc`):
+    /// upgrades keep their changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub config: bool,
+}
+
+/// Most directories or extra files a recipe declares.
+pub const MAX_RECIPE_PATHS: usize = 32;
+
+/// A clean absolute path: no `.`, `..`, empty segment or odd character.
+fn clean_path(path: &str) -> bool {
+    path.len() <= 255
+        && path.starts_with('/')
+        && path[1..].split('/').all(|seg| {
+            !seg.is_empty()
+                && seg != "."
+                && seg != ".."
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '@'))
+        })
+}
+
+/// Whether `path` is strictly below one of `roots`.
+fn under(path: &str, roots: &[&str]) -> bool {
+    clean_path(path)
+        && roots.iter().any(|root| {
+            path.strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+/// Octal permissions without setuid, setgid or sticky bits.
+pub fn parse_mode(mode: &str) -> Option<u32> {
+    let value = u32::from_str_radix(mode.trim_start_matches("0o"), 8).ok()?;
+    (value <= 0o777 && !mode.is_empty()).then_some(value)
+}
+
+const DIRECTORY_ROOTS: &[&str] = &["/var/lib", "/var/log", "/var/cache", "/run", "/etc"];
+
+/// Names a recipe cannot take as package, user or directory name: system
+/// accounts and groups, and directories the system reads, so that "the
+/// package's own" paths and user stay its own. Not exhaustive: recipes are
+/// written by people trusted like administrators.
+const RESERVED_NAMES: &[&str] = &[
+    "adm",
+    "alternatives",
+    "apparmor",
+    "apt",
+    "audio",
+    "bin",
+    "cdrom",
+    "console",
+    "cron",
+    "daemon",
+    "dbus",
+    "default",
+    "dialout",
+    "dirmngr",
+    "disk",
+    "dnf",
+    "docker",
+    "dpkg",
+    "environment",
+    "firmware",
+    "forgeshelf",
+    "games",
+    "gnupg",
+    "grub",
+    "input",
+    "kernel",
+    "kmem",
+    "kvm",
+    "libvirt",
+    "lightdm",
+    "lp",
+    "lxd",
+    "mail",
+    "man",
+    "messagebus",
+    "modprobe",
+    "netdev",
+    "network",
+    "networkmanager",
+    "news",
+    "nobody",
+    "nogroup",
+    "nss",
+    "pam",
+    "pki",
+    "plugdev",
+    "polkit",
+    "polkitd",
+    "postgres",
+    "proxy",
+    "render",
+    "rpm",
+    "rsyslog",
+    "security",
+    "selinux",
+    "sgx",
+    "shadow",
+    "skel",
+    "ssh",
+    "sshd",
+    "ssl",
+    "staff",
+    "sudo",
+    "sudoers",
+    "sync",
+    "sys",
+    "systemd",
+    "tape",
+    "tss",
+    "tty",
+    "udev",
+    "users",
+    "utmp",
+    "uucp",
+    "video",
+    "voice",
+    "wheel",
+    "www-data",
+    "x11",
+    "xdg",
+    "yum",
+];
+
+/// System names taken whole: systemd's accounts and the directories the
+/// system reads.
+const RESERVED_EXACT: &[&str] = &[
+    "dbus-1",
+    "polkit-1",
+    "sudoers",
+    "systemd-coredump",
+    "systemd-journal",
+    "systemd-network",
+    "systemd-oom",
+    "systemd-resolve",
+    "systemd-timesync",
+];
+
+/// Whether a package or user name is reserved: listed, a `*.d` directory,
+/// or `ld.so…`. Names merely starting like one (`systemd-exporter`) are
+/// free.
+pub fn reserved_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    RESERVED_NAMES.contains(&lower.as_str())
+        || RESERVED_EXACT.contains(&lower.as_str())
+        || lower.ends_with(".d")
+        || lower.starts_with("ld.so")
+}
+
+fn valid_user_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 31
+        && name != "root"
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+}
+
+/// One argument of `ExecStart`: printable, without the characters systemd
+/// would expand or that would end the line.
+fn valid_argument(arg: &str) -> bool {
+    arg.len() <= 1000 && !arg.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +433,34 @@ fn valid_relation(value: &str) -> bool {
 /// Longest asset pattern.
 pub const MAX_PATTERN_LEN: usize = 256;
 
+/// An RPM dependency, `name` or `name <op> version`, split.
+pub fn rpm_relation(value: &str) -> Option<(&str, Option<(&str, &str)>)> {
+    let name_ok = |n: &str| {
+        !n.is_empty()
+            && n.len() <= 200
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._+-()/:".contains(c))
+    };
+    let version_ok = |v: &str| {
+        !v.is_empty()
+            && v.len() <= 100
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._+~:^-".contains(c))
+    };
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    match parts.as_slice() {
+        [name] if name_ok(name) => Some((name, None)),
+        [name, op, version]
+            if name_ok(name)
+                && matches!(*op, "<" | "<=" | "=" | ">=" | ">")
+                && version_ok(version) =>
+        {
+            Some((name, Some((op, version))))
+        }
+        _ => None,
+    }
+}
+
 fn trimmed(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
@@ -177,6 +474,12 @@ impl Recipe {
             return fail(
                 "packageName must be 2 to 100 lower case letters, digits, '+', '-' or '.', starting with a letter or digit",
             );
+        }
+        if reserved_name(&self.package_name) {
+            return Err(InvalidRecipe(format!(
+                "packageName {:?} is reserved: it names a system account or directory",
+                self.package_name
+            )));
         }
         self.description = self
             .description
@@ -196,7 +499,9 @@ impl Recipe {
             return fail("license must be one line of at most 100 characters");
         }
         if self.homepage.as_deref().is_some_and(|h| {
-            !valid_line(h, 500) || !h.starts_with("https://") && !h.starts_with("http://")
+            !valid_line(h, 500)
+                || !h.starts_with("https://") && !h.starts_with("http://")
+                || h.contains(|c: char| c.is_whitespace() || c == '\\')
         }) {
             return fail("homepage must be an http(s) address");
         }
@@ -275,7 +580,297 @@ impl Recipe {
                 )));
             }
         }
+        for (field, list) in [
+            ("rpmRequires", &mut self.rpm_requires),
+            ("rpmConflicts", &mut self.rpm_conflicts),
+        ] {
+            *list = list
+                .iter()
+                .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|r| !r.is_empty())
+                .collect();
+            list.dedup();
+            if list.len() > MAX_RECIPE_RELATIONS || !list.iter().all(|r| rpm_relation(r).is_some())
+            {
+                return Err(InvalidRecipe(format!(
+                    "{field} must list at most {MAX_RECIPE_RELATIONS} entries such as `glibc` or `glibc >= 2.34`"
+                )));
+            }
+        }
+        self.validate_service()?;
         Ok(self)
+    }
+
+    /// The name a system user may take: the package name, `.` and `+`
+    /// turned into `-`.
+    pub fn user_stem(&self) -> String {
+        self.package_name.replace(['.', '+'], "-")
+    }
+
+    /// Names a path below a root may start with: this package's own.
+    fn own_names(&self) -> Vec<String> {
+        let mut names = vec![self.package_name.clone(), self.user_stem()];
+        if let Some(user) = &self.user {
+            names.push(user.name.clone());
+        }
+        names
+    }
+
+    /// Whether `path` is `<root>/<own name>` or below, for one of `roots`.
+    fn owned(&self, path: &str, roots: &[&str]) -> bool {
+        clean_path(path)
+            && roots.iter().any(|root| {
+                path.strip_prefix(root)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .and_then(|rest| rest.split('/').next())
+                    .is_some_and(|first| self.own_names().iter().any(|n| n == first))
+            })
+    }
+
+    /// Where `files` may install a file: places only this package uses,
+    /// none read by the system as instructions (cron, sudo, systemd, udev…).
+    fn file_allowed(&self, dest: &str) -> bool {
+        let pkg = &self.package_name;
+        let bin = self.binary_name();
+        // Strictly inside `<root>/<own name>/`, never that path itself.
+        let inside = [
+            "/etc",
+            "/usr/share/doc",
+            "/usr/share/licenses",
+            "/usr/share",
+            "/usr/lib",
+        ]
+        .iter()
+        .any(|root| {
+            dest.strip_prefix(root)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(first, below)| {
+                    !below.is_empty() && self.own_names().iter().any(|n| n == first)
+                })
+        });
+        let named = |dir: &str, names: &[String]| {
+            dest.strip_prefix(dir)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|name| names.iter().any(|n| n == name))
+        };
+        // Man pages and completions under the binary's or package's name:
+        // another command's would be sourced in its place.
+        let own = [bin.to_owned(), pkg.clone()];
+        let man = (1..=9).any(|n| {
+            let pages: Vec<String> = own
+                .iter()
+                .flat_map(|o| [format!("{o}.{n}"), format!("{o}.{n}.gz")])
+                .collect();
+            named(&format!("/usr/share/man/man{n}"), &pages)
+        });
+        let completions = named("/usr/share/bash-completion/completions", &own)
+            || named(
+                "/usr/share/zsh/site-functions",
+                &own.iter().map(|o| format!("_{o}")).collect::<Vec<_>>(),
+            )
+            || named(
+                "/usr/share/fish/vendor_completions.d",
+                &own.iter().map(|o| format!("{o}.fish")).collect::<Vec<_>>(),
+            );
+        clean_path(dest) && (inside || dest == format!("/etc/default/{pkg}") || man || completions)
+    }
+
+    /// Files the package always generates: recipe files must not take
+    /// their place.
+    fn generated_paths(&self) -> Vec<String> {
+        let pkg = &self.package_name;
+        vec![
+            format!("/usr/bin/{}", self.binary_name()),
+            format!("/usr/lib/systemd/system/{pkg}.service"),
+            format!("/usr/lib/sysusers.d/{pkg}.conf"),
+            format!("/usr/lib/tmpfiles.d/{pkg}.conf"),
+            format!("/usr/share/doc/{pkg}/copyright"),
+        ]
+    }
+
+    fn validate_service(&mut self) -> Result<(), InvalidRecipe> {
+        let fail = |m: String| Err(InvalidRecipe(m));
+        let stem = self.user_stem();
+        if let Some(user) = &mut self.user {
+            user.name = user.name.trim().to_owned();
+            user.home = trimmed(user.home.take());
+            // Its own name: an existing account (docker, shadow, www-data…)
+            // would hand the service its rights.
+            let own = user.name == stem
+                || user
+                    .name
+                    .strip_prefix(&stem)
+                    .is_some_and(|rest| rest.starts_with(['-', '_']));
+            if !valid_user_name(&user.name) || !own || reserved_name(&user.name) {
+                return fail(if valid_user_name(&stem) {
+                    format!(
+                        "user.name must be a lower case system user name: {stem}, or starting with {stem}- or {stem}_"
+                    )
+                } else {
+                    format!(
+                        "package {:?} cannot have a system user: its name does not make one (a letter first, at most 31 characters)",
+                        self.package_name
+                    )
+                });
+            }
+        }
+        if let Some(home) = self.user.as_ref().and_then(|u| u.home.clone())
+            && home != "/"
+            && home != "/nonexistent"
+            && !self.owned(&home, &["/var/lib"])
+        {
+            return fail(format!(
+                "user.home must be / or below /var/lib/{}",
+                self.package_name
+            ));
+        }
+        if self.directories.len() > MAX_RECIPE_PATHS || self.files.len() > MAX_RECIPE_PATHS {
+            return fail(format!(
+                "directories and files list at most {MAX_RECIPE_PATHS} entries each"
+            ));
+        }
+        let mut directories = std::mem::take(&mut self.directories);
+        for dir in &mut directories {
+            dir.path = dir.path.trim().trim_end_matches('/').to_owned();
+            dir.mode = trimmed(dir.mode.take());
+            // A directory of its own: tmpfiles takes over an existing one
+            // (mode and owner) at every boot.
+            if !self.owned(&dir.path, DIRECTORY_ROOTS) {
+                return fail(format!(
+                    "directory {:?} must be the package's own, such as {}/{}",
+                    dir.path, DIRECTORY_ROOTS[0], self.package_name
+                ));
+            }
+            match dir.mode.as_deref().map(parse_mode) {
+                Some(None) => {
+                    return fail(format!(
+                        "directory {:?}: mode must be octal, at most 0777",
+                        dir.path
+                    ));
+                }
+                Some(Some(mode)) if mode & 0o002 != 0 => {
+                    return fail(format!(
+                        "directory {:?}: others must not write in it",
+                        dir.path
+                    ));
+                }
+                _ => {}
+            }
+        }
+        self.directories = directories;
+        let generated = self.generated_paths();
+        let mut files = std::mem::take(&mut self.files);
+        for file in &mut files {
+            file.source = file.source.trim().to_owned();
+            file.destination = file.destination.trim().to_owned();
+            file.mode = trimmed(file.mode.take());
+            if !valid_line(&file.source, 500)
+                || file.source.starts_with('/')
+                || file.source.split('/').any(|s| s == "..")
+            {
+                return fail(format!(
+                    "file source {:?} must be a relative path inside the archive",
+                    file.source
+                ));
+            }
+            let dest = file.destination.as_str();
+            if !self.file_allowed(dest) || generated.iter().any(|g| g == dest) {
+                return fail(format!(
+                    "file destination {dest:?} must be the package's own: /etc/{0}/…, /etc/default/{0}, /usr/share/{0}/…, /usr/lib/{0}/…, its doc, licence, man pages or shell completions",
+                    self.package_name
+                ));
+            }
+            let etc = dest.starts_with("/etc/");
+            if file.config && !etc {
+                return fail(format!("configuration file {dest:?} must be below /etc"));
+            }
+            match file.mode.as_deref().map(parse_mode) {
+                Some(None) => {
+                    return fail(format!("file {dest:?}: mode must be octal, at most 0777"));
+                }
+                // Nobody but root writes it; nothing below /etc runs.
+                Some(Some(mode)) if mode & 0o022 != 0 || etc && mode & 0o111 != 0 => {
+                    return fail(format!(
+                        "file {dest:?}: mode {mode:04o} lets others write it{}",
+                        if etc { " or makes it executable" } else { "" }
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let mut destinations: Vec<&str> = files.iter().map(|f| f.destination.as_str()).collect();
+        destinations.sort_unstable();
+        // Sorted, a path and one below it are neighbours.
+        if destinations.windows(2).any(|w| {
+            w[0] == w[1]
+                || w[1]
+                    .strip_prefix(w[0])
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            return fail("each file destination must appear once, and not inside another".into());
+        }
+        self.files = files;
+        if let Some(service) = &mut self.service {
+            service.environment_file = trimmed(service.environment_file.take());
+            service.working_directory = trimmed(service.working_directory.take());
+            if service.arguments.len() > 64 || !service.arguments.iter().all(|a| valid_argument(a))
+            {
+                return fail(
+                    "service.arguments must be at most 64 arguments without control characters"
+                        .into(),
+                );
+            }
+        }
+        if self.service.is_some() && self.user.is_none() {
+            return fail("a service needs a user: it never runs as root".into());
+        }
+        if self.service.is_some() && self.package_name.contains('+') {
+            return fail(
+                "a package with a service has no '+' in its name: systemd refuses it in unit names"
+                    .into(),
+            );
+        }
+        if let Some(service) = &self.service {
+            if service
+                .environment_file
+                .as_deref()
+                .is_some_and(|f| !self.file_allowed(f) || !f.starts_with("/etc/"))
+            {
+                return fail(format!(
+                    "service.environmentFile must be /etc/default/{0} or below /etc/{0}",
+                    self.package_name
+                ));
+            }
+            // One the package creates: systemd stops at a missing one.
+            if service
+                .working_directory
+                .as_deref()
+                .is_some_and(|d| !self.created_directories().iter().any(|c| c.path == d))
+            {
+                return fail(format!(
+                    "service.workingDirectory must be one of the package's directories (or the user's home), such as /var/lib/{}",
+                    self.package_name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Directories the package creates: those declared, and the user's home
+    /// when it is under `/var/lib` and not declared.
+    pub fn created_directories(&self) -> Vec<RecipeDirectory> {
+        let mut dirs = self.directories.clone();
+        if let Some(home) = self.user.as_ref().and_then(|u| u.home.as_deref())
+            && under(home, &["/var/lib"])
+            && !dirs.iter().any(|d| d.path == home)
+        {
+            dirs.push(RecipeDirectory {
+                path: home.to_owned(),
+                mode: None,
+            });
+        }
+        dirs
     }
 
     /// The name the binary is installed under.
@@ -323,11 +918,10 @@ impl AssetMatcher {
     }
 }
 
-/// The Debian version of a package built from release `tag`: the leading
-/// `v` dropped, a pre-release suffix sorted before the release
-/// (`1.2.3-rc1` → `1.2.3~rc1`), characters Debian does not allow replaced,
-/// and the package revision appended.
-pub fn deb_version(tag: &str, revision: u32) -> String {
+/// The upstream version of release `tag`: the leading `v` dropped, a
+/// pre-release suffix sorted before the release (`1.2.3-rc1` →
+/// `1.2.3~rc1`), characters Debian and RPM do not allow replaced.
+pub fn upstream_version(tag: &str) -> String {
     let tag = tag.trim();
     let tag = tag
         .strip_prefix(['v', 'V'])
@@ -341,20 +935,52 @@ pub fn deb_version(tag: &str, revision: u32) -> String {
             _ => '.',
         })
         .collect();
-    let upstream = if upstream.starts_with(|c: char| c.is_ascii_digit()) {
+    if upstream.starts_with(|c: char| c.is_ascii_digit()) {
         upstream
     } else {
         format!("0~{upstream}")
-    };
-    format!("{upstream}-{revision}")
+    }
 }
 
-/// The `forge_asset_id` of the package for `architecture` built with
-/// recipe `revision` from the raw asset whose SHA-256 is `input`: a new
-/// upload of the same bytes is the same package, new bytes are a new one,
-/// and the same bytes for two architectures (a script) are two packages.
-pub fn built_asset_id(revision: u32, architecture: &str, input: &str) -> String {
-    format!("{BUILT_PREFIX}{revision}:{architecture}:{input}")
+/// The Debian version of a package built from release `tag`, with the
+/// package revision appended.
+pub fn deb_version(tag: &str, revision: u32) -> String {
+    format!("{}-{revision}", upstream_version(tag))
+}
+
+/// The RPM architecture of a Debian one, if RPM has it.
+pub fn rpm_arch(debian: &str) -> Option<&'static str> {
+    Some(match debian {
+        "amd64" => "x86_64",
+        "arm64" => "aarch64",
+        "armhf" => "armv7hl",
+        "i386" => "i686",
+        "ppc64el" => "ppc64le",
+        "riscv64" => "riscv64",
+        "s390x" => "s390x",
+        "all" => "noarch",
+        _ => return None,
+    })
+}
+
+/// The `forge_asset_id` of the package of `format` for `architecture`
+/// built with recipe `revision` from the raw asset whose SHA-256 is
+/// `input`: a new upload of the same bytes is the same package, new bytes
+/// are a new one, and the same bytes for two architectures (a script) are
+/// two packages. Debian packages, built first, carry no format suffix.
+pub fn built_asset_id(
+    revision: u32,
+    format: PackageFormat,
+    architecture: &str,
+    input: &str,
+) -> String {
+    match format {
+        PackageFormat::Deb => format!("{BUILT_PREFIX}{revision}:{architecture}:{input}"),
+        other => format!(
+            "{BUILT_PREFIX}{revision}:{architecture}:{input}#{}",
+            other.as_str()
+        ),
+    }
 }
 
 /// What a built asset id holds.
@@ -366,7 +992,8 @@ pub struct BuiltId<'a> {
     pub input: &'a str,
 }
 
-/// Revision, architecture and input of a built asset id.
+/// Revision, architecture and input of a built asset id, without its
+/// format suffix.
 pub fn parse_built_id(id: &str) -> Option<BuiltId<'_>> {
     let rest = id.strip_prefix(BUILT_PREFIX)?;
     let mut parts = rest.splitn(3, ':');
@@ -376,7 +1003,7 @@ pub fn parse_built_id(id: &str) -> Option<BuiltId<'_>> {
     Some(BuiltId {
         revision,
         architecture,
-        input,
+        input: input.strip_suffix("#rpm").unwrap_or(input),
     })
 }
 
@@ -425,6 +1052,12 @@ mod tests {
             ],
             depends: vec!["libc6 (>= 2.34)".into(), " ".into()],
             conflicts: vec![],
+            rpm_requires: vec![],
+            rpm_conflicts: vec![],
+            user: None,
+            service: None,
+            directories: vec![],
+            files: vec![],
         }
     }
 
@@ -516,7 +1149,7 @@ mod tests {
     fn built_assets_carry_their_revision_and_input() {
         let asset = Asset {
             id: Uuid::nil(),
-            forge_asset_id: built_asset_id(3, "amd64", "12345"),
+            forge_asset_id: built_asset_id(3, crate::model::PackageFormat::Rpm, "amd64", "12345"),
             name: "tool_1.0-3_amd64.deb".into(),
             size: 1,
             sha256: "ab".repeat(32),
@@ -537,5 +1170,261 @@ mod tests {
             asset.built_storage_key(),
             Some(format!("built/ab/{}", "ab".repeat(32)).as_str())
         );
+    }
+
+    fn service_recipe() -> Recipe {
+        let mut r = recipe();
+        r.user = Some(SystemUser {
+            name: " tool ".into(),
+            home: Some("/var/lib/tool".into()),
+        });
+        r.service = Some(Service {
+            arguments: vec!["--config".into(), "/etc/tool/config.toml".into()],
+            environment_file: Some("/etc/default/tool".into()),
+            working_directory: Some("/var/lib/tool".into()),
+            restart: Restart::Always,
+            enable: true,
+            restart_on_upgrade: true,
+        });
+        r.directories = vec![RecipeDirectory {
+            path: "/var/log/tool/".into(),
+            mode: Some("0750".into()),
+        }];
+        r.files = vec![RecipeFile {
+            source: "tool-*/config.toml".into(),
+            destination: "/etc/tool/config.toml".into(),
+            mode: None,
+            config: true,
+        }];
+        r
+    }
+
+    #[test]
+    fn services_users_directories_and_files_are_checked() {
+        let r = service_recipe().validated().unwrap();
+        assert_eq!(r.user.as_ref().unwrap().name, "tool");
+        assert_eq!(r.directories[0].path, "/var/log/tool");
+        let created: Vec<String> = r
+            .created_directories()
+            .into_iter()
+            .map(|d| d.path)
+            .collect();
+        assert_eq!(created, ["/var/log/tool", "/var/lib/tool"]);
+
+        let rejects = |change: fn(&mut Recipe), message: &str| {
+            let mut r = service_recipe();
+            change(&mut r);
+            let err = r.validated().unwrap_err();
+            assert!(err.0.contains(message), "{err} should mention {message:?}");
+        };
+        rejects(
+            |r| r.user.as_mut().unwrap().name = "root".into(),
+            "user.name",
+        );
+        rejects(
+            |r| r.user.as_mut().unwrap().name = "Tool".into(),
+            "user.name",
+        );
+        // Existing accounts would hand the service their rights.
+        rejects(
+            |r| r.user.as_mut().unwrap().name = "docker".into(),
+            "user.name",
+        );
+        rejects(
+            |r| r.user.as_mut().unwrap().name = "toolbox".into(),
+            "user.name",
+        );
+        rejects(
+            |r| r.user.as_mut().unwrap().home = Some("/var/lib/dpkg".into()),
+            "user.home",
+        );
+        // tmpfiles would take over system directories at every boot.
+        for path in [
+            "/usr/bin",
+            "/etc/systemd/system",
+            "/etc/sudoers.d",
+            "/var/lib/dpkg",
+            "/var/lib/../etc",
+            "/var/lib",
+            "/run/systemd/system",
+        ] {
+            let mut r = service_recipe();
+            r.directories[0].path = path.into();
+            let err = r.validated().unwrap_err();
+            assert!(err.0.contains("package's own"), "{path}: {err}");
+        }
+        rejects(
+            |r| r.directories[0].mode = Some("0777".into()),
+            "others must not write",
+        );
+        rejects(|r| r.directories[0].mode = Some("4755".into()), "mode");
+        rejects(|r| r.directories[0].mode = Some("rwx".into()), "mode");
+        // Places the system reads as instructions, run as root.
+        for dest in [
+            "/usr/bin/tool",
+            "/etc/sudoers.d/tool",
+            "/etc/cron.d/tool",
+            "/etc/ld.so.preload",
+            "/etc/apt/apt.conf.d/99tool",
+            "/usr/lib/systemd/system-generators/tool",
+            "/usr/lib/tmpfiles.d/x.conf",
+            "/usr/lib/sysusers.d/x.conf",
+            "/usr/lib/udev/rules.d/99-tool.rules",
+            "/usr/share/polkit-1/rules.d/tool.rules",
+            "/usr/share/doc/tool/copyright",
+            "/usr/share/man/man1/sub/tool.1",
+        ] {
+            let mut r = service_recipe();
+            r.files[0].destination = dest.into();
+            r.files[0].config = false;
+            let err = r.validated().unwrap_err();
+            assert!(err.0.contains("package's own"), "{dest}: {err}");
+        }
+        rejects(
+            |r| r.files[0].destination = "/usr/share/doc/tool/x".into(),
+            "below /etc",
+        );
+        rejects(|r| r.files[0].mode = Some("0666".into()), "others write");
+        rejects(|r| r.files[0].mode = Some("0755".into()), "executable");
+        rejects(|r| r.files[0].source = "../x".into(), "relative path");
+        rejects(|r| r.files.push(r.files[0].clone()), "appear once");
+        rejects(
+            |r| {
+                let mut inner = r.files[0].clone();
+                inner.destination = "/etc/tool/config.toml/x".into();
+                r.files.push(inner);
+            },
+            "inside another",
+        );
+        rejects(
+            |r| r.service.as_mut().unwrap().environment_file = Some("/var/lib/env".into()),
+            "environmentFile",
+        );
+        rejects(
+            |r| r.service.as_mut().unwrap().environment_file = Some("/etc/profile".into()),
+            "environmentFile",
+        );
+        rejects(
+            |r| r.service.as_mut().unwrap().working_directory = Some("/var/lib/dpkg".into()),
+            "workingDirectory",
+        );
+        rejects(
+            |r| r.service.as_mut().unwrap().arguments = vec!["a\nExecStartPre=/bin/sh".into()],
+            "arguments",
+        );
+        rejects(|r| r.homepage = Some("https://a b".into()), "homepage");
+        rejects(|r| r.homepage = Some("https://a\\".into()), "homepage");
+
+        // Names that would make system paths or accounts the package's own.
+        for name in [
+            "sudoers.d",
+            "cron.d",
+            "ld.so.preload",
+            "polkit-1",
+            "dbus-1",
+            "docker",
+            "forgeshelf",
+            "default",
+            "systemd-journal",
+            "grub",
+            "kernel",
+        ] {
+            let mut r = service_recipe();
+            r.package_name = name.into();
+            r.user = None;
+            r.service = None;
+            let err = r.validated().unwrap_err();
+            assert!(err.0.contains("reserved"), "{name}: {err}");
+        }
+        rejects(
+            |r| r.service.as_mut().map(|_| r.user = None).unwrap(),
+            "needs a user",
+        );
+        rejects(
+            |r| r.files[0].destination = "/etc/tool".into(),
+            "package's own",
+        );
+        rejects(
+            |r| r.files[0].destination = "/usr/share/bash-completion/completions/ls".into(),
+            "package's own",
+        );
+        rejects(
+            |r| r.files[0].destination = "/usr/share/zsh/site-functions/compinit".into(),
+            "package's own",
+        );
+
+        // What a package may install.
+        let mut r = service_recipe();
+        r.files = [
+            "/usr/share/doc/tool/README.md",
+            "/usr/share/licenses/tool/LICENSE",
+            "/usr/share/man/man1/tool.1",
+            "/usr/share/man/man5/tool.5.gz",
+            "/usr/share/bash-completion/completions/tool",
+            "/usr/share/zsh/site-functions/_tool",
+            "/usr/share/fish/vendor_completions.d/tool.fish",
+            "/usr/lib/tool/plugin.so",
+            "/etc/default/tool",
+        ]
+        .into_iter()
+        .map(|dest| RecipeFile {
+            source: "x".into(),
+            destination: dest.into(),
+            mode: None,
+            config: false,
+        })
+        .collect();
+        r.validated().unwrap();
+    }
+
+    #[test]
+    fn service_fields_have_defaults() {
+        let r: Recipe = serde_json::from_value(serde_json::json!({
+            "packageName": "tool",
+            "assets": [{ "pattern": "x", "architecture": "amd64" }],
+            "service": {},
+        }))
+        .unwrap();
+        let service = r.service.unwrap();
+        assert_eq!(service.restart, Restart::OnFailure);
+        assert!(!service.enable);
+        assert!(service.restart_on_upgrade);
+    }
+
+    #[test]
+    fn rpm_relations_have_an_optional_version() {
+        assert_eq!(rpm_relation("glibc"), Some(("glibc", None)));
+        assert_eq!(
+            rpm_relation("glibc >= 2.34"),
+            Some(("glibc", Some((">=", "2.34"))))
+        );
+        assert_eq!(rpm_relation("glibc >= "), None);
+        assert_eq!(rpm_relation("a | b"), None);
+        let mut r = recipe();
+        r.rpm_requires = vec!["  glibc   >=  2.34 ".into(), "".into()];
+        assert_eq!(r.validated().unwrap().rpm_requires, ["glibc >= 2.34"]);
+        let mut r = recipe();
+        r.rpm_conflicts = vec!["libc6 (>= 2)".into()];
+        assert!(r.validated().unwrap_err().0.contains("rpmConflicts"));
+    }
+
+    #[test]
+    fn rpm_names_follow_debian_ones() {
+        assert_eq!(upstream_version("v1.2.3-rc1"), "1.2.3~rc1");
+        assert_eq!(rpm_arch("amd64"), Some("x86_64"));
+        assert_eq!(rpm_arch("arm64"), Some("aarch64"));
+        assert_eq!(rpm_arch("mips"), None);
+        assert_eq!(
+            built_asset_id(2, crate::model::PackageFormat::Deb, "amd64", "9"),
+            "built:2:amd64:9"
+        );
+        // A Debian id has no suffix: nothing is cut from its input.
+        let id = |input| BuiltId {
+            revision: 2,
+            architecture: "amd64",
+            input,
+        };
+        assert_eq!(parse_built_id("built:2:amd64:ab#cd"), Some(id("ab#cd")));
+        assert_eq!(parse_built_id("built:2:amd64:ab#rpm"), Some(id("ab")));
     }
 }

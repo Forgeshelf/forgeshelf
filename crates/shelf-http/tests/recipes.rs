@@ -130,17 +130,35 @@ async fn recipes_are_read_by_readers_and_written_by_maintainers() {
     let resp = test::call_service(&app, put(id, &admin, &unknown)).await;
     assert_eq!(resp.status(), 400, "no free-form script");
 
+    let mut escaping = recipe();
+    escaping["directories"] = json!([{ "path": "/usr/bin" }]);
+    let resp = test::call_service(&app, put(id, &admin, &escaping)).await;
+    assert_eq!(
+        resp.status(),
+        400,
+        "directories stay below /var, /run or /etc"
+    );
+
+    let mut service = recipe();
+    service["user"] = json!({ "name": "tool" });
+    service["service"] = json!({ "arguments": ["serve"], "enable": true });
+    let resp = test::call_service(&app, put(id, &admin, &service)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["service"]["restart"], "on-failure");
+    assert_eq!(polls.try_recv().unwrap(), id);
+
     let resp = test::call_service(&app, put(id, &admin, &recipe())).await;
     assert_eq!(resp.status(), 200);
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body["revision"], 1);
+    assert_eq!(body["revision"], 2);
     assert_eq!(body["packageName"], "tool");
     assert_eq!(polls.try_recv().unwrap(), id, "the source is polled again");
 
     // The same recipe again changes nothing.
     let resp = test::call_service(&app, put(id, &admin, &recipe())).await;
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body["revision"], 1);
+    assert_eq!(body["revision"], 2);
     assert!(polls.try_recv().is_err());
 
     let resp = test::call_service(&app, call("GET", id, &viewer)).await;

@@ -1975,6 +1975,12 @@ mod recipes {
             }],
             depends: vec![],
             conflicts: vec![],
+            rpm_requires: vec![],
+            rpm_conflicts: vec![],
+            user: None,
+            service: None,
+            directories: vec![],
+            files: vec![],
         }
     }
 
@@ -1998,7 +2004,7 @@ mod recipes {
     fn built(revision: u32, input: &str, sha: char) -> AssetData {
         let sha256 = sha.to_string().repeat(64);
         AssetData {
-            forge_asset_id: built_asset_id(revision, "amd64", &raw_sha(input)),
+            forge_asset_id: built_asset_id(revision, PackageFormat::Deb, "amd64", &raw_sha(input)),
             name: format!("tool_1.0-{revision}_amd64.deb"),
             size: 20,
             download_url: format!("{BUILT_PREFIX}built/{}/{sha256}", &sha256[..2]),
@@ -2227,7 +2233,7 @@ mod recipes {
         let rel = repo.list_releases(src).await.unwrap()[0].id;
         // Built while the recipe mapped this asset to armhf, by mistake.
         let mut wrong = built(1, "r1", 'b');
-        wrong.forge_asset_id = built_asset_id(1, "armhf", &raw_sha("r1"));
+        wrong.forge_asset_id = built_asset_id(1, PackageFormat::Deb, "armhf", &raw_sha("r1"));
         repo.record_built_asset(rel, wrong).await.unwrap();
         repo.record_built_asset(rel, built(1, "r1", 'c'))
             .await

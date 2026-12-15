@@ -67,6 +67,11 @@ lzma-rust2 = { version = "0.26.0", default-features = false, features = [
 ] }
 ruzstd = "0.9.1"
 tar = { version = "0.4.46", default-features = false }
+# Writing RPM packages: pure Rust, gzip payloads only.
+rpm = { version = "0.30.2", default-features = false, features = [
+  "payload",
+  "gzip-compression",
+] }
 zip = { version = "9.9.0", default-features = false, features = [
   "deflate-flate2",
 ] }
