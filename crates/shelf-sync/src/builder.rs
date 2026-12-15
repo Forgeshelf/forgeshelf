@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use uuid::Uuid;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
@@ -117,8 +119,75 @@ pub struct Builder {
     repo: Arc<dyn BuildRepository>,
     forge: Arc<dyn Forge>,
     store: Arc<dyn BuiltStore>,
-    /// Failed builds (`<built id>@<input sha>`) and when to try again.
-    failures: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// Failed builds and reports, by key (a built id, or what was
+    /// reported), with when to try again.
+    failures: Mutex<HashMap<String, Failure>>,
+}
+
+/// A failed build or a report, kept until `retry_at`.
+#[derive(Debug, Clone)]
+struct Failure {
+    source_id: Uuid,
+    error: String,
+    retry_at: DateTime<Utc>,
+}
+
+/// Where the package of one release, architecture and format stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildStatus {
+    /// Published: the package's file name.
+    Built { name: String },
+    /// Failed; tried again at `retry_at` (or on a manual retry).
+    Failed {
+        error: String,
+        retry_at: DateTime<Utc>,
+    },
+    /// Not built yet: the next rounds will.
+    Pending,
+    /// Not built, on purpose.
+    Skipped { reason: SkipReason },
+}
+
+/// Why a package is not built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipReason {
+    SourceDisabled,
+    /// The source publishes neither `deb` nor `rpm`.
+    NoFormat,
+    /// An older release with the same version as a newer one.
+    VersionAgain {
+        version: String,
+        newer: String,
+    },
+    /// The source's architectures leave this one out.
+    ArchitectureNotKept,
+    /// No asset of the release matches the recipe's pattern.
+    NoAsset,
+    SeveralAssets {
+        assets: Vec<String>,
+    },
+    /// RPM has no name for this Debian architecture.
+    NoRpmArchitecture,
+}
+
+/// The build state of one package of a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildState {
+    pub release_id: Uuid,
+    pub tag: String,
+    /// Debian architecture; empty when the whole release is skipped.
+    pub architecture: String,
+    /// None when no format is concerned (the whole release or input).
+    pub format: Option<PackageFormat>,
+    /// The raw asset built from.
+    pub input: Option<String>,
+    pub status: BuildStatus,
+}
+
+/// The failure of a build is the source's own: two sources building the
+/// same bytes keep apart.
+fn failure_key(source_id: Uuid, built_id: &str) -> String {
+    format!("{source_id}/{built_id}")
 }
 
 /// A package written in memory, with its file name.
@@ -160,18 +229,28 @@ impl Builder {
     }
 
     fn backed_off(&self, key: &str, now: DateTime<Utc>) -> bool {
+        self.failure(key, now).is_some()
+    }
+
+    /// The failure of `key`, while it holds.
+    fn failure(&self, key: &str, now: DateTime<Utc>) -> Option<Failure> {
         self.failures
             .lock()
             .expect("not poisoned")
             .get(key)
-            .is_some_and(|retry_at| *retry_at > now)
+            .filter(|f| f.retry_at > now)
+            .cloned()
     }
 
-    fn back_off(&self, key: String, now: DateTime<Utc>) {
-        self.failures
-            .lock()
-            .expect("not poisoned")
-            .insert(key, now + BUILD_RETRY);
+    fn back_off(&self, key: String, now: DateTime<Utc>, source_id: Uuid, error: String) {
+        self.failures.lock().expect("not poisoned").insert(
+            key,
+            Failure {
+                source_id,
+                error,
+                retry_at: now + BUILD_RETRY,
+            },
+        );
     }
 
     /// Report `message` once per `BUILD_RETRY` for `key`.
@@ -179,13 +258,31 @@ impl Builder {
         &self,
         key: String,
         now: DateTime<Utc>,
+        source_id: Uuid,
         summary: &mut BuildSummary,
         message: String,
     ) {
         if !self.backed_off(&key, now) {
-            self.back_off(key, now);
+            self.back_off(key, now, source_id, message.clone());
             summary.failed.push(message);
         }
+    }
+
+    /// Forget the failures and reports of a source: the next round tries
+    /// everything again. Returns how many failed builds were forgotten.
+    pub fn retry(&self, source_id: Uuid, now: DateTime<Utc>) -> usize {
+        let mut failures = self.failures.lock().expect("not poisoned");
+        let mut builds = 0;
+        failures.retain(|key, f| {
+            let keep = f.source_id != source_id;
+            // Only failed builds still waiting: an expired one is tried
+            // again anyway.
+            if !keep && key.contains(BUILT_PREFIX) && f.retry_at > now {
+                builds += 1;
+            }
+            keep
+        });
+        builds
     }
 
     /// Build the packages recipes ask for and no one built yet, at most
@@ -201,7 +298,7 @@ impl Builder {
         self.failures
             .lock()
             .expect("not poisoned")
-            .retain(|_, retry_at| *retry_at > now);
+            .retain(|_, f| f.retry_at > now);
         let recipes = self.repo.list_recipes().await.map_err(|e| e.to_string())?;
         for recipe in &recipes {
             let Some(source) = self
@@ -235,6 +332,7 @@ impl Builder {
                     self.report_once(
                         format!("version:{}:{}", recipe.revision, release.id),
                         now,
+                        source.id,
                         &mut summary,
                         format!(
                             "{}/{} {}: version {version} again (as {newer}), not built",
@@ -259,16 +357,17 @@ impl Builder {
                         if *format == PackageFormat::Rpm && rpm_arch(&job.architecture).is_none() {
                             let key = format!("rpm-arch:{}:{}", source.id, job.architecture);
                             if !self.backed_off(&key, now) {
-                                self.back_off(key, now);
-                                summary.notes.push(format!(
+                                let note = format!(
                                     "{}/{} ({}): RPM has no such architecture: no RPM package for it",
                                     source.owner, source.repo, job.architecture
-                                ));
+                                );
+                                self.back_off(key, now, source.id, note.clone());
+                                summary.notes.push(note);
                             }
                             continue;
                         }
                         // The id holds the input's SHA-256: new bytes try again.
-                        if !self.backed_off(&id, now) {
+                        if !self.backed_off(&failure_key(source.id, &id), now) {
                             wanted.push((*format, id));
                         }
                     }
@@ -298,7 +397,12 @@ impl Builder {
                         // Download or extraction failed: every format waits.
                         Err(e) => {
                             for id in ids {
-                                self.back_off(id, now);
+                                self.back_off(
+                                    failure_key(source.id, &id),
+                                    now,
+                                    source.id,
+                                    e.clone(),
+                                );
                             }
                             summary.failed.push(format!("{}: {e}", label(None)));
                         }
@@ -306,11 +410,19 @@ impl Builder {
                             for (format, id, result) in results {
                                 match result {
                                     Ok(asset) => {
-                                        self.failures.lock().expect("not poisoned").remove(&id);
+                                        self.failures
+                                            .lock()
+                                            .expect("not poisoned")
+                                            .remove(&failure_key(source.id, &id));
                                         summary.built.push(asset.name);
                                     }
                                     Err(e) => {
-                                        self.back_off(id, now);
+                                        self.back_off(
+                                            failure_key(source.id, &id),
+                                            now,
+                                            source.id,
+                                            e.clone(),
+                                        );
                                         summary
                                             .failed
                                             .push(format!("{}: {e}", label(Some(format))));
@@ -371,6 +483,7 @@ impl Builder {
             self.report_once(
                 format!("several:{}:{}:{architecture}", recipe.revision, release.id),
                 now,
+                source.id,
                 summary,
                 format!(
                     "{}/{} {} ({architecture}): several assets match: {}; make the pattern stricter",
@@ -382,6 +495,154 @@ impl Builder {
             );
         }
         jobs
+    }
+
+    /// Where each package of a source's recipe stands: per kept release,
+    /// architecture of the recipe and format the source publishes. Empty
+    /// without a recipe.
+    pub async fn build_states(
+        &self,
+        source_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<BuildState>, String> {
+        let err = |e: shelf_core::repository::PersistenceError| e.to_string();
+        let (Some(source), Some(recipe)) = (
+            self.repo.find_source(source_id).await.map_err(err)?,
+            self.repo.find_recipe(source_id).await.map_err(err)?,
+        ) else {
+            return Ok(Vec::new());
+        };
+        let formats: Vec<PackageFormat> = BUILT_FORMATS
+            .iter()
+            .copied()
+            .filter(|f| source.rules.formats.contains(f))
+            .collect();
+        let releases = self.repo.list_releases(source_id).await.map_err(err)?;
+        let matcher = recipe.recipe.matcher();
+        let mut states = Vec::new();
+        // Nothing is built: say why, once per release, rather than leave
+        // every package pending.
+        let idle = if !source.enabled {
+            Some(SkipReason::SourceDisabled)
+        } else if formats.is_empty() {
+            Some(SkipReason::NoFormat)
+        } else {
+            None
+        };
+        if let Some(reason) = idle {
+            return Ok(
+                kept_releases(&source, &releases, source.rules.include_prereleases)
+                    .map(|release| BuildState {
+                        release_id: release.id,
+                        tag: release.tag.clone(),
+                        architecture: String::new(),
+                        format: None,
+                        input: None,
+                        status: BuildStatus::Skipped {
+                            reason: reason.clone(),
+                        },
+                    })
+                    .collect(),
+            );
+        }
+        let mut versions: HashMap<String, &str> = HashMap::new();
+        for release in kept_releases(&source, &releases, source.rules.include_prereleases) {
+            let state = |architecture: &str, format, input: Option<&str>, status| BuildState {
+                release_id: release.id,
+                tag: release.tag.clone(),
+                architecture: architecture.to_owned(),
+                format,
+                input: input.map(str::to_owned),
+                status,
+            };
+            let version = upstream_version(&release.tag);
+            if let Some(newer) = versions.get(&version) {
+                states.push(state(
+                    "",
+                    None,
+                    None,
+                    BuildStatus::Skipped {
+                        reason: SkipReason::VersionAgain {
+                            version: version.clone(),
+                            newer: (*newer).to_owned(),
+                        },
+                    },
+                ));
+                continue;
+            }
+            versions.insert(version, &release.tag);
+            for asset_rule in &recipe.recipe.assets {
+                let arch = asset_rule.architecture.as_str();
+                if !arch_matches(&source.rules.architectures, arch) {
+                    states.push(state(
+                        arch,
+                        None,
+                        None,
+                        BuildStatus::Skipped {
+                            reason: SkipReason::ArchitectureNotKept,
+                        },
+                    ));
+                    continue;
+                }
+                let inputs: Vec<&Asset> = release
+                    .assets
+                    .iter()
+                    .filter(|a| a.format == PackageFormat::Raw)
+                    .filter(|a| matcher.architecture_of(&a.name) == Some(arch))
+                    .collect();
+                let input = match inputs.as_slice() {
+                    [] => {
+                        states.push(state(
+                            arch,
+                            None,
+                            None,
+                            BuildStatus::Skipped {
+                                reason: SkipReason::NoAsset,
+                            },
+                        ));
+                        continue;
+                    }
+                    [input] => *input,
+                    several => {
+                        let names: Vec<&str> = several.iter().map(|a| a.name.as_str()).collect();
+                        states.push(state(
+                            arch,
+                            None,
+                            None,
+                            BuildStatus::Skipped {
+                                reason: SkipReason::SeveralAssets {
+                                    assets: names.iter().map(|n| (*n).to_owned()).collect(),
+                                },
+                            },
+                        ));
+                        continue;
+                    }
+                };
+                for format in &formats {
+                    let id = built_asset_id(recipe.revision, *format, arch, &input.sha256);
+                    let status = if let Some(built) =
+                        release.assets.iter().find(|a| a.forge_asset_id == id)
+                    {
+                        BuildStatus::Built {
+                            name: built.name.clone(),
+                        }
+                    } else if *format == PackageFormat::Rpm && rpm_arch(arch).is_none() {
+                        BuildStatus::Skipped {
+                            reason: SkipReason::NoRpmArchitecture,
+                        }
+                    } else if let Some(failure) = self.failure(&failure_key(source_id, &id), now) {
+                        BuildStatus::Failed {
+                            error: failure.error,
+                            retry_at: failure.retry_at,
+                        }
+                    } else {
+                        BuildStatus::Pending
+                    };
+                    states.push(state(arch, Some(*format), Some(&input.name), status));
+                }
+            }
+        }
+        Ok(states)
     }
 
     async fn download(&self, input: &Asset) -> Result<Vec<u8>, String> {

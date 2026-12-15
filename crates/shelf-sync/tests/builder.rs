@@ -676,3 +676,93 @@ async fn a_format_the_source_drops_is_pruned() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].asset.format, PackageFormat::Deb);
 }
+
+#[tokio::test]
+async fn build_states_show_failures_until_a_retry() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v2",
+            1,
+            vec![
+                raw(
+                    forge,
+                    "tool_linux_amd64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    Some("0".repeat(64)),
+                ),
+                raw(
+                    forge,
+                    "tool_linux_arm64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                ),
+                raw(forge, "tool_linux_arm64.zip", vec![1, 2, 3], None),
+            ],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    let pending = f.builder.build_states(f.source, now).await.unwrap();
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    assert_eq!(pending[0].status, shelf_sync::BuildStatus::Pending);
+    assert!(matches!(
+        &pending[1].status,
+        shelf_sync::BuildStatus::Skipped { reason: shelf_sync::SkipReason::SeveralAssets { assets } }
+            if assets.len() == 2
+    ));
+
+    f.builder.build_pending(now).await.unwrap();
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    let shelf_sync::BuildStatus::Failed { error, .. } = &states[0].status else {
+        panic!("{states:?}");
+    };
+    assert!(error.contains("does not match the digest"), "{error}");
+    assert_eq!(states[0].input.as_deref(), Some("tool_linux_amd64.tar.gz"));
+
+    // A manual retry forgets the failure (one failed build; the report
+    // about several assets goes too): pending again, tried at once.
+    assert_eq!(f.builder.retry(f.source, now), 1);
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert_eq!(states[0].status, shelf_sync::BuildStatus::Pending);
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(f.forge.downloads.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_disabled_source_shows_why_nothing_is_built() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let source = f.repo.find_source(f.source).await.unwrap().unwrap();
+    f.repo
+        .update_source(
+            f.source,
+            SourceInput {
+                owner: source.owner,
+                repo: source.repo,
+                enabled: false,
+                rules: source.rules,
+                poll_interval_secs: source.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+    let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+    assert_eq!(states.len(), 1);
+    assert_eq!(
+        states[0].status,
+        shelf_sync::BuildStatus::Skipped {
+            reason: shelf_sync::SkipReason::SourceDisabled
+        }
+    );
+}
