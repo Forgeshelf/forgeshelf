@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use shelf_core::recipe::Recipe;
+use crate::recipe_layout::{self, RecipeBuild, description};
 
 use crate::FormatError;
 use crate::output::gzip;
@@ -111,6 +111,7 @@ fn ar_member(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
 pub fn build_deb(
     fields: &[(&str, String)],
     files: &[DebFile],
+    scripts: &[DebFile],
     mtime: u64,
 ) -> Result<Vec<u8>, FormatError> {
     let installed_kib: u64 = files
@@ -123,18 +124,19 @@ pub fn build_deb(
         .position(|(n, _)| *n == "Description")
         .unwrap_or(fields.len());
     fields.insert(at, ("Installed-Size", installed_kib.max(1).to_string()));
-    let control = DebFile {
+    let mut control = vec![DebFile {
         path: "/control".into(),
         mode: 0o644,
         data: control_text(&fields).into_bytes(),
-    };
+    }];
+    control.extend_from_slice(scripts);
 
     let mut out = b"!<arch>\n".to_vec();
     ar_member(&mut out, "debian-binary", b"2.0\n", mtime);
     ar_member(
         &mut out,
         "control.tar.gz",
-        &gzip(&tar_into(Vec::new(), &[control], mtime).map_err(bad_tar)?),
+        &gzip(&tar_into(Vec::new(), &control, mtime).map_err(bad_tar)?),
         mtime,
     );
     // Written straight into the compressor: the binary may weigh hundreds
@@ -154,26 +156,13 @@ fn bad_tar(e: std::io::Error) -> FormatError {
     FormatError::Invalid(format!("writing the package: {e}"))
 }
 
-/// What a recipe needs besides itself to build a package.
-pub struct RecipeBuild<'a> {
-    pub recipe: &'a Recipe,
-    /// Debian version, from [`shelf_core::recipe::deb_version`].
-    pub version: &'a str,
-    pub architecture: &'a str,
-    /// The repository the binary comes from, `owner/repo`.
-    pub repository: &'a str,
-    pub binary: Vec<u8>,
-    /// Release date, as seconds since the epoch.
-    pub mtime: u64,
-}
-
 /// The Debian package a recipe describes.
 pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> {
     let recipe = build.recipe;
     let name = &recipe.package_name;
     let mut fields: Vec<(&str, String)> = vec![
         ("Package", name.clone()),
-        ("Version", build.version.to_owned()),
+        ("Version", format!("{}-{}", build.upstream, build.revision)),
         ("Architecture", build.architecture.to_owned()),
         (
             "Maintainer",
@@ -194,40 +183,46 @@ pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> 
     if let Some(homepage) = &recipe.homepage {
         fields.push(("Homepage", homepage.clone()));
     }
-    fields.push((
-        "Description",
-        recipe.description.clone().unwrap_or_else(|| {
-            format!(
-                "{name}, from the releases of {}\nBuilt by Forgeshelf from the binary published on the forge.",
-                build.repository
-            )
-        }),
-    ));
+    fields.push(("Description", description(recipe, build.repository)));
 
-    let mut files = vec![DebFile {
-        path: format!("/usr/bin/{}", recipe.binary_name()),
-        mode: 0o755,
-        data: build.binary,
-    }];
-    if let Some(license) = &recipe.license {
-        let mut copyright = format!(
-            "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nUpstream-Name: {}\n",
-            build.repository
-        );
-        if let Some(homepage) = &recipe.homepage {
-            copyright.push_str(&format!("Source: {homepage}\n"));
-        }
-        copyright.push_str(&format!(
-            "\nFiles: *\nCopyright: the {} authors\nLicense: {license}\n",
-            build.repository
-        ));
-        files.push(DebFile {
-            path: format!("/usr/share/doc/{name}/copyright"),
+    let files = recipe_layout::files(recipe, build.repository, build.binary, build.extras);
+    let conffiles: String = files
+        .iter()
+        .filter(|f| f.config)
+        .map(|f| format!("{}\n", f.path))
+        .collect();
+    let mut control = Vec::new();
+    if !conffiles.is_empty() {
+        control.push(DebFile {
+            path: "/conffiles".into(),
             mode: 0o644,
-            data: copyright.into_bytes(),
+            data: conffiles.into_bytes(),
         });
     }
-    build_deb(&fields, &files, build.mtime)
+    let scripts = recipe_layout::deb_scripts(recipe);
+    for (name, body) in [
+        ("preinst", scripts.before_install),
+        ("postinst", scripts.after_install),
+        ("prerm", scripts.before_remove),
+        ("postrm", scripts.after_remove),
+    ] {
+        if let Some(body) = body {
+            control.push(DebFile {
+                path: format!("/{name}"),
+                mode: 0o755,
+                data: body.into_bytes(),
+            });
+        }
+    }
+    let files: Vec<DebFile> = files
+        .into_iter()
+        .map(|f| DebFile {
+            path: f.path,
+            mode: f.mode,
+            data: f.data,
+        })
+        .collect();
+    build_deb(&fields, &files, &control, build.mtime)
 }
 
 #[cfg(test)]
@@ -235,7 +230,7 @@ mod tests {
     use std::io::Read;
 
     use shelf_core::model::PackageFormat;
-    use shelf_core::recipe::RecipeAsset;
+    use shelf_core::recipe::{Recipe, RecipeAsset};
 
     use super::*;
     use crate::deb::DebControl;
@@ -255,6 +250,12 @@ mod tests {
             }],
             depends: vec!["libc6 (>= 2.34)".into(), "ca-certificates".into()],
             conflicts: vec![],
+            rpm_requires: vec![],
+            rpm_conflicts: vec![],
+            user: None,
+            service: None,
+            directories: vec![],
+            files: vec![],
         }
     }
 
@@ -265,10 +266,12 @@ mod tests {
     fn build_with(recipe: Recipe) -> Vec<u8> {
         build_recipe_deb(RecipeBuild {
             recipe: &recipe,
-            version: "1.2.3~rc1-1",
+            upstream: "1.2.3~rc1",
+            revision: 1,
             architecture: "amd64",
             repository: "owner/tool",
             binary: b"\x7fELF program".to_vec(),
+            extras: vec![],
             mtime: 1_700_000_000,
         })
         .unwrap()
@@ -355,6 +358,59 @@ mod tests {
     }
 
     #[test]
+    fn services_bring_their_scripts_and_conffiles() {
+        let mut r = recipe();
+        r.user = Some(shelf_core::recipe::SystemUser {
+            name: "tool".into(),
+            home: None,
+        });
+        r.service = Some(shelf_core::recipe::Service {
+            arguments: vec![],
+            environment_file: None,
+            working_directory: None,
+            restart: Default::default(),
+            enable: true,
+            restart_on_upgrade: true,
+        });
+        r.files = vec![shelf_core::recipe::RecipeFile {
+            source: "config.toml".into(),
+            destination: "/etc/tool/config.toml".into(),
+            mode: None,
+            config: true,
+        }];
+        let deb = build_recipe_deb(RecipeBuild {
+            recipe: &r,
+            upstream: "1.0",
+            revision: 1,
+            architecture: "amd64",
+            repository: "owner/tool",
+            binary: b"\x7fELF program".to_vec(),
+            extras: vec![b"port = 1\n".to_vec()],
+            mtime: 1_700_000_000,
+        })
+        .unwrap();
+        let control = entries(&members(&deb)[1].1);
+        let modes: Vec<(&str, u32)> = control
+            .iter()
+            .map(|(p, m, _)| (p.as_str(), *m))
+            .filter(|(p, _)| *p != "./")
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                ("conffiles", 0o644),
+                ("control", 0o644),
+                ("postinst", 0o755),
+                ("postrm", 0o755),
+                ("preinst", 0o755),
+                ("prerm", 0o755),
+            ]
+        );
+        let conffiles = &control.iter().find(|(p, _, _)| p == "conffiles").unwrap().2;
+        assert_eq!(conffiles, b"/etc/tool/config.toml\n");
+    }
+
+    #[test]
     fn the_layout_is_the_one_dpkg_expects() {
         let deb = build();
         let members = members(&deb);
@@ -363,7 +419,15 @@ mod tests {
         assert_eq!(members[0].1, b"2.0\n");
 
         let control = entries(&members[1].1);
-        let text = String::from_utf8(control.last().unwrap().2.clone()).unwrap();
+        let text = String::from_utf8(
+            control
+                .iter()
+                .find(|(p, _, _)| p.trim_start_matches("./") == "control")
+                .unwrap()
+                .2
+                .clone(),
+        )
+        .unwrap();
         assert!(
             text.ends_with("Description: A tool\n .\n It does things.\n Well.\n"),
             "{text}"

@@ -132,6 +132,12 @@ fn recipe() -> Recipe {
         ],
         depends: vec![],
         conflicts: vec![],
+        rpm_requires: vec![],
+        rpm_conflicts: vec![],
+        user: None,
+        service: None,
+        directories: vec![],
+        files: vec![],
     }
 }
 
@@ -171,6 +177,15 @@ fn release(tag: &str, age_days: i64, assets: Vec<AssetData>) -> ReleaseData {
 }
 
 async fn fixture(keep: u32, releases: impl FnOnce(&mut FileForge) -> Vec<ReleaseData>) -> Fixture {
+    fixture_with(vec![PackageFormat::Deb], recipe(), keep, releases).await
+}
+
+async fn fixture_with(
+    formats: Vec<PackageFormat>,
+    recipe: Recipe,
+    keep: u32,
+    releases: impl FnOnce(&mut FileForge) -> Vec<ReleaseData>,
+) -> Fixture {
     let conn = connect("sqlite::memory:").await.unwrap();
     run_migrations(&conn).await.unwrap();
     let repo = SeaOrmRepository::new(conn);
@@ -183,7 +198,7 @@ async fn fixture(keep: u32, releases: impl FnOnce(&mut FileForge) -> Vec<Release
                 repo: "tool".into(),
                 enabled: true,
                 rules: SelectionRules {
-                    formats: vec![PackageFormat::Deb],
+                    formats,
                     architectures: vec![],
                     include_pattern: Some("nothing-matches".into()),
                     exclude_pattern: None,
@@ -196,7 +211,7 @@ async fn fixture(keep: u32, releases: impl FnOnce(&mut FileForge) -> Vec<Release
         .await
         .unwrap()
         .id;
-    repo.set_recipe(source, recipe()).await.unwrap();
+    repo.set_recipe(source, recipe).await.unwrap();
     let mut forge = FileForge::default();
     let releases = releases(&mut forge);
     repo.sync_releases(source, releases).await.unwrap();
@@ -454,7 +469,7 @@ async fn rounds_build_a_few_packages_and_report_colliding_versions_once() {
     assert_eq!(first.deferred, 2);
     assert_eq!(first.failed.len(), 1, "{:?}", first.failed);
     assert!(
-        first.failed[0].contains("version 1.0-1 again"),
+        first.failed[0].contains("version 1.0 again"),
         "{:?}",
         first.failed
     );
@@ -501,4 +516,163 @@ async fn the_same_script_for_two_architectures_gives_two_packages() {
         releases[0].assets.iter().filter(|a| a.is_built()).count(),
         2
     );
+}
+
+#[tokio::test]
+async fn rpm_and_debian_packages_come_from_one_download() {
+    let mut recipe = recipe();
+    recipe.user = Some(shelf_core::recipe::SystemUser {
+        name: "tool".into(),
+        home: Some("/var/lib/tool".into()),
+    });
+    recipe.service = Some(shelf_core::recipe::Service {
+        arguments: vec!["serve".into()],
+        environment_file: None,
+        working_directory: None,
+        restart: Default::default(),
+        enable: true,
+        restart_on_upgrade: true,
+    });
+    recipe.files = vec![shelf_core::recipe::RecipeFile {
+        source: "*/config.toml".into(),
+        destination: "/etc/tool/config.toml".into(),
+        mode: None,
+        config: true,
+    }];
+    let f = fixture_with(
+        vec![PackageFormat::Deb, PackageFormat::Rpm],
+        recipe,
+        1,
+        |forge| {
+            vec![release(
+                "v2.0.0",
+                1,
+                vec![raw(
+                    forge,
+                    "tool_2.0.0_linux_arm64.tar.gz",
+                    tar_gz(&[
+                        ("tool-2.0.0/tool", ELF),
+                        ("tool-2.0.0/config.toml", b"port = 1"),
+                    ]),
+                    None,
+                )],
+            )]
+        },
+    )
+    .await;
+
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(summary.failed, Vec::<String>::new());
+    assert_eq!(
+        summary.built,
+        ["tool_2.0.0-1_arm64.deb", "tool-2.0.0-1.aarch64.rpm"]
+    );
+    assert_eq!(f.forge.downloads.lock().unwrap().len(), 1);
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let rpm = releases[0]
+        .assets
+        .iter()
+        .find(|a| a.format == PackageFormat::Rpm)
+        .unwrap();
+    assert!(rpm.is_built());
+    let states = f
+        .repo
+        .index_states(&[MetaKey {
+            format: PackageFormat::Rpm,
+            parser_version: shelf_formats::RPM_PARSER_VERSION,
+            sha256: rpm.sha256.clone(),
+        }])
+        .await
+        .unwrap();
+    assert!(
+        matches!(&states[0], IndexState::Indexed(s) if s.arch == "aarch64"),
+        "{states:?}"
+    );
+
+    // Both are there: nothing more to build.
+    assert_eq!(
+        f.builder.build_pending(Utc::now()).await.unwrap(),
+        Default::default()
+    );
+}
+
+#[tokio::test]
+async fn an_architecture_rpm_lacks_still_gets_its_debian_package() {
+    let mut recipe = recipe();
+    recipe.assets = vec![RecipeAsset {
+        pattern: "linux_armel".into(),
+        architecture: "armel".into(),
+    }];
+    let f = fixture_with(
+        vec![PackageFormat::Deb, PackageFormat::Rpm],
+        recipe,
+        1,
+        |forge| {
+            vec![release(
+                "v1.0",
+                1,
+                vec![raw(
+                    forge,
+                    "tool_linux_armel.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                )],
+            )]
+        },
+    )
+    .await;
+    let now = Utc::now();
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert_eq!(summary.built, ["tool_1.0-1_armel.deb"]);
+    assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+    assert_eq!(summary.notes.len(), 1, "{:?}", summary.notes);
+    assert!(summary.notes[0].contains("RPM has no such architecture"));
+    let again = f.builder.build_pending(now).await.unwrap();
+    assert_eq!(again, Default::default(), "reported once, nothing retried");
+}
+
+#[tokio::test]
+async fn a_format_the_source_drops_is_pruned() {
+    let f = fixture_with(
+        vec![PackageFormat::Deb, PackageFormat::Rpm],
+        recipe(),
+        1,
+        |forge| {
+            vec![release(
+                "v1.0",
+                1,
+                vec![raw(
+                    forge,
+                    "tool_linux_amd64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                )],
+            )]
+        },
+    )
+    .await;
+    f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 2);
+
+    let source = f.repo.find_source(f.source).await.unwrap().unwrap();
+    let mut rules = source.rules.clone();
+    rules.formats = vec![PackageFormat::Deb];
+    f.repo
+        .update_source(
+            f.source,
+            SourceInput {
+                owner: source.owner,
+                repo: source.repo,
+                enabled: true,
+                rules,
+                poll_interval_secs: source.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+    let pruned = f.builder.prune(&HashSet::new()).await.unwrap();
+    assert_eq!(pruned.deleted, ["tool-1.0-1.x86_64.rpm"]);
+    let left = f.repo.list_built_assets().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].asset.format, PackageFormat::Deb);
 }

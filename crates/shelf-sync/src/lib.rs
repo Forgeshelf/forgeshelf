@@ -10,7 +10,7 @@ mod publisher;
 mod sink;
 
 pub use builder::{
-    BUILD_RETRY, BUILD_TIMEOUT, BuildRepository, BuildSummary, Builder, BuiltStore,
+    BUILD_RETRY, BUILD_TIMEOUT, BUILT_FORMATS, BuildRepository, BuildSummary, Builder, BuiltStore,
     MAX_BUILDS_PER_ROUND, MAX_INPUT_SIZE, PruneBuilt,
 };
 pub use events::EventBus;

@@ -18,8 +18,10 @@ pub mod extract;
 pub mod fdroid;
 mod meta;
 mod output;
+pub mod recipe_layout;
 pub mod rpm;
 pub mod rpm_repo;
+pub mod rpm_writer;
 
 pub use error::FormatError;
 pub use meta::{

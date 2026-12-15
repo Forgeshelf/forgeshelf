@@ -227,6 +227,12 @@ mod tests {
             }],
             depends: vec![],
             conflicts: vec![],
+            rpm_requires: vec![],
+            rpm_conflicts: vec![],
+            user: None,
+            service: None,
+            directories: vec![],
+            files: vec![],
         };
         let data = release_data(
             ForgeRelease {
