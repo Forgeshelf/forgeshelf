@@ -81,7 +81,7 @@ describe('ForgeshelfClient', () => {
 
   it('manages the recipe of a source', async () => {
     const recipe = { packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] };
-    const stored = { ...recipe, revision: 1, updatedAt: '2026-12-14T00:00:00Z' };
+    const stored = { ...recipe, revision: 1, updatedAt: '2026-12-14T00:00:00Z', editable: true, warnings: [] };
     const fetchImpl = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse(stored))
@@ -98,6 +98,64 @@ describe('ForgeshelfClient', () => {
       ['PUT', '/api/v1/sources/a%2Fb/recipe', JSON.stringify(recipe)],
       ['GET', '/api/v1/sources/a%2Fb/recipe', undefined],
       ['DELETE', '/api/v1/sources/a%2Fb/recipe', undefined],
+    ]);
+  });
+
+  it('reads the recipe access, previews a recipe and reports its validation error', async () => {
+    const recipe = { packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] };
+    const preview = {
+      recipe,
+      tag: 'v1.0.0',
+      preview: { architecture: 'amd64', files: [], debControl: 'Package: tool', debScripts: [], rpm: {}, rpmScripts: [] },
+      warnings: [
+        { code: 'distributionPackage', name: 'tool' },
+        { code: 'otherSources', name: 'tool', sources: ['acme/a'], hidden: 2 },
+      ],
+    };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ editable: true }))
+      .mockResolvedValueOnce(jsonResponse(preview))
+      .mockResolvedValueOnce(jsonResponse({ error: 'packageName must not be empty' }, 400));
+    const client = new ForgeshelfClient({ fetchImpl });
+
+    await expect(client.getRecipeAccess('a/b')).resolves.toEqual({ editable: true });
+    await expect(client.previewRecipe('a/b', recipe)).resolves.toEqual(preview);
+    const error = await client.previewRecipe('a/b', { ...recipe, packageName: '' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HttpError);
+    expect((error as HttpError).status).toBe(400);
+    expect((error as HttpError).serverMessage).toBe('packageName must not be empty');
+
+    const calls = fetchImpl.mock.calls.map(([url, init]) => [init.method ?? 'GET', url, init.body]);
+    expect(calls).toEqual([
+      ['GET', '/api/v1/sources/a%2Fb/recipe/access', undefined],
+      ['POST', '/api/v1/sources/a%2Fb/recipe/preview', JSON.stringify(recipe)],
+      ['POST', '/api/v1/sources/a%2Fb/recipe/preview', JSON.stringify({ ...recipe, packageName: '' })],
+    ]);
+  });
+
+  it('lists the builds of a source and retries the failed ones', async () => {
+    const builds = [
+      { releaseId: 'r1', tag: 'v1', architecture: 'amd64', format: 'deb', input: 'tool.tar.gz', status: 'built', name: 'tool_1-1_amd64.deb' },
+      { releaseId: 'r1', tag: 'v1', architecture: '', format: null, input: null, status: 'skipped', reason: { code: 'versionAgain', version: '1.0', newer: 'v1.0' } },
+    ];
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(builds))
+      .mockResolvedValueOnce(jsonResponse({ retried: 2 }, 202))
+      .mockResolvedValueOnce(jsonResponse({ error: 'packages are not built by this server' }, 503));
+    const client = new ForgeshelfClient({ fetchImpl });
+
+    await expect(client.listBuilds('a/b')).resolves.toEqual(builds);
+    await expect(client.retryBuilds('a/b')).resolves.toEqual({ retried: 2 });
+    const error = await client.listBuilds('a/b').catch((e: unknown) => e);
+    expect((error as HttpError).status).toBe(503);
+
+    const calls = fetchImpl.mock.calls.map(([url, init]) => [init.method ?? 'GET', url]);
+    expect(calls).toEqual([
+      ['GET', '/api/v1/sources/a%2Fb/builds'],
+      ['POST', '/api/v1/sources/a%2Fb/builds/retry'],
+      ['GET', '/api/v1/sources/a%2Fb/builds'],
     ]);
   });
 

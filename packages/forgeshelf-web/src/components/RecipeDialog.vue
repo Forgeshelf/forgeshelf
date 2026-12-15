@@ -1,0 +1,709 @@
+<script setup lang="ts">
+import type { Recipe, RecipePreviewResult, RecipeService } from '@forgeshelf/client';
+import { computed, reactive, ref, toRaw, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+
+import { client } from '@/services/client';
+import { errorMessage } from '@/services/errors';
+import { warningText } from '@/services/recipe';
+
+const props = defineProps<{
+  sourceId: string;
+  /** Recipe being edited; null to create one. */
+  recipe: Recipe | null;
+  /** Error returned by the server for the last submission. */
+  error: string | null;
+  saving: boolean;
+}>();
+const open = defineModel<boolean>({ required: true });
+const emit = defineEmits<{ submit: [recipe: Recipe] }>();
+const { t, locale } = useI18n();
+
+const RESTARTS: NonNullable<RecipeService['restart']>[] = ['no', 'on-failure', 'always'];
+
+interface AssetRow {
+  pattern: string;
+  architecture: string;
+}
+interface DirectoryRow {
+  path: string;
+  mode: string;
+}
+interface FileRow {
+  source: string;
+  destination: string;
+  mode: string;
+  config: boolean;
+}
+
+const form = reactive({
+  packageName: '',
+  description: '',
+  license: '',
+  homepage: '',
+  maintainer: '',
+  binaryName: '',
+  binaryPath: '',
+  assets: [] as AssetRow[],
+  depends: '',
+  conflicts: '',
+  rpmRequires: '',
+  rpmConflicts: '',
+  withUser: false,
+  userName: '',
+  userHome: '',
+  withService: false,
+  arguments: '',
+  environmentFile: '',
+  workingDirectory: '',
+  restart: 'on-failure' as NonNullable<RecipeService['restart']>,
+  enable: false,
+  restartOnUpgrade: true,
+  directories: [] as DirectoryRow[],
+  files: [] as FileRow[],
+});
+
+const tab = ref<'edit' | 'preview'>('edit');
+/** Only the latest preview request may show its answer. */
+let previewRequest = 0;
+/** Rows the user edited: only theirs show errors, not a new row's default. */
+const touched = reactive(new Set<object>());
+function touch(row: object) {
+  touched.add(toRaw(row));
+}
+const preview = ref<RecipePreviewResult | null>(null);
+const previewing = ref(false);
+const previewError = ref<string | null>(null);
+
+watch(
+  open,
+  (isOpen) => {
+    if (!isOpen) return;
+    const r = props.recipe;
+    Object.assign(form, {
+      packageName: r?.packageName ?? '',
+      description: r?.description ?? '',
+      license: r?.license ?? '',
+      homepage: r?.homepage ?? '',
+      maintainer: r?.maintainer ?? '',
+      binaryName: r?.binaryName ?? '',
+      binaryPath: r?.binaryPath ?? '',
+      assets: r?.assets.map((a) => ({ ...a })) ?? [{ pattern: '', architecture: 'amd64' }],
+      depends: (r?.depends ?? []).join('\n'),
+      conflicts: (r?.conflicts ?? []).join('\n'),
+      rpmRequires: (r?.rpmRequires ?? []).join('\n'),
+      rpmConflicts: (r?.rpmConflicts ?? []).join('\n'),
+      withUser: !!r?.user,
+      userName: r?.user?.name ?? '',
+      userHome: r?.user?.home ?? '',
+      withService: !!r?.service,
+      arguments: (r?.service?.arguments ?? []).join('\n'),
+      environmentFile: r?.service?.environmentFile ?? '',
+      workingDirectory: r?.service?.workingDirectory ?? '',
+      restart: r?.service?.restart ?? 'on-failure',
+      enable: r?.service?.enable ?? false,
+      restartOnUpgrade: r?.service?.restartOnUpgrade ?? true,
+      directories: (r?.directories ?? []).map((d) => ({ path: d.path, mode: d.mode ?? '' })),
+      files: (r?.files ?? []).map((f) => ({
+        source: f.source,
+        destination: f.destination,
+        mode: f.mode ?? '',
+        config: f.config ?? false,
+      })),
+    });
+    touched.clear();
+    previewRequest += 1;
+    previewing.value = false;
+    tab.value = 'edit';
+    preview.value = null;
+    previewError.value = null;
+  },
+  { immediate: true }
+);
+
+/** A trimmed value, or nothing when empty. */
+function text(value: string): string | undefined {
+  return value.trim() || undefined;
+}
+
+/** Entries separated by commas or lines. */
+function list(value: string, separator: RegExp = /[\n,]/): string[] {
+  return value
+    .split(separator)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+/** A row the user left empty: ignored. */
+const blank = (...values: string[]) => values.every((v) => !v.trim());
+
+/** Fields of half-filled rows, flagged rather than dropped on save. */
+const missing = computed(() => ({
+  assets: form.assets.map((a) => ({
+    pattern: !a.pattern.trim() && !blank(a.architecture),
+    architecture: !a.architecture.trim() && !blank(a.pattern),
+  })),
+  directories: form.directories.map((d) => ({ path: !d.path.trim() && !blank(d.mode) })),
+  files: form.files.map((f) => {
+    const partial = !blank(f.source, f.destination, f.mode);
+    return { source: partial && !f.source.trim(), destination: partial && !f.destination.trim() };
+  }),
+}));
+const incomplete = computed(() =>
+  [...missing.value.assets, ...missing.value.directories, ...missing.value.files].some((row) =>
+    Object.values(row).some(Boolean)
+  )
+);
+/** Error message of a field left empty in a half-filled row the user edited. */
+const required = (isMissing: boolean | undefined, row: object) =>
+  isMissing && touched.has(toRaw(row)) ? [t('recipe.required')] : [];
+
+const valid = computed(
+  () =>
+    form.packageName.trim().length > 0 &&
+    form.assets.some((a) => !blank(a.pattern, a.architecture)) &&
+    !incomplete.value &&
+    (!form.withUser || form.userName.trim().length > 0)
+);
+
+/** The recipe as the form describes it, without empty fields. */
+function toRecipe(): Recipe {
+  const recipe: Recipe = {
+    packageName: form.packageName.trim(),
+    description: text(form.description),
+    license: text(form.license),
+    homepage: text(form.homepage),
+    maintainer: text(form.maintainer),
+    binaryName: text(form.binaryName),
+    binaryPath: text(form.binaryPath),
+    assets: form.assets
+      .filter((a) => !blank(a.pattern, a.architecture))
+      .map((a) => ({ pattern: a.pattern.trim(), architecture: a.architecture.trim() })),
+  };
+  const relations = ['depends', 'conflicts', 'rpmRequires', 'rpmConflicts'] as const;
+  for (const key of relations) {
+    const entries = list(form[key]);
+    if (entries.length) recipe[key] = entries;
+  }
+  if (form.withUser) recipe.user = { name: form.userName.trim(), home: text(form.userHome) };
+  if (form.withService) {
+    const args = list(form.arguments, /\n/);
+    recipe.service = {
+      arguments: args.length ? args : undefined,
+      environmentFile: text(form.environmentFile),
+      workingDirectory: text(form.workingDirectory),
+      restart: form.restart,
+      enable: form.enable,
+      restartOnUpgrade: form.restartOnUpgrade,
+    };
+  }
+  const directories = form.directories
+    .filter((d) => !blank(d.path, d.mode))
+    .map((d) => ({ path: d.path.trim(), mode: text(d.mode) }));
+  if (directories.length) recipe.directories = directories;
+  const files = form.files
+    .filter((f) => !blank(f.source, f.destination, f.mode))
+    .map((f) => ({ source: f.source.trim(), destination: f.destination.trim(), mode: text(f.mode), config: f.config }));
+  if (files.length) recipe.files = files;
+  return recipe;
+}
+
+async function runPreview() {
+  const request = ++previewRequest;
+  previewing.value = true;
+  previewError.value = null;
+  try {
+    const result = await client.previewRecipe(props.sourceId, toRecipe());
+    if (request !== previewRequest) return;
+    preview.value = result;
+  } catch (e) {
+    if (request !== previewRequest) return;
+    preview.value = null;
+    previewError.value = errorMessage(e, t);
+  } finally {
+    if (request === previewRequest) previewing.value = false;
+  }
+}
+
+watch(tab, (value) => {
+  if (value === 'preview') return void runPreview();
+  // Back to the form: a preview still on its way is outdated, and the
+  // error was about what is being changed.
+  previewRequest += 1;
+  previewing.value = false;
+  previewError.value = null;
+});
+// A changed form makes the last preview error stale.
+watch(
+  form,
+  () => {
+    previewError.value = null;
+  },
+  { deep: true }
+);
+
+/** Files the server writes itself: unit, sysusers, tmpfiles, copyright. */
+const generated = computed(() => preview.value?.preview.files.filter((f) => f.origin === 'generated' && f.content) ?? []);
+
+const scripts = computed(() => {
+  const p = preview.value?.preview;
+  if (!p) return [];
+  return [
+    ...p.debScripts.map((s) => ({ title: `Debian · ${s.name}`, body: s.body })),
+    ...p.rpmScripts.map((s) => ({ title: `RPM · ${s.name}`, body: s.body })),
+  ];
+});
+
+const rpmRows = computed(() => {
+  const rpm = preview.value?.preview.rpm;
+  if (!rpm) return [];
+  return [
+    { label: t('recipe.preview.rpmName'), value: rpm.name },
+    { label: t('recipe.preview.rpmVersion'), value: `${rpm.version}-${rpm.release}` },
+    { label: t('recipe.preview.rpmArchitecture'), value: rpm.architecture ?? t('recipe.preview.noRpmArchitecture') },
+    { label: t('recipe.license'), value: rpm.license },
+    { label: t('recipe.preview.rpmSummary'), value: rpm.summary },
+    { label: t('recipe.preview.rpmPackager'), value: rpm.packager },
+    { label: t('recipe.rpmRequires'), value: rpm.requires.join(', ') || '—' },
+    { label: t('recipe.rpmConflicts'), value: rpm.conflicts.join(', ') || '—' },
+  ];
+});
+
+function submit() {
+  if (valid.value) emit('submit', toRecipe());
+}
+</script>
+
+<template>
+  <v-dialog v-model="open" max-width="900" scrollable>
+    <v-card :title="recipe ? t('recipe.edit') : t('recipe.create')">
+      <v-tabs v-model="tab" color="accent" class="px-4">
+        <v-tab value="edit" data-test="recipe-tab-edit">{{ t('recipe.tabEdit') }}</v-tab>
+        <v-tab value="preview" :disabled="!valid" data-test="recipe-tab-preview">{{ t('recipe.tabPreview') }}</v-tab>
+      </v-tabs>
+      <v-divider />
+      <!-- Room for the floating label of the first field. -->
+      <v-card-text class="pt-4">
+        <v-alert
+          v-if="error || previewError"
+          type="error"
+          variant="tonal"
+          density="compact"
+          class="mb-4"
+          data-test="recipe-error"
+        >
+          {{ error || previewError }}
+        </v-alert>
+
+        <v-form v-show="tab === 'edit'" id="recipe-form" @submit.prevent="submit">
+          <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t('recipe.package') }}</h3>
+          <v-row dense>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.packageName"
+                :label="t('recipe.packageName')"
+                :hint="t('recipe.packageNameHint')"
+                persistent-hint
+                variant="outlined"
+                density="comfortable"
+                autofocus
+                data-test="recipe-package-name"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field v-model="form.license" :label="t('recipe.license')" placeholder="MIT" variant="outlined" density="comfortable" data-test="recipe-license" />
+            </v-col>
+            <v-col cols="12">
+              <v-textarea
+                v-model="form.description"
+                :label="t('recipe.description')"
+                :hint="t('recipe.descriptionHint')"
+                persistent-hint
+                rows="2"
+                auto-grow
+                variant="outlined"
+                density="comfortable"
+                data-test="recipe-description"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field v-model="form.homepage" :label="t('recipe.homepage')" variant="outlined" density="comfortable" data-test="recipe-homepage" />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.maintainer"
+                :label="t('recipe.maintainer')"
+                :hint="t('recipe.maintainerHint')"
+                persistent-hint
+                variant="outlined"
+                density="comfortable"
+                data-test="recipe-maintainer"
+              />
+            </v-col>
+          </v-row>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4 mb-2">{{ t('recipe.binary') }}</h3>
+          <v-row dense>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.binaryName"
+                :label="t('recipe.binaryName')"
+                :hint="t('recipe.binaryNameHint')"
+                persistent-hint
+                variant="outlined"
+                density="comfortable"
+                data-test="recipe-binary-name"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.binaryPath"
+                :label="t('recipe.binaryPath')"
+                :hint="t('recipe.binaryPathHint')"
+                persistent-hint
+                placeholder="tool-*/tool"
+                variant="outlined"
+                density="comfortable"
+                data-test="recipe-binary-path"
+              />
+            </v-col>
+          </v-row>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.assets') }}</h3>
+          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.assetsHint') }}</p>
+          <v-row v-for="(a, i) in form.assets" :key="i" dense align="center">
+            <v-col cols="12" sm="7">
+              <v-text-field
+                v-model="a.pattern"
+                @update:model-value="touch(a)"
+                :label="t('recipe.pattern')"
+                placeholder="linux_amd64\.tar\.gz$"
+                variant="outlined"
+                density="comfortable"
+                hide-details="auto"
+                :error-messages="required(missing.assets[i]?.pattern, a)"
+                :data-test="`recipe-asset-pattern-${i}`"
+              />
+            </v-col>
+            <v-col cols="10" sm="4">
+              <v-text-field
+                v-model="a.architecture"
+                @update:model-value="touch(a)"
+                :label="t('recipe.architecture')"
+                placeholder="amd64"
+                variant="outlined"
+                density="comfortable"
+                hide-details="auto"
+                :error-messages="required(missing.assets[i]?.architecture, a)"
+                :data-test="`recipe-asset-arch-${i}`"
+              />
+            </v-col>
+            <v-col cols="2" sm="1" class="text-end">
+              <v-btn
+                icon="mdi-close"
+                size="small"
+                variant="text"
+                :disabled="form.assets.length === 1"
+                :aria-label="t('recipe.removeRow')"
+                :data-test="`remove-asset-${i}`"
+                @click="form.assets.splice(i, 1)"
+              />
+            </v-col>
+          </v-row>
+          <v-btn
+            variant="text"
+            size="small"
+            prepend-icon="mdi-plus"
+            class="mt-1"
+            data-test="add-asset"
+            @click="form.assets.push({ pattern: '', architecture: '' })"
+          >
+            {{ t('recipe.addAsset') }}
+          </v-btn>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.relations') }}</h3>
+          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.relationsHint') }}</p>
+          <v-row dense>
+            <v-col v-for="key in ['depends', 'conflicts', 'rpmRequires', 'rpmConflicts'] as const" :key="key" cols="12" sm="6">
+              <v-textarea
+                v-model="form[key]"
+                :label="t(`recipe.${key}`)"
+                rows="2"
+                auto-grow
+                variant="outlined"
+                density="comfortable"
+                hide-details
+                :data-test="`recipe-${key}`"
+              />
+            </v-col>
+          </v-row>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.user') }}</h3>
+          <v-switch v-model="form.withUser" :label="t('recipe.withUser')" color="accent" inset hide-details data-test="recipe-user" />
+          <v-row v-if="form.withUser" dense>
+            <v-col cols="12" sm="6">
+              <v-text-field v-model="form.userName" :label="t('recipe.userName')" variant="outlined" density="comfortable" data-test="recipe-user-name" />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.userHome"
+                :label="t('recipe.userHome')"
+                :hint="t('recipe.userHomeHint')"
+                persistent-hint
+                variant="outlined"
+                density="comfortable"
+                data-test="recipe-user-home"
+              />
+            </v-col>
+          </v-row>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.service') }}</h3>
+          <v-switch v-model="form.withService" :label="t('recipe.withService')" color="accent" inset hide-details data-test="recipe-service" />
+          <template v-if="form.withService">
+            <p v-if="!form.withUser" class="text-body-2 text-warning mb-2">{{ t('recipe.serviceNeedsUser') }}</p>
+            <v-row dense>
+              <v-col cols="12">
+                <v-textarea
+                  v-model="form.arguments"
+                  :label="t('recipe.arguments')"
+                  :hint="t('recipe.argumentsHint')"
+                  persistent-hint
+                  rows="2"
+                  auto-grow
+                  variant="outlined"
+                  density="comfortable"
+                  data-test="recipe-arguments"
+                />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-text-field
+                  v-model="form.environmentFile"
+                  :label="t('recipe.environmentFile')"
+                  placeholder="/etc/default/tool"
+                  variant="outlined"
+                  density="comfortable"
+                  data-test="recipe-environment-file"
+                />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-text-field
+                  v-model="form.workingDirectory"
+                  :label="t('recipe.workingDirectory')"
+                  variant="outlined"
+                  density="comfortable"
+                  data-test="recipe-working-directory"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-select
+                  v-model="form.restart"
+                  :items="RESTARTS.map((r) => ({ value: r, title: t(`recipe.restartValue.${r}`) }))"
+                  :label="t('recipe.restart')"
+                  variant="outlined"
+                  density="comfortable"
+                  data-test="recipe-restart"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-checkbox v-model="form.enable" :label="t('recipe.enable')" color="accent" hide-details data-test="recipe-enable" />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-checkbox
+                  v-model="form.restartOnUpgrade"
+                  :label="t('recipe.restartOnUpgrade')"
+                  color="accent"
+                  hide-details
+                  data-test="recipe-restart-on-upgrade"
+                />
+              </v-col>
+            </v-row>
+          </template>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.directories') }}</h3>
+          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.directoriesHint') }}</p>
+          <v-row v-for="(d, i) in form.directories" :key="i" dense align="center">
+            <v-col cols="12" sm="8">
+              <v-text-field
+                v-model="d.path"
+                @update:model-value="touch(d)"
+                :label="t('recipe.path')"
+                placeholder="/var/lib/tool"
+                variant="outlined"
+                density="comfortable"
+                hide-details="auto"
+                :error-messages="required(missing.directories[i]?.path, d)"
+                :data-test="`recipe-directory-path-${i}`"
+              />
+            </v-col>
+            <v-col cols="10" sm="3">
+              <v-text-field v-model="d.mode"
+                @update:model-value="touch(d)" :label="t('recipe.mode')" placeholder="0750" variant="outlined" density="comfortable" hide-details />
+            </v-col>
+            <v-col cols="2" sm="1" class="text-end">
+              <v-btn icon="mdi-close" size="small" variant="text" :aria-label="t('recipe.removeRow')" @click="form.directories.splice(i, 1)" />
+            </v-col>
+          </v-row>
+          <v-btn
+            variant="text"
+            size="small"
+            prepend-icon="mdi-plus"
+            data-test="add-directory"
+            @click="form.directories.push({ path: '', mode: '' })"
+          >
+            {{ t('recipe.addDirectory') }}
+          </v-btn>
+
+          <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.files') }}</h3>
+          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.filesHint') }}</p>
+          <v-row v-for="(f, i) in form.files" :key="i" dense align="center">
+            <v-col cols="12" sm="4">
+              <v-text-field
+                v-model="f.source"
+                @update:model-value="touch(f)"
+                :label="t('recipe.fileSource')"
+                placeholder="tool-*/LICENSE"
+                variant="outlined"
+                density="comfortable"
+                hide-details="auto"
+                :error-messages="required(missing.files[i]?.source, f)"
+                :data-test="`recipe-file-source-${i}`"
+              />
+            </v-col>
+            <v-col cols="12" sm="4">
+              <v-text-field
+                v-model="f.destination"
+                @update:model-value="touch(f)"
+                :label="t('recipe.fileDestination')"
+                variant="outlined"
+                density="comfortable"
+                hide-details="auto"
+                :error-messages="required(missing.files[i]?.destination, f)"
+                :data-test="`recipe-file-destination-${i}`"
+              />
+            </v-col>
+            <v-col cols="5" sm="2">
+              <v-text-field v-model="f.mode"
+                @update:model-value="touch(f)" :label="t('recipe.mode')" placeholder="0644" variant="outlined" density="comfortable" hide-details />
+            </v-col>
+            <v-col cols="5" sm="1">
+              <v-checkbox v-model="f.config" :label="t('recipe.config')" color="accent" density="compact" hide-details />
+            </v-col>
+            <v-col cols="2" sm="1" class="text-end">
+              <v-btn icon="mdi-close" size="small" variant="text" :aria-label="t('recipe.removeRow')" @click="form.files.splice(i, 1)" />
+            </v-col>
+          </v-row>
+          <v-btn
+            variant="text"
+            size="small"
+            prepend-icon="mdi-plus"
+            data-test="add-file"
+            @click="form.files.push({ source: '', destination: '', mode: '', config: false })"
+          >
+            {{ t('recipe.addFile') }}
+          </v-btn>
+        </v-form>
+
+        <div v-if="tab === 'preview'" data-test="recipe-preview">
+          <v-progress-linear v-if="previewing" indeterminate color="accent" class="mb-4" />
+          <template v-if="preview">
+            <p class="text-body-2 text-medium-emphasis mb-4">
+              {{
+                preview.tag
+                  ? t('recipe.preview.fromTag', { tag: preview.tag, arch: preview.preview.architecture })
+                  : t('recipe.preview.noTag', { arch: preview.preview.architecture })
+              }}
+            </p>
+            <v-alert v-if="preview.warnings.length" type="warning" variant="tonal" density="compact" class="mb-4" data-test="preview-warnings">
+              <div v-for="(w, i) in preview.warnings" :key="i">{{ warningText(w, t, locale) }}</div>
+            </v-alert>
+
+            <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t('recipe.preview.files') }}</h3>
+            <v-table density="compact" class="mb-4" data-test="preview-files">
+              <thead>
+                <tr>
+                  <th>{{ t('recipe.path') }}</th>
+                  <th>{{ t('recipe.mode') }}</th>
+                  <th>{{ t('recipe.preview.origin') }}</th>
+                  <th>{{ t('recipe.config') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="f in preview.preview.files" :key="f.path">
+                  <td><code class="text-body-2">{{ f.path }}</code></td>
+                  <td><code class="text-body-2">{{ f.mode }}</code></td>
+                  <td class="text-body-2">
+                    {{ t(`recipe.origin.${f.origin}`) }}
+                    <span v-if="f.source" class="text-medium-emphasis">({{ f.source }})</span>
+                  </td>
+                  <td>
+                    <v-icon v-if="f.config" icon="mdi-check" size="small" :aria-label="t('detail.yes')" />
+                  </td>
+                </tr>
+              </tbody>
+            </v-table>
+
+            <template v-if="generated.length">
+              <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t('recipe.preview.generated') }}</h3>
+              <div v-for="f in generated" :key="f.path" class="mb-4" data-test="preview-generated">
+                <div class="text-body-2 font-weight-medium mb-1"><code>{{ f.path }}</code></div>
+                <pre class="recipe-code">{{ f.content }}</pre>
+              </div>
+            </template>
+
+            <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t('recipe.preview.debControl') }}</h3>
+            <pre class="recipe-code mb-4" data-test="preview-control">{{ preview.preview.debControl }}</pre>
+
+            <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t('recipe.preview.rpm') }}</h3>
+            <v-table density="compact" class="mb-4" data-test="preview-rpm">
+              <tbody>
+                <tr v-for="row in rpmRows" :key="row.label">
+                  <td class="text-medium-emphasis text-body-2">{{ row.label }}</td>
+                  <td class="text-body-2">{{ row.value }}</td>
+                </tr>
+              </tbody>
+            </v-table>
+
+            <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t('recipe.preview.scripts') }}</h3>
+            <p v-if="scripts.length === 0" class="text-body-2 text-medium-emphasis">{{ t('recipe.preview.noScripts') }}</p>
+            <v-expansion-panels v-else variant="accordion" multiple data-test="preview-scripts">
+              <v-expansion-panel v-for="s in scripts" :key="s.title" :title="s.title">
+                <v-expansion-panel-text>
+                  <pre class="recipe-code">{{ s.body }}</pre>
+                </v-expansion-panel-text>
+              </v-expansion-panel>
+            </v-expansion-panels>
+          </template>
+        </div>
+      </v-card-text>
+      <v-card-actions>
+        <v-spacer />
+        <v-btn variant="text" @click="open = false">{{ t('common.cancel') }}</v-btn>
+        <v-btn variant="outlined" :disabled="!valid" :loading="previewing" data-test="preview-recipe" @click="tab === 'preview' ? runPreview() : (tab = 'preview')">
+          {{ t('recipe.tabPreview') }}
+        </v-btn>
+        <v-btn
+          color="accent"
+          variant="flat"
+          :disabled="!valid"
+          :loading="saving"
+          data-test="save-recipe"
+          @click="submit"
+        >
+          {{ t('common.save') }}
+        </v-btn>
+      </v-card-actions>
+    </v-card>
+  </v-dialog>
+</template>
+
+<style scoped>
+.recipe-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+</style>

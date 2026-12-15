@@ -3,6 +3,7 @@ import type { ForgeInfo, IndexStatus, Release, Shelf, Source, SourceInput } from
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import RecipeCard from '@/components/RecipeCard.vue';
 import SourceDialog from '@/components/SourceDialog.vue';
 import HintText from '@/components/HintText.vue';
 import { client } from '@/services/client';
@@ -291,6 +292,8 @@ function rules(s: Source): { label: string; value: string }[] {
         </v-card>
       </v-col>
     </v-row>
+
+    <RecipeCard :source-id="source.id" @notify="notify" />
 
     <template v-if="ownShelves.length">
       <h2 class="text-h6 mt-6 mb-1">{{ t('shelves.ownRepositories') }}</h2>

@@ -69,21 +69,33 @@ test('a source opens on its detail page', async ({ page }) => {
 });
 
 test('the dashboard counts the sources and links to them', async ({ page }) => {
+  const repo = `dash-${Date.now()}`;
   await signIn(page);
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   await expect(page.getByTestId('no-activity')).toBeVisible();
-  const before = Number(await page.getByTestId('kpi-sources').locator('.v-card-title').innerText());
 
   await page.goto('/sources');
   await page.getByTestId('add-source').click();
-  await page.getByTestId('repository').locator('input').fill(`example/dash-${Date.now()}`);
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
   await page.getByTestId('save-source').click();
   await expect(page.getByTestId('snackbar')).toContainText('added');
+  // The Sources page has read its list again: its request is over.
+  await expect(page.getByRole('row', { name: new RegExp(`example/${repo}`) })).toBeVisible();
 
-  await page.getByRole('link', { name: 'Dashboard' }).click();
-  // Other tests add sources in parallel: at least one more.
-  const count = page.getByTestId('kpi-sources').locator('.v-card-title');
-  await expect.poll(async () => Number(await count.innerText())).toBeGreaterThan(before);
+  // Other tests add and delete sources in parallel: the count is the one of
+  // the list the dashboard read, which holds the new source.
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === '/api/v1/sources' &&
+        new URL(page.url()).pathname === '/'
+    ),
+    page.getByRole('link', { name: 'Dashboard' }).click(),
+  ]);
+  const sources = (await response.json()) as { repo: string }[];
+  expect(sources.map((s) => s.repo)).toContain(repo);
+  await expect(page.getByTestId('kpi-sources').locator('.v-card-title')).toHaveText(String(sources.length));
 });
 
 test('adding a source suggests repositories and previews their packages', async ({ page }) => {
