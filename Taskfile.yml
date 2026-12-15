@@ -171,6 +171,16 @@ tasks:
     cmds:
       - "bun scripts/client-e2e.ts"
 
+  test:recipes:
+    desc: "Paquets construits par une recette (fzf) installés par apt (Debian 13, Ubuntu 24.04) et dnf (Fedora 45) : binaire, utilisateur, répertoire, unit (podman, réseau)"
+    cmds:
+      - "bun scripts/recipe-e2e.ts"
+
+  distro:packages:
+    desc: "Regénère la liste des paquets des distributions (avertissements des recettes) depuis Debian, Ubuntu, popcon et Fedora (podman, réseau)"
+    cmds:
+      - "scripts/distro-packages.sh"
+
   test:oidc:
     desc: "Connexion OIDC de bout en bout contre un vrai Dex (podman)"
     cmds:
