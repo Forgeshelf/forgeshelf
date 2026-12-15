@@ -8,8 +8,8 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly, for advisories published since the last change.
-    - cron: "17 4 * * 1"
+    # Daily, for advisories published since the last change.
+    - cron: "17 4 * * *"
 
 permissions:
   contents: "read"
@@ -80,10 +80,36 @@ jobs:
       - name: "task test:rust:pg"
         run: "devbox run -- task test:rust:pg"
 
-  audit:
+  # Pull requests fail only on advisories their base does not have: an
+  # advisory on a dependency main already has is main's to fix (a tracking
+  # issue, Renovate's security update), not every pull request's.
+  audit-pr:
     name: "Audit"
+    if: "github.event_name == 'pull_request'"
     runs-on: "ubuntu-26.04"
     timeout-minutes: 20
+    steps:
+      - uses: "actions/checkout@v7"
+        with:
+          fetch-depth: 0
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      - name: "task audit:new"
+        run: "devbox run -- task audit:new BASE=origin/${{ github.base_ref }}"
+
+  # main, daily and on every push: every advisory counts. One open issue
+  # (label `audit`) tracks a red audit, updated while it lasts and closed
+  # once it is green again.
+  audit:
+    name: "Audit"
+    if: "github.event_name != 'pull_request'"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 20
+    permissions:
+      contents: "read"
+      issues: "write"
     steps:
       - uses: "actions/checkout@v7"
       - uses: "jetify-com/devbox-install-action@v0.16.0"
@@ -91,4 +117,24 @@ jobs:
           enable-cache: "true"
           devbox-version: "${{ env.DEVBOX_VERSION }}"
       - name: "task audit"
-        run: "devbox run -- task audit"
+        id: "audit"
+        run: "devbox run -- task audit -- --report audit-report.md"
+      - name: "Tracking issue"
+        if: "always() && github.ref == 'refs/heads/main' && (steps.audit.outcome == 'success' || steps.audit.outcome == 'failure')"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          OUTCOME: "${{ steps.audit.outcome }}"
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          gh label create audit --color B60205 --description "Dependency audit failing on main" --force >/dev/null
+          issue=$(gh issue list --label audit --state open --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = "failure" ]; then
+            body=$(printf 'The dependency audit fails on `main` ([run](%s)).\n\n%s\n\nFix: update the dependency (Renovate opens security updates), or add the advisory with its reason to `.cargo/audit.toml` / `scripts/audit.ts` if it does not apply.\n' "$RUN_URL" "$(cat audit-report.md)")
+            if [ -n "$issue" ]; then
+              gh issue edit "$issue" --body "$body" >/dev/null
+            else
+              gh issue create --title "Dependency audit fails on main" --label audit --body "$body" >/dev/null
+            fi
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "The audit passes again ([run]($RUN_URL))." >/dev/null
+          fi

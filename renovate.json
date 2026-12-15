@@ -4,6 +4,11 @@
     "github>plopoyop/renovate-config",
     ":maintainLockFilesMonthly"
   ],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "description": "Security updates, from GitHub and OSV advisories: at once, whatever the schedule",
+    "labels": ["security"]
+  },
   "packageRules": [
     {
       "description": "Rust toolchain: the devbox packages and the builder image move together",
