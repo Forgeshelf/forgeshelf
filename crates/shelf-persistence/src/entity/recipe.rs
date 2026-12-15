@@ -10,6 +10,8 @@ pub struct Model {
     pub recipe: Json,
     pub revision: i32,
     pub updated_at: DateTimeUtc,
+    /// Removed; kept for its revision.
+    pub deleted_at: Option<DateTimeUtc>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

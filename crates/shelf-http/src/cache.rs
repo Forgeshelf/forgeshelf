@@ -191,6 +191,11 @@ impl PackageCache {
         self.serve_range(asset, 0..asset.size).await
     }
 
+    /// Delete a stored file outside the cache index (a built package).
+    pub async fn delete_stored(&self, key: &str) -> Result<(), CacheError> {
+        Ok(self.store.delete(key).await?)
+    }
+
     /// When `asset` entered the cache, if it is there (no side effect).
     pub async fn cached_at(
         &self,

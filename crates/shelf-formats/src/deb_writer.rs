@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use shelf_core::recipe::Recipe;
 
+use crate::FormatError;
 use crate::output::gzip;
 
 /// A file installed by the package.
@@ -41,7 +42,7 @@ fn control_text(fields: &[(&str, String)]) -> String {
     out
 }
 
-fn tar_header(path: &str, kind: tar::EntryType, mode: u32, size: u64, mtime: u64) -> tar::Header {
+fn tar_header(kind: tar::EntryType, mode: u32, size: u64, mtime: u64) -> tar::Header {
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(kind);
     header.set_mode(mode);
@@ -51,55 +52,41 @@ fn tar_header(path: &str, kind: tar::EntryType, mode: u32, size: u64, mtime: u64
     header.set_groupname("root").expect("short name");
     header.set_mtime(mtime);
     header.set_size(size);
-    // Paths are ASCII and short: a recipe validates them.
-    header.set_path(path).expect("valid path");
-    header.set_cksum();
     header
 }
 
-/// A tar archive of `files` under `./`, with every parent directory.
-fn tar(files: &[DebFile], mtime: u64) -> Vec<u8> {
+/// A tar archive of `files`, relative to `./`, with every parent directory. Paths
+/// longer than a tar header holds get a GNU long name entry, as dpkg reads.
+fn tar_into<W: std::io::Write>(out: W, files: &[DebFile], mtime: u64) -> std::io::Result<W> {
     let dirs: BTreeSet<String> = files
         .iter()
         .flat_map(|f| std::path::Path::new(&f.path).ancestors().skip(1))
         .map(|d| d.to_string_lossy().trim_start_matches('/').to_owned())
         .filter(|d| !d.is_empty())
         .collect();
-    let mut builder = tar::Builder::new(Vec::new());
-    let mut append = |header: tar::Header, data: &[u8]| {
-        builder.append(&header, data).expect("writing to memory");
-    };
-    append(
-        tar_header("./", tar::EntryType::Directory, 0o755, 0, mtime),
-        &[],
-    );
-    for dir in &dirs {
-        append(
-            tar_header(
-                &format!("./{dir}/"),
-                tar::EntryType::Directory,
-                0o755,
-                0,
-                mtime,
-            ),
-            &[],
-        );
+    let mut builder = tar::Builder::new(out);
+    let mut dir = tar_header(tar::EntryType::Directory, 0o755, 0, mtime);
+    builder.append_data(&mut dir, "./", std::io::empty())?;
+    for path in &dirs {
+        let mut dir = tar_header(tar::EntryType::Directory, 0o755, 0, mtime);
+        builder.append_data(&mut dir, format!("{path}/"), std::io::empty())?;
     }
     let mut sorted: Vec<&DebFile> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     for file in sorted {
-        append(
-            tar_header(
-                &format!(".{}", file.path),
-                tar::EntryType::Regular,
-                file.mode,
-                file.data.len() as u64,
-                mtime,
-            ),
-            &file.data,
+        let mut header = tar_header(
+            tar::EntryType::Regular,
+            file.mode,
+            file.data.len() as u64,
+            mtime,
         );
+        builder.append_data(
+            &mut header,
+            file.path.trim_start_matches('/'),
+            file.data.as_slice(),
+        )?;
     }
-    builder.into_inner().expect("writing to memory")
+    builder.into_inner()
 }
 
 fn ar_member(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
@@ -121,7 +108,11 @@ fn ar_member(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
 
 /// A Debian package from its control fields (without `Installed-Size`,
 /// computed here) and files.
-pub fn build_deb(fields: &[(&str, String)], files: &[DebFile], mtime: u64) -> Vec<u8> {
+pub fn build_deb(
+    fields: &[(&str, String)],
+    files: &[DebFile],
+    mtime: u64,
+) -> Result<Vec<u8>, FormatError> {
     let installed_kib: u64 = files
         .iter()
         .map(|f| (f.data.len() as u64).div_ceil(1024))
@@ -143,11 +134,24 @@ pub fn build_deb(fields: &[(&str, String)], files: &[DebFile], mtime: u64) -> Ve
     ar_member(
         &mut out,
         "control.tar.gz",
-        &gzip(&tar(&[control], mtime)),
+        &gzip(&tar_into(Vec::new(), &[control], mtime).map_err(bad_tar)?),
         mtime,
     );
-    ar_member(&mut out, "data.tar.gz", &gzip(&tar(files, mtime)), mtime);
-    out
+    // Written straight into the compressor: the binary may weigh hundreds
+    // of megabytes, an uncompressed copy is not needed. Reproducible: no
+    // name, no date in the gzip header.
+    let encoder = flate2::GzBuilder::new()
+        .mtime(0)
+        .write(Vec::new(), flate2::Compression::default());
+    let data = tar_into(encoder, files, mtime)
+        .and_then(flate2::write::GzEncoder::finish)
+        .map_err(bad_tar)?;
+    ar_member(&mut out, "data.tar.gz", &data, mtime);
+    Ok(out)
+}
+
+fn bad_tar(e: std::io::Error) -> FormatError {
+    FormatError::Invalid(format!("writing the package: {e}"))
 }
 
 /// What a recipe needs besides itself to build a package.
@@ -164,7 +168,7 @@ pub struct RecipeBuild<'a> {
 }
 
 /// The Debian package a recipe describes.
-pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Vec<u8> {
+pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> {
     let recipe = build.recipe;
     let name = &recipe.package_name;
     let mut fields: Vec<(&str, String)> = vec![
@@ -255,14 +259,19 @@ mod tests {
     }
 
     fn build() -> Vec<u8> {
+        build_with(recipe())
+    }
+
+    fn build_with(recipe: Recipe) -> Vec<u8> {
         build_recipe_deb(RecipeBuild {
-            recipe: &recipe(),
+            recipe: &recipe,
             version: "1.2.3~rc1-1",
             architecture: "amd64",
             repository: "owner/tool",
             binary: b"\x7fELF program".to_vec(),
             mtime: 1_700_000_000,
         })
+        .unwrap()
     }
 
     /// Members of an ar archive.
@@ -322,6 +331,27 @@ mod tests {
         assert_eq!(control.get("Maintainer"), Some(BUILT_MAINTAINER));
         assert_eq!(control.get("Installed-Size"), Some("2"));
         assert_eq!(control.get("Homepage"), Some("https://example.org"));
+    }
+
+    #[tokio::test]
+    async fn the_longest_names_still_build() {
+        let mut long = recipe();
+        long.package_name = format!("t{}", "o".repeat(99));
+        long.binary_name = Some("b".repeat(100));
+        let deb = build_with(long.clone());
+        let data = entries(&members(&deb)[2].1);
+        let paths: Vec<&str> = data.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert!(
+            paths.contains(&format!("usr/bin/{}", "b".repeat(100)).as_str()),
+            "{paths:?}"
+        );
+        assert!(
+            paths.contains(&format!("usr/share/doc/{}/copyright", long.package_name).as_str()),
+            "{paths:?}"
+        );
+        let size = deb.len() as u64;
+        let (meta, _) = crate::parse_package(PackageFormat::Deb, Box::new(deb), size).await;
+        assert_eq!(meta.unwrap().summary.name, long.package_name);
     }
 
     #[test]

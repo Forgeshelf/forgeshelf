@@ -74,16 +74,149 @@ fn read_limited(reader: impl Read, what: &str) -> Result<Vec<u8>, FormatError> {
     Ok(out)
 }
 
-fn decompress<'a>(kind: AssetKind, data: &'a [u8]) -> Result<Box<dyn Read + 'a>, FormatError> {
-    Ok(match kind {
-        AssetKind::Gz | AssetKind::TarGz => Box::new(flate2::read::GzDecoder::new(data)),
+/// Most bytes an asset decompresses to: beyond, it is a bomb.
+pub const MAX_DECOMPRESSED_SIZE: u64 = 2 * MAX_BINARY_SIZE;
+/// Most entries read from an archive.
+pub const MAX_ENTRIES: usize = 100_000;
+
+/// Set to stop an extraction in progress (a build that took too long).
+pub type Cancel = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// Fails once more than `limit` bytes went through, or once cancelled.
+struct Bounded<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+    cancel: Option<Cancel>,
+}
+
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.read > self.limit {
+            return Err(std::io::Error::other(format!(
+                "decompresses to more than {} bytes",
+                self.limit
+            )));
+        }
+        Ok(n)
+    }
+}
+
+/// Every frame of a zstd stream, one after the other: the decoder reads
+/// one, and a binary split in several would be cut short.
+struct ZstdFrames<'a> {
+    current: Option<ruzstd::decoding::StreamingDecoder<&'a [u8], ruzstd::decoding::FrameDecoder>>,
+}
+
+impl<'a> ZstdFrames<'a> {
+    fn new(data: &'a [u8]) -> Result<Self, FormatError> {
+        Ok(Self {
+            current: Some(
+                ruzstd::decoding::StreamingDecoder::new(data)
+                    .map_err(|e| FormatError::invalid(format!("zstd: {e}")))?,
+            ),
+        })
+    }
+}
+
+impl Read for ZstdFrames<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while let Some(decoder) = &mut self.current {
+            let n = decoder.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            let rest = self.current.take().expect("just read").into_inner();
+            if !rest.is_empty() {
+                self.current = Some(
+                    ruzstd::decoding::StreamingDecoder::new(rest)
+                        .map_err(|e| std::io::Error::other(format!("zstd: {e}")))?,
+                );
+            }
+        }
+        Ok(0)
+    }
+}
+
+fn decompress<'a>(
+    kind: AssetKind,
+    data: &'a [u8],
+    limit: u64,
+    cancel: Option<Cancel>,
+) -> Result<Box<dyn Read + 'a>, FormatError> {
+    let inner: Box<dyn Read + 'a> = match kind {
+        // Every member: a binary split in several would be cut short.
+        AssetKind::Gz | AssetKind::TarGz => Box::new(flate2::read::MultiGzDecoder::new(data)),
         AssetKind::Xz | AssetKind::TarXz => Box::new(lzma_rust2::XzReader::new(data, true)),
-        AssetKind::Zst | AssetKind::TarZst => Box::new(
-            ruzstd::decoding::StreamingDecoder::new(data)
-                .map_err(|e| FormatError::invalid(format!("zstd: {e}")))?,
-        ),
+        AssetKind::Zst | AssetKind::TarZst => Box::new(ZstdFrames::new(data)?),
         AssetKind::Bare | AssetKind::Tar | AssetKind::Zip => Box::new(data),
-    })
+    };
+    Ok(Box::new(Bounded {
+        inner,
+        read: 0,
+        limit,
+        cancel,
+    }))
+}
+
+/// Largest zip central directory read.
+pub const MAX_ZIP_DIRECTORY: u64 = 64 << 20;
+
+fn le(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
+    let slice = bytes.get(at..at + len)?;
+    Some(slice.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
+}
+
+/// Whether a zip's end records (every candidate, zip64 included) declare
+/// more entries or a larger central directory than allowed, or cannot be
+/// read: checked before the zip crate loads the directory, as it would
+/// allocate for every declared entry.
+fn zip_too_large(data: &[u8]) -> bool {
+    let tail = data.len().saturating_sub(22 + 0xFFFF);
+    let too_large =
+        |entries: u64, size: u64| entries > MAX_ENTRIES as u64 || size > MAX_ZIP_DIRECTORY;
+    data[tail..]
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"PK\x05\x06")
+        .map(|(i, _)| tail + i)
+        .any(|eocd| {
+            let fields = (
+                le(data, eocd + 10, 2),
+                le(data, eocd + 12, 4),
+                le(data, eocd + 16, 4),
+            );
+            let (Some(entries), Some(size), Some(offset)) = fields else {
+                return false;
+            };
+            // The zip crate turns to the zip64 records when any field is
+            // at its maximum.
+            if entries != 0xFFFF && size != 0xFFFF_FFFF && offset != 0xFFFF_FFFF {
+                return too_large(entries, size);
+            }
+            let zip64 = || -> Option<(u64, u64)> {
+                let locator = eocd.checked_sub(20)?;
+                if data.get(locator..locator + 4)? != b"PK\x06\x07" {
+                    return None;
+                }
+                let at = usize::try_from(le(data, locator + 8, 8)?).ok()?;
+                if data.get(at..at + 4)? != b"PK\x06\x06" {
+                    return None;
+                }
+                Some((le(data, at + 32, 8)?, le(data, at + 40, 8)?))
+            };
+            // Unreadable zip64 records: the crate would search for them.
+            zip64().is_none_or(|(entries, size)| too_large(entries, size))
+        })
 }
 
 /// Whether `path` matches `pattern`: `*` and `?` within a path segment,
@@ -167,7 +300,7 @@ impl Picker<'_> {
             ))),
             1 => Ok(self.bytes.unwrap_or_default()),
             _ => Err(FormatError::invalid(format!(
-                "several files {what} in the archive ({}): set binaryPath",
+                "several files {what} in the archive ({}…): make the path stricter",
                 self.found.join(", ")
             ))),
         }
@@ -182,6 +315,42 @@ pub fn extract_binary(
     binary_path: Option<&str>,
     binary_name: &str,
 ) -> Result<Vec<u8>, FormatError> {
+    extract_bounded(
+        asset_name,
+        data,
+        binary_path,
+        binary_name,
+        MAX_DECOMPRESSED_SIZE,
+        None,
+    )
+}
+
+/// [`extract_binary`], stopping early once `cancel` is set.
+pub fn extract_binary_cancellable(
+    asset_name: &str,
+    data: &[u8],
+    binary_path: Option<&str>,
+    binary_name: &str,
+    cancel: Cancel,
+) -> Result<Vec<u8>, FormatError> {
+    extract_bounded(
+        asset_name,
+        data,
+        binary_path,
+        binary_name,
+        MAX_DECOMPRESSED_SIZE,
+        Some(cancel),
+    )
+}
+
+fn extract_bounded(
+    asset_name: &str,
+    data: &[u8],
+    binary_path: Option<&str>,
+    binary_name: &str,
+    limit: u64,
+    cancel: Option<Cancel>,
+) -> Result<Vec<u8>, FormatError> {
     let kind = AssetKind::of(asset_name);
     let mut picker = Picker {
         pattern: binary_path,
@@ -189,11 +358,22 @@ pub fn extract_binary(
         found: Vec::new(),
         bytes: None,
     };
+    let too_many = || {
+        FormatError::invalid(format!(
+            "{asset_name}: more than {MAX_ENTRIES} entries in the archive"
+        ))
+    };
     let binary = if !kind.is_archive() {
-        read_limited(decompress(kind, data)?, asset_name)?
+        read_limited(decompress(kind, data, limit, cancel.clone())?, asset_name)?
     } else if kind == AssetKind::Zip {
+        if zip_too_large(data) {
+            return Err(too_many());
+        }
         let mut zip = zip::ZipArchive::new(Cursor::new(data))
             .map_err(|e| FormatError::invalid(format!("{asset_name}: {e}")))?;
+        if zip.len() > MAX_ENTRIES {
+            return Err(too_many());
+        }
         for i in 0..zip.len() {
             let mut file = zip
                 .by_index(i)
@@ -214,11 +394,18 @@ pub fn extract_binary(
                 picker.bytes = Some(read_limited(&mut file, &path)?);
             }
             picker.found.push(path);
+            if picker.found.len() > 1 {
+                // A second match settles it: stop reading.
+                return Err(picker.finish().unwrap_err());
+            }
         }
         picker.finish()?
     } else {
-        let mut archive = tar::Archive::new(decompress(kind, data)?);
-        for entry in archive.entries().map_err(bad(asset_name))? {
+        let mut archive = tar::Archive::new(decompress(kind, data, limit, cancel.clone())?);
+        for (n, entry) in archive.entries().map_err(bad(asset_name))?.enumerate() {
+            if n >= MAX_ENTRIES {
+                return Err(too_many());
+            }
             let mut entry = entry.map_err(bad(asset_name))?;
             if !entry.header().entry_type().is_file() {
                 continue;
@@ -229,9 +416,20 @@ pub fn extract_binary(
                 continue;
             }
             if picker.found.is_empty() {
-                picker.bytes = Some(read_limited(&mut entry, &path)?);
+                let size = entry.header().size().map_err(bad(asset_name))?;
+                let bytes = read_limited(&mut entry, &path)?;
+                // The archive ended inside this entry.
+                if bytes.len() as u64 != size {
+                    return Err(FormatError::invalid(format!(
+                        "{path}: truncated in the archive"
+                    )));
+                }
+                picker.bytes = Some(bytes);
             }
             picker.found.push(path);
+            if picker.found.len() > 1 {
+                return Err(picker.finish().unwrap_err());
+            }
         }
         picker.finish()?
     };
@@ -310,6 +508,89 @@ mod tests {
         );
         let err = extract_binary("tool", b"<html>", None, "tool").unwrap_err();
         assert!(err.to_string().contains("neither an ELF"), "{err}");
+
+        // A binary gzipped in two members comes out whole.
+        let mut two = gz(&ELF[..4]);
+        two.extend(gz(&ELF[4..]));
+        assert_eq!(extract_binary("tool.gz", &two, None, "tool").unwrap(), ELF);
+    }
+
+    #[test]
+    fn archives_full_of_matches_stop_at_the_second() {
+        let files: Vec<(String, &[u8])> = (0..1000).map(|i| (format!("d{i}/tool"), ELF)).collect();
+        let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), *d)).collect();
+        let err = extract_binary("tool.tar.gz", &gz(&tar(&refs)), None, "tool").unwrap_err();
+        assert!(err.to_string().contains("d0/tool, d1/tool…"), "{err}");
+    }
+
+    #[test]
+    fn zips_declaring_too_many_entries_are_refused_before_loading() {
+        let files: &[(&str, &[u8])] = &[("tool", ELF)];
+        let mut z = zip(files);
+        assert!(!zip_too_large(&z));
+        // Claim 20 million entries in the end record.
+        let eocd = z.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+        z[eocd + 10..eocd + 12].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        z[eocd + 12..eocd + 16].copy_from_slice(&(100u32 << 20).to_le_bytes());
+        let err = extract_binary("tool.zip", &z, None, "tool").unwrap_err();
+        assert!(err.to_string().contains("entries"), "{err}");
+    }
+
+    #[test]
+    fn zip64_markers_and_earlier_records_are_checked_too() {
+        let z = zip(&[("tool", ELF)]);
+        let eocd = z.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+        // Central directory offset at its maximum: the crate reads zip64
+        // records, which are missing here.
+        let mut offset = z.clone();
+        offset[eocd + 16..eocd + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(zip_too_large(&offset));
+        // A huge record before the real one.
+        let mut earlier = z[..eocd].to_vec();
+        let mut fake = z[eocd..eocd + 22].to_vec();
+        fake[12..16].copy_from_slice(&(100u32 << 20).to_le_bytes());
+        earlier.extend(&fake);
+        earlier.extend(&z[eocd..]);
+        assert!(zip_too_large(&earlier));
+    }
+
+    #[test]
+    fn truncated_entries_are_refused() {
+        let mut cut = tar(&[("tool", ELF)]);
+        cut.truncate(512 + 4);
+        let err = extract_binary("tool.tar", &cut, None, "tool").unwrap_err();
+        assert!(err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[test]
+    fn a_cancelled_extraction_stops() {
+        let cancel = Cancel::default();
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let err =
+            extract_binary_cancellable("tool.gz", &gz(ELF), None, "tool", cancel).unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err}");
+    }
+
+    #[test]
+    fn bombs_stop_at_the_decompression_limit() {
+        // An entry announcing 64 MiB of zeros, skipped while looking for
+        // the binary: reading it still counts.
+        let mut header = tar::Header::new_gnu();
+        header.set_path("junk").unwrap();
+        header.set_size(64 << 20);
+        header.set_cksum();
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(header.as_bytes()).unwrap();
+        let chunk = vec![0u8; 1 << 20];
+        for _ in 0..64 {
+            enc.write_all(&chunk).unwrap();
+        }
+        let bomb = enc.finish().unwrap();
+        let err = extract_bounded("tool.tar.gz", &bomb, None, "tool", 8 << 20, None).unwrap_err();
+        assert!(
+            err.to_string().contains("decompresses to more than"),
+            "{err}"
+        );
     }
 
     #[test]

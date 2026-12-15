@@ -151,11 +151,15 @@ pub fn spawn_indexer(
                         for failure in &summary.failed {
                             task.error(failure.clone());
                         }
+                        let left = match summary.deferred {
+                            0 => String::new(),
+                            n => format!(", {n} left for the next rounds"),
+                        };
                         match (summary.built.len(), summary.failed.len()) {
-                            (0, 0) => Ok(None),
-                            (built, 0) => Ok(Some(format!("{built} packages built"))),
+                            (0, 0) if summary.deferred == 0 => Ok(None),
+                            (built, 0) => Ok(Some(format!("{built} packages built{left}"))),
                             (built, failed) => {
-                                Err(format!("{built} packages built, {failed} failed"))
+                                Err(format!("{built} packages built, {failed} failed{left}"))
                             }
                         }
                     }
