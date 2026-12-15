@@ -60,26 +60,19 @@ tasks:
   # ---------------------------------------------------------------------------
   # Audit (known vulnerabilities in dependencies)
   # ---------------------------------------------------------------------------
-  audit:rust:
-    desc: "cargo audit sur Cargo.lock (exceptions dans .cargo/audit.toml)"
-    cmds:
-      - "cargo audit"
-
-  audit:web:
-    desc: "bun audit sur bun.lock"
+  audit:
+    desc: "Audit des dependances Rust et web (exceptions : .cargo/audit.toml et scripts/audit.ts)"
     deps: ["deps:web"]
     cmds:
-      # glob 13 / minimatch 10 (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g,
-      # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4) only reach js-beautify's CLI
-      # (js/src/cli.js), through @vue/test-utils, a test-only dependency that
-      # calls the library API and never the CLI. js-beautify pins glob ^13.
-      - "bun audit --ignore=GHSA-qxr8-q827-836c --ignore=GHSA-c6wh-w8c3-cv3g --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-c859-jr93-m5j4"
+      - "bun scripts/audit.ts {{.CLI_ARGS}}"
 
-  audit:
-    desc: "Audit des dependances Rust et web"
+  audit:new:
+    desc: "Audit : echoue seulement sur les avis absents de BASE (origin/main par defaut)"
+    deps: ["deps:web"]
+    vars:
+      BASE: "{{.BASE | default \"origin/main\"}}"
     cmds:
-      - task: "audit:rust"
-      - task: "audit:web"
+      - "bun scripts/audit.ts --new {{.BASE}}"
 
   # ---------------------------------------------------------------------------
   # Lint

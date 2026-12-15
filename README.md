@@ -69,13 +69,13 @@ task test:e2e         # Playwright
 task test:oidc        # OIDC sign-in end to end against Dex (podman)
 task test:ldap        # LDAP sign-in end to end against lldap (podman)
 task test:forgejo     # a private Forgejo repository served through apt, apk, pacman and the AppImage index (podman)
-task audit            # cargo audit + bun audit
+task audit            # cargo audit + bun audit (task audit:new: only what origin/main lacks)
 task                  # list every task
 ```
 
 Git hooks are managed by [prek](https://github.com/j178/prek) (`prek.toml`).
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox on every push to `main` and every pull request: `task lint`, `task test`, `task test:rust:pg`, and `task audit`, also weekly.
+GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox on every push to `main` and every pull request: `task lint`, `task test` and `task test:rust:pg`. The dependency audit runs on `main` at every push and daily, and opens (then closes) an issue labelled `audit` while it fails; on pull requests it fails only on advisories `main` does not already have, so an advisory published for an existing dependency does not block every pull request until Renovate, which opens security updates at once, brings the fix.
 
 ### Checking with real clients
 
