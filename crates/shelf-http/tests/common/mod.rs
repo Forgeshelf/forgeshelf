@@ -86,6 +86,7 @@ pub async fn app_with_maintainer_recipes(
         forge,
         hub,
         shelf_http::handlers::recipes::RecipeAccess { maintainers: true },
+        None,
     )
     .await
 }
@@ -107,7 +108,27 @@ async fn build(
     forge: Arc<FileForge>,
     hub: shelf_http::task_hub::TaskHub,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
-    build_with(repo, trigger, cache, forge, hub, Default::default()).await
+    build_with(repo, trigger, cache, forge, hub, Default::default(), None).await
+}
+
+/// The application with a package builder (and its store behind `cache`).
+pub async fn app_with_builder(
+    repo: SeaOrmRepository,
+    cache: shelf_http::cache::PackageCache,
+    forge: Arc<FileForge>,
+    builder: Arc<shelf_sync::Builder>,
+) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
+    let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
+    build_with(
+        repo,
+        None,
+        cache,
+        forge,
+        hub,
+        Default::default(),
+        Some(builder),
+    )
+    .await
 }
 
 async fn build_with(
@@ -117,6 +138,7 @@ async fn build_with(
     forge: Arc<FileForge>,
     hub: shelf_http::task_hub::TaskHub,
     recipes: shelf_http::handlers::recipes::RecipeAccess,
+    builder: Option<Arc<shelf_sync::Builder>>,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     let github_id = {
@@ -168,6 +190,9 @@ async fn build_with(
             .configure(|cfg| {
                 if let Some(trigger) = trigger {
                     cfg.app_data(web::Data::new(trigger));
+                }
+                if let Some(builder) = builder {
+                    cfg.app_data(web::Data::from(builder));
                 }
             })
             .configure(shelf_http::configure),

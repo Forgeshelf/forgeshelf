@@ -19,6 +19,7 @@ pub mod fdroid;
 mod meta;
 mod output;
 pub mod recipe_layout;
+pub mod recipe_preview;
 pub mod rpm;
 pub mod rpm_repo;
 pub mod rpm_writer;

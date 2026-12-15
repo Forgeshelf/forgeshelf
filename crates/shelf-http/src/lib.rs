@@ -222,6 +222,19 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/{id}/recipe", web::get().to(handlers::recipes::get))
                         .route("/{id}/recipe", web::put().to(handlers::recipes::put))
                         .route("/{id}/recipe", web::delete().to(handlers::recipes::delete))
+                        .route(
+                            "/{id}/recipe/access",
+                            web::get().to(handlers::recipes::access),
+                        )
+                        .route(
+                            "/{id}/recipe/preview",
+                            web::post().to(handlers::recipes::preview),
+                        )
+                        .route("/{id}/builds", web::get().to(handlers::recipes::builds))
+                        .route(
+                            "/{id}/builds/retry",
+                            web::post().to(handlers::recipes::retry),
+                        )
                         .route("/{id}/releases", web::get().to(handlers::sources::releases)),
                 )
                 .default_service(web::to(api_not_found)),

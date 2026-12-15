@@ -297,6 +297,22 @@ const RESERVED_EXACT: &[&str] = &[
     "systemd-timesync",
 ];
 
+/// Whether a distribution ships a package of this name, among those
+/// commonly installed (`distro_packages.txt`, from
+/// `scripts/distro-packages.sh`).
+pub fn distribution_package(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            include_str!("distro_packages.txt")
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .collect()
+        })
+        .contains(name)
+}
+
 /// Whether a package or user name is reserved: listed, a `*.d` directory,
 /// or `ld.so…`. Names merely starting like one (`systemd-exporter`) are
 /// free.
@@ -1406,6 +1422,12 @@ mod tests {
         let mut r = recipe();
         r.rpm_conflicts = vec!["libc6 (>= 2)".into()];
         assert!(r.validated().unwrap_err().0.contains("rpmConflicts"));
+    }
+
+    #[test]
+    fn names_distributions_ship_are_warned_about() {
+        assert!(distribution_package("curl"));
+        assert!(!distribution_package("forgeshelf-test-tool"));
     }
 
     #[test]
