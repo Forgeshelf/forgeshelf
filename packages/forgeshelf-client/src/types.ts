@@ -540,8 +540,43 @@ export interface Recipe {
   /** Path inside an archive (`*`, `**`); unset: the file named like the binary. */
   binaryPath?: string | null;
   assets: RecipeAsset[];
+  /** Debian `Depends:` entries. */
   depends?: string[];
   conflicts?: string[];
+  /** RPM `Requires:` entries: `name` or `name >= version`. */
+  rpmRequires?: string[];
+  rpmConflicts?: string[];
+  /** System user and group the service runs as (`sysusers.d`). */
+  user?: { name: string; home?: string | null } | null;
+  service?: RecipeService | null;
+  /** Created with `tmpfiles.d`, owned by the system user. */
+  directories?: { path: string; mode?: string | null }[];
+  /** More files from the archive. */
+  files?: RecipeFile[];
+}
+
+/** A systemd service running the binary, hardened by default. */
+export interface RecipeService {
+  arguments?: string[];
+  /** Under `/etc`, read if present. */
+  environmentFile?: string | null;
+  workingDirectory?: string | null;
+  restart?: 'no' | 'on-failure' | 'always';
+  /** Enable and start it on first install. */
+  enable?: boolean;
+  /** Restart it on upgrades (default true). */
+  restartOnUpgrade?: boolean;
+}
+
+/** A file taken from the archive. */
+export interface RecipeFile {
+  /** Path inside the archive (`*`, `**`). */
+  source: string;
+  /** Under `/etc`, `/usr/share` or `/usr/lib`. */
+  destination: string;
+  mode?: string | null;
+  /** Under `/etc`: upgrades keep the administrator's changes. */
+  config?: boolean;
 }
 
 /** A stored recipe: raised revision on every change. */
