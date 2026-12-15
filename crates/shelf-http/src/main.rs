@@ -240,6 +240,8 @@ async fn main() -> std::io::Result<()> {
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
     let index = IndexTrigger::default();
+    let index_data = web::Data::new(index.clone());
+    let builder_data = web::Data::from(builder.clone());
     worker::spawn_indexer(
         builder,
         Arc::new(shelf_sync::Indexer::new(
@@ -330,6 +332,8 @@ async fn main() -> std::io::Result<()> {
             .app_data(hub_data.clone())
             .app_data(policy_data.clone())
             .app_data(recipe_access.clone())
+            .app_data(builder_data.clone())
+            .app_data(index_data.clone())
             .app_data(icons.clone())
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())

@@ -21,12 +21,16 @@ use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
 async fn source(repo: &SeaOrmRepository) -> Uuid {
+    source_named(repo, "tool").await
+}
+
+async fn source_named(repo: &SeaOrmRepository, name: &str) -> Uuid {
     let github = repo.find_forge(ForgeKind::Github).await.unwrap();
     repo.create_source(
         github.id,
         SourceInput {
             owner: "acme".into(),
-            repo: "tool".into(),
+            repo: name.into(),
             enabled: true,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Deb],
@@ -386,4 +390,279 @@ async fn maintainers_write_recipes_only_when_the_instance_allows_it() {
     assert_eq!(resp.status(), 200);
     let resp = test::call_service(&app, call("DELETE", id, &token)).await;
     assert_eq!(resp.status(), 204);
+}
+
+fn post_preview(id: Uuid, token: &str, body: &Value) -> actix_http::Request {
+    test::TestRequest::post()
+        .uri(&format!("/api/v1/sources/{id}/recipe/preview"))
+        .insert_header(("authorization", format!("Bearer {token}")))
+        .set_json(body)
+        .to_request()
+}
+
+#[actix_web::test]
+async fn previews_show_the_packages_and_warn_about_names() {
+    let repo = common::repo().await;
+    let viewer = common::create_user(&repo, "viewer", Role::User).await;
+    let id = source(&repo).await;
+    read_grant(&repo, viewer.id, id).await;
+    let token = common::token(&viewer);
+    let app = common::app(repo.clone()).await;
+
+    let resp = test::call_service(&app, post_preview(id, &token, &recipe())).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["recipe"]["packageName"], "tool");
+    assert_eq!(body["preview"]["files"][0]["path"], "/usr/bin/tool");
+    assert!(
+        body["preview"]["debControl"]
+            .as_str()
+            .unwrap()
+            .contains("Version: 1.0.0-1\n")
+    );
+    assert_eq!(body["warnings"], json!([]));
+
+    let mut curl = recipe();
+    curl["packageName"] = json!("curl");
+    let resp = test::call_service(&app, post_preview(id, &token, &curl)).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body["warnings"],
+        json!([{ "code": "distributionPackage", "name": "curl" }])
+    );
+
+    let mut bad = recipe();
+    bad["packageName"] = json!("Bad");
+    let resp = test::call_service(&app, post_preview(id, &token, &bad)).await;
+    assert_eq!(resp.status(), 400);
+
+    // A reader sees the recipe, not as editable.
+    repo.set_recipe(id, serde_json::from_value(recipe()).unwrap())
+        .await
+        .unwrap();
+    let resp = test::call_service(&app, call("GET", id, &token)).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["editable"], false);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/sources/{id}/recipe/access"))
+            .insert_header(("authorization", format!("Bearer {token}")))
+            .to_request(),
+    )
+    .await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["editable"], false);
+}
+
+#[actix_web::test]
+async fn build_states_and_retries_go_through_the_api() {
+    let (repo, id, forge, store, builder) = built_setup().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let cache =
+        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_with_builder(repo.clone(), cache, forge, builder.clone()).await;
+    let builds = |token: String| {
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/sources/{id}/builds"))
+            .insert_header(("authorization", format!("Bearer {token}")))
+            .to_request()
+    };
+
+    let resp = test::call_service(&app, builds(token.clone())).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body[0]["status"], "pending");
+    assert_eq!(body[0]["architecture"], "amd64");
+    assert_eq!(body[0]["format"], "deb");
+
+    builder.build_pending(Utc::now()).await.unwrap();
+    let resp = test::call_service(&app, builds(token.clone())).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body[0]["status"], "built");
+    assert_eq!(body[0]["name"], "tool_1.0-1_amd64.deb");
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri(&format!("/api/v1/sources/{id}/builds/retry"))
+            .insert_header(("authorization", format!("Bearer {token}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 202);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["retried"], 0, "nothing had failed");
+
+    // Without a builder (no background work), the state is unavailable.
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(&app, builds(token)).await;
+    assert_eq!(resp.status(), 503);
+}
+
+#[actix_web::test]
+async fn other_sources_are_named_only_to_their_readers() {
+    use shelf_core::package::{MetaKey, PackageSummary, ParsedMeta};
+    use shelf_core::repository::PackageMetaRepository;
+    let repo = common::repo().await;
+    let viewer = common::create_user(&repo, "viewer", Role::User).await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let mine = source(&repo).await;
+    read_grant(&repo, viewer.id, mine).await;
+    // Another source publishes a package named "tool".
+    let other = source_named(&repo, "other").await;
+    let sha = "e".repeat(64);
+    repo.sync_releases(
+        other,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "1".into(),
+                name: "tool_1_amd64.deb".into(),
+                size: 1,
+                sha256: sha.clone(),
+                download_url: "https://example.test/tool.deb".into(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    repo.store_package_meta(
+        &MetaKey {
+            format: PackageFormat::Deb,
+            parser_version: 1,
+            sha256: sha,
+        },
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "tool".into(),
+                version: "1".into(),
+                arch: "amd64".into(),
+            },
+            data: "{}".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let app = common::app(repo.clone()).await;
+
+    let resp =
+        test::call_service(&app, post_preview(mine, &common::token(&viewer), &recipe())).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body["warnings"],
+        json!([{ "code": "otherSources", "name": "tool", "sources": [], "hidden": 1 }]),
+        "the viewer cannot read acme/other"
+    );
+    let resp =
+        test::call_service(&app, post_preview(mine, &common::token(&admin), &recipe())).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["warnings"][0]["sources"], json!(["acme/other"]));
+}
+
+#[actix_web::test]
+async fn recipe_routes_check_rights_and_sources() {
+    let (repo, id, forge, store, builder) = built_setup().await;
+    let stranger = common::create_user(&repo, "stranger", Role::User).await;
+    let viewer = common::create_user(&repo, "viewer", Role::User).await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    read_grant(&repo, viewer.id, id).await;
+    let cache =
+        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_with_builder(repo.clone(), cache, forge, builder).await;
+    let req = |method: &str, path: String, user: &shelf_core::user::User| {
+        let req = match method {
+            "GET" => test::TestRequest::get(),
+            _ => test::TestRequest::post().set_json(recipe()),
+        };
+        req.uri(&path)
+            .insert_header(("authorization", format!("Bearer {}", common::token(user))))
+            .to_request()
+    };
+    let status = |r: actix_web::dev::ServiceResponse| r.status().as_u16();
+
+    for path in ["builds", "recipe/access"] {
+        let path = format!("/api/v1/sources/{id}/{path}");
+        assert_eq!(
+            status(test::call_service(&app, req("GET", path, &stranger)).await),
+            403
+        );
+    }
+    let preview = format!("/api/v1/sources/{id}/recipe/preview");
+    assert_eq!(
+        status(test::call_service(&app, req("POST", preview, &stranger)).await),
+        403
+    );
+    let retry = format!("/api/v1/sources/{id}/builds/retry");
+    assert_eq!(
+        status(test::call_service(&app, req("POST", retry, &viewer)).await),
+        403
+    );
+
+    let unknown = Uuid::now_v7();
+    for (method, path) in [
+        ("GET", format!("/api/v1/sources/{unknown}/recipe/access")),
+        ("POST", format!("/api/v1/sources/{unknown}/recipe/preview")),
+        ("GET", format!("/api/v1/sources/{unknown}/builds")),
+        ("POST", format!("/api/v1/sources/{unknown}/builds/retry")),
+    ] {
+        assert_eq!(
+            status(test::call_service(&app, req(method, path, &admin)).await),
+            404
+        );
+    }
+
+    let resp = test::call_service(
+        &app,
+        req("GET", format!("/api/v1/sources/{id}/recipe"), &admin),
+    )
+    .await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["editable"], true);
+}
+
+#[actix_web::test]
+async fn api_tokens_follow_their_scope_on_recipes() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let mine = source(&repo).await;
+    let other = source_named(&repo, "other").await;
+    repo.set_recipe(mine, serde_json::from_value(recipe()).unwrap())
+        .await
+        .unwrap();
+    let app = common::app(repo.clone()).await;
+    // An admin's token scoped to reading one source.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/api-tokens")
+            .insert_header(("authorization", format!("Bearer {}", common::token(&admin))))
+            .set_json(json!({
+                "name": "reader",
+                "scopes": [{ "object": "source", "id": mine, "level": "read" }],
+                "expiresInDays": 1,
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    let secret = created["secret"].as_str().unwrap().to_owned();
+
+    let resp = test::call_service(&app, call("GET", mine, &secret)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body["editable"], false,
+        "the token cannot write, its admin could"
+    );
+    let resp = test::call_service(&app, post_preview(other, &secret, &recipe())).await;
+    assert_eq!(resp.status(), 403, "outside its scope");
 }

@@ -29,16 +29,84 @@ pub struct RecipeView {
     /// Raised on every change; built packages carry it as their revision.
     revision: u32,
     updated_at: DateTime<Utc>,
+    /// Whether the caller may change it (`FORGESHELF_RECIPES`).
+    editable: bool,
+    /// What the recipe may get wrong without being invalid.
+    warnings: Vec<WarningView>,
 }
 
-impl From<SourceRecipe> for RecipeView {
-    fn from(r: SourceRecipe) -> Self {
-        Self {
-            recipe: r.recipe,
-            revision: r.revision,
-            updated_at: r.updated_at,
-        }
+/// What a recipe may get wrong without being invalid. Codes the front
+/// translates, with their parameters.
+#[derive(Serialize)]
+#[serde(
+    tag = "code",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum WarningView {
+    /// Debian, Ubuntu or Fedora ship a package of this name.
+    DistributionPackage { name: String },
+    /// Other sources publish a package of this name: those the caller may
+    /// read, and how many others.
+    OtherSources {
+        name: String,
+        sources: Vec<String>,
+        hidden: usize,
+    },
+}
+
+async fn warnings(
+    repo: &SeaOrmRepository,
+    auth: &AuthUser,
+    rbac: &Rbac,
+    recipe: &Recipe,
+    id: Uuid,
+) -> Result<Vec<WarningView>, ApiError> {
+    let name = recipe.package_name.clone();
+    let mut warnings = Vec::new();
+    if shelf_core::recipe::distribution_package(&name) {
+        warnings.push(WarningView::DistributionPackage { name: name.clone() });
     }
+    let others = repo.sources_publishing(&name, id).await?;
+    if !others.is_empty() {
+        // Only the sources the caller may read are named.
+        let mut sources = Vec::new();
+        let mut hidden = 0;
+        for (other, label) in others {
+            if auth
+                .require(rbac, &scope(other), GrantLevel::Read)
+                .await
+                .is_ok()
+            {
+                sources.push(label);
+            } else {
+                hidden += 1;
+            }
+        }
+        warnings.push(WarningView::OtherSources {
+            name,
+            sources,
+            hidden,
+        });
+    }
+    Ok(warnings)
+}
+
+async fn view(
+    repo: &SeaOrmRepository,
+    auth: &AuthUser,
+    rbac: &Rbac,
+    stored: SourceRecipe,
+    editable: bool,
+) -> Result<RecipeView, ApiError> {
+    let warnings = warnings(repo, auth, rbac, &stored.recipe, stored.source_id).await?;
+    Ok(RecipeView {
+        recipe: stored.recipe,
+        revision: stored.revision,
+        updated_at: stored.updated_at,
+        editable,
+        warnings,
+    })
 }
 
 fn scope(id: Uuid) -> [Object; 2] {
@@ -79,13 +147,217 @@ pub async fn get(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    access: Option<web::Data<RecipeAccess>>,
     id: web::Path<Uuid>,
 ) -> Result<web::Json<RecipeView>, ApiError> {
     let id = id.into_inner();
     auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
     repo.find_source(id).await?.ok_or_else(no_source)?;
     let recipe = repo.find_recipe(id).await?.ok_or_else(no_recipe)?;
-    Ok(web::Json(recipe.into()))
+    let editable = require_writer(&auth, &rbac, access, id).await.is_ok();
+    Ok(web::Json(
+        view(&repo, &auth, &rbac, recipe, editable).await?,
+    ))
+}
+
+/// `GET /api/v1/sources/{id}/recipe/access`: whether the caller may write
+/// the recipe of this source, before there is one.
+pub async fn access(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    access: Option<web::Data<RecipeAccess>>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<serde_json::Value>, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
+    repo.find_source(id).await?.ok_or_else(no_source)?;
+    let editable = require_writer(&auth, &rbac, access, id).await.is_ok();
+    Ok(web::Json(serde_json::json!({ "editable": editable })))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewView {
+    /// The recipe as it would be stored (trimmed, normalized).
+    recipe: Recipe,
+    /// The tag the versions come from: the newest kept release, if any.
+    tag: Option<String>,
+    preview: shelf_formats::recipe_preview::RecipePreview,
+    warnings: Vec<WarningView>,
+}
+
+/// `POST /api/v1/sources/{id}/recipe/preview`: what a recipe would build,
+/// without saving it. 400 with the reason when it is invalid.
+pub async fn preview(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    id: web::Path<Uuid>,
+    body: web::Json<Recipe>,
+) -> Result<web::Json<PreviewView>, ApiError> {
+    use shelf_core::repository::ReleaseRepository;
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
+    let source = repo.find_source(id).await?.ok_or_else(no_source)?;
+    let recipe = body
+        .into_inner()
+        .validated()
+        .map_err(|e| ApiError::BadRequest(e.0))?;
+    let releases = repo.list_releases(id).await?;
+    let tag =
+        shelf_core::shelf::kept_releases(&source, &releases, source.rules.include_prereleases)
+            .next()
+            .map(|r| r.tag.clone());
+    // The revision it would get if saved now.
+    let revision = repo.next_revision(id, &recipe).await?;
+    let upstream = shelf_core::recipe::upstream_version(tag.as_deref().unwrap_or("1.0.0"));
+    let preview = shelf_formats::recipe_preview::preview(
+        &recipe,
+        &upstream,
+        revision,
+        &format!("{}/{}", source.owner, source.repo),
+    );
+    let warnings = warnings(&repo, &auth, &rbac, &recipe, id).await?;
+    Ok(web::Json(PreviewView {
+        recipe,
+        tag,
+        preview,
+        warnings,
+    }))
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BuildStatusView {
+    Built {
+        name: String,
+    },
+    Failed {
+        error: String,
+        retry_at: DateTime<Utc>,
+    },
+    Pending,
+    Skipped {
+        reason: SkipReasonView,
+    },
+}
+
+/// Why a package is not built: a code the front translates, with its
+/// parameters.
+#[derive(Serialize)]
+#[serde(
+    tag = "code",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SkipReasonView {
+    SourceDisabled,
+    NoFormat,
+    VersionAgain { version: String, newer: String },
+    ArchitectureNotKept,
+    NoAsset,
+    SeveralAssets { assets: Vec<String> },
+    NoRpmArchitecture,
+}
+
+impl From<shelf_sync::SkipReason> for SkipReasonView {
+    fn from(r: shelf_sync::SkipReason) -> Self {
+        use shelf_sync::SkipReason as R;
+        match r {
+            R::SourceDisabled => Self::SourceDisabled,
+            R::NoFormat => Self::NoFormat,
+            R::VersionAgain { version, newer } => Self::VersionAgain { version, newer },
+            R::ArchitectureNotKept => Self::ArchitectureNotKept,
+            R::NoAsset => Self::NoAsset,
+            R::SeveralAssets { assets } => Self::SeveralAssets { assets },
+            R::NoRpmArchitecture => Self::NoRpmArchitecture,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildView {
+    release_id: Uuid,
+    tag: String,
+    architecture: String,
+    format: Option<&'static str>,
+    input: Option<String>,
+    #[serde(flatten)]
+    status: BuildStatusView,
+}
+
+impl From<shelf_sync::BuildState> for BuildView {
+    fn from(s: shelf_sync::BuildState) -> Self {
+        use shelf_sync::BuildStatus as S;
+        Self {
+            release_id: s.release_id,
+            tag: s.tag,
+            architecture: s.architecture,
+            format: s.format.map(|f| f.as_str()),
+            input: s.input,
+            status: match s.status {
+                S::Built { name } => BuildStatusView::Built { name },
+                S::Failed { error, retry_at } => BuildStatusView::Failed { error, retry_at },
+                S::Pending => BuildStatusView::Pending,
+                S::Skipped { reason } => BuildStatusView::Skipped {
+                    reason: reason.into(),
+                },
+            },
+        }
+    }
+}
+
+fn no_builder() -> ApiError {
+    ApiError::Unavailable("packages are not built by this server".into())
+}
+
+/// `GET /api/v1/sources/{id}/builds`: where each package of the source's
+/// recipe stands, per kept release, architecture and format.
+pub async fn builds(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    builder: Option<web::Data<shelf_sync::Builder>>,
+    id: web::Path<Uuid>,
+) -> Result<web::Json<Vec<BuildView>>, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
+    repo.find_source(id).await?.ok_or_else(no_source)?;
+    let builder = builder.ok_or_else(no_builder)?;
+    let states = builder
+        .build_states(id, Utc::now())
+        .await
+        .map_err(ApiError::Internal)?;
+    Ok(web::Json(states.into_iter().map(BuildView::from).collect()))
+}
+
+/// `POST /api/v1/sources/{id}/builds/retry`: forget the failed builds of
+/// the source and build again now. 202.
+pub async fn retry(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    builder: Option<web::Data<shelf_sync::Builder>>,
+    index: Option<web::Data<crate::worker::IndexTrigger>>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let id = id.into_inner();
+    auth.require(&rbac, &scope(id), GrantLevel::Maintain)
+        .await?;
+    repo.find_source(id).await?.ok_or_else(no_source)?;
+    let builder = builder.ok_or_else(no_builder)?;
+    let forgotten = builder.retry(id, Utc::now());
+    if let Some(index) = index {
+        index.request();
+    }
+    log::info!("builds of source {id} retried by {}", auth.actor());
+    Ok(HttpResponse::Accepted().json(serde_json::json!({ "retried": forgotten })))
 }
 
 /// `PUT /api/v1/sources/{id}/recipe`: create or replace the recipe. A
@@ -122,7 +394,7 @@ pub async fn put(
             trigger.request(id);
         }
     }
-    Ok(web::Json(stored.into()))
+    Ok(web::Json(view(&repo, &auth, &rbac, stored, true).await?))
 }
 
 /// `DELETE /api/v1/sources/{id}/recipe`: 204. Its packages stop being

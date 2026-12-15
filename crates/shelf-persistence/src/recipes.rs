@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::SeaOrmRepository;
 use crate::db::map_db_err;
-use crate::entity::{asset, recipe, release, source};
+use crate::entity::{asset, package_meta, recipe, release, source};
 use crate::repository::{asset_from_row, new_asset_row};
 
 fn from_row(row: recipe::Model) -> Result<SourceRecipe> {
@@ -58,6 +58,12 @@ async fn last_built_revision<C: sea_orm::ConnectionTrait>(db: &C, source_id: Uui
             .fold(last, i32::max);
     }
     Ok(last)
+}
+
+/// The revision after `last` (the recipe's) and `built` (the highest of
+/// its packages still stored): a revision is never reused.
+fn next_revision(last: i32, built: i32) -> i32 {
+    last.max(built).saturating_add(1)
 }
 
 fn to_json(recipe: &Recipe) -> Result<serde_json::Value> {
@@ -103,14 +109,13 @@ impl RecipeRepository for SeaOrmRepository {
         let json = to_json(&wanted)?;
         // A recipe set again after its removal carries on after its last
         // revision (and after any package still stored), never reusing one.
-        let next = |last: i32, built: i32| last.max(built).saturating_add(1);
         let row = match existing {
             Some(row) if row.deleted_at.is_none() && row.recipe == json => row,
             Some(row) => {
                 let built = last_built_revision(&txn, source_id).await?;
                 let mut active: recipe::ActiveModel = row.clone().into();
                 active.recipe = Set(json);
-                active.revision = Set(next(row.revision, built));
+                active.revision = Set(next_revision(row.revision, built));
                 active.updated_at = Set(Utc::now());
                 active.deleted_at = Set(None);
                 active.update(&txn).await.map_err(map_db_err)?
@@ -118,7 +123,10 @@ impl RecipeRepository for SeaOrmRepository {
             None => recipe::ActiveModel {
                 source_id: Set(source_id),
                 recipe: Set(json),
-                revision: Set(next(0, last_built_revision(&txn, source_id).await?)),
+                revision: Set(next_revision(
+                    0,
+                    last_built_revision(&txn, source_id).await?,
+                )),
                 updated_at: Set(Utc::now()),
                 deleted_at: Set(None),
             }
@@ -247,5 +255,70 @@ impl RecipeRepository for SeaOrmRepository {
             }
         }
         txn.commit().await.map_err(map_db_err)
+    }
+
+    async fn sources_publishing(&self, name: &str, except: Uuid) -> Result<Vec<(Uuid, String)>> {
+        let db = self.connection();
+        let shas: Vec<String> = package_meta::Entity::find()
+            .select_only()
+            .column(package_meta::Column::Sha256)
+            .filter(package_meta::Column::PackageName.eq(name))
+            .filter(package_meta::Column::Format.is_in(["deb", "rpm"]))
+            .into_tuple()
+            .all(db)
+            .await
+            .map_err(map_db_err)?;
+        let mut sources: std::collections::BTreeSet<(String, Uuid)> =
+            std::collections::BTreeSet::new();
+        for chunk in shas.chunks(500) {
+            let releases: Vec<Uuid> = asset::Entity::find()
+                .select_only()
+                .column(asset::Column::ReleaseId)
+                .filter(asset::Column::Sha256.is_in(chunk.iter().cloned()))
+                .into_tuple()
+                .all(db)
+                .await
+                .map_err(map_db_err)?;
+            let mut source_ids: Vec<Uuid> = Vec::new();
+            for ids in releases.chunks(500) {
+                source_ids.extend(
+                    release::Entity::find()
+                        .select_only()
+                        .column(release::Column::SourceId)
+                        .filter(release::Column::Id.is_in(ids.iter().copied()))
+                        .filter(release::Column::SourceId.ne(except))
+                        .into_tuple::<Uuid>()
+                        .all(db)
+                        .await
+                        .map_err(map_db_err)?,
+                );
+            }
+            source_ids.sort();
+            source_ids.dedup();
+            for src in source::Entity::find()
+                .filter(source::Column::Id.is_in(source_ids))
+                .all(db)
+                .await
+                .map_err(map_db_err)?
+            {
+                sources.insert((format!("{}/{}", src.owner, src.repo), src.id));
+            }
+        }
+        Ok(sources.into_iter().map(|(name, id)| (id, name)).collect())
+    }
+
+    async fn next_revision(&self, source_id: Uuid, wanted: &Recipe) -> Result<u32> {
+        let db = self.connection();
+        let existing = recipe::Entity::find_by_id(source_id)
+            .one(db)
+            .await
+            .map_err(map_db_err)?;
+        let json = to_json(wanted)?;
+        let revision = match existing {
+            Some(row) if row.deleted_at.is_none() && row.recipe == json => row.revision,
+            Some(row) => next_revision(row.revision, last_built_revision(db, source_id).await?),
+            None => next_revision(0, last_built_revision(db, source_id).await?),
+        };
+        u32::try_from(revision).map_err(|_| PersistenceError::Mapping("negative revision".into()))
     }
 }

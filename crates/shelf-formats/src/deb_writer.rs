@@ -156,14 +156,20 @@ fn bad_tar(e: std::io::Error) -> FormatError {
     FormatError::Invalid(format!("writing the package: {e}"))
 }
 
-/// The Debian package a recipe describes.
-pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> {
-    let recipe = build.recipe;
+/// The control fields of the package a recipe describes (without
+/// `Installed-Size`, computed from the files).
+pub fn recipe_fields(
+    recipe: &shelf_core::recipe::Recipe,
+    upstream: &str,
+    revision: u32,
+    architecture: &str,
+    repository: &str,
+) -> Vec<(&'static str, String)> {
     let name = &recipe.package_name;
-    let mut fields: Vec<(&str, String)> = vec![
+    let mut fields: Vec<(&'static str, String)> = vec![
         ("Package", name.clone()),
-        ("Version", format!("{}-{}", build.upstream, build.revision)),
-        ("Architecture", build.architecture.to_owned()),
+        ("Version", format!("{upstream}-{revision}")),
+        ("Architecture", architecture.to_owned()),
         (
             "Maintainer",
             recipe
@@ -183,7 +189,25 @@ pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> 
     if let Some(homepage) = &recipe.homepage {
         fields.push(("Homepage", homepage.clone()));
     }
-    fields.push(("Description", description(recipe, build.repository)));
+    fields.push(("Description", description(recipe, repository)));
+    fields
+}
+
+/// The control file of those fields, as written in the package.
+pub fn recipe_control(fields: &[(&str, String)]) -> String {
+    control_text(fields)
+}
+
+/// The Debian package a recipe describes.
+pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> {
+    let recipe = build.recipe;
+    let fields = recipe_fields(
+        recipe,
+        build.upstream,
+        build.revision,
+        build.architecture,
+        build.repository,
+    );
 
     let files = recipe_layout::files(recipe, build.repository, build.binary, build.extras);
     let conffiles: String = files

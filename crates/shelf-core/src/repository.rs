@@ -191,6 +191,11 @@ pub trait RecipeRepository: Send + Sync {
     async fn list_built_assets(&self) -> Result<Vec<BuiltAsset>>;
     /// Forget a built package (its stored file is the caller's to delete).
     async fn delete_built_asset(&self, asset_id: Uuid) -> Result<()>;
+    /// The other sources (id, `owner/repo`) publishing a Debian or RPM
+    /// package named `name`, as their indexed headers say.
+    async fn sources_publishing(&self, name: &str, except: Uuid) -> Result<Vec<(Uuid, String)>>;
+    /// The revision `recipe` would get if set on the source now.
+    async fn next_revision(&self, source_id: Uuid, recipe: &Recipe) -> Result<u32>;
 }
 
 #[async_trait]

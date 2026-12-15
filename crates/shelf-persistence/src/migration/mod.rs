@@ -15,6 +15,7 @@ mod m0012_group_rules;
 mod m0013_new_formats;
 mod m0014_api_tokens;
 mod m0015_recipes;
+mod m0016_package_meta_name_index;
 
 pub struct Migrator;
 
@@ -37,6 +38,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0013_new_formats::Migration),
             Box::new(m0014_api_tokens::Migration),
             Box::new(m0015_recipes::Migration),
+            Box::new(m0016_package_meta_name_index::Migration),
         ]
     }
 }
