@@ -9,7 +9,7 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub, GitL
 - **Repositories from releases**: `.deb`, `.rpm`, Android and Alpine `.apk`, Arch `.pkg.tar.zst` and `.AppImage` assets of GitHub, GitLab, Forgejo and Gitea releases (gitlab.com and Codeberg included) become apt, dnf, F-Droid, Alpine and pacman repositories, and an AppImage index, with stable and prerelease channels.
 - **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when their SHA-256 is known: published by GitHub or the GitLab package registry, or listed in a checksum file of the release.
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
-- **Built packages**: for projects that only publish a bare binary, a declarative recipe builds a `.deb` and an `.rpm` at each release, with a system user and a hardened systemd service if needed, stored and published with the rest.
+- **Built packages**: for projects that only publish a bare binary, a declarative recipe builds a `.deb`, an `.rpm`, an Arch and an Alpine package at each release, after checking the project's checksums and minisign or cosign signatures,, with a system user and a hardened systemd service if needed, stored and published with the rest.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
 - **Environments**: pin a state as `prod`, promote it or roll it back, with metadata dated and signed again.
 - **Web interface**: sources with repository search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, API tokens for automation (CI, Ansible), live tasks, cache statistics, notifications.
@@ -91,7 +91,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox o
 
 Each check runs anonymously, then with a read token once the repositories are private. fdroidcl downloads from the address the index announces, without the repository credentials, so with a token the APK is fetched and checked by `curl`. The test needs podman and network access to GitHub, the distribution mirrors and the Go module proxy.
 
-`task test:recipes` watches `junegunn/fzf`, which only publishes archives of its binary, gives it a recipe (system user, directory, systemd unit), waits until the Debian and RPM packages are built and published, then installs them with **apt in Debian 13 and Ubuntu 24.04** and **dnf in Fedora 45**: the binary runs, the user and directory exist, `systemd-analyze verify` accepts the unit, and removing the package removes the binary.
+`task test:recipes` watches `junegunn/fzf` and `jesseduffield/lazygit`, which only publish archives of their binaries, gives them recipes (for fzf: system user, directory, systemd unit), waits until the Debian, RPM, Arch and Alpine packages are built and published, then installs them with **apt in Debian 13 and Ubuntu 24.04**, **dnf in Fedora 45**, **pacman in Arch Linux** and **apk in Alpine 3.23**: the binary runs, the user and directory exist, `systemd-analyze verify` accepts the unit, and removing the package removes the binary.
 
 ### Container images
 
