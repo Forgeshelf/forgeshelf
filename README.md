@@ -15,6 +15,8 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub, GitL
 - **Web interface**: sources with repository search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, API tokens for automation (CI, Ansible), live tasks, cache statistics, notifications.
 - **Operations**: webhook, ntfy and email notifications; Prometheus metrics and readiness probe; Docker images; SQLite or PostgreSQL.
 
+Forgeshelf is meant for personal or internal use. A client trusts the whole instance: its administrators (and whoever may add sources or recipes) can make clients run code as root. Do not add the repositories of an instance you do not run or trust ([trust model](docs/reference.md#trust-model)).
+
 ## Quick start
 
 ```bash

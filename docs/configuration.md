@@ -44,6 +44,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_LDAP_NAME` | `LDAP` | Name of the directory on the sign-in page |
 | `FORGESHELF_LDAP_AUTO_CREATE`, `_REQUIRED_GROUP` | off, *(unset)* | Create an account at first sign-in; only members of this group (its `cn` or full DN). A daily check disables accounts gone from the directory or out of the group |
 | `FORGESHELF_LDAP_INSECURE` | off | Plain `ldap://` without TLS: tests only, passwords would cross the network in clear |
+| `FORGESHELF_RECIPES` | `admins` | Who writes the [recipes](reference.md#built-packages) building packages from bare binaries: `admins` (instance administrators) or `maintainers` (the maintainers of each source). Packages run as root on clients: open it only to people you trust as administrators |
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
 | `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
 | `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read and API tokens created by such accounts must expire within this many days |
