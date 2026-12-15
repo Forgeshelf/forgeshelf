@@ -69,6 +69,7 @@ task lint             # cargo fmt --check, clippy, type-check, taplo
 task test             # cargo test (SQLite) + vitest
 task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
+task test:recipes     # packages built from a recipe, installed by apt and dnf (podman)
 task test:oidc        # OIDC sign-in end to end against Dex (podman)
 task test:ldap        # LDAP sign-in end to end against lldap (podman)
 task test:forgejo     # a private Forgejo repository served through apt, apk, pacman and the AppImage index (podman)
@@ -89,6 +90,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox o
 - it checks the **JAR signatures** of `entry.jar` and `index-v1.jar` with the JVM, against the published F-Droid fingerprint.
 
 Each check runs anonymously, then with a read token once the repositories are private. fdroidcl downloads from the address the index announces, without the repository credentials, so with a token the APK is fetched and checked by `curl`. The test needs podman and network access to GitHub, the distribution mirrors and the Go module proxy.
+
+`task test:recipes` watches `junegunn/fzf`, which only publishes archives of its binary, gives it a recipe (system user, directory, systemd unit), waits until the Debian and RPM packages are built and published, then installs them with **apt in Debian 13 and Ubuntu 24.04** and **dnf in Fedora 45**: the binary runs, the user and directory exist, `systemd-analyze verify` accepts the unit, and removing the package removes the binary.
 
 ### Container images
 
