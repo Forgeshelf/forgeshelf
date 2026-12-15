@@ -60,6 +60,22 @@ pub struct Recipe {
     /// RPM `Conflicts:` entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rpm_conflicts: Vec<String>,
+    /// Arch Linux `depend` entries: `name` or `name >= version`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arch_depends: Vec<String>,
+    /// Arch Linux `conflict` entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arch_conflicts: Vec<String>,
+    /// Alpine `depend` entries: `name` or `name >= version`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpine_depends: Vec<String>,
+    /// Alpine conflicts (written `!name` among the dependencies).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpine_conflicts: Vec<String>,
+    /// Checks of the upstream project's own checksums and signatures,
+    /// before building.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<Verify>,
     /// System user (and group of the same name) the service runs as,
     /// created with `systemd-sysusers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +90,35 @@ pub struct Recipe {
     /// configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<RecipeFile>,
+}
+
+/// What a release must prove before its assets are packaged.
+///
+/// - `checksums`: a regex naming the release's checksum file
+///   (`SHA256SUMS`, `checksums.txt`…); it must list the input with the
+///   same SHA-256. With a signature check, the checksum file is what is
+///   signed, otherwise the input itself.
+/// - `minisignKey`: a minisign public key (`RW…`): the signed file must
+///   come with `<file>.minisig`, signed by it.
+/// - `cosignKey`: a cosign public key (PEM, ECDSA P-256): the signed file
+///   must come with `<file>.sig`, the base64 signature `cosign sign-blob`
+///   writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Verify {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksums: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minisign_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosign_key: Option<String>,
+}
+
+impl Verify {
+    /// Whether a signature is required.
+    pub fn signed(&self) -> bool {
+        self.minisign_key.is_some() || self.cosign_key.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,6 +495,11 @@ fn valid_relation(value: &str) -> bool {
 pub const MAX_PATTERN_LEN: usize = 256;
 
 /// An RPM dependency, `name` or `name <op> version`, split.
+pub fn package_relation(value: &str) -> Option<(&str, Option<(&str, &str)>)> {
+    rpm_relation(value)
+}
+
+/// An RPM dependency (the same syntax serves Arch and Alpine).
 pub fn rpm_relation(value: &str) -> Option<(&str, Option<(&str, &str)>)> {
     let name_ok = |n: &str| {
         !n.is_empty()
@@ -599,6 +649,10 @@ impl Recipe {
         for (field, list) in [
             ("rpmRequires", &mut self.rpm_requires),
             ("rpmConflicts", &mut self.rpm_conflicts),
+            ("archDepends", &mut self.arch_depends),
+            ("archConflicts", &mut self.arch_conflicts),
+            ("alpineDepends", &mut self.alpine_depends),
+            ("alpineConflicts", &mut self.alpine_conflicts),
         ] {
             *list = list
                 .iter()
@@ -613,8 +667,56 @@ impl Recipe {
                 )));
             }
         }
+        self.validate_verify()?;
         self.validate_service()?;
         Ok(self)
+    }
+
+    fn validate_verify(&mut self) -> Result<(), InvalidRecipe> {
+        let Some(verify) = &mut self.verify else {
+            return Ok(());
+        };
+        verify.checksums = trimmed(verify.checksums.take());
+        verify.minisign_key = trimmed(verify.minisign_key.take());
+        verify.cosign_key = trimmed(verify.cosign_key.take());
+        if let Some(pattern) = &verify.checksums
+            && (pattern.len() > MAX_PATTERN_LEN || regex::Regex::new(pattern).is_err())
+        {
+            return Err(InvalidRecipe(format!(
+                "verify.checksums must be a regex of at most {MAX_PATTERN_LEN} characters"
+            )));
+        }
+        if let Some(key) = &verify.minisign_key
+            && !(key.len() == 56
+                && key.starts_with("RW")
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)))
+        {
+            return Err(InvalidRecipe(
+                "verify.minisignKey must be a minisign public key (RW…, 56 characters)".into(),
+            ));
+        }
+        if let Some(key) = &verify.cosign_key
+            && !(key.len() <= 1000
+                && key.starts_with("-----BEGIN PUBLIC KEY-----")
+                && key.trim_end().ends_with("-----END PUBLIC KEY-----"))
+        {
+            return Err(InvalidRecipe(
+                "verify.cosignKey must be a PEM public key (-----BEGIN PUBLIC KEY-----…)".into(),
+            ));
+        }
+        if verify.checksums.is_none() && !verify.signed() {
+            self.verify = None;
+        }
+        Ok(())
+    }
+
+    /// The release assets the checks need besides the inputs: the checksum
+    /// file, and the signature of the signed file. Compiles the patterns:
+    /// for many names, use [`Recipe::matcher`] once.
+    pub fn wants_for_checks(&self, asset_name: &str) -> bool {
+        self.matcher().wants_for_checks(asset_name)
     }
 
     /// The name a system user may take: the package name, `.` and `+`
@@ -896,8 +998,10 @@ impl Recipe {
 
     /// The asset patterns, compiled once to match many names.
     pub fn matcher(&self) -> AssetMatcher {
-        AssetMatcher(
-            self.assets
+        let verify = self.verify.clone().unwrap_or_default();
+        AssetMatcher {
+            inputs: self
+                .assets
                 .iter()
                 .filter_map(|a| {
                     regex::Regex::new(&a.pattern)
@@ -905,7 +1009,13 @@ impl Recipe {
                         .map(|re| (re, a.architecture.clone()))
                 })
                 .collect(),
-        )
+            checksums: verify
+                .checksums
+                .as_deref()
+                .and_then(|p| regex::Regex::new(p).ok()),
+            minisign: verify.minisign_key.is_some(),
+            cosign: verify.cosign_key.is_some(),
+        }
     }
 
     /// The architecture whose pattern matches an asset name, if any.
@@ -917,12 +1027,49 @@ impl Recipe {
 }
 
 /// Compiled asset patterns of a recipe.
-pub struct AssetMatcher(Vec<(regex::Regex, String)>);
+pub struct AssetMatcher {
+    inputs: Vec<(regex::Regex, String)>,
+    checksums: Option<regex::Regex>,
+    minisign: bool,
+    cosign: bool,
+}
+
+/// The signature files the checks read: never a checksum file, even when
+/// its pattern is not anchored.
+const SIGNATURE_SUFFIXES: [&str; 2] = [".minisig", ".sig"];
 
 impl AssetMatcher {
+    /// Whether an asset is the release's checksum file, as `verify` names
+    /// it.
+    pub fn is_checksums(&self, asset_name: &str) -> bool {
+        !SIGNATURE_SUFFIXES.iter().any(|s| asset_name.ends_with(s))
+            && self
+                .checksums
+                .as_ref()
+                .is_some_and(|re| re.is_match(asset_name))
+    }
+
+    /// Whether the checks read an asset: the checksum file, or the
+    /// signature of the signed file (the checksum file if `verify` names
+    /// one, the inputs otherwise). Never an input.
+    pub fn wants_for_checks(&self, asset_name: &str) -> bool {
+        if self.is_checksums(asset_name) {
+            return true;
+        }
+        let signed = |name: &str| {
+            if self.checksums.is_some() {
+                self.is_checksums(name)
+            } else {
+                self.wants(name)
+            }
+        };
+        (self.minisign && asset_name.strip_suffix(".minisig").is_some_and(signed))
+            || (self.cosign && asset_name.strip_suffix(".sig").is_some_and(signed))
+    }
+
     /// The architecture whose pattern matches an asset name, if any.
     pub fn architecture_of(&self, asset_name: &str) -> Option<&str> {
-        self.0
+        self.inputs
             .iter()
             .find(|(re, _)| re.is_match(asset_name))
             .map(|(_, arch)| arch.as_str())
@@ -979,6 +1126,174 @@ pub fn rpm_arch(debian: &str) -> Option<&'static str> {
     })
 }
 
+/// The Arch Linux architecture of a Debian one, if Arch has it.
+pub fn arch_arch(debian: &str) -> Option<&'static str> {
+    Some(match debian {
+        "amd64" => "x86_64",
+        "arm64" => "aarch64",
+        "armhf" => "armv7h",
+        "i386" => "i686",
+        "riscv64" => "riscv64",
+        "all" => "any",
+        _ => return None,
+    })
+}
+
+/// The Alpine architecture of a Debian one, if Alpine has it.
+pub fn alpine_arch(debian: &str) -> Option<&'static str> {
+    Some(match debian {
+        "amd64" => "x86_64",
+        "arm64" => "aarch64",
+        "armhf" => "armv7",
+        "i386" => "x86",
+        "ppc64el" => "ppc64le",
+        "riscv64" => "riscv64",
+        "s390x" => "s390x",
+        "all" => "noarch",
+        _ => return None,
+    })
+}
+
+/// `upstream` (as [`upstream_version`] gives it) cut into the release
+/// (`1.2.3`), its pre-release (after `~`, sorted before the release) and
+/// its post-release (after `+`, sorted after it).
+fn version_parts(upstream: &str) -> (&str, Option<&str>, Option<&str>) {
+    let (main, pre) = match upstream.split_once('~') {
+        Some((main, pre)) => (main, Some(pre)),
+        None => (upstream, None),
+    };
+    let (release, post) = match main.split_once('+') {
+        Some((release, post)) => (release, Some(post)),
+        None => (main, None),
+    };
+    (
+        release,
+        pre.filter(|p| !p.is_empty()),
+        post.filter(|p| !p.is_empty()),
+    )
+}
+
+/// Letters, digits, `.` and `_` kept, anything else turned into `.`.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() || c == '.' || c == '_' => c,
+            _ => '.',
+        })
+        .collect()
+}
+
+/// The Arch Linux `pkgver` of `upstream`, sorted by pacman as Debian sorts
+/// `upstream`: a pre-release is glued to the release, starting with a
+/// letter (`1.2.3~rc1` → `1.2.3rc1`, `1.2.3~1` → `1.2.3pre1`, both before
+/// `1.2.3`); a post-release follows a dot, starting with a digit
+/// (`1.2.3+build5` → `1.2.3.0build5`, after `1.2.3`).
+pub fn arch_version(upstream: &str) -> String {
+    let (release, pre, post) = version_parts(upstream);
+    // A part starting with a letter after a dot (`1.2.3.post7`) follows
+    // the release for Debian: a digit first keeps it there for pacman.
+    let mut out = plain(release)
+        .split('.')
+        .enumerate()
+        .map(|(i, part)| match part.chars().next() {
+            Some(c) if i > 0 && c.is_ascii_alphabetic() => format!("0{part}"),
+            _ => part.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    if let Some(post) = post {
+        let lead = if post.starts_with(|c: char| c.is_ascii_digit()) {
+            ""
+        } else {
+            "0"
+        };
+        out.push_str(&format!(".{lead}{}", plain(post)));
+    }
+    if let Some(pre) = pre {
+        let lead = if pre.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            ""
+        } else {
+            "pre"
+        };
+        out.push_str(&format!("{lead}{}", plain(pre)));
+    }
+    out
+}
+
+/// An Alpine suffix for a pre- or post-release text: the suffix it names
+/// (`rc.1` → `_rc1`, `beta2` → `_beta2`, `preview3` → `_pre3`), else
+/// `fallback` (`_pre` before the release, `_p` after it), with the first
+/// number found.
+fn alpine_suffix(text: &str, fallback: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let name = ["alpha", "beta", "pre", "rc"]
+        .into_iter()
+        .find(|n| lower.starts_with(n))
+        .unwrap_or(fallback);
+    format!("_{name}{}", first_number(&lower))
+}
+
+fn first_number(text: &str) -> String {
+    text.chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect()
+}
+
+/// The Alpine `pkgver` of `upstream` (without `-r<N>`), valid for apk:
+/// numbers separated by dots, an optional letter, then suffixes. A
+/// pre-release becomes `_alpha`, `_beta`, `_pre` or `_rc` with its first
+/// number (`1.2.3~rc.1` → `1.2.3_rc1`), a post-release `_p`
+/// (`1.2.3+build5` → `1.2.3_p5`), like text the release part cannot hold
+/// (`1.2.3.post7` → `1.2.3_p7`), which Debian also sorts after the
+/// release.
+pub fn alpine_version(upstream: &str) -> String {
+    let (release, pre, post) = version_parts(upstream);
+    let parts: Vec<&str> = release.split('.').collect();
+    let mut numbers: Vec<String> = Vec::new();
+    let mut letter = None;
+    let mut rest: Option<String> = None;
+    for (i, part) in parts.iter().enumerate() {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        let tail = &part[digits.len()..];
+        if digits.is_empty() {
+            rest = Some(parts[i..].join("."));
+            break;
+        }
+        numbers.push(digits);
+        let last = i + 1 == parts.len();
+        match tail.as_bytes() {
+            [] => {}
+            [c] if c.is_ascii_lowercase() => {
+                letter = Some(*c as char);
+                if !last {
+                    rest = Some(parts[i + 1..].join("."));
+                }
+                break;
+            }
+            _ => {
+                rest = Some([&[tail], &parts[i + 1..]].concat().join("."));
+                break;
+            }
+        }
+    }
+    if numbers.is_empty() {
+        numbers.push("0".into());
+    }
+    let mut out = numbers.join(".");
+    out.extend(letter);
+    if let Some(pre) = pre {
+        out.push_str(&alpine_suffix(pre, "pre"));
+    }
+    if let Some(rest) = &rest {
+        out.push_str(&format!("_p{}", first_number(rest)));
+    }
+    if let Some(post) = post {
+        out.push_str(&alpine_suffix(post, "p"));
+    }
+    out
+}
+
 /// The `forge_asset_id` of the package of `format` for `architecture`
 /// built with recipe `revision` from the raw asset whose SHA-256 is
 /// `input`: a new upload of the same bytes is the same package, new bytes
@@ -1019,7 +1334,10 @@ pub fn parse_built_id(id: &str) -> Option<BuiltId<'_>> {
     Some(BuiltId {
         revision,
         architecture,
-        input: input.strip_suffix("#rpm").unwrap_or(input),
+        input: ["#rpm", "#arch", "#alpine"]
+            .iter()
+            .find_map(|suffix| input.strip_suffix(suffix))
+            .unwrap_or(input),
     })
 }
 
@@ -1047,6 +1365,154 @@ impl Asset {
 mod tests {
     use super::*;
 
+    /// Tags in Debian order, with their Arch and Alpine versions: the same
+    /// order for pacman's `vercmp` and `apk version -t`.
+    const VERSIONS: [(&str, &str, &str); 10] = [
+        ("nightly", "0nightly", "0_pre"),
+        ("v1.2.3-beta", "1.2.3beta", "1.2.3_beta"),
+        ("v1.2.3-preview1", "1.2.3preview1", "1.2.3_pre1"),
+        ("v1.2.3-rc1", "1.2.3rc1", "1.2.3_rc1"),
+        ("v1.2.3-rc.2", "1.2.3rc.2", "1.2.3_rc2"),
+        ("v1.2.3", "1.2.3", "1.2.3"),
+        ("v1.2.3+build5", "1.2.3.0build5", "1.2.3_p5"),
+        ("1.2.3.post7", "1.2.3.0post7", "1.2.3_p7"),
+        ("v1.2.4", "1.2.4", "1.2.4"),
+        ("v2024.01.02", "2024.01.02", "2024.01.02"),
+    ];
+
+    /// Versions valid for pacman and apk, not ordered with the above
+    /// (Debian sorts `-1` before `-beta`, pacman and apk after it).
+    const OTHER_VERSIONS: [(&str, &str, &str); 3] = [
+        ("v1.2.3-1", "1.2.3pre1", "1.2.3_pre1"),
+        ("1.2.3a", "1.2.3a", "1.2.3a"),
+        ("1.2.3a.post7", "1.2.3a.0post7", "1.2.3a_p7"),
+    ];
+
+    #[test]
+    fn arch_and_alpine_versions_keep_debian_order() {
+        for (tag, arch, alpine) in VERSIONS.into_iter().chain(OTHER_VERSIONS) {
+            let upstream = upstream_version(tag);
+            assert_eq!(arch_version(&upstream), arch, "{tag}");
+            assert_eq!(alpine_version(&upstream), alpine, "{tag}");
+        }
+    }
+
+    #[test]
+    fn check_files_are_named_by_verify_and_never_inputs() {
+        let mut recipe: Recipe = serde_json::from_value(serde_json::json!({
+            "packageName": "tool",
+            "license": "MIT",
+            "binaryName": "tool",
+            "assets": [{ "pattern": "linux_amd64", "architecture": "amd64" }],
+        }))
+        .unwrap();
+        assert!(!recipe.wants_for_checks("SHA256SUMS"));
+        recipe.verify = Some(Verify {
+            checksums: Some("SHA256SUMS".into()),
+            minisign_key: Some("RW".into()),
+            cosign_key: None,
+        });
+        let m = recipe.matcher();
+        assert!(m.is_checksums("SHA256SUMS"));
+        // An unanchored pattern does not take the signature for the sums.
+        assert!(!m.is_checksums("SHA256SUMS.minisig"));
+        assert!(m.wants_for_checks("SHA256SUMS.minisig"));
+        // No cosign key: no cosign signature.
+        assert!(!m.wants_for_checks("SHA256SUMS.sig"));
+        // The checksum file is signed, not the input.
+        assert!(!m.wants_for_checks("tool_linux_amd64.tar.gz.minisig"));
+        recipe.verify = Some(Verify {
+            checksums: None,
+            minisign_key: None,
+            cosign_key: Some("pem".into()),
+        });
+        let m = recipe.matcher();
+        assert!(m.wants_for_checks("tool_linux_amd64.tar.gz.sig"));
+        assert!(!m.wants_for_checks("other.sig"));
+    }
+
+    #[test]
+    fn verify_is_checked_and_trimmed() {
+        let base = || -> Recipe {
+            serde_json::from_value(serde_json::json!({
+                "packageName": "tool",
+                "license": "MIT",
+                "binaryName": "tool",
+                "assets": [{ "pattern": "linux_amd64", "architecture": "amd64" }],
+            }))
+            .unwrap()
+        };
+        let with = |verify: Verify| {
+            let mut r = base();
+            r.verify = Some(verify);
+            r.validated().map(|r| r.verify)
+        };
+        let key = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        assert_eq!(
+            with(Verify {
+                checksums: Some(" ^SUMS$ ".into()),
+                ..Verify::default()
+            })
+            .unwrap(),
+            Some(Verify {
+                checksums: Some("^SUMS$".into()),
+                ..Verify::default()
+            })
+        );
+        assert_eq!(
+            with(Verify {
+                checksums: Some("  ".into()),
+                ..Verify::default()
+            })
+            .unwrap(),
+            None
+        );
+        assert!(
+            with(Verify {
+                checksums: Some("(".into()),
+                ..Verify::default()
+            })
+            .is_err()
+        );
+        assert!(
+            with(Verify {
+                minisign_key: Some(key.into()),
+                ..Verify::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            with(Verify {
+                minisign_key: Some(key[1..].into()),
+                ..Verify::default()
+            })
+            .is_err()
+        );
+        assert!(
+            with(Verify {
+                cosign_key: Some("not a key".into()),
+                ..Verify::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn distribution_architectures_and_built_ids() {
+        assert_eq!(arch_arch("amd64"), Some("x86_64"));
+        assert_eq!(arch_arch("all"), Some("any"));
+        assert_eq!(arch_arch("s390x"), None);
+        assert_eq!(alpine_arch("armhf"), Some("armv7"));
+        assert_eq!(alpine_arch("all"), Some("noarch"));
+        assert_eq!(alpine_arch("mips64el"), None);
+        for suffix in ["", "#rpm", "#arch", "#alpine"] {
+            let id = format!("built:3:amd64:{}{suffix}", "a".repeat(64));
+            let parsed = parse_built_id(&id).unwrap();
+            assert_eq!((parsed.revision, parsed.architecture), (3, "amd64"), "{id}");
+            assert_eq!(parsed.input, "a".repeat(64));
+        }
+    }
+
     fn recipe() -> Recipe {
         Recipe {
             package_name: " tool ".into(),
@@ -1070,6 +1536,11 @@ mod tests {
             conflicts: vec![],
             rpm_requires: vec![],
             rpm_conflicts: vec![],
+            arch_depends: vec![],
+            arch_conflicts: vec![],
+            alpine_depends: vec![],
+            alpine_conflicts: vec![],
+            verify: None,
             user: None,
             service: None,
             directories: vec![],

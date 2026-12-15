@@ -47,7 +47,63 @@ pub const ROUND_TIME: std::time::Duration = std::time::Duration::from_secs(5 * 6
 /// Longest a build may take, download included.
 pub const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// The formats recipes build, when the source publishes them.
-pub const BUILT_FORMATS: &[PackageFormat] = &[PackageFormat::Deb, PackageFormat::Rpm];
+pub const BUILT_FORMATS: &[PackageFormat] = &[
+    PackageFormat::Deb,
+    PackageFormat::Rpm,
+    PackageFormat::Arch,
+    PackageFormat::Alpine,
+];
+
+/// Largest checksum or signature file downloaded for the checks.
+const MAX_CHECK_FILE: u64 = 1 << 20;
+
+impl SkipReason {
+    /// The reason in a sentence, for the task log.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::SourceDisabled => "the source is disabled".into(),
+            Self::NoFormat => "the source publishes no format a recipe builds".into(),
+            Self::VersionAgain { version, newer } => {
+                format!("version {version} again (as {newer})")
+            }
+            Self::ArchitectureNotKept => "the source does not keep this architecture".into(),
+            Self::NoAsset => "no asset of the release matches".into(),
+            Self::SeveralAssets { assets } => {
+                format!("several assets match: {}", assets.join(", "))
+            }
+            Self::NoRpmArchitecture => "RPM has no such architecture".into(),
+            Self::NoArchArchitecture => "Arch Linux has no such architecture".into(),
+            Self::NoAlpineArchitecture => "Alpine has no such architecture".into(),
+            Self::AlpineNeedsSystemd => {
+                "Alpine has no systemd: no user, service or directories there".into()
+            }
+        }
+    }
+}
+
+/// Why a format is not built for an architecture, if it is not.
+fn format_skip(
+    recipe: &shelf_core::recipe::Recipe,
+    format: PackageFormat,
+    arch: &str,
+) -> Option<SkipReason> {
+    use shelf_core::recipe::{alpine_arch, arch_arch};
+    match format {
+        PackageFormat::Rpm if rpm_arch(arch).is_none() => Some(SkipReason::NoRpmArchitecture),
+        PackageFormat::Arch if arch_arch(arch).is_none() => Some(SkipReason::NoArchArchitecture),
+        PackageFormat::Alpine if alpine_arch(arch).is_none() => {
+            Some(SkipReason::NoAlpineArchitecture)
+        }
+        PackageFormat::Alpine
+            if recipe.user.is_some()
+                || recipe.service.is_some()
+                || !recipe.directories.is_empty() =>
+        {
+            Some(SkipReason::AlpineNeedsSystemd)
+        }
+        _ => None,
+    }
+}
 
 /// Largest asset downloaded to build a package.
 pub const MAX_INPUT_SIZE: u64 = MAX_BINARY_SIZE;
@@ -168,6 +224,13 @@ pub enum SkipReason {
     },
     /// RPM has no name for this Debian architecture.
     NoRpmArchitecture,
+    /// Arch Linux has no name for this Debian architecture.
+    NoArchArchitecture,
+    /// Alpine has no name for this Debian architecture.
+    NoAlpineArchitecture,
+    /// Alpine has no systemd: a recipe with a user, a service or
+    /// directories is not built for it.
+    AlpineNeedsSystemd,
 }
 
 /// The build state of one package of a source.
@@ -354,12 +417,24 @@ impl Builder {
                         if release.assets.iter().any(|a| a.forge_asset_id == id) {
                             continue;
                         }
-                        if *format == PackageFormat::Rpm && rpm_arch(&job.architecture).is_none() {
-                            let key = format!("rpm-arch:{}:{}", source.id, job.architecture);
+                        if let Some(reason) =
+                            format_skip(&recipe.recipe, *format, &job.architecture)
+                        {
+                            let key = format!(
+                                "skip:{}:{}:{}:{}",
+                                source.id,
+                                recipe.revision,
+                                format.as_str(),
+                                job.architecture
+                            );
                             if !self.backed_off(&key, now) {
                                 let note = format!(
-                                    "{}/{} ({}): RPM has no such architecture: no RPM package for it",
-                                    source.owner, source.repo, job.architecture
+                                    "{}/{} ({}, {}): not built: {}",
+                                    source.owner,
+                                    source.repo,
+                                    job.architecture,
+                                    format.as_str(),
+                                    reason.describe()
                                 );
                                 self.back_off(key, now, source.id, note.clone());
                                 summary.notes.push(note);
@@ -454,7 +529,7 @@ impl Builder {
         for asset in release
             .assets
             .iter()
-            .filter(|a| a.format == PackageFormat::Raw)
+            .filter(|a| a.format == PackageFormat::Raw && !matcher.wants_for_checks(&a.name))
         {
             let Some(arch) = matcher.architecture_of(&asset.name) else {
                 continue;
@@ -587,7 +662,9 @@ impl Builder {
                 let inputs: Vec<&Asset> = release
                     .assets
                     .iter()
-                    .filter(|a| a.format == PackageFormat::Raw)
+                    .filter(|a| {
+                        a.format == PackageFormat::Raw && !matcher.wants_for_checks(&a.name)
+                    })
                     .filter(|a| matcher.architecture_of(&a.name) == Some(arch))
                     .collect();
                 let input = match inputs.as_slice() {
@@ -626,10 +703,8 @@ impl Builder {
                         BuildStatus::Built {
                             name: built.name.clone(),
                         }
-                    } else if *format == PackageFormat::Rpm && rpm_arch(arch).is_none() {
-                        BuildStatus::Skipped {
-                            reason: SkipReason::NoRpmArchitecture,
-                        }
+                    } else if let Some(reason) = format_skip(&recipe.recipe, *format, arch) {
+                        BuildStatus::Skipped { reason }
                     } else if let Some(failure) = self.failure(&failure_key(source_id, &id), now) {
                         BuildStatus::Failed {
                             error: failure.error,
@@ -645,28 +720,52 @@ impl Builder {
         Ok(states)
     }
 
+    /// Download an input: at most `MAX_INPUT_SIZE` bytes, with the
+    /// SHA-256 the forge publishes.
     async fn download(&self, input: &Asset) -> Result<Vec<u8>, String> {
-        if input.size > MAX_INPUT_SIZE {
+        let (data, sha) = self.fetch(input, MAX_INPUT_SIZE).await?;
+        if input.sha256.is_empty() || sha != input.sha256 {
             return Err(format!(
-                "{} is larger than {MAX_INPUT_SIZE} bytes",
+                "{} does not match the digest the forge publishes",
                 input.name
             ));
         }
+        Ok(data)
+    }
+
+    /// Download a checksum or signature file: at most `MAX_CHECK_FILE`
+    /// bytes, with the forge's SHA-256 if it publishes one (Forgejo and
+    /// Gitea only know the digests a checksum file lists; the signature
+    /// is what vouches for these files).
+    async fn download_check(&self, asset: &Asset) -> Result<Vec<u8>, String> {
+        let (data, sha) = self.fetch(asset, MAX_CHECK_FILE).await?;
+        if !asset.sha256.is_empty() && sha != asset.sha256 {
+            return Err(format!(
+                "{} does not match the digest the forge publishes",
+                asset.name
+            ));
+        }
+        Ok(data)
+    }
+
+    /// The bytes of an asset, at most `cap` of them, and their SHA-256.
+    async fn fetch(&self, asset: &Asset, cap: u64) -> Result<(Vec<u8>, String), String> {
+        let too_large = || format!("{} is larger than {cap} bytes", asset.name);
+        if asset.size > cap {
+            return Err(too_large());
+        }
         let download = self
             .forge
-            .download(&input.download_url)
+            .download(&asset.download_url)
             .await
-            .map_err(|e| format!("downloading {}: {e}", input.name))?;
+            .map_err(|e| format!("downloading {}: {e}", asset.name))?;
         let mut body = download.body;
-        let mut data = Vec::with_capacity(usize::try_from(input.size).unwrap_or(0));
+        let mut data = Vec::with_capacity(usize::try_from(asset.size).unwrap_or(0));
         let mut hasher = Sha256::new();
         while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|e| format!("downloading {}: {e}", input.name))?;
-            if (data.len() + chunk.len()) as u64 > MAX_INPUT_SIZE {
-                return Err(format!(
-                    "{} is larger than {MAX_INPUT_SIZE} bytes",
-                    input.name
-                ));
+            let chunk = chunk.map_err(|e| format!("downloading {}: {e}", asset.name))?;
+            if (data.len() + chunk.len()) as u64 > cap {
+                return Err(too_large());
             }
             hasher.update(&chunk);
             data.extend_from_slice(&chunk);
@@ -676,13 +775,7 @@ impl Builder {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        if sha != input.sha256 {
-            return Err(format!(
-                "{} does not match the digest the forge publishes",
-                input.name
-            ));
-        }
-        Ok(data)
+        Ok((data, sha))
     }
 
     /// Download the input once and write one package per format of
@@ -722,6 +815,7 @@ impl Builder {
         cancelled: Arc<AtomicBool>,
     ) -> Result<Vec<(PackageFormat, String, Result<Written, String>)>, String> {
         let data = self.download(job.input).await?;
+        self.verify(job, &data).await?;
         let recipe = job.recipe.recipe.clone();
         let upstream = upstream_version(&job.release.tag);
         let revision = job.recipe.revision;
@@ -783,6 +877,28 @@ impl Builder {
                                 })
                             })
                             .map_err(|e| e.to_string()),
+                        PackageFormat::Arch => {
+                            shelf_formats::arch_writer::target_arch(&architecture)
+                                .and_then(|arch| {
+                                    shelf_formats::arch_writer::build_recipe_arch(build).map(|b| {
+                                        (
+                                            b,
+                                            shelf_formats::arch_writer::file_name(
+                                                name, &upstream, revision, arch,
+                                            ),
+                                        )
+                                    })
+                                })
+                                .map_err(|e| e.to_string())
+                        }
+                        PackageFormat::Alpine => {
+                            shelf_formats::alpine_writer::build_recipe_apk(build)
+                                .map(|b| {
+                                    let version = shelf_core::recipe::alpine_version(&upstream);
+                                    (b, format!("{name}-{version}-r{revision}.apk"))
+                                })
+                                .map_err(|e| e.to_string())
+                        }
                         _ => build_recipe_deb(build)
                             .map(|b| {
                                 (
@@ -799,6 +915,85 @@ impl Builder {
         })
         .await
         .map_err(|e| format!("build interrupted: {e}"))?
+    }
+
+    /// The one raw asset of the release `matches` names, for the checks.
+    fn check_file<'a>(
+        &self,
+        job: &Job<'a>,
+        matches: impl Fn(&str) -> bool,
+        what: &str,
+    ) -> Result<&'a Asset, String> {
+        let found: Vec<&Asset> = job
+            .release
+            .assets
+            .iter()
+            .filter(|a| a.format == PackageFormat::Raw && matches(&a.name))
+            .collect();
+        match found.as_slice() {
+            [one] => Ok(one),
+            [] => Err(format!("the release has no {what}")),
+            several => Err(format!(
+                "several {what}s: {}",
+                several
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+
+    /// The upstream project's own checks, before packaging: its checksum
+    /// file lists the input with the same SHA-256, and the signed file
+    /// (the checksum file, or else the input) carries a valid minisign or
+    /// cosign signature.
+    async fn verify(&self, job: &Job<'_>, data: &[u8]) -> Result<(), String> {
+        let Some(verify) = &job.recipe.recipe.verify else {
+            return Ok(());
+        };
+        let sums = match &verify.checksums {
+            Some(_) => {
+                let matcher = job.recipe.recipe.matcher();
+                let file = self.check_file(job, |n| matcher.is_checksums(n), "checksum file")?;
+                let bytes = self.download_check(file).await?;
+                let listed =
+                    shelf_forge::checksums::parse(&file.name, &String::from_utf8_lossy(&bytes));
+                match listed.get(&job.input.name) {
+                    Some(sha) if sha.eq_ignore_ascii_case(&job.input.sha256) => {}
+                    Some(_) => {
+                        return Err(format!(
+                            "{} lists another SHA-256 for {}",
+                            file.name, job.input.name
+                        ));
+                    }
+                    None => {
+                        return Err(format!("{} does not list {}", file.name, job.input.name));
+                    }
+                }
+                Some((file.name.clone(), bytes))
+            }
+            None => None,
+        };
+        let (signed_name, signed): (&str, &[u8]) = match &sums {
+            Some((name, bytes)) => (name, bytes),
+            None => (&job.input.name, data),
+        };
+        if let Some(key) = &verify.minisign_key {
+            let name = format!("{signed_name}.minisig");
+            let sig = self.check_file(job, |n| n == name, "minisign signature")?;
+            let sig = String::from_utf8_lossy(&self.download_check(sig).await?).into_owned();
+            shelf_signing::upstream::verify_minisign(key, &sig, signed)
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        if let Some(key) = &verify.cosign_key {
+            let name = format!("{signed_name}.sig");
+            let sig = self.check_file(job, |n| n == name, "cosign signature")?;
+            let sig = String::from_utf8_lossy(&self.download_check(sig).await?).into_owned();
+            shelf_signing::upstream::verify_cosign(key, &sig, signed)
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Store, index and record one built package.
@@ -822,6 +1017,8 @@ impl Builder {
         self.store.put(&key, bytes).await?;
         let content_type = match format {
             PackageFormat::Rpm => "application/x-rpm",
+            PackageFormat::Arch => "application/zstd",
+            PackageFormat::Alpine => "application/octet-stream",
             _ => "application/vnd.debian.binary-package",
         };
         let recorded = async {

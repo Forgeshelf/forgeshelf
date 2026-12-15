@@ -155,6 +155,11 @@ mod tests {
             conflicts: vec![],
             rpm_requires: vec!["glibc >= 2.34".into(), "ca-certificates".into()],
             rpm_conflicts: vec![],
+            arch_depends: vec![],
+            arch_conflicts: vec![],
+            alpine_depends: vec![],
+            alpine_conflicts: vec![],
+            verify: None,
             user: Some(SystemUser {
                 name: "tool".into(),
                 home: None,
