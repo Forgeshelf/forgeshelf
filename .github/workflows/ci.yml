@@ -77,6 +77,8 @@ jobs:
       - uses: "Swatinem/rust-cache@v2"
         with:
           shared-key: "test-postgres"
+      - name: "Docker Hub through a mirror"
+        run: "mkdir -p ~/.config/containers/registries.conf.d && cp .github/containers/docker-hub-mirror.conf ~/.config/containers/registries.conf.d/"
       # PostgreSQL in a throwaway podman container, as on a workstation
       # (podman ships with the Ubuntu runners).
       - name: "task test:rust:pg"
