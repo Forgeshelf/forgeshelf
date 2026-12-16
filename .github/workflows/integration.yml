@@ -1,0 +1,126 @@
+# The podman suites against real clients and services: apt, dnf, pacman,
+# apk and fdroidcl installing what Forgeshelf serves, Forgejo, OIDC (Dex),
+# LDAP (lldap), S3 (SeaweedFS). They need podman and the network, and some
+# follow third-party releases (recipes: fzf and lazygit on GitHub), so they
+# run nightly and by hand rather than on every pull request; a pull request
+# changing them, the Taskfile or the devbox tools runs them too (a backend
+# change waits for the nightly run). On main, one open issue per suite
+# (label `integration`) tracks a failure, closed once it passes again.
+name: "Integration"
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/*-e2e.ts"
+      - "Taskfile.yml"
+      - "devbox.json"
+      - "devbox.lock"
+      - ".github/workflows/integration.yml"
+
+permissions:
+  contents: "read"
+
+concurrency:
+  group: "integration-${{ github.ref }}"
+  # A pull request's new push replaces its run; a manual run on main does
+  # not cancel the nightly one.
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+env:
+  CARGO_TERM_COLOR: "always"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  DEVBOX_VERSION: "0.23.0"
+
+jobs:
+  suite:
+    name: "${{ matrix.task }}"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        task:
+          - "test:clients"
+          - "test:recipes"
+          - "test:forgejo"
+          - "test:oidc"
+          - "test:ldap"
+          - "test:storage:s3"
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      # The dependencies of the debug backend, cached with the Playwright
+      # job's (workspace crates are rebuilt), saved from main only so pull
+      # requests do not crowd main's entries out.
+      - uses: "Swatinem/rust-cache@v2"
+        with:
+          shared-key: "backend"
+          cache-on-failure: "true"
+          save-if: "${{ github.ref == 'refs/heads/main' }}"
+      # The suites start the backend with `cargo run`: built first, their
+      # server wait covers startup, not a cold build. The S3 suite runs the
+      # storage tests only.
+      - name: "task build:rust:dev"
+        if: "matrix.task != 'test:storage:s3'"
+        run: "devbox run -- task build:rust:dev"
+      - name: "task ${{ matrix.task }}"
+        # Well below the job's: a hung suite fails (and is tracked)
+        # instead of being cancelled.
+        timeout-minutes: 90
+        env:
+          # The watched GitHub projects: the token's rate limit, not the
+          # runner IP's anonymous one. Read-only here: only the tracking job
+          # below can write issues.
+          FORGESHELF_GITHUB_TOKEN: "${{ github.token }}"
+        run: "devbox run -- task ${{ matrix.task }}"
+
+  # One open issue per suite failing on main, its body updated while it
+  # fails, closed once the suite passes again. A failed setup or build
+  # counts as a failure; a cancelled run does not.
+  track:
+    name: "Tracking issues"
+    needs: "suite"
+    if: "always() && github.ref == 'refs/heads/main'"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 10
+    permissions:
+      actions: "read"
+      issues: "write"
+    steps:
+      - name: "Open, update or close the issues"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          GH_REPO: "${{ github.repository }}"
+          RUN_ID: "${{ github.run_id }}"
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          gh label create integration --color D93F0B --description "Integration suite failing on main" --force >/dev/null
+          gh run view "$RUN_ID" --json jobs --jq '.jobs[] | select(.name | startswith("test:")) | "\(.name) \(.conclusion)"' |
+            while read -r task conclusion; do
+              title="Integration suite $task fails on main"
+              issue=$(gh issue list --label integration --state open --limit 100 --json number,title \
+                --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+              case "$conclusion" in
+                failure)
+                  body=$(printf '`task %s` fails on `main` ([last failing run](%s)).\n\nRun it locally: `devbox run -- task %s` (podman and network needed). A suite following third-party releases (recipes) may break when they change.\n' "$task" "$RUN_URL" "$task")
+                  if [ -n "$issue" ]; then
+                    gh issue edit "$issue" --body "$body" >/dev/null
+                  else
+                    gh issue create --title "$title" --label integration --body "$body" >/dev/null
+                  fi
+                  ;;
+                success)
+                  if [ -n "$issue" ]; then
+                    gh issue close "$issue" --comment "The suite passes again ([run]($RUN_URL))." >/dev/null
+                  fi
+                  ;;
+              esac
+            done

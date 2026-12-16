@@ -69,17 +69,21 @@ task lint             # cargo fmt --check, clippy, type-check, taplo
 task test             # cargo test (SQLite) + vitest
 task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
-task test:recipes     # packages built from a recipe, installed by apt and dnf (podman)
+task test:clients     # apt, dnf and fdroidcl against a real instance, anonymous then with a token (podman)
+task test:recipes     # packages built from a recipe, installed by apt, dnf, pacman and apk (podman)
 task test:oidc        # OIDC sign-in end to end against Dex (podman)
 task test:ldap        # LDAP sign-in end to end against lldap (podman)
 task test:forgejo     # a private Forgejo repository served through apt, apk, pacman and the AppImage index (podman)
+task test:storage:s3  # the binary cache on a disposable S3 store (SeaweedFS, podman)
 task audit            # cargo audit + bun audit (task audit:new: only what origin/main lacks)
 task                  # list every task
 ```
 
 Git hooks are managed by [prek](https://github.com/j178/prek) (`prek.toml`).
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox on every push to `main` and every pull request: `task lint`, `task test` and `task test:rust:pg`. The dependency audit runs on `main` at every push and daily, and opens (then closes) an issue labelled `audit` while it fails; on pull requests it fails only on advisories `main` does not already have, so an advisory published for an existing dependency does not block every pull request until Renovate, which opens security updates at once, brings the fix.
+GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox on every push to `main` and every pull request: `task lint`, `task test`, `task test:rust:pg` and `task test:e2e` (Playwright, report kept as an artifact on failure). The dependency audit runs on `main` at every push and daily, and opens (then closes) an issue labelled `audit` while it fails; on pull requests it fails only on advisories `main` does not already have, so an advisory published for an existing dependency does not block every pull request until Renovate, which opens security updates at once, brings the fix.
+
+`.github/workflows/integration.yml` runs the podman suites every night and by hand: `task test:clients`, `test:recipes`, `test:forgejo`, `test:oidc`, `test:ldap` and `test:storage:s3`, each in its own job. A pull request changing them (`scripts/*-e2e.ts`, `Taskfile.yml`, `devbox.json`, `devbox.lock` or the workflow) runs them too. On `main`, a failing suite (setup and build included) opens an issue labelled `integration`, updated while it fails and closed once it passes again.
 
 ### Checking with real clients
 

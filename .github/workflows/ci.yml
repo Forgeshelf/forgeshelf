@@ -1,5 +1,7 @@
-# Lint, unit tests on SQLite and PostgreSQL, and dependency audit. Every
-# tool comes from devbox.json, as on a workstation, through the same tasks.
+# Lint, unit tests on SQLite and PostgreSQL, the Playwright end-to-end
+# suite, and dependency audit. Every tool comes from devbox.json, as on a
+# workstation, through the same tasks. The podman suites against real
+# clients and services run in integration.yml.
 name: "CI"
 
 on:
@@ -79,6 +81,42 @@ jobs:
       # (podman ships with the Ubuntu runners).
       - name: "task test:rust:pg"
         run: "devbox run -- task test:rust:pg"
+
+  # The interface against the real backend, in the Nix browsers the
+  # Taskfile pins (PLAYWRIGHT_NIX_REF).
+  e2e:
+    name: "End-to-end (Playwright)"
+    if: "github.event_name != 'schedule'"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 60
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "jetify-com/devbox-install-action@v0.16.0"
+        with:
+          enable-cache: "true"
+          devbox-version: "${{ env.DEVBOX_VERSION }}"
+      # The dependencies of the debug backend, shared with the integration
+      # suites, saved from main only.
+      - uses: "Swatinem/rust-cache@v2"
+        with:
+          shared-key: "backend"
+          cache-on-failure: "true"
+          save-if: "${{ github.ref == 'refs/heads/main' }}"
+      # Built before the suite: its server wait covers startup, not a cold
+      # build.
+      - name: "task build:rust:dev"
+        run: "devbox run -- task build:rust:dev"
+      - name: "task test:e2e"
+        run: "devbox run -- task test:e2e"
+      - name: "Playwright report"
+        if: "failure()"
+        uses: "actions/upload-artifact@v7"
+        with:
+          name: "playwright-report"
+          path: |
+            packages/forgeshelf-e2e/playwright-report/
+            packages/forgeshelf-e2e/test-results/
+          retention-days: 14
 
   # Pull requests fail only on advisories their base does not have: an
   # advisory on a dependency main already has is main's to fix (a tracking
