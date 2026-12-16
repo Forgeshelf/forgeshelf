@@ -19,6 +19,7 @@ on:
       - "devbox.json"
       - "devbox.lock"
       - ".github/workflows/integration.yml"
+      - ".github/containers/**"
 
 permissions:
   contents: "read"
@@ -65,6 +66,8 @@ jobs:
           shared-key: "backend"
           cache-on-failure: "true"
           save-if: "${{ github.ref == 'refs/heads/main' }}"
+      - name: "Docker Hub through a mirror"
+        run: "mkdir -p ~/.config/containers/registries.conf.d && cp .github/containers/docker-hub-mirror.conf ~/.config/containers/registries.conf.d/"
       # The suites start the backend with `cargo run`: built first, their
       # server wait covers startup, not a cold build. The S3 suite runs the
       # storage tests only.
