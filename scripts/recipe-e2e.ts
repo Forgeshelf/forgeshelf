@@ -21,7 +21,7 @@ const API = `http://127.0.0.1:${PORT}`;
 const SOURCE = { owner: 'junegunn', repo: 'fzf' };
 const PACKAGE = 'fzf-bin';
 const DEBIAN = 'docker.io/library/debian:13';
-const UBUNTU = 'docker.io/library/ubuntu:24.04';
+const UBUNTU = 'docker.io/library/ubuntu:26.04';
 const FEDORA = 'registry.fedoraproject.org/fedora:45';
 const BUILD_TIMEOUT_MS = 10 * 60_000;
 

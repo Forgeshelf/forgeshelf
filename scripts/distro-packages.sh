@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 priorities='apt-get update -qq >/dev/null && apt-cache dumpavail | awk "/^Package:/{p=\$2} /^Priority: (required|important|standard)/{print p}"'
 podman run --rm docker.io/library/debian:13 sh -c "$priorities" >"$tmp/debian"
-podman run --rm docker.io/library/ubuntu:24.04 sh -c "$priorities" >"$tmp/ubuntu"
+podman run --rm docker.io/library/ubuntu:26.04 sh -c "$priorities" >"$tmp/ubuntu"
 curl -fsSL https://popcon.debian.org/by_inst.gz | gzip -d |
   awk '!/^#/ && $1 ~ /^[0-9]+$/ && $1 <= 5000 {print $2}' >"$tmp/popcon"
 podman run --rm registry.fedoraproject.org/fedora:45 sh -c \
