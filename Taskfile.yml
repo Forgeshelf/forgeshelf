@@ -211,6 +211,11 @@ tasks:
   # ---------------------------------------------------------------------------
   # Build
   # ---------------------------------------------------------------------------
+  build:rust:dev:
+    desc: "Compiler le backend en debug, comme le lancent les tests end-to-end (cargo run)"
+    cmds:
+      - "cargo build -p shelf-http"
+
   build:rust:
     desc: "Compiler le binaire forgeshelf en release"
     cmds:
