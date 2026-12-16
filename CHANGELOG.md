@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.3.1...v0.4.0) (2026-12-16)
+
+
+### Features
+
+* build RPM packages and systemd services from recipes ([582ab65](https://github.com/Forgeshelf/forgeshelf/commit/582ab6508fb5fb9fa3852e6bc9d5c9200c5a22d3)), refs [#29](https://github.com/Forgeshelf/forgeshelf/issues/29)
+* **core:** add recipes and keep the packages built from them ([14d35cd](https://github.com/Forgeshelf/forgeshelf/commit/14d35cdd3b2300ea4d98804158c4b3e5e1ceef21)), refs [#28](https://github.com/Forgeshelf/forgeshelf/issues/28)
+* **http:** let the instance choose who writes recipes ([d69ae6b](https://github.com/Forgeshelf/forgeshelf/commit/d69ae6b2d17e60c9c054f902e4767523ae4c27b4)), refs [#28](https://github.com/Forgeshelf/forgeshelf/issues/28)
+* preview recipes and warn about package names ([0b8442f](https://github.com/Forgeshelf/forgeshelf/commit/0b8442f1b1a2cbb5a7a82c0085b884a7c75e6b40)), refs [#30](https://github.com/Forgeshelf/forgeshelf/issues/30)
+* **recipes:** build Arch Linux and Alpine packages, check upstream signatures ([a7f19c2](https://github.com/Forgeshelf/forgeshelf/commit/a7f19c2959bc5b5ab024200b0a7125556bd89d97))
+* **sync:** build Debian packages from release binaries ([9f3a542](https://github.com/Forgeshelf/forgeshelf/commit/9f3a542fc08a3ba875d75df15bfc8975c5e01bb4)), refs [#28](https://github.com/Forgeshelf/forgeshelf/issues/28)
+* **sync:** report build states and retry failed builds ([7acdf5a](https://github.com/Forgeshelf/forgeshelf/commit/7acdf5a02a2339461c6f1fcc81a0808181abf141)), refs [#30](https://github.com/Forgeshelf/forgeshelf/issues/30)
+* **web:** edit Arch, Alpine and verify recipe fields, share recipes as YAML ([1961e11](https://github.com/Forgeshelf/forgeshelf/commit/1961e11ece64c19dacde2002e7332e2209daf6bc))
+* **web:** edit recipes, preview them and follow builds on the source page ([36f199b](https://github.com/Forgeshelf/forgeshelf/commit/36f199ba97029a9fbdbd829f6e9de4b2eb1a98d6)), refs [#30](https://github.com/Forgeshelf/forgeshelf/issues/30)
+* **web:** mark built packages on the source page ([bb27d2f](https://github.com/Forgeshelf/forgeshelf/commit/bb27d2ff469ac1664d9d1185dd94e16a273da749)), refs [#28](https://github.com/Forgeshelf/forgeshelf/issues/28)
+* **web:** type recipe users, services and files ([b287c25](https://github.com/Forgeshelf/forgeshelf/commit/b287c253273b34a2cacac4ca8a6ab90e18718dc0)), refs [#29](https://github.com/Forgeshelf/forgeshelf/issues/29)
+
+
+### Bug Fixes
+
+* **deps:** Update Rust crate actix-cors (0.7.2 → 0.7.4) ([66477aa](https://github.com/Forgeshelf/forgeshelf/commit/66477aa1d7c3b0df330d2af858ab79fcf8956496))
+* **e2e:** pin Playwright to the nixpkgs browsers' version ([c316896](https://github.com/Forgeshelf/forgeshelf/commit/c316896920523ecf4c39a9806f3394273ca4bd43))
+* harden built packages after review ([4c4ab54](https://github.com/Forgeshelf/forgeshelf/commit/4c4ab541fbdb985978ec754ca523476637163b0e)), refs [#28](https://github.com/Forgeshelf/forgeshelf/issues/28)
+
 ## [0.3.1](https://github.com/Forgeshelf/forgeshelf/compare/v0.3.0...v0.3.1) (2026-12-14)
 
 
