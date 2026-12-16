@@ -11,6 +11,11 @@
   },
   "packageRules": [
     {
+      "description": "Playwright follows the browsers of the nixpkgs revision pinned in devbox.json and the Taskfile (PLAYWRIGHT_NIX_REF): bump both together, by hand",
+      "matchDepNames": ["@playwright/test"],
+      "allowedVersions": "1.64.1"
+    },
+    {
       "description": "Rust toolchain: the devbox packages and the builder image move together",
       "matchDepNames": ["rustc", "cargo", "clippy", "rustfmt", "docker.io/library/rust"],
       "groupName": "Rust toolchain",

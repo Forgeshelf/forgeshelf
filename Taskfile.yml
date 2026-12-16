@@ -14,6 +14,8 @@ vars:
   CONTAINER_CLI:
     sh: "command -v docker >/dev/null 2>&1 && echo docker || echo podman"
   BUILD_FLAGS: "{{if eq .CONTAINER_CLI \"podman\"}}--format docker{{end}}"
+  # Browsers of this nixpkgs revision fit one Playwright release: keep
+  # @playwright/test (packages/forgeshelf-e2e) and devbox.json in step.
   PLAYWRIGHT_NIX_REF: "github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980#playwright-driver.browsers-chromium"
 
 tasks:
