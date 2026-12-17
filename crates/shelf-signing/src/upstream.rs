@@ -13,11 +13,19 @@ fn bad(message: impl Into<String>) -> BadSignature {
     BadSignature(message.into())
 }
 
-/// Check a minisign signature file (`<file>.minisig`) of `data` against a
-/// public key (`RW…`): the key id, the signature (of the data, or of its
-/// BLAKE2b-512 hash for the `ED` prehashed kind) and the global signature
-/// over the trusted comment.
-pub fn verify_minisign(public_key: &str, signature: &str, data: &[u8]) -> Result<(), BadSignature> {
+/// Check a minisign signature file (`<file>.minisig`) of `data`, the
+/// release asset `file_name`, against a public key (`RW…`): the key id,
+/// the signature (of the data, or of its BLAKE2b-512 hash for the `ED`
+/// prehashed kind), the global signature over the trusted comment, and
+/// the file the trusted comment names (`file:<name>`, as minisign writes
+/// it), if any: a signature moved to another file (another version or
+/// architecture) does not count.
+pub fn verify_minisign(
+    public_key: &str,
+    signature: &str,
+    data: &[u8],
+    file_name: &str,
+) -> Result<(), BadSignature> {
     use ed25519_dalek::{Signature, Verifier};
     let (key_id, key) = minisign_key(public_key)?;
 
@@ -59,12 +67,20 @@ pub fn verify_minisign(public_key: &str, signature: &str, data: &[u8]) -> Result
     signed_comment.extend_from_slice(trusted.as_bytes());
     let global: [u8; 64] = global.try_into().expect("64 bytes");
     key.verify(&signed_comment, &Signature::from_bytes(&global))
-        .map_err(|_| bad("the minisign trusted comment is not signed by the key"))
+        .map_err(|_| bad("the minisign trusted comment is not signed by the key"))?;
+    // The name alone: some tools write the path the file was signed at.
+    let named = trusted
+        .split('\t')
+        .find_map(|part| part.strip_prefix("file:"))
+        .map(|named| named.rsplit(['/', '\\']).next().unwrap_or(named));
+    match named {
+        Some(named) if named != file_name => Err(BadSignature(format!(
+            "the minisign signature is for {named}, not {file_name}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
-/// Check a cosign blob signature (`<file>.sig`: base64 of a DER ECDSA
-/// signature, as `cosign sign-blob` writes it) of `data` against a PEM
-/// public key (ECDSA P-256, SHA-256).
 /// A minisign public key: its 8-byte key id and its Ed25519 key.
 fn minisign_key(public_key: &str) -> Result<([u8; 8], ed25519_dalek::VerifyingKey), BadSignature> {
     let key = STANDARD
@@ -102,6 +118,9 @@ pub fn check_keys(verify: &shelf_core::recipe::Verify) -> Result<(), BadSignatur
     Ok(())
 }
 
+/// Check a cosign blob signature (`<file>.sig`: base64 of a DER ECDSA
+/// signature, as `cosign sign-blob` writes it) of `data` against a PEM
+/// public key (ECDSA P-256, SHA-256).
 pub fn verify_cosign(
     public_key_pem: &str,
     signature: &str,
@@ -165,14 +184,51 @@ mod tests {
         for prehashed in [false, true] {
             let (key, sig) = minisign(prehashed);
             assert_eq!(key.len(), 56);
-            verify_minisign(&key, &sig, DATA).unwrap();
-            let err = verify_minisign(&key, &sig, b"other").unwrap_err();
+            verify_minisign(&key, &sig, DATA, "SHA256SUMS").unwrap();
+            let err = verify_minisign(&key, &sig, b"other", "SHA256SUMS").unwrap_err();
             assert!(err.0.contains("does not match"), "{err}");
         }
         let (key, sig) = minisign(false);
+        // Signed at a path, the file's name counts.
+        let (_, at_path) = minisign(false);
+        let at_path = {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+            let mut lines: Vec<String> = at_path.lines().map(str::to_owned).collect();
+            let sig = STANDARD.decode(&lines[1]).unwrap();
+            let trusted = "timestamp:1\tfile:dist/SHA256SUMS\thashed";
+            let mut comment = sig[10..].to_vec();
+            comment.extend(trusted.as_bytes());
+            use ed25519_dalek::Signer;
+            lines[2] = format!("trusted comment: {trusted}");
+            lines[3] = STANDARD.encode(k.sign(&comment).to_bytes());
+            lines.join("\n")
+        };
+        verify_minisign(&key, &at_path, DATA, "SHA256SUMS").unwrap();
+        // Without a file in the trusted comment, nothing to compare.
+        let (_, bare) = minisign(false);
+        let bare = {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+            let mut lines: Vec<String> = bare.lines().map(str::to_owned).collect();
+            let sig = STANDARD.decode(&lines[1]).unwrap();
+            let trusted = "timestamp:1";
+            let mut comment = sig[10..].to_vec();
+            comment.extend(trusted.as_bytes());
+            use ed25519_dalek::Signer;
+            lines[2] = format!("trusted comment: {trusted}");
+            lines[3] = STANDARD.encode(k.sign(&comment).to_bytes());
+            lines.join("\n")
+        };
+        verify_minisign(&key, &bare, DATA, "anything").unwrap();
+        // Moved to another file, the signature does not count.
+        assert!(
+            verify_minisign(&key, &sig, DATA, "SHA256SUMS-1.0")
+                .unwrap_err()
+                .0
+                .contains("is for SHA256SUMS, not SHA256SUMS-1.0")
+        );
         let tampered = sig.replace("file:SHA256SUMS", "file:EVIL");
         assert!(
-            verify_minisign(&key, &tampered, DATA)
+            verify_minisign(&key, &tampered, DATA, "SHA256SUMS")
                 .unwrap_err()
                 .0
                 .contains("trusted comment")
@@ -185,17 +241,22 @@ mod tests {
             STANDARD.encode(p)
         };
         assert!(
-            verify_minisign(&other_key([9; 8]), &sig, DATA)
+            verify_minisign(&other_key([9; 8]), &sig, DATA, "SHA256SUMS")
                 .unwrap_err()
                 .0
                 .contains("another minisign key")
         );
         // Another key behind the same key id: the signature does not match.
         assert!(
-            verify_minisign(&other_key([1, 2, 3, 4, 5, 6, 7, 8]), &sig, DATA)
-                .unwrap_err()
-                .0
-                .contains("does not match")
+            verify_minisign(
+                &other_key([1, 2, 3, 4, 5, 6, 7, 8]),
+                &sig,
+                DATA,
+                "SHA256SUMS"
+            )
+            .unwrap_err()
+            .0
+            .contains("does not match")
         );
     }
 
