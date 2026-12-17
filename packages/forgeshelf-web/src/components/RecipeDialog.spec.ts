@@ -149,6 +149,15 @@ describe('RecipeDialog', () => {
     ]);
   });
 
+  it('explains the checksum file template with a literal placeholder', () => {
+    for (const locale of ['en', 'fr'] as const) {
+      const hint = i18n.global.t('recipe.checksumsHint', {}, { locale });
+      expect(hint).toContain('{asset}.sha256sum');
+      expect(hint).toContain('{stem}.sha256sum');
+      expect(hint).toContain('^SHA256SUMS$');
+    }
+  });
+
   it('scopes an asset pattern to formats, empty meaning every format', async () => {
     const wrapper = await mountDialog({ packageName: 'tool', assets: [{ pattern: 'gnu', architecture: 'amd64' }] }, null, true);
     const save = wrapper.get('[data-test="save-recipe"]');
