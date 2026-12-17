@@ -4,10 +4,12 @@
 // two projects that only publish archives of their binary:
 // - junegunn/fzf, with a recipe holding a system user, a directory and a
 //   systemd unit, built for Debian, RPM and Arch Linux;
-// - jesseduffield/lazygit, with a plain recipe, built for Alpine (which
-//   has no systemd).
+// - zellij-org/zellij, with a plain recipe built for Alpine (which has no
+//   systemd) from its static musl build, checked against the release's
+//   own checksum file of that archive (`{stem}.sha256sum`), which lists
+//   the binary inside it.
 // Once the packages are built and published, podman containers install
-// them with apt (Debian 13, Ubuntu 24.04), dnf (Fedora 45), pacman (Arch)
+// them with apt (Debian 13, Ubuntu 26.04), dnf (Fedora 45), pacman (Arch)
 // and apk (Alpine): the binaries run, the user and the directory exist,
 // the unit is valid.
 //
@@ -28,16 +30,20 @@ const UBUNTU = 'docker.io/library/ubuntu:26.04';
 const FEDORA = 'registry.fedoraproject.org/fedora:45';
 const ARCH = 'docker.io/library/archlinux:latest';
 const ALPINE = 'docker.io/library/alpine:3.25';
-const ALPINE_SOURCE = { owner: 'jesseduffield', repo: 'lazygit' };
-const ALPINE_PACKAGE = 'lazygit-bin';
+const ALPINE_SOURCE = { owner: 'zellij-org', repo: 'zellij' };
+const ALPINE_PACKAGE = 'zellij-bin';
 const ALPINE_RECIPE = {
   packageName: ALPINE_PACKAGE,
   license: 'MIT',
   binaryName: ALPINE_PACKAGE,
-  binaryPath: 'lazygit',
-  assets: [{ pattern: 'linux_x86_64\\.tar\\.gz$', architecture: 'amd64' }],
+  binaryPath: 'zellij',
+  assets: [{ pattern: '^zellij-x86_64-unknown-linux-musl\\.tar\\.gz$', architecture: 'amd64' }],
+  verify: { checksums: '{stem}.sha256sum' },
 };
 const BUILD_TIMEOUT_MS = 10 * 60_000;
+
+/** The tag of an image, its version for the log. */
+const tag = (image: string) => image.split(':').pop();
 
 const RECIPE = {
   packageName: PACKAGE,
@@ -243,13 +249,13 @@ try {
 
   log('apt on Debian 13');
   await container(DEBIAN, aptScript());
-  log('apt on Ubuntu 24.04');
+  log(`apt on Ubuntu ${tag(UBUNTU)}`);
   await container(UBUNTU, aptScript());
   log('dnf on Fedora 45');
   await container(FEDORA, dnfScript());
   log('pacman on Arch Linux');
   await container(ARCH, pacmanScript(key.fingerprint));
-  log('apk on Alpine 3.23');
+  log(`apk on Alpine ${tag(ALPINE)}`);
   // The key name the Repositories page shows (services/formats.ts).
   await container(ALPINE, apkScript(`forgeshelf-${key.fdroid.fingerprint.slice(0, 8)}`), 'sh');
   log('every distribution installed the built package');
