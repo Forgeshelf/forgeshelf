@@ -24,6 +24,7 @@ const full: Recipe = {
   assets: [
     { pattern: 'amd64', architecture: 'amd64' },
     { pattern: 'arm64', architecture: 'arm64' },
+    { pattern: 'amd64_musl', architecture: 'amd64', formats: ['alpine'] },
   ],
   depends: ['ca-certificates', 'libc6'],
   conflicts: ['tool-legacy'],
@@ -79,12 +80,13 @@ const previewed: RecipePreviewResult = {
   },
 };
 
-async function mountDialog(recipe: Recipe | null, error: string | null = null) {
+/** `selects`: real Vuetify selects instead of stubs, for the asset formats. */
+async function mountDialog(recipe: Recipe | null, error: string | null = null, selects = false) {
   const wrapper = mount(RecipeDialog, {
     props: { modelValue: false, sourceId: 's1', recipe, error, saving: false },
     global: {
       plugins: [createVuetify(), i18n],
-      stubs: { VDialog: Inline, VSelect: Inline },
+      stubs: selects ? { VDialog: Inline } : { VDialog: Inline, VSelect: Inline },
     },
   });
   // Opened: the form takes the recipe.
@@ -145,6 +147,61 @@ describe('RecipeDialog', () => {
         files: [{ source: 'LICENSE', destination: '/usr/share/licenses/tool/LICENSE', config: false }],
       },
     ]);
+  });
+
+  it('scopes an asset pattern to formats, empty meaning every format', async () => {
+    const wrapper = await mountDialog({ packageName: 'tool', assets: [{ pattern: 'gnu', architecture: 'amd64' }] }, null, true);
+    const save = wrapper.get('[data-test="save-recipe"]');
+    expect(wrapper.get('[data-test="recipe-asset-formats-hint"]').text()).toContain('musl build for Alpine');
+    expect(wrapper.get('[data-test="recipe-asset-formats-0"] input').attributes('placeholder')).toBe('All formats');
+
+    // A second unscoped pattern for amd64 is refused.
+    await wrapper.get('[data-test="add-asset"]').trigger('click');
+    await wrapper.get('[data-test="recipe-asset-pattern-1"] input').setValue('musl');
+    await wrapper.get('[data-test="recipe-asset-arch-1"] input').setValue('amd64');
+    expect(wrapper.get('[data-test="recipe-asset-formats-1"]').text()).toContain('already has a pattern for these formats');
+    expect(save.attributes('disabled')).toBeDefined();
+
+    // Scoped to Alpine, it replaces the unscoped one for that format only.
+    await wrapper.findAllComponents({ name: 'VSelect' })[1].setValue(['alpine']);
+    expect(wrapper.get('[data-test="recipe-asset-formats-1"]').text()).toContain('Alpine');
+    expect(wrapper.get('[data-test="recipe-asset-formats-1"]').text()).not.toContain('already has a pattern');
+    expect(save.attributes('disabled')).toBeUndefined();
+
+    // A second pattern for amd64 and Alpine is refused, for another format it is fine.
+    await wrapper.get('[data-test="add-asset"]').trigger('click');
+    await wrapper.get('[data-test="recipe-asset-pattern-2"] input').setValue('static');
+    await wrapper.get('[data-test="recipe-asset-arch-2"] input').setValue('amd64');
+    const third = wrapper.findAllComponents({ name: 'VSelect' })[2];
+    await third.setValue(['rpm', 'alpine']);
+    expect(wrapper.get('[data-test="recipe-asset-formats-2"]').text()).toContain('already has a pattern');
+    expect(save.attributes('disabled')).toBeDefined();
+    await third.setValue(['rpm']);
+    expect(save.attributes('disabled')).toBeUndefined();
+
+    await save.trigger('click');
+    expect(wrapper.emitted('submit')?.[0]).toEqual([
+      {
+        packageName: 'tool',
+        assets: [
+          { pattern: 'gnu', architecture: 'amd64' },
+          { pattern: 'musl', architecture: 'amd64', formats: ['alpine'] },
+          { pattern: 'static', architecture: 'amd64', formats: ['rpm'] },
+        ],
+      },
+    ]);
+  });
+
+  it('shows the formats of a scoped pattern it edits, and drops emptied ones', async () => {
+    const wrapper = await mountDialog(
+      { packageName: 'tool', assets: [{ pattern: 'musl', architecture: 'amd64', formats: ['alpine'] }] },
+      null,
+      true
+    );
+    expect(wrapper.get('[data-test="recipe-asset-formats-0"]').text()).toContain('Alpine');
+    await wrapper.findAllComponents({ name: 'VSelect' })[0].setValue([]);
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    expect(wrapper.emitted('submit')?.[0]).toEqual([{ packageName: 'tool', assets: [{ pattern: 'musl', architecture: 'amd64' }] }]);
   });
 
   it('previews what the recipe builds', async () => {
@@ -302,6 +359,11 @@ describe('RecipeDialog', () => {
     expect(wrapper.get('[data-test="recipe-alpine-skipped"]').text()).toContain('Alpine has no systemd');
   });
 
+  it('points to a musl pattern scoped to Alpine', async () => {
+    const wrapper = await mountDialog(null);
+    expect(wrapper.get('[data-test="recipe-alpine-musl"]').text()).toContain('scoped to Alpine');
+  });
+
   it('exports the form as YAML', async () => {
     const wrapper = await mountDialog(full);
     await wrapper.get('[data-test="recipe-package-name"] input').setValue('tool2');
@@ -342,6 +404,10 @@ describe('RecipeDialog', () => {
     ['packageName: "x"\nassets: []\nrevision: 3', 'Unknown key: revision.'],
     ['packageName: "x"\nassets: []\ndirectories:\n  - path: "/x"\n    mode: 0750', 'directories[0].mode must be a string (quote values such as 0750).'],
     ['- x', 'The document must be a mapping of recipe keys.'],
+    [
+      'packageName: "x"\nassets:\n  - pattern: "a"\n    architecture: "amd64"\n    formats: ["musl"]',
+      'assets[0].formats[0] must be one of deb, rpm, arch, alpine.',
+    ],
   ])('refuses %j and leaves the form as it was', async (yaml, message) => {
     const wrapper = await mountDialog(full);
     await wrapper.get('[data-test="recipe-import-yaml"]').trigger('click');
