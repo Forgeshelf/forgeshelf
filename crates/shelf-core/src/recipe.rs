@@ -95,9 +95,11 @@ pub struct Recipe {
 /// What a release must prove before its assets are packaged.
 ///
 /// - `checksums`: a regex naming the release's checksum file
-///   (`SHA256SUMS`, `checksums.txt`…); it must list the input with the
-///   same SHA-256. With a signature check, the checksum file is what is
-///   signed, otherwise the input itself.
+///   (`SHA256SUMS`, `checksums.txt`…), or a template naming each input's
+///   own (`{asset}.sha256sum`); it must list the input with the same
+///   SHA-256 (or, for an input's own file listing only the binary, that
+///   binary once extracted). With a signature check, the checksum file is
+///   what is signed, otherwise the input itself.
 /// - `minisignKey`: a minisign public key (`RW…`): the signed file must
 ///   come with `<file>.minisig`, signed by it.
 /// - `cosignKey`: a cosign public key (PEM, ECDSA P-256): the signed file
@@ -114,7 +116,62 @@ pub struct Verify {
     pub cosign_key: Option<String>,
 }
 
+/// Placeholder of a checksum file template for the input's name.
+pub const ASSET_PLACEHOLDER: &str = "{asset}";
+/// Placeholder of a checksum file template for the input's name without
+/// its archive or compression extension (`tool.tar.gz` → `tool`).
+pub const STEM_PLACEHOLDER: &str = "{stem}";
+
+/// The archive and compression extensions `{stem}` drops, longest first:
+/// those the extraction reads (`shelf_formats::extract::AssetKind`, whose
+/// tests check both agree).
+pub const ARCHIVE_EXTENSIONS: [&str; 11] = [
+    ".tar.gz", ".tar.xz", ".tar.zst", ".tgz", ".txz", ".tzst", ".tar", ".zip", ".gz", ".xz", ".zst",
+];
+
+/// An asset name without its archive or compression extension.
+pub fn asset_stem(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    ARCHIVE_EXTENSIONS
+        .iter()
+        .find(|ext| lower.ends_with(*ext))
+        .map_or(name, |ext| &name[..name.len() - ext.len()])
+}
+
+/// A checksum file name template: the text around its placeholder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChecksumsTemplate<'a> {
+    pub prefix: &'a str,
+    pub suffix: &'a str,
+    /// `{stem}` rather than `{asset}`.
+    pub stem: bool,
+}
+
+impl ChecksumsTemplate<'_> {
+    /// The checksum file of input `name`.
+    pub fn file_of(&self, name: &str) -> String {
+        let middle = if self.stem { asset_stem(name) } else { name };
+        format!("{}{middle}{}", self.prefix, self.suffix)
+    }
+}
+
 impl Verify {
+    /// The checksum file name template (`{asset}.sha256sum`,
+    /// `{stem}.sha256sum`), when `checksums` is one rather than a regex.
+    pub fn checksums_template(&self) -> Option<ChecksumsTemplate<'_>> {
+        let text = self.checksums.as_deref()?;
+        [(ASSET_PLACEHOLDER, false), (STEM_PLACEHOLDER, true)]
+            .into_iter()
+            .find_map(|(placeholder, stem)| {
+                text.split_once(placeholder)
+                    .map(|(prefix, suffix)| ChecksumsTemplate {
+                        prefix,
+                        suffix,
+                        stem,
+                    })
+            })
+    }
+
     /// Whether a signature is required.
     pub fn signed(&self) -> bool {
         self.minisign_key.is_some() || self.cosign_key.is_some()
@@ -726,12 +783,36 @@ impl Recipe {
         verify.checksums = trimmed(verify.checksums.take());
         verify.minisign_key = trimmed(verify.minisign_key.take());
         verify.cosign_key = trimmed(verify.cosign_key.take());
-        if let Some(pattern) = &verify.checksums
-            && (pattern.len() > MAX_PATTERN_LEN || regex::Regex::new(pattern).is_err())
-        {
-            return Err(InvalidRecipe(format!(
-                "verify.checksums must be a regex of at most {MAX_PATTERN_LEN} characters"
-            )));
+        if let Some(pattern) = &verify.checksums {
+            let placeholders = pattern.matches(ASSET_PLACEHOLDER).count()
+                + pattern.matches(STEM_PLACEHOLDER).count();
+            let valid = pattern.len() <= MAX_PATTERN_LEN
+                && if placeholders > 0 {
+                    // A file name: one placeholder, no path, no control
+                    // characters, something besides the input's name, and
+                    // not a signature's name.
+                    placeholders == 1
+                        && pattern != ASSET_PLACEHOLDER
+                        && pattern != STEM_PLACEHOLDER
+                        && !pattern.contains('/')
+                        && !pattern.chars().any(char::is_control)
+                        && !SIGNATURE_SUFFIXES.iter().any(|s| pattern.ends_with(s))
+                        // Not a regex (`^{asset}\.sha256$` names nothing).
+                        && !pattern.contains(['^', '$', '\\', '*', '(', ')', '[', ']', '|'])
+                        // Not an input's name: it would be its own checksums.
+                        && !ARCHIVE_EXTENSIONS
+                            .iter()
+                            .any(|ext| pattern.to_ascii_lowercase().ends_with(ext))
+                } else {
+                    regex::Regex::new(pattern).is_ok()
+                };
+            if !valid {
+                return Err(InvalidRecipe(format!(
+                    "verify.checksums must be a regex, or a file name with one {ASSET_PLACEHOLDER} \
+                     or {STEM_PLACEHOLDER} (like {ASSET_PLACEHOLDER}.sha256sum), not a signature's, \
+                     of at most {MAX_PATTERN_LEN} characters"
+                )));
+            }
         }
         if let Some(key) = &verify.minisign_key
             && !(key.len() == 56
@@ -1065,10 +1146,18 @@ impl Recipe {
                     })
                 })
                 .collect(),
-            checksums: verify
-                .checksums
-                .as_deref()
-                .and_then(|p| regex::Regex::new(p).ok()),
+            checksums: match verify.checksums_template() {
+                Some(t) => Some(ChecksumsName::Template {
+                    prefix: t.prefix.to_owned(),
+                    suffix: t.suffix.to_owned(),
+                    stem: t.stem,
+                }),
+                None => verify
+                    .checksums
+                    .as_deref()
+                    .and_then(|p| regex::Regex::new(p).ok())
+                    .map(ChecksumsName::Pattern),
+            },
             minisign: verify.minisign_key.is_some(),
             cosign: verify.cosign_key.is_some(),
         }
@@ -1090,10 +1179,22 @@ struct InputPattern {
     formats: Vec<PackageFormat>,
 }
 
+/// How `verify.checksums` names the checksum file.
+enum ChecksumsName {
+    /// The release's one checksum file.
+    Pattern(regex::Regex),
+    /// Each input's own: the input's name (or stem) between these.
+    Template {
+        prefix: String,
+        suffix: String,
+        stem: bool,
+    },
+}
+
 /// Compiled asset patterns of a recipe.
 pub struct AssetMatcher {
     inputs: Vec<InputPattern>,
-    checksums: Option<regex::Regex>,
+    checksums: Option<ChecksumsName>,
     minisign: bool,
     cosign: bool,
 }
@@ -1106,11 +1207,30 @@ impl AssetMatcher {
     /// Whether an asset is the release's checksum file, as `verify` names
     /// it.
     pub fn is_checksums(&self, asset_name: &str) -> bool {
-        !SIGNATURE_SUFFIXES.iter().any(|s| asset_name.ends_with(s))
-            && self
-                .checksums
-                .as_ref()
-                .is_some_and(|re| re.is_match(asset_name))
+        if SIGNATURE_SUFFIXES.iter().any(|s| asset_name.ends_with(s)) {
+            return false;
+        }
+        match &self.checksums {
+            None => false,
+            Some(ChecksumsName::Pattern(re)) => re.is_match(asset_name),
+            Some(ChecksumsName::Template {
+                prefix,
+                suffix,
+                stem,
+            }) => asset_name
+                .strip_prefix(prefix.as_str())
+                .and_then(|rest| rest.strip_suffix(suffix.as_str()))
+                .is_some_and(|middle| {
+                    // The input it names: as is, or with any extension
+                    // `{stem}` drops (a bare binary keeps its name).
+                    self.wants(middle)
+                        || (*stem
+                            && ARCHIVE_EXTENSIONS.iter().any(|ext| {
+                                self.wants(&format!("{middle}{ext}"))
+                                    || self.wants(&format!("{middle}{}", ext.to_ascii_uppercase()))
+                            }))
+                }),
+        }
     }
 
     /// Whether the checks read an asset: the checksum file, or the
@@ -1674,6 +1794,75 @@ mod tests {
         let mut alone = recipe();
         alone.assets[1].formats = vec!["alpine".into()];
         assert!(alone.validated().is_ok());
+    }
+
+    #[test]
+    fn a_checksum_file_template_names_each_input_s_own() {
+        let mut r = recipe();
+        r.verify = Some(Verify {
+            checksums: Some(" {asset}.sha256sum ".into()),
+            minisign_key: Some("RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3".into()),
+            cosign_key: None,
+        });
+        let r = r.validated().unwrap();
+        let verify = r.verify.as_ref().unwrap();
+        assert_eq!(
+            verify.checksums_template(),
+            Some(ChecksumsTemplate {
+                prefix: "",
+                suffix: ".sha256sum",
+                stem: false
+            })
+        );
+        let m = r.matcher();
+        assert!(m.is_checksums("tool_1.0_linux_amd64.tar.gz.sha256sum"));
+        assert!(!m.is_checksums("tool_1.0_darwin_amd64.tar.gz.sha256sum"));
+        assert!(!m.is_checksums("tool_1.0_linux_amd64.tar.gz"));
+        assert!(m.wants_for_checks("tool_1.0_linux_amd64.tar.gz.sha256sum.minisig"));
+        assert!(!m.wants_for_checks("tool_1.0_linux_amd64.tar.gz.minisig"));
+        // zellij's: named after the archive without its extension.
+        let mut stem = r.clone();
+        stem.verify.as_mut().unwrap().checksums = Some("{stem}.sha256sum".into());
+        let m = stem.clone().validated().unwrap().matcher();
+        assert!(m.is_checksums("tool_1.0_linux_amd64.sha256sum"));
+        assert!(!m.is_checksums("tool_1.0_darwin_amd64.sha256sum"));
+        assert_eq!(
+            asset_stem("tool_1.0_linux_amd64.tar.gz"),
+            "tool_1.0_linux_amd64"
+        );
+        assert_eq!(asset_stem("tool.ZIP"), "tool");
+        // An upper case extension the input pattern asks for.
+        let mut upper = stem.clone();
+        upper.assets[0].pattern = r"linux_amd64\.TAR\.GZ$".into();
+        assert!(
+            upper
+                .validated()
+                .unwrap()
+                .matcher()
+                .is_checksums("tool_linux_amd64.sha256sum")
+        );
+        assert_eq!(asset_stem("tool-linux-amd64"), "tool-linux-amd64");
+        for bad in [
+            "{asset}",
+            "{stem}",
+            "sums/{asset}.sha256",
+            "{asset}.{asset}",
+            "{asset}.{stem}",
+            "{asset}\n.sha256",
+            "{asset}.sig",
+            "{stem}.minisig",
+            "^{asset}\\.sha256$",
+            "{stem}.tar.gz",
+            "{stem}.ZIP",
+        ] {
+            let mut r = recipe();
+            r.verify = Some(Verify {
+                checksums: Some(bad.into()),
+                ..Verify::default()
+            });
+            let err = r.validated().unwrap_err();
+            assert!(err.0.contains("{asset}.sha256sum"), "{bad:?}: {err}");
+        }
     }
 
     #[test]

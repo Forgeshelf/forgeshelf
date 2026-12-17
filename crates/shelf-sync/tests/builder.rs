@@ -777,6 +777,12 @@ async fn a_disabled_source_shows_why_nothing_is_built() {
 
 /// A minisign public key and the signature file of `data`.
 fn minisign(data: &[u8]) -> (String, String) {
+    minisign_file(data, "SHA256SUMS")
+}
+
+/// A minisign public key and the signature file of `data`, whose trusted
+/// comment names `file`, as minisign writes it.
+fn minisign_file(data: &[u8], file: &str) -> (String, String) {
     use base64::Engine;
     use ed25519_dalek::{Signer, SigningKey};
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -789,7 +795,7 @@ fn minisign(data: &[u8]) -> (String, String) {
     let mut line = b"Ed".to_vec();
     line.extend(id);
     line.extend(sig);
-    let trusted = "timestamp:1\tfile:SHA256SUMS";
+    let trusted = format!("timestamp:1\tfile:{file}\thashed");
     let mut comment = sig.to_vec();
     comment.extend(trusted.as_bytes());
     (
@@ -1218,4 +1224,263 @@ async fn an_architecture_with_only_an_alpine_pattern_shows_only_alpine() {
     assert_eq!(arm64, [Some(PackageFormat::Alpine)], "{states:?}");
     let summary = f.builder.build_pending(Utc::now()).await.unwrap();
     assert_eq!(summary.built, ["tool-1-r1.apk"], "{:?}", summary.failed);
+}
+
+/// A release file: name, bytes, forge digest.
+type ReleaseFile = (&'static str, Vec<u8>, Option<String>);
+
+#[tokio::test]
+async fn each_input_s_own_checksum_file_is_checked() {
+    const INPUT: &str = "tool_linux_amd64.tar.gz";
+    const SUMS: &str = "tool_linux_amd64.tar.gz.sha256sum";
+    let archive = tar_gz(&[("tool", ELF)]);
+    let binary_sha = hex(ELF);
+    let verify = |key: Option<String>| shelf_core::recipe::Verify {
+        checksums: Some("{asset}.sha256sum".into()),
+        minisign_key: key,
+        cosign_key: None,
+    };
+    let with = |verify: shelf_core::recipe::Verify, files: bool| {
+        let mut r = recipe();
+        r.verify = Some(verify);
+        if files {
+            r.files = vec![shelf_core::recipe::RecipeFile {
+                source: "README".into(),
+                destination: "/usr/share/doc/tool/README".into(),
+                mode: None,
+                config: false,
+            }];
+        }
+        r
+    };
+    let archive_sums = format!("{}  {INPUT}\n", hex(&archive)).into_bytes();
+    let (key, sig) = minisign_file(&archive_sums, SUMS);
+    let (_, moved) = minisign_file(&archive_sums, "tool_linux_amd64.tar.gz.sha256");
+    let stem_sums =
+        format!("{binary_sha}  target/x86_64-unknown-linux-musl/release/tool\n").into_bytes();
+    let (stem_key, stem_sig) = minisign_file(&stem_sums, "tool_linux_amd64.sha256sum");
+    let none = || Some(String::new());
+    let cosign = p256::ecdsa::SigningKey::from_slice(&[5; 32]).unwrap();
+    let cosign_pem = {
+        use p256::pkcs8::{EncodePublicKey, LineEnding};
+        cosign
+            .verifying_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap()
+    };
+    let cosign_sign = |data: &[u8]| {
+        use base64::Engine;
+        use p256::ecdsa::DerSignature;
+        use p256::ecdsa::signature::Signer;
+        let sig: DerSignature = cosign.sign(data);
+        base64::engine::general_purpose::STANDARD
+            .encode(sig.as_bytes())
+            .into_bytes()
+    };
+    let cases: Vec<(
+        shelf_core::recipe::Recipe,
+        Vec<ReleaseFile>,
+        Result<(), &str>,
+    )> = vec![
+        // The archive's digest, signed, files without forge digests.
+        (
+            with(verify(Some(key.clone())), false),
+            vec![
+                (SUMS, archive_sums.clone(), none()),
+                (
+                    "tool_linux_amd64.tar.gz.sha256sum.minisig",
+                    sig.into_bytes(),
+                    none(),
+                ),
+            ],
+            Ok(()),
+        ),
+        // A bare hash.
+        (
+            with(verify(None), false),
+            vec![(SUMS, format!("{}\n", hex(&archive)).into_bytes(), None)],
+            Ok(()),
+        ),
+        // The binary's digest, under its build path: checked once extracted.
+        (
+            with(verify(None), false),
+            vec![(
+                SUMS,
+                format!("{binary_sha}  target/x86_64-unknown-linux-musl/release/tool\n")
+                    .into_bytes(),
+                None,
+            )],
+            Ok(()),
+        ),
+        (
+            with(verify(None), false),
+            vec![(
+                SUMS,
+                format!("{}  target/release/tool\n", "0".repeat(64)).into_bytes(),
+                None,
+            )],
+            Err("does not have the SHA-256 its checksum file lists"),
+        ),
+        (
+            with(verify(None), true),
+            vec![(
+                SUMS,
+                format!("{binary_sha}  target/release/tool\n").into_bytes(),
+                None,
+            )],
+            Err("vouches for the binary only"),
+        ),
+        (
+            with(verify(None), false),
+            vec![(
+                SUMS,
+                format!("{binary_sha}  target/release/other\n").into_bytes(),
+                None,
+            )],
+            Err("lists neither"),
+        ),
+        // A signature moved from another file does not count.
+        (
+            with(verify(Some(key.clone())), false),
+            vec![
+                (SUMS, archive_sums.clone(), None),
+                (
+                    "tool_linux_amd64.tar.gz.sha256sum.minisig",
+                    moved.into_bytes(),
+                    None,
+                ),
+            ],
+            Err("is for tool_linux_amd64.tar.gz.sha256, not tool_linux_amd64.tar.gz.sha256sum"),
+        ),
+        // Another digest for the archive.
+        (
+            with(verify(None), false),
+            vec![(
+                SUMS,
+                format!("{}  {INPUT}\n", "0".repeat(64)).into_bytes(),
+                None,
+            )],
+            Err("lists another SHA-256"),
+        ),
+        // Two names, neither the input.
+        (
+            with(verify(None), false),
+            vec![(
+                SUMS,
+                format!("{binary_sha}  tool\n{binary_sha}  other\n").into_bytes(),
+                None,
+            )],
+            Err("does not list tool_linux_amd64.tar.gz"),
+        ),
+        // zellij's naming, the binary's digest, signed.
+        (
+            {
+                let mut r = with(verify(Some(stem_key.clone())), false);
+                r.verify.as_mut().unwrap().checksums = Some("{stem}.sha256sum".into());
+                r.binary_path = Some("tool".into());
+                r
+            },
+            vec![
+                ("tool_linux_amd64.sha256sum", stem_sums.clone(), None),
+                (
+                    "tool_linux_amd64.sha256sum.minisig",
+                    stem_sig.clone().into_bytes(),
+                    None,
+                ),
+            ],
+            Ok(()),
+        ),
+        // A bare hash in a file whose name says nothing of its target.
+        (
+            {
+                let mut r = with(verify(None), false);
+                r.verify.as_mut().unwrap().checksums = Some("{asset}.sha256.txt".into());
+                r
+            },
+            vec![(
+                "tool_linux_amd64.tar.gz.sha256.txt",
+                format!("{}\n", hex(&archive)).into_bytes(),
+                None,
+            )],
+            Ok(()),
+        ),
+        // `sha256sum < file`: named `-`.
+        (
+            with(verify(None), false),
+            vec![(SUMS, format!("{}  -\n", hex(&archive)).into_bytes(), None)],
+            Ok(()),
+        ),
+        // A bare hash is the input's: the binary's does not match it.
+        (
+            {
+                let mut r = with(verify(None), false);
+                r.verify.as_mut().unwrap().checksums = Some("{stem}.sha256sum".into());
+                r
+            },
+            vec![(
+                "tool_linux_amd64.sha256sum",
+                format!("{binary_sha}\n").into_bytes(),
+                None,
+            )],
+            Err("lists another SHA-256"),
+        ),
+        // `binaryPath` with wildcards: the listed name matches its last segment.
+        (
+            {
+                let mut r = with(verify(None), false);
+                r.binary_path = Some("to?l".into());
+                r
+            },
+            vec![(
+                SUMS,
+                format!("{binary_sha}  target/release/tool\n").into_bytes(),
+                None,
+            )],
+            Ok(()),
+        ),
+        // The regex mode reads no bare hash.
+        (
+            {
+                let mut r = with(verify(None), false);
+                r.verify.as_mut().unwrap().checksums = Some("^SUMS$".into());
+                r
+            },
+            vec![("SUMS", format!("{}\n", hex(&archive)).into_bytes(), None)],
+            Err("SUMS does not list tool_linux_amd64.tar.gz"),
+        ),
+        // The input's own file, signed with cosign.
+        (
+            {
+                let mut r = with(verify(None), false);
+                r.verify.as_mut().unwrap().cosign_key = Some(cosign_pem.clone());
+                r
+            },
+            vec![
+                (SUMS, archive_sums.clone(), None),
+                (
+                    "tool_linux_amd64.tar.gz.sha256sum.sig",
+                    cosign_sign(&archive_sums),
+                    None,
+                ),
+            ],
+            Ok(()),
+        ),
+        (
+            with(verify(None), false),
+            vec![],
+            Err("no checksum file tool_linux_amd64.tar.gz.sha256sum"),
+        ),
+    ];
+    for (recipe, files, expected) in cases {
+        let names: Vec<_> = files.iter().map(|f| f.0).collect();
+        let mut assets = vec![(INPUT, archive.clone(), None)];
+        assets.extend(files);
+        match (build_checked(recipe, assets).await, expected) {
+            (Ok(built), Ok(())) => assert_eq!(built, ["tool_1-1_amd64.deb"], "{names:?}"),
+            (Err(failure), Err(message)) => {
+                assert!(failure.contains(message), "{names:?}: {failure}")
+            }
+            (got, _) => panic!("{names:?}: {got:?}"),
+        }
+    }
 }

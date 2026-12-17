@@ -244,6 +244,36 @@ pub struct BuildState {
     pub status: BuildStatus,
 }
 
+/// The SHA-256 of `data`, lowercase hex.
+fn hex_sha256(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A checksum file holding only a SHA-256, without a file name.
+fn lone_sha256(text: &str) -> Option<String> {
+    let text = text.trim();
+    (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| text.to_ascii_lowercase())
+}
+
+/// Whether a checksum file names the binary of the input: `name` (a
+/// base name) matches the last segment of `binaryPath`, or else the
+/// installed binary's name, which the extraction looks for. Only a hint
+/// of intent: the extracted bytes are what the hash is checked against.
+fn binary_named(recipe: &shelf_core::recipe::Recipe, name: &str) -> bool {
+    match recipe
+        .binary_path
+        .as_deref()
+        .and_then(|p| p.rsplit('/').next())
+    {
+        Some(last) => shelf_formats::extract::glob_matches(last, name),
+        None => name == recipe.binary_name(),
+    }
+}
+
 /// The raw assets of a release that may be inputs: not the files the
 /// upstream checks read.
 fn raw_inputs<'a>(release: &'a Release, matcher: &AssetMatcher) -> Vec<&'a Asset> {
@@ -866,7 +896,7 @@ impl Builder {
         cancelled: Arc<AtomicBool>,
     ) -> Result<Vec<(PackageFormat, String, Result<Written, String>)>, String> {
         let data = self.download(job.input).await?;
-        self.verify(job, &data).await?;
+        let binary_sha = self.verify(job, &data).await?;
         let recipe = job.recipe.recipe.clone();
         let upstream = upstream_version(&job.release.tag);
         let revision = job.recipe.revision;
@@ -887,6 +917,13 @@ impl Builder {
             .map_err(|e| e.to_string())?;
             // The asset is no longer needed: free it before packaging.
             drop(data);
+            if let Some(expected) = &binary_sha
+                && hex_sha256(&binary) != *expected
+            {
+                return Err(format!(
+                    "the binary extracted from {input_name} does not have the SHA-256 its checksum file lists"
+                ));
+            }
             if cancelled.load(Ordering::Relaxed) {
                 return Err("cancelled".to_owned());
             }
@@ -998,18 +1035,42 @@ impl Builder {
     /// The upstream project's own checks, before packaging: its checksum
     /// file lists the input with the same SHA-256, and the signed file
     /// (the checksum file, or else the input) carries a valid minisign or
-    /// cosign signature.
-    async fn verify(&self, job: &Job<'_>, data: &[u8]) -> Result<(), String> {
-        let Some(verify) = &job.recipe.recipe.verify else {
-            return Ok(());
+    /// cosign signature. The SHA-256 the extracted binary must have, when
+    /// the input's own checksum file lists that binary rather than the
+    /// input.
+    async fn verify(&self, job: &Job<'_>, data: &[u8]) -> Result<Option<String>, String> {
+        let recipe = &job.recipe.recipe;
+        let Some(verify) = &recipe.verify else {
+            return Ok(None);
         };
+        let mut binary_sha = None;
         let sums = match &verify.checksums {
             Some(_) => {
-                let matcher = job.recipe.recipe.matcher();
-                let file = self.check_file(job, |n| matcher.is_checksums(n), "checksum file")?;
+                let file = match verify.checksums_template() {
+                    Some(template) => {
+                        let name = template.file_of(&job.input.name);
+                        self.check_file(job, |n| n == name, &format!("checksum file {name}"))?
+                    }
+                    None => {
+                        let matcher = recipe.matcher();
+                        self.check_file(job, |n| matcher.is_checksums(n), "checksum file")?
+                    }
+                };
                 let bytes = self.download_check(file).await?;
-                let listed =
-                    shelf_forge::checksums::parse(&file.name, &String::from_utf8_lossy(&bytes));
+                let text = String::from_utf8_lossy(&bytes);
+                let mut listed = shelf_forge::checksums::parse(&file.name, &text);
+                // An input's own file may hold the bare hash, or name its
+                // file `-` (`sha256sum < file`).
+                if verify.checksums_template().is_some() {
+                    if let Some(hex) = lone_sha256(&text) {
+                        listed.entry(job.input.name.clone()).or_insert(hex);
+                    }
+                    if listed.len() == 1
+                        && let Some(hex) = listed.remove("-")
+                    {
+                        listed.insert(job.input.name.clone(), hex);
+                    }
+                }
                 match listed.get(&job.input.name) {
                     Some(sha) if sha.eq_ignore_ascii_case(&job.input.sha256) => {}
                     Some(_) => {
@@ -1017,6 +1078,25 @@ impl Builder {
                             "{} lists another SHA-256 for {}",
                             file.name, job.input.name
                         ));
+                    }
+                    // The input's own file listing only the binary (a
+                    // build path, `target/…/tool`): checked once extracted.
+                    None if verify.checksums_template().is_some() && listed.len() == 1 => {
+                        let (listed_name, sha) = listed.iter().next().expect("one entry");
+                        if !binary_named(recipe, listed_name) {
+                            return Err(format!(
+                                "{} lists neither {} nor its binary ({listed_name})",
+                                file.name, job.input.name
+                            ));
+                        }
+                        if !recipe.files.is_empty() {
+                            return Err(format!(
+                                "{} vouches for the binary only: the other files the recipe \
+                                 takes from {} would go unchecked",
+                                file.name, job.input.name
+                            ));
+                        }
+                        binary_sha = Some(sha.to_ascii_lowercase());
                     }
                     None => {
                         return Err(format!("{} does not list {}", file.name, job.input.name));
@@ -1034,7 +1114,7 @@ impl Builder {
             let name = format!("{signed_name}.minisig");
             let sig = self.check_file(job, |n| n == name, "minisign signature")?;
             let sig = String::from_utf8_lossy(&self.download_check(sig).await?).into_owned();
-            shelf_signing::upstream::verify_minisign(key, &sig, signed)
+            shelf_signing::upstream::verify_minisign(key, &sig, signed, signed_name)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
         if let Some(key) = &verify.cosign_key {
@@ -1044,7 +1124,7 @@ impl Builder {
             shelf_signing::upstream::verify_cosign(key, &sig, signed)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
-        Ok(())
+        Ok(binary_sha)
     }
 
     /// Store, index and record one built package.

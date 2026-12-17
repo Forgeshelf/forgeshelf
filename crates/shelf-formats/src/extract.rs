@@ -522,6 +522,17 @@ fn extract_bounded(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_extensions_a_checksum_stem_drops_are_those_extraction_reads() {
+        for ext in shelf_core::recipe::ARCHIVE_EXTENSIONS {
+            assert_ne!(
+                super::AssetKind::of(&format!("tool{ext}")),
+                super::AssetKind::Bare,
+                "{ext}"
+            );
+        }
+    }
+
     use std::io::Write;
 
     use super::*;
