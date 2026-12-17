@@ -47,12 +47,7 @@ pub const ROUND_TIME: std::time::Duration = std::time::Duration::from_secs(5 * 6
 /// Longest a build may take, download included.
 pub const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// The formats recipes build, when the source publishes them.
-pub const BUILT_FORMATS: &[PackageFormat] = &[
-    PackageFormat::Deb,
-    PackageFormat::Rpm,
-    PackageFormat::Arch,
-    PackageFormat::Alpine,
-];
+pub const BUILT_FORMATS: &[PackageFormat] = &shelf_core::recipe::RECIPE_FORMATS;
 
 /// Largest checksum or signature file downloaded for the checks.
 const MAX_CHECK_FILE: u64 = 1 << 20;
@@ -144,6 +139,8 @@ struct Job<'a> {
     release: &'a Release,
     input: &'a Asset,
     architecture: String,
+    /// The formats this input is built into, of those the source publishes.
+    formats: Vec<PackageFormat>,
 }
 
 /// Where a built package goes; the store in production.
@@ -245,6 +242,29 @@ pub struct BuildState {
     /// The raw asset built from.
     pub input: Option<String>,
     pub status: BuildStatus,
+}
+
+/// The raw assets of a release that may be inputs: not the files the
+/// upstream checks read.
+fn raw_inputs<'a>(release: &'a Release, matcher: &AssetMatcher) -> Vec<&'a Asset> {
+    release
+        .assets
+        .iter()
+        .filter(|a| a.format == PackageFormat::Raw && !matcher.wants_for_checks(&a.name))
+        .collect()
+}
+
+/// The assets of `raw` that are the input of `format` for `architecture`.
+fn inputs_for<'a>(
+    raw: &[&'a Asset],
+    matcher: &AssetMatcher,
+    architecture: &str,
+    format: PackageFormat,
+) -> Vec<&'a Asset> {
+    raw.iter()
+        .copied()
+        .filter(|a| matcher.architecture_for(&a.name, format) == Some(architecture))
+        .collect()
 }
 
 /// The failure of a build is the source's own: two sources building the
@@ -405,9 +425,17 @@ impl Builder {
                     continue;
                 }
                 versions.insert(version, &release.tag);
-                for job in self.jobs(&source, recipe, &matcher, release, now, &mut summary) {
+                for job in self.jobs(
+                    &source,
+                    recipe,
+                    &matcher,
+                    &formats,
+                    release,
+                    now,
+                    &mut summary,
+                ) {
                     let mut wanted = Vec::new();
-                    for format in &formats {
+                    for format in &job.formats {
                         let id = built_asset_id(
                             recipe.revision,
                             *format,
@@ -512,62 +540,74 @@ impl Builder {
         Ok(summary)
     }
 
-    /// The raw assets to build for one release: one per architecture of the
-    /// recipe that the source keeps. Several assets matching the same
-    /// architecture are reported (once per `BUILD_RETRY`) rather than
-    /// guessed between.
+    /// The raw assets to build for one release: per architecture of the
+    /// recipe that the source keeps, the input of each format (the same for
+    /// all, unless the recipe scopes a pattern to some). Several assets
+    /// matching the same architecture and format are reported (once per
+    /// `BUILD_RETRY`) rather than guessed between.
+    #[allow(clippy::too_many_arguments)]
     fn jobs<'a>(
         &self,
         source: &'a Source,
         recipe: &'a SourceRecipe,
         matcher: &AssetMatcher,
+        formats: &[PackageFormat],
         release: &'a Release,
         now: DateTime<Utc>,
         summary: &mut BuildSummary,
     ) -> Vec<Job<'a>> {
-        let mut by_arch: Vec<(String, Vec<&'a Asset>)> = Vec::new();
-        for asset in release
-            .assets
-            .iter()
-            .filter(|a| a.format == PackageFormat::Raw && !matcher.wants_for_checks(&a.name))
-        {
-            let Some(arch) = matcher.architecture_of(&asset.name) else {
-                continue;
-            };
-            if !arch_matches(&source.rules.architectures, arch) {
+        let raw = raw_inputs(release, matcher);
+        let mut jobs: Vec<Job<'a>> = Vec::new();
+        for architecture in matcher.architectures() {
+            if !arch_matches(&source.rules.architectures, architecture) {
                 continue;
             }
-            match by_arch.iter_mut().find(|(a, _)| a == arch) {
-                Some((_, assets)) => assets.push(asset),
-                None => by_arch.push((arch.to_owned(), vec![asset])),
+            for &format in formats {
+                if !matcher.has_pattern(architecture, format) {
+                    continue;
+                }
+                match inputs_for(&raw, matcher, architecture, format).as_slice() {
+                    [] => {}
+                    [input] => match jobs
+                        .iter_mut()
+                        .find(|j| j.architecture == architecture && j.input.id == input.id)
+                    {
+                        Some(job) => job.formats.push(format),
+                        None => jobs.push(Job {
+                            source,
+                            recipe,
+                            release,
+                            input,
+                            architecture: architecture.to_owned(),
+                            formats: vec![format],
+                        }),
+                    },
+                    // Not built anyway (planning says why): no ambiguity to fix.
+                    _ if format_skip(&recipe.recipe, format, architecture).is_some() => {}
+                    several => {
+                        let names: Vec<&str> = several.iter().map(|a| a.name.as_str()).collect();
+                        self.report_once(
+                            format!(
+                                "several:{}:{}:{architecture}:{}",
+                                recipe.revision,
+                                release.id,
+                                format.as_str()
+                            ),
+                            now,
+                            source.id,
+                            summary,
+                            format!(
+                                "{}/{} {} ({architecture}, {}): several assets match: {}; make the pattern stricter",
+                                source.owner,
+                                source.repo,
+                                release.tag,
+                                format.as_str(),
+                                names.join(", ")
+                            ),
+                        );
+                    }
+                }
             }
-        }
-        let mut jobs = Vec::new();
-        for (architecture, assets) in by_arch {
-            if let [input] = assets.as_slice() {
-                jobs.push(Job {
-                    source,
-                    recipe,
-                    release,
-                    input,
-                    architecture,
-                });
-                continue;
-            }
-            let names: Vec<&str> = assets.iter().map(|a| a.name.as_str()).collect();
-            self.report_once(
-                format!("several:{}:{}:{architecture}", recipe.revision, release.id),
-                now,
-                source.id,
-                summary,
-                format!(
-                    "{}/{} {} ({architecture}): several assets match: {}; make the pattern stricter",
-                    source.owner,
-                    source.repo,
-                    release.tag,
-                    names.join(", ")
-                ),
-            );
         }
         jobs
     }
@@ -646,8 +686,8 @@ impl Builder {
                 continue;
             }
             versions.insert(version, &release.tag);
-            for asset_rule in &recipe.recipe.assets {
-                let arch = asset_rule.architecture.as_str();
+            let raw = raw_inputs(release, &matcher);
+            for arch in matcher.architectures() {
                 if !arch_matches(&source.rules.architectures, arch) {
                     states.push(state(
                         arch,
@@ -659,51 +699,62 @@ impl Builder {
                     ));
                     continue;
                 }
-                let inputs: Vec<&Asset> = release
-                    .assets
+                // A format without a pattern for this architecture is not
+                // built there, by design: no state for it.
+                let picks: Vec<(PackageFormat, Result<&Asset, SkipReason>)> = formats
                     .iter()
-                    .filter(|a| {
-                        a.format == PackageFormat::Raw && !matcher.wants_for_checks(&a.name)
+                    .filter(|&&format| matcher.has_pattern(arch, format))
+                    .map(|&format| {
+                        let pick = match inputs_for(&raw, &matcher, arch, format).as_slice() {
+                            [] => Err(SkipReason::NoAsset),
+                            [input] => Ok(*input),
+                            several => Err(SkipReason::SeveralAssets {
+                                assets: several.iter().map(|a| a.name.clone()).collect(),
+                            }),
+                        };
+                        // A format not built anyway says why, rather than
+                        // what its input lacks.
+                        let pick = pick
+                            .map_err(|e| format_skip(&recipe.recipe, format, arch).unwrap_or(e));
+                        (format, pick)
                     })
-                    .filter(|a| matcher.architecture_of(&a.name) == Some(arch))
                     .collect();
-                let input = match inputs.as_slice() {
-                    [] => {
-                        states.push(state(
-                            arch,
-                            None,
-                            None,
-                            BuildStatus::Skipped {
-                                reason: SkipReason::NoAsset,
-                            },
-                        ));
-                        continue;
-                    }
-                    [input] => *input,
-                    several => {
-                        let names: Vec<&str> = several.iter().map(|a| a.name.as_str()).collect();
-                        states.push(state(
-                            arch,
-                            None,
-                            None,
-                            BuildStatus::Skipped {
-                                reason: SkipReason::SeveralAssets {
-                                    assets: names.iter().map(|n| (*n).to_owned()).collect(),
-                                },
-                            },
-                        ));
-                        continue;
-                    }
-                };
-                for format in &formats {
-                    let id = built_asset_id(recipe.revision, *format, arch, &input.sha256);
+                // No format has an input, for the same reason: one state for
+                // the architecture.
+                if let Some((_, Err(first))) = picks.first()
+                    && picks.iter().all(|(_, p)| p.as_ref().err() == Some(first))
+                {
+                    states.push(state(
+                        arch,
+                        None,
+                        None,
+                        BuildStatus::Skipped {
+                            reason: first.clone(),
+                        },
+                    ));
+                    continue;
+                }
+                for (format, pick) in picks {
+                    let input = match pick {
+                        Ok(input) => input,
+                        Err(reason) => {
+                            states.push(state(
+                                arch,
+                                Some(format),
+                                None,
+                                BuildStatus::Skipped { reason },
+                            ));
+                            continue;
+                        }
+                    };
+                    let id = built_asset_id(recipe.revision, format, arch, &input.sha256);
                     let status = if let Some(built) =
                         release.assets.iter().find(|a| a.forge_asset_id == id)
                     {
                         BuildStatus::Built {
                             name: built.name.clone(),
                         }
-                    } else if let Some(reason) = format_skip(&recipe.recipe, *format, arch) {
+                    } else if let Some(reason) = format_skip(&recipe.recipe, format, arch) {
                         BuildStatus::Skipped { reason }
                     } else if let Some(failure) = self.failure(&failure_key(source_id, &id), now) {
                         BuildStatus::Failed {
@@ -713,7 +764,7 @@ impl Builder {
                     } else {
                         BuildStatus::Pending
                     };
-                    states.push(state(arch, Some(*format), Some(&input.name), status));
+                    states.push(state(arch, Some(format), Some(&input.name), status));
                 }
             }
         }

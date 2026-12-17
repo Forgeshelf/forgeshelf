@@ -277,6 +277,7 @@ mod tests {
             assets: vec![RecipeAsset {
                 pattern: "amd64".into(),
                 architecture: "amd64".into(),
+                formats: vec![],
             }],
             depends: vec![],
             conflicts: vec![],

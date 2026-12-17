@@ -392,7 +392,21 @@ pub struct RecipeAsset {
     pub pattern: String,
     /// Debian architecture of the package built from it (`amd64`, `arm64`…).
     pub architecture: String,
+    /// Built formats (`deb`, `rpm`, `arch`, `alpine`) this pattern is the
+    /// input of, in place of the architecture's pattern for every format
+    /// (e.g. a musl build for `alpine`). Empty: every format without a
+    /// pattern of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<String>,
 }
+
+/// The formats a recipe builds, which an asset pattern may be scoped to.
+pub const RECIPE_FORMATS: [PackageFormat; 4] = [
+    PackageFormat::Deb,
+    PackageFormat::Rpm,
+    PackageFormat::Arch,
+    PackageFormat::Alpine,
+];
 
 /// A recipe as stored: its revision is raised whenever it changes, so the
 /// packages built from an older one are rebuilt with a new package revision.
@@ -593,7 +607,7 @@ impl Recipe {
 
         if self.assets.is_empty() || self.assets.len() > MAX_RECIPE_ASSETS {
             return Err(InvalidRecipe(format!(
-                "assets must map 1 to {MAX_RECIPE_ASSETS} architectures"
+                "assets must hold 1 to {MAX_RECIPE_ASSETS} patterns"
             )));
         }
         for asset in &mut self.assets {
@@ -619,15 +633,48 @@ impl Recipe {
             {
                 return fail("architectures must be Debian names like amd64 or arm64");
             }
+            for format in &mut asset.formats {
+                *format = format.trim().to_owned();
+                if !RECIPE_FORMATS.iter().any(|f| f.as_str() == format) {
+                    return Err(InvalidRecipe(format!(
+                        "asset formats must be among deb, rpm, arch and alpine, not {format:?}"
+                    )));
+                }
+            }
+            asset
+                .formats
+                .sort_by_key(|f| RECIPE_FORMATS.iter().position(|r| r.as_str() == f));
+            asset.formats.dedup();
         }
-        let mut archs: Vec<&str> = self
+        // One pattern per architecture and format: one for every format, and
+        // at most one per format besides.
+        let mut slots: Vec<(&str, &str)> = self
             .assets
             .iter()
-            .map(|a| a.architecture.as_str())
+            .flat_map(|a| {
+                let arch = a.architecture.as_str();
+                if a.formats.is_empty() {
+                    vec![(arch, "")]
+                } else {
+                    a.formats.iter().map(|f| (arch, f.as_str())).collect()
+                }
+            })
             .collect();
-        archs.sort_unstable();
-        if archs.windows(2).any(|w| w[0] == w[1]) {
-            return fail("each architecture must appear once");
+        slots.sort_unstable();
+        if slots.windows(2).any(|w| w[0] == w[1]) {
+            return fail("each architecture must appear once, and once per format besides");
+        }
+        // An unscoped pattern whose architecture has a scoped one for every
+        // format would never be used.
+        if let Some((arch, _)) = slots.iter().find(|(arch, format)| {
+            format.is_empty()
+                && RECIPE_FORMATS
+                    .iter()
+                    .all(|f| slots.contains(&(arch, f.as_str())))
+        }) {
+            return Err(InvalidRecipe(format!(
+                "the {arch} pattern for every format is never used: each format has its own"
+            )));
         }
 
         for (field, list) in [
@@ -1004,9 +1051,18 @@ impl Recipe {
                 .assets
                 .iter()
                 .filter_map(|a| {
-                    regex::Regex::new(&a.pattern)
-                        .ok()
-                        .map(|re| (re, a.architecture.clone()))
+                    let formats: Vec<PackageFormat> =
+                        a.formats.iter().filter_map(|f| f.parse().ok()).collect();
+                    // Scoped to no known format (an unvalidated recipe): the
+                    // input of nothing, not of every format.
+                    if formats.is_empty() && !a.formats.is_empty() {
+                        return None;
+                    }
+                    regex::Regex::new(&a.pattern).ok().map(|re| InputPattern {
+                        re,
+                        architecture: a.architecture.clone(),
+                        formats,
+                    })
                 })
                 .collect(),
             checksums: verify
@@ -1026,9 +1082,17 @@ impl Recipe {
     }
 }
 
+/// One compiled asset pattern.
+struct InputPattern {
+    re: regex::Regex,
+    architecture: String,
+    /// Empty: every format without a pattern of its own.
+    formats: Vec<PackageFormat>,
+}
+
 /// Compiled asset patterns of a recipe.
 pub struct AssetMatcher {
-    inputs: Vec<(regex::Regex, String)>,
+    inputs: Vec<InputPattern>,
     checksums: Option<regex::Regex>,
     minisign: bool,
     cosign: bool,
@@ -1067,12 +1131,54 @@ impl AssetMatcher {
             || (self.cosign && asset_name.strip_suffix(".sig").is_some_and(signed))
     }
 
-    /// The architecture whose pattern matches an asset name, if any.
+    /// The architecture whose pattern matches an asset name, if any,
+    /// whatever the format.
     pub fn architecture_of(&self, asset_name: &str) -> Option<&str> {
         self.inputs
             .iter()
-            .find(|(re, _)| re.is_match(asset_name))
-            .map(|(_, arch)| arch.as_str())
+            .find(|p| p.re.is_match(asset_name))
+            .map(|p| p.architecture.as_str())
+    }
+
+    /// Whether `pattern` gives the input of `format` for its architecture:
+    /// scoped to it, or for every format when no pattern of the
+    /// architecture is scoped to it.
+    fn applies(&self, pattern: &InputPattern, format: PackageFormat) -> bool {
+        if pattern.formats.is_empty() {
+            !self
+                .inputs
+                .iter()
+                .any(|p| p.architecture == pattern.architecture && p.formats.contains(&format))
+        } else {
+            pattern.formats.contains(&format)
+        }
+    }
+
+    /// The architecture an asset is the input of for `format`, if any.
+    pub fn architecture_for(&self, asset_name: &str, format: PackageFormat) -> Option<&str> {
+        self.inputs
+            .iter()
+            .find(|p| self.applies(p, format) && p.re.is_match(asset_name))
+            .map(|p| p.architecture.as_str())
+    }
+
+    /// Whether a pattern gives `format` an input for `architecture`: if
+    /// not, the format is not built there, by design.
+    pub fn has_pattern(&self, architecture: &str, format: PackageFormat) -> bool {
+        self.inputs
+            .iter()
+            .any(|p| p.architecture == architecture && self.applies(p, format))
+    }
+
+    /// The architectures of the recipe, in its order, once each.
+    pub fn architectures(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for p in &self.inputs {
+            if !out.contains(&p.architecture.as_str()) {
+                out.push(&p.architecture);
+            }
+        }
+        out
     }
 
     /// Whether any pattern matches an asset name.
@@ -1498,6 +1604,79 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_scoped_to_formats_gives_their_input() {
+        let mut r = recipe();
+        r.assets.push(RecipeAsset {
+            pattern: r"linux_amd64_musl\.tar\.gz$".into(),
+            architecture: " amd64 ".into(),
+            formats: vec![" alpine ".into(), "arch".into(), "alpine".into()],
+        });
+        let r = r.validated().unwrap();
+        assert_eq!(r.assets[2].formats, ["arch", "alpine"]);
+        let m = r.matcher();
+        assert_eq!(m.architectures(), ["amd64", "arm64"]);
+        let glibc = "tool_1.0_linux_amd64.tar.gz";
+        let musl = "tool_1.0_linux_amd64_musl.tar.gz";
+        for format in [PackageFormat::Deb, PackageFormat::Rpm] {
+            assert_eq!(m.architecture_for(glibc, format), Some("amd64"));
+            assert_eq!(m.architecture_for(musl, format), None);
+        }
+        for format in [PackageFormat::Arch, PackageFormat::Alpine] {
+            assert_eq!(m.architecture_for(glibc, format), None);
+            assert_eq!(m.architecture_for(musl, format), Some("amd64"));
+        }
+        // arm64 has no scoped pattern: its own serves every format.
+        assert_eq!(
+            m.architecture_for("tool_1.0_linux_arm64.tar.gz", PackageFormat::Alpine),
+            Some("arm64")
+        );
+
+        fn scoped(formats: &'static [&'static str]) -> impl Fn(&mut Recipe) {
+            move |r: &mut Recipe| {
+                r.assets.push(RecipeAsset {
+                    pattern: "musl".into(),
+                    architecture: "amd64".into(),
+                    formats: formats.iter().map(|f| (*f).into()).collect(),
+                });
+            }
+        }
+        rejects(scoped(&["apk"]), "among deb, rpm, arch and alpine");
+        rejects(
+            |r| {
+                scoped(&["alpine"])(r);
+                scoped(&["rpm", "alpine"])(r);
+            },
+            "once per format",
+        );
+        rejects(
+            |r| {
+                for f in ["deb", "rpm", "arch", "alpine"] {
+                    r.assets.push(RecipeAsset {
+                        pattern: format!("{f}_amd64"),
+                        architecture: "amd64".into(),
+                        formats: vec![f.into()],
+                    });
+                }
+            },
+            "never used",
+        );
+        // Unvalidated, a pattern scoped to unknown formats serves none.
+        let mut odd = recipe();
+        odd.assets[0].formats = vec!["apk".into()];
+        let m = odd.matcher();
+        assert_eq!(
+            m.architecture_for("tool_1.0_linux_amd64.tar.gz", PackageFormat::Deb),
+            None
+        );
+        assert!(!m.has_pattern("amd64", PackageFormat::Deb));
+        // A scoped pattern alone for an architecture is fine: the other
+        // formats have no input there.
+        let mut alone = recipe();
+        alone.assets[1].formats = vec!["alpine".into()];
+        assert!(alone.validated().is_ok());
+    }
+
+    #[test]
     fn distribution_architectures_and_built_ids() {
         assert_eq!(arch_arch("amd64"), Some("x86_64"));
         assert_eq!(arch_arch("all"), Some("any"));
@@ -1526,10 +1705,12 @@ mod tests {
                 RecipeAsset {
                     pattern: r"linux_amd64\.tar\.gz$".into(),
                     architecture: "amd64".into(),
+                    formats: vec![],
                 },
                 RecipeAsset {
                     pattern: r"linux_arm64\.tar\.gz$".into(),
                     architecture: "arm64".into(),
+                    formats: vec![],
                 },
             ],
             depends: vec!["libc6 (>= 2.34)".into(), " ".into()],

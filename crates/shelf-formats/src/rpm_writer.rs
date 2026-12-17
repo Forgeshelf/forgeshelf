@@ -150,6 +150,7 @@ mod tests {
             assets: vec![RecipeAsset {
                 pattern: "x".into(),
                 architecture: "arm64".into(),
+                formats: vec![],
             }],
             depends: vec![],
             conflicts: vec![],

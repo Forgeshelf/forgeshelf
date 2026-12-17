@@ -124,10 +124,12 @@ fn recipe() -> Recipe {
             RecipeAsset {
                 pattern: r"linux_amd64\.tar\.gz$".into(),
                 architecture: "amd64".into(),
+                formats: vec![],
             },
             RecipeAsset {
                 pattern: r"linux_arm64".into(),
                 architecture: "arm64".into(),
+                formats: vec![],
             },
         ],
         depends: vec![],
@@ -357,7 +359,7 @@ async fn failures_are_reported_then_retried_later() {
         summary
             .failed
             .iter()
-            .any(|m| m.contains("several assets match") && m.contains("(arm64)")),
+            .any(|m| m.contains("several assets match") && m.contains("(arm64, deb)")),
         "{:?}",
         summary.failed
     );
@@ -607,6 +609,7 @@ async fn an_architecture_rpm_lacks_still_gets_its_debian_package() {
     recipe.assets = vec![RecipeAsset {
         pattern: "linux_armel".into(),
         architecture: "armel".into(),
+        formats: vec![],
     }];
     let f = fixture_with(
         vec![PackageFormat::Deb, PackageFormat::Rpm],
@@ -994,4 +997,225 @@ async fn arch_and_alpine_packages_are_built_when_they_can_be() {
         });
         assert_eq!(skipped, !alpine, "{states:?}");
     }
+}
+
+#[tokio::test]
+async fn a_pattern_scoped_to_alpine_builds_it_from_its_own_asset() {
+    let mut recipe = recipe();
+    recipe.assets.push(RecipeAsset {
+        pattern: r"linux_amd64_musl\.tar\.gz$".into(),
+        architecture: "amd64".into(),
+        formats: vec!["alpine".into()],
+    });
+    let glibc = tar_gz(&[("tool", ELF)]);
+    let musl = tar_gz(&[("tool", b"\x7fELF musl build")]);
+    let f = fixture_with(
+        vec![PackageFormat::Deb, PackageFormat::Alpine],
+        recipe,
+        1,
+        move |forge| {
+            vec![release(
+                "v1",
+                1,
+                vec![
+                    raw(forge, "tool_linux_amd64.tar.gz", glibc, None),
+                    raw(forge, "tool_linux_amd64_musl.tar.gz", musl, None),
+                ],
+            )]
+        },
+    )
+    .await;
+    let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+    let amd64: Vec<_> = states
+        .iter()
+        .filter(|s| s.architecture == "amd64")
+        .map(|s| (s.format, s.input.as_deref()))
+        .collect();
+    assert_eq!(
+        amd64,
+        [
+            (Some(PackageFormat::Deb), Some("tool_linux_amd64.tar.gz")),
+            (
+                Some(PackageFormat::Alpine),
+                Some("tool_linux_amd64_musl.tar.gz")
+            ),
+        ]
+    );
+    let mut built = f.builder.build_pending(Utc::now()).await.unwrap().built;
+    built.sort();
+    assert_eq!(built, ["tool-1-r1.apk", "tool_1-1_amd64.deb"]);
+    // Each package holds its own input's binary.
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let inputs: Vec<_> = releases[0]
+        .assets
+        .iter()
+        .filter_map(|a| {
+            shelf_core::recipe::parse_built_id(&a.forge_asset_id).map(|id| id.input.to_owned())
+        })
+        .collect();
+    assert_eq!(inputs.len(), 2);
+    assert_ne!(inputs[0], inputs[1]);
+}
+
+fn musl_scoped(mut recipe: Recipe, default_pattern: &str) -> Recipe {
+    recipe.assets[0].pattern = default_pattern.into();
+    recipe.assets.push(RecipeAsset {
+        pattern: r"linux_amd64_musl\.tar\.gz$".into(),
+        architecture: "amd64".into(),
+        formats: vec!["alpine".into()],
+    });
+    recipe
+}
+
+#[tokio::test]
+async fn each_format_s_input_is_checked_against_the_checksums() {
+    let glibc = tar_gz(&[("tool", ELF)]);
+    let musl = tar_gz(&[("tool", b"\x7fELF musl build")]);
+    let mut recipe = musl_scoped(recipe(), r"linux_amd64\.tar\.gz$");
+    recipe.verify = Some(shelf_core::recipe::Verify {
+        checksums: Some("^SHA256SUMS$".into()),
+        minisign_key: None,
+        cosign_key: None,
+    });
+    let both = format!(
+        "{}  tool_linux_amd64.tar.gz\n{}  tool_linux_amd64_musl.tar.gz\n",
+        hex(&glibc),
+        hex(&musl)
+    );
+    let glibc_only = format!("{}  tool_linux_amd64.tar.gz\n", hex(&glibc));
+    for (sums, built, failed) in [
+        (both, vec!["tool-1-r1.apk", "tool_1-1_amd64.deb"], None),
+        (
+            glibc_only,
+            vec!["tool_1-1_amd64.deb"],
+            Some("does not list tool_linux_amd64_musl.tar.gz"),
+        ),
+    ] {
+        let (glibc, musl) = (glibc.clone(), musl.clone());
+        let f = fixture_with(
+            vec![PackageFormat::Deb, PackageFormat::Alpine],
+            recipe.clone(),
+            1,
+            move |forge| {
+                vec![release(
+                    "v1",
+                    1,
+                    vec![
+                        raw(forge, "tool_linux_amd64.tar.gz", glibc, None),
+                        raw(forge, "tool_linux_amd64_musl.tar.gz", musl, None),
+                        raw(forge, "SHA256SUMS", sums.into_bytes(), None),
+                    ],
+                )]
+            },
+        )
+        .await;
+        let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+        let mut got = summary.built.clone();
+        got.sort();
+        assert_eq!(got, built, "{:?}", summary.failed);
+        match failed {
+            None => assert!(summary.failed.is_empty(), "{:?}", summary.failed),
+            Some(message) => {
+                assert_eq!(summary.failed.len(), 1, "{:?}", summary.failed);
+                assert!(summary.failed[0].contains(message), "{:?}", summary.failed);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unscoped_pattern_matching_the_scoped_asset_blocks_only_its_formats() {
+    let recipe = musl_scoped(recipe(), "linux_amd64");
+    let f = fixture_with(
+        vec![PackageFormat::Deb, PackageFormat::Alpine],
+        recipe,
+        1,
+        |forge| {
+            vec![release(
+                "v1",
+                1,
+                vec![
+                    raw(
+                        forge,
+                        "tool_linux_amd64.tar.gz",
+                        tar_gz(&[("tool", ELF)]),
+                        None,
+                    ),
+                    raw(
+                        forge,
+                        "tool_linux_amd64_musl.tar.gz",
+                        tar_gz(&[("tool", ELF)]),
+                        None,
+                    ),
+                ],
+            )]
+        },
+    )
+    .await;
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(summary.built, ["tool-1-r1.apk"]);
+    assert!(
+        summary
+            .failed
+            .iter()
+            .any(|n| n.contains("(amd64, deb): several assets match")),
+        "{:?}",
+        summary.failed
+    );
+    let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+    let amd64: Vec<_> = states
+        .iter()
+        .filter(|s| s.architecture == "amd64")
+        .map(|s| {
+            (
+                s.format,
+                matches!(
+                    s.status,
+                    shelf_sync::BuildStatus::Skipped {
+                        reason: shelf_sync::SkipReason::SeveralAssets { .. }
+                    }
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(
+        amd64,
+        [
+            (Some(PackageFormat::Deb), true),
+            (Some(PackageFormat::Alpine), false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_architecture_with_only_an_alpine_pattern_shows_only_alpine() {
+    let mut recipe = recipe();
+    recipe.assets[1].formats = vec!["alpine".into()];
+    let f = fixture_with(
+        vec![PackageFormat::Deb, PackageFormat::Alpine],
+        recipe,
+        1,
+        |forge| {
+            vec![release(
+                "v1",
+                1,
+                vec![raw(
+                    forge,
+                    "tool_linux_arm64.tar.gz",
+                    tar_gz(&[("tool", ELF)]),
+                    None,
+                )],
+            )]
+        },
+    )
+    .await;
+    let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+    let arm64: Vec<_> = states
+        .iter()
+        .filter(|s| s.architecture == "arm64")
+        .map(|s| s.format)
+        .collect();
+    assert_eq!(arm64, [Some(PackageFormat::Alpine)], "{states:?}");
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(summary.built, ["tool-1-r1.apk"], "{:?}", summary.failed);
 }

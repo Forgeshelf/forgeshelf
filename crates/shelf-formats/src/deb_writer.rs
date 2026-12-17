@@ -271,6 +271,7 @@ mod tests {
             assets: vec![RecipeAsset {
                 pattern: "amd64".into(),
                 architecture: "amd64".into(),
+                formats: vec![],
             }],
             depends: vec!["libc6 (>= 2.34)".into(), "ca-certificates".into()],
             conflicts: vec![],

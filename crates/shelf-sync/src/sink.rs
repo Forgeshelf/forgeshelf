@@ -230,6 +230,7 @@ mod tests {
             assets: vec![shelf_core::recipe::RecipeAsset {
                 pattern: "linux_amd64".into(),
                 architecture: "amd64".into(),
+                formats: vec![],
             }],
             depends: vec![],
             conflicts: vec![],
