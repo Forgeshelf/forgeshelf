@@ -95,7 +95,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox o
 
 Each check runs anonymously, then with a read token once the repositories are private. fdroidcl downloads from the address the index announces, without the repository credentials, so with a token the APK is fetched and checked by `curl`. The test needs podman and network access to GitHub, the distribution mirrors and the Go module proxy.
 
-`task test:recipes` watches `junegunn/fzf` and `jesseduffield/lazygit`, which only publish archives of their binaries, gives them recipes (for fzf: system user, directory, systemd unit), waits until the Debian, RPM, Arch and Alpine packages are built and published, then installs them with **apt in Debian 13 and Ubuntu 24.04**, **dnf in Fedora 45**, **pacman in Arch Linux** and **apk in Alpine 3.23**: the binary runs, the user and directory exist, `systemd-analyze verify` accepts the unit, and removing the package removes the binary.
+`task test:recipes` watches `junegunn/fzf` and `zellij-org/zellij`, which only publish archives of their binaries, gives them recipes (for fzf: system user, directory, systemd unit; for zellij: its musl build for Alpine, its binary checked against the release's checksum file of that archive), waits until the Debian, RPM, Arch and Alpine packages are built and published, then installs them with **apt in Debian 13 and Ubuntu 26.04**, **dnf in Fedora 45**, **pacman in Arch Linux** and **apk in Alpine 3.25**: the binary runs, the user and directory exist, `systemd-analyze verify` accepts the unit, and removing the package removes the binary.
 
 ### Container images
 
