@@ -87,15 +87,17 @@ It also builds an **Arch Linux** package (`.pkg.tar.zst`, zstd, with `.PKGINFO`,
 "verify": { "checksums": "^SHA256SUMS$", "minisignKey": "RW…", "cosignKey": "-----BEGIN PUBLIC KEY-----\n…" }
 ```
 
-- `checksums`: a regex naming the release's checksum file; it must list the input (GNU `sha256sum` or BSD lines) with the SHA-256 the forge publishes.
-- `minisignKey`: the project's minisign public key; the signed file must come with `<file>.minisig` (both kinds of minisign signatures, the trusted comment included).
+- `checksums`: a regex naming the release's checksum file; it must list the input (GNU `sha256sum` or BSD lines) with the SHA-256 the forge publishes. When each asset has its own checksum file, a file name with `{asset}` standing for the input's name instead (`{asset}.sha256sum`, `{asset}.sha256`), or `{stem}` for the name without its archive extension (`{stem}.sha256sum` names `tool.sha256sum` for `tool.tar.gz`): that file may also hold the bare hash (or name the file `-`, as `sha256sum < file` writes), or list only the binary inside the input (a build path like `target/release/tool`, its name matching the last segment of `binaryPath`, or else the installed binary's), whose SHA-256 is then checked once extracted; the recipe may then take no other file from the input, which nothing would vouch for.
+- `minisignKey`: the project's minisign public key; the signed file must come with `<file>.minisig` (both kinds of minisign signatures, the trusted comment included). When the trusted comment names a file (`file:<name>`, minisign's default), it must be the signed file's name: a project that signs a file then uploads it under another name fails the check.
 - `cosignKey`: the project's cosign public key (PEM, ECDSA P-256); the signed file must come with `<file>.sig`, as `cosign sign-blob --output-signature` writes it. Keyless cosign (Sigstore, Rekor) is not supported.
 
 Keys are checked when the recipe is saved.
 
-The signed file is the checksum file when there is one, the input otherwise. The release must hold exactly one checksum file (signature files never count as one) and the signature; any missing file, or one over 1 MiB, fails the check. These files are kept from the release like the inputs, and never packaged, on every forge: Forgejo and Gitea give no digest for them, and the signature vouches for them. A check that fails is a failed build, with the reason.
+The signed file is the checksum file when there is one, the input otherwise. The release must hold exactly one checksum file, or the input's own (signature files never count as one), and the signature; any missing file, or one over 1 MiB, fails the check. These files are kept from the release like the inputs, and never packaged, on every forge: Forgejo and Gitea give no digest for them, and the signature vouches for them. A check that fails is a failed build, with the reason.
 
-A signature proves the upstream key signed these bytes, not that they belong to this release: someone able to upload assets but without the key could attach an older signed release's files. Versioned asset names, which most projects use, rule that out.
+A signature proves the upstream key signed these bytes, not that they belong to this release: someone able to upload assets but without the key could attach an older signed release's files under the new names. A checksum file listing the versioned input names, or a minisign trusted comment naming the versioned file (its default), rules that out; a bare hash, a binary's build path or a cosign signature does not, for another version or another architecture of the same project.
+
+On Forgejo, Gitea and GitLab, an input's digest comes from the release's checksum files: an input's own file listing only its binary, or a `{stem}` file holding a bare hash, gives the input none, and nothing is built from it.
 
 **Shared recipes**: the editor exports a recipe as YAML and imports one, with the same keys as the API, to reuse it on another instance.
 
