@@ -66,6 +66,10 @@ test('a recipe is imported from YAML, verifies upstream and is exported again', 
       'assets:',
       '  - pattern: "linux_amd64\\\\.tar\\\\.gz$"',
       '    architecture: "amd64"',
+      // A musl build for Alpine, the glibc one for the other formats.
+      '  - pattern: "linux_amd64_musl\\\\.tar\\\\.gz$"',
+      '    architecture: "amd64"',
+      '    formats: ["alpine"]',
       'archDepends:',
       '  - "glibc"',
       'alpineConflicts:',
@@ -84,6 +88,7 @@ test('a recipe is imported from YAML, verifies upstream and is exported again', 
   await page.getByTestId('save-recipe').click();
   await expect(page.getByTestId('snackbar')).toContainText('Recipe saved (revision 1)');
   await expect(page.getByTestId('recipe-summary')).toContainText('checksums (^SHA256SUMS$)');
+  await expect(page.getByTestId('recipe-assets')).toContainText('amd64 (alpine)');
 
   // The stored recipe exported, ready to share.
   await page.getByTestId('export-recipe').click();
@@ -91,4 +96,5 @@ test('a recipe is imported from YAML, verifies upstream and is exported again', 
   await expect(exported).toHaveValue(/archDepends:\n {2}- "glibc"/);
   await expect(exported).toHaveValue(new RegExp(`packageName: "${name}"`));
   await expect(exported).toHaveValue(/checksums: "\^SHA256SUMS\$"/);
+  await expect(exported).toHaveValue(/architecture: "amd64"\n {4}formats:\n {6}- "alpine"/);
 });

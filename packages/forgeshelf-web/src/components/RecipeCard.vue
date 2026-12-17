@@ -166,8 +166,10 @@ async function remove() {
           <div class="text-body-2 text-medium-emphasis mt-3 mb-1">{{ t('recipe.assets') }}</div>
           <v-table density="compact" data-test="recipe-assets">
             <tbody>
-              <tr v-for="a in recipe.assets" :key="a.architecture + a.pattern">
-                <td class="font-weight-medium" style="width: 8rem">{{ a.architecture }}</td>
+              <tr v-for="a in recipe.assets" :key="`${a.architecture} ${a.formats?.join(',') ?? ''} ${a.pattern}`" data-test="recipe-asset">
+                <td class="font-weight-medium text-no-wrap" style="width: 12rem">
+                  {{ a.architecture }}<span v-if="a.formats?.length" class="text-medium-emphasis"> ({{ a.formats.join(', ') }})</span>
+                </td>
                 <td><code class="text-body-2">{{ a.pattern }}</code></td>
               </tr>
             </tbody>

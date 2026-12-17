@@ -154,6 +154,30 @@ describe('RecipeBuilds', () => {
     expect(rows[1]).toContain('tool-1.2.0-r0.apk');
   });
 
+  it('lists the input of each format when a pattern is scoped, and a skip of one format', async () => {
+    vi.spyOn(client, 'listBuilds').mockResolvedValue([
+      { ...base, format: 'deb', status: 'built', name: 'tool_1.2.0-1_amd64.deb' },
+      { ...base, format: 'alpine', input: 'tool_linux_amd64_musl.tar.gz', status: 'built', name: 'tool-1.2.0-r0.apk' },
+      { ...base, architecture: 'arm64', format: 'deb', input: 'tool_linux_arm64.tar.gz', status: 'pending' },
+      { ...base, architecture: 'arm64', format: 'alpine', input: null, status: 'skipped', reason: { code: 'noAsset' } },
+    ]);
+    const wrapper = await mountBuilds();
+    const rows = wrapper.findAll('tbody tr').map((r) => r.text());
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toContain('deb');
+    expect(rows[0]).toContain('tool_linux_amd64.tar.gz');
+    expect(rows[1]).toContain('alpine');
+    expect(rows[1]).toContain('tool_linux_amd64_musl.tar.gz');
+    expect(rows[1]).toContain('tool-1.2.0-r0.apk');
+    expect(rows[2]).toContain('arm64');
+    expect(rows[2]).toContain('tool_linux_arm64.tar.gz');
+    const skipped = wrapper.get('[data-test="build-skipped"]').text();
+    expect(skipped).toContain('arm64');
+    expect(skipped).toContain('alpine');
+    expect(skipped).not.toContain('Whole release');
+    expect(skipped).toContain('No asset of the release matches the pattern.');
+  });
+
   it('lists skipped builds instead of saying there is none yet', async () => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
       { ...base, format: 'deb', input: null, status: 'skipped', reason: { code: 'architectureNotKept' } },

@@ -13,7 +13,10 @@ const full: Recipe = {
   maintainer: 'Jane <jane@example.org>',
   binaryName: 'toolctl',
   binaryPath: 'tool-*/tool',
-  assets: [{ pattern: 'linux_amd64\\.tar\\.gz$', architecture: 'amd64' }],
+  assets: [
+    { pattern: 'linux_amd64\\.tar\\.gz$', architecture: 'amd64' },
+    { pattern: 'linux_amd64_musl\\.tar\\.gz$', architecture: 'amd64', formats: ['alpine', 'arch'] },
+  ],
   depends: ['libc6'],
   conflicts: ['tool-legacy'],
   rpmRequires: ['glibc >= 2.30'],
@@ -67,6 +70,20 @@ describe('recipe YAML', () => {
     expect(recipeToYaml(view)).toBe('packageName: "tool"\nassets:\n  - pattern: "amd64"\n    architecture: "amd64"\n');
   });
 
+  it('writes the formats of a scoped pattern, and no empty ones', () => {
+    const yaml = recipeToYaml({
+      packageName: 'tool',
+      assets: [
+        { pattern: 'gnu', architecture: 'amd64', formats: [] },
+        { pattern: 'musl', architecture: 'amd64', formats: ['alpine'] },
+      ],
+    });
+    expect(yaml).toBe(
+      'packageName: "tool"\nassets:\n  - pattern: "gnu"\n    architecture: "amd64"\n' +
+        '  - pattern: "musl"\n    architecture: "amd64"\n    formats:\n      - "alpine"\n'
+    );
+  });
+
   it('reads plain YAML and drops null fields', () => {
     const recipe = recipeFromYaml(`
 packageName: tool
@@ -111,6 +128,16 @@ verify:
     ['packageName: "t"\nassets: []\nuser: "tool"', 'type', { path: 'user', expected: 'mapping' }],
     ['packageName: "t"\nassets: []\nservice:\n  enable: "yes"', 'type', { path: 'service.enable', expected: 'boolean' }],
     ['packageName: "t"\nassets: []\nservice:\n  restart: "sometimes"', 'restart', { path: 'service.restart', values: 'no, on-failure, always' }],
+    [
+      'packageName: "t"\nassets:\n  - pattern: "a"\n    architecture: "amd64"\n    formats: ["alpine", "apk"]',
+      'format',
+      { path: 'assets[0].formats[1]', values: 'deb, rpm, arch, alpine' },
+    ],
+    [
+      'packageName: "t"\nassets:\n  - pattern: "a"\n    architecture: "amd64"\n    formats: "alpine"',
+      'type',
+      { path: 'assets[0].formats', expected: 'list' },
+    ],
   ])('refuses %j', (text, key, params) => {
     const error = failure(text);
     expect(error.key).toBe(key);

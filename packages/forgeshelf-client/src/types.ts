@@ -525,7 +525,14 @@ export interface RecipeAsset {
   pattern: string;
   /** Debian architecture: `amd64`, `arm64`… */
   architecture: string;
+  /** Formats this pattern is the input of for its architecture, in place of
+   *  the architecture's unscoped pattern (e.g. a musl build for `alpine`).
+   *  Unset or empty: every format without a scoped pattern. */
+  formats?: RecipeFormat[];
 }
+
+/** The package formats a recipe builds, which an asset pattern may be scoped to. */
+export type RecipeFormat = 'deb' | 'rpm' | 'arch' | 'alpine';
 
 /** How to build a native package from the bare binary a source releases
  *  (`PUT /api/v1/sources/{id}/recipe`). Declarative only: no scripts. */
@@ -687,8 +694,10 @@ export type BuildState = {
   tag: string;
   /** Debian architecture; empty when the whole release is skipped. */
   architecture: string;
-  format: 'deb' | 'rpm' | 'arch' | 'alpine' | null;
-  /** The raw asset built from. */
+  /** Null when the state covers every format; a skipped state carries one
+   *  when only that format lacks an input. */
+  format: RecipeFormat | null;
+  /** The raw asset built from; it may differ per format for one architecture. */
   input: string | null;
 } & (
   | { status: 'built'; name: string }

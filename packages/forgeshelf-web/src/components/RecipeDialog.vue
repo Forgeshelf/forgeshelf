@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Recipe, RecipePreviewResult, RecipeService } from '@forgeshelf/client';
+import type { Recipe, RecipeFormat, RecipePreviewResult, RecipeService } from '@forgeshelf/client';
 import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -7,6 +7,7 @@ import RecipeYamlDialog from '@/components/RecipeYamlDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { warningText } from '@/services/recipe';
+import { RECIPE_FORMATS } from '@/services/recipeYaml';
 
 const props = defineProps<{
   sourceId: string;
@@ -35,6 +36,8 @@ const RELATION_KEYS: RelationKey[] = RELATIONS.flatMap((r) => r.keys);
 interface AssetRow {
   pattern: string;
   architecture: string;
+  /** Empty: every format without a scoped pattern for the architecture. */
+  formats: RecipeFormat[];
 }
 interface DirectoryRow {
   path: string;
@@ -107,7 +110,9 @@ function fill(r: Recipe | null) {
     maintainer: r?.maintainer ?? '',
     binaryName: r?.binaryName ?? '',
     binaryPath: r?.binaryPath ?? '',
-    assets: r?.assets.length ? r.assets.map((a) => ({ ...a })) : [{ pattern: '', architecture: 'amd64' }],
+    assets: r?.assets.length
+      ? r.assets.map((a) => ({ pattern: a.pattern, architecture: a.architecture, formats: [...(a.formats ?? [])] }))
+      : [{ pattern: '', architecture: 'amd64', formats: [] }],
     ...Object.fromEntries(RELATION_KEYS.map((key) => [key, (r?.[key] ?? []).join('\n')])),
     checksums: r?.verify?.checksums ?? '',
     minisignKey: r?.verify?.minisignKey ?? '',
@@ -176,6 +181,21 @@ const missing = computed(() => ({
     return { source: partial && !f.source.trim(), destination: partial && !f.destination.trim() };
   }),
 }));
+/** Rows repeating an earlier one: an architecture has at most one unscoped
+ *  pattern, and at most one pattern per format besides. */
+const duplicates = computed(() => {
+  const seen = new Set<string>();
+  return form.assets.map((a) => {
+    if (blank(a.pattern, a.architecture)) return false;
+    const arch = a.architecture.trim();
+    const keys = a.formats.length ? a.formats.map((f) => `${arch}/${f}`) : [`${arch}/*`];
+    const repeated = keys.some((key) => seen.has(key));
+    keys.forEach((key) => seen.add(key));
+    return repeated;
+  });
+});
+const formatItems = computed(() => RECIPE_FORMATS.map((f) => ({ value: f, title: t(`recipe.relationsFormat.${f}`) })));
+
 const incomplete = computed(() =>
   [...missing.value.assets, ...missing.value.directories, ...missing.value.files].some((row) =>
     Object.values(row).some(Boolean)
@@ -190,6 +210,7 @@ const valid = computed(
     form.packageName.trim().length > 0 &&
     form.assets.some((a) => !blank(a.pattern, a.architecture)) &&
     !incomplete.value &&
+    !duplicates.value.some(Boolean) &&
     (!form.withUser || form.userName.trim().length > 0)
 );
 
@@ -205,7 +226,11 @@ function toRecipe(): Recipe {
     binaryPath: text(form.binaryPath),
     assets: form.assets
       .filter((a) => !blank(a.pattern, a.architecture))
-      .map((a) => ({ pattern: a.pattern.trim(), architecture: a.architecture.trim() })),
+      .map((a) => ({
+        pattern: a.pattern.trim(),
+        architecture: a.architecture.trim(),
+        ...(a.formats.length ? { formats: [...a.formats] } : {}),
+      })),
   };
   for (const key of RELATION_KEYS) {
     const entries = list(form[key]);
@@ -419,9 +444,10 @@ function submit() {
           </v-row>
 
           <h3 class="text-subtitle-1 font-weight-medium mt-4">{{ t('recipe.assets') }}</h3>
-          <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.assetsHint') }}</p>
+          <p class="text-body-2 text-medium-emphasis mb-1">{{ t('recipe.assetsHint') }}</p>
+          <p class="text-body-2 text-medium-emphasis mb-2" data-test="recipe-asset-formats-hint">{{ t('recipe.assetFormatsHint') }}</p>
           <v-row v-for="(a, i) in form.assets" :key="i" dense align="center">
-            <v-col cols="12" sm="7">
+            <v-col cols="12" sm="5">
               <v-text-field
                 v-model="a.pattern"
                 @update:model-value="touch(a)"
@@ -434,7 +460,7 @@ function submit() {
                 :data-test="`recipe-asset-pattern-${i}`"
               />
             </v-col>
-            <v-col cols="10" sm="4">
+            <v-col cols="12" sm="2">
               <v-text-field
                 v-model="a.architecture"
                 @update:model-value="touch(a)"
@@ -445,6 +471,23 @@ function submit() {
                 hide-details="auto"
                 :error-messages="required(missing.assets[i]?.architecture, a)"
                 :data-test="`recipe-asset-arch-${i}`"
+              />
+            </v-col>
+            <v-col cols="10" sm="4">
+              <v-select
+                v-model="a.formats"
+                :items="formatItems"
+                :label="t('recipe.assetFormats')"
+                :placeholder="t('recipe.allFormats')"
+                persistent-placeholder
+                multiple
+                chips
+                closable-chips
+                variant="outlined"
+                density="comfortable"
+                hide-details="auto"
+                :error-messages="duplicates[i] ? [t('recipe.duplicateAsset')] : []"
+                :data-test="`recipe-asset-formats-${i}`"
               />
             </v-col>
             <v-col cols="2" sm="1" class="text-end">
@@ -465,7 +508,7 @@ function submit() {
             prepend-icon="mdi-plus"
             class="mt-1"
             data-test="add-asset"
-            @click="form.assets.push({ pattern: '', architecture: '' })"
+            @click="form.assets.push({ pattern: '', architecture: '', formats: [] })"
           >
             {{ t('recipe.addAsset') }}
           </v-btn>

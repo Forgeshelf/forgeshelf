@@ -73,6 +73,22 @@ describe('RecipeCard', () => {
     expect(wrapper.find('[data-test="no-builds"]').exists()).toBe(true);
   });
 
+  it('shows the formats a pattern is scoped to', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({
+      ...stored,
+      assets: [
+        { pattern: 'linux_amd64\\.tar\\.gz$', architecture: 'amd64' },
+        { pattern: 'linux_amd64_musl\\.tar\\.gz$', architecture: 'amd64', formats: ['alpine', 'arch'] },
+      ],
+    });
+    const wrapper = await mountCard();
+    const rows = wrapper.findAll('[data-test="recipe-asset"]').map((r) => r.text());
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatch(/^amd64\s*linux_amd64\\\.tar/);
+    expect(rows[1]).toContain('amd64 (alpine, arch)');
+    expect(rows[1]).toContain('linux_amd64_musl\\.tar\\.gz$');
+  });
+
   it('sums up the upstream verification', async () => {
     vi.spyOn(client, 'getRecipe').mockResolvedValue({
       ...stored,

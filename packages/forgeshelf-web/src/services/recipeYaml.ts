@@ -1,11 +1,11 @@
-import type { Recipe } from '@forgeshelf/client';
+import type { Recipe, RecipeFormat } from '@forgeshelf/client';
 import { Document, parseDocument, visit } from 'yaml';
 
 /** Why a YAML document is not a recipe: a translation key under
  *  `recipe.yaml.error` and its parameters. */
 export class RecipeYamlError extends Error {
   constructor(
-    readonly key: 'invalid' | 'tooLarge' | 'notMapping' | 'unknownKey' | 'type' | 'required' | 'restart',
+    readonly key: 'invalid' | 'tooLarge' | 'notMapping' | 'unknownKey' | 'type' | 'required' | 'restart' | 'format',
     readonly params: Record<string, string> = {}
   ) {
     super(`${key} ${JSON.stringify(params)}`);
@@ -13,12 +13,14 @@ export class RecipeYamlError extends Error {
   }
 }
 
-type Kind = 'string' | 'boolean' | 'strings' | 'restart';
+type Kind = 'string' | 'boolean' | 'strings' | 'restart' | 'formats';
 /** A field: its kind, or the shape of a nested object (one, or a list of them). */
 type Field = Kind | { shape: Shape; list?: boolean; required?: boolean } | { kind: Kind; required: true };
 type Shape = Record<string, Field>;
 
 const RESTARTS = ['no', 'on-failure', 'always'];
+/** The formats an asset pattern may be scoped to. */
+export const RECIPE_FORMATS: RecipeFormat[] = ['deb', 'rpm', 'arch', 'alpine'];
 
 /** The keys of a recipe, as the JSON API names them. */
 const RECIPE: Shape = {
@@ -30,7 +32,11 @@ const RECIPE: Shape = {
   binaryName: 'string',
   binaryPath: 'string',
   assets: {
-    shape: { pattern: { kind: 'string', required: true }, architecture: { kind: 'string', required: true } },
+    shape: {
+      pattern: { kind: 'string', required: true },
+      architecture: { kind: 'string', required: true },
+      formats: 'formats',
+    },
     list: true,
     required: true,
   },
@@ -115,6 +121,14 @@ function scalar(value: unknown, kind: Kind, path: string): unknown {
         throw new RecipeYamlError('restart', { path, values: RESTARTS.join(', ') });
       }
       return value;
+    case 'formats':
+      if (!Array.isArray(value)) throw new RecipeYamlError('type', { path, expected: 'list' });
+      return value.map((entry, i) => {
+        if (typeof entry !== 'string' || !(RECIPE_FORMATS as string[]).includes(entry)) {
+          throw new RecipeYamlError('format', { path: `${path}[${i}]`, values: RECIPE_FORMATS.join(', ') });
+        }
+        return entry;
+      });
   }
 }
 

@@ -28,6 +28,7 @@ export type {
   PackageFormat,
   Recipe,
   RecipeAsset,
+  RecipeFormat,
   RecipeFile,
   RecipePreview,
   RecipePreviewFile,
