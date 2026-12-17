@@ -558,10 +558,10 @@ fn to_i64(size: u64) -> i64 {
 /// Drop the built packages a release must not publish. Per release, input
 /// (raw asset SHA-256), architecture and format, the newest revision built
 /// so far, up to the recipe's current one, so a failed rebuild keeps the
-/// working package; and only while the current recipe still maps one of
-/// the release's raw assets with those bytes to that architecture. None
-/// without a recipe. Older revisions stay stored for the snapshots listing
-/// them.
+/// working package; and only while the current recipe still makes one of
+/// the release's raw assets with those bytes the input of that
+/// architecture and format. None without a recipe. Older revisions stay
+/// stored for the snapshots listing them.
 fn published_built(
     assets: Vec<asset::Model>,
     current: Option<(u32, shelf_core::recipe::AssetMatcher)>,
@@ -577,17 +577,27 @@ fn published_built(
     }
     let mut newest: HashMap<Slot<'_>, u32> = HashMap::new();
     if let Some((current, matcher)) = &current {
-        // (release, input bytes, architecture) the recipe builds today.
-        let wanted: HashSet<(Uuid, &str, &str)> = assets
+        // (release, input bytes, architecture, format) the recipe builds
+        // today: a pattern scoped to a format takes that format's input.
+        let wanted: HashSet<Slot<'_>> = assets
             .iter()
             .filter(|a| a.format.as_deref() == Some(PackageFormat::Raw.as_str()))
-            .filter_map(|a| {
-                let arch = matcher.architecture_of(&a.name)?;
-                Some((a.release_id, a.sha256.as_deref()?, arch))
+            .flat_map(|a| {
+                shelf_core::recipe::RECIPE_FORMATS
+                    .iter()
+                    .filter_map(move |&format| {
+                        let arch = matcher.architecture_for(&a.name, format)?;
+                        Some((
+                            a.release_id,
+                            a.sha256.as_deref()?,
+                            arch,
+                            Some(format.as_str()),
+                        ))
+                    })
             })
             .collect();
         for (key, rev) in assets.iter().filter_map(slot) {
-            if rev <= *current && wanted.contains(&(key.0, key.1, key.2)) {
+            if rev <= *current && wanted.contains(&key) {
                 let best = newest.entry(key).or_default();
                 *best = (*best).max(rev);
             }

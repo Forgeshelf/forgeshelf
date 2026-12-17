@@ -1972,6 +1972,7 @@ mod recipes {
             assets: vec![RecipeAsset {
                 pattern: "linux_amd64".into(),
                 architecture: "amd64".into(),
+                formats: vec![],
             }],
             depends: vec![],
             conflicts: vec![],
@@ -2158,6 +2159,56 @@ mod recipes {
             repo.record_built_asset(rel, raw("r2")).await.is_err(),
             "a forge asset is not a built package"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pattern_scoped_to_a_format_replaces_that_format_s_input() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let mut musl = raw("m1");
+        musl.name = "tool_m1_musl_x86_64.tar.gz".into();
+        repo.sync_releases(src, vec![release("1", 1, vec![raw("r1"), musl])])
+            .await
+            .unwrap();
+        let rel = repo.list_releases(src).await.unwrap()[0].id;
+        let package = |format: PackageFormat, input: &str, sha: char| {
+            let mut data = built(1, input, sha);
+            data.forge_asset_id = built_asset_id(1, format, "amd64", &raw_sha(input));
+            data.format = format;
+            data
+        };
+        repo.record_built_asset(rel, package(PackageFormat::Deb, "r1", 'd'))
+            .await
+            .unwrap();
+        repo.record_built_asset(rel, package(PackageFormat::Alpine, "r1", 'a'))
+            .await
+            .unwrap();
+        let published = |repo: &shelf_persistence::SeaOrmRepository| {
+            let repo = repo.clone();
+            async move {
+                let mut shas: Vec<String> = repo.list_releases(src).await.unwrap()[0]
+                    .assets
+                    .iter()
+                    .filter(|a| a.is_built())
+                    .map(|a| a.sha256[..1].to_owned())
+                    .collect();
+                shas.sort();
+                shas
+            }
+        };
+        assert_eq!(published(&repo).await, ["a", "d"]);
+
+        // Alpine now takes the musl build: the Alpine package of the glibc
+        // one is no longer published, the Debian one still is.
+        let mut scoped = recipe("tool");
+        scoped.assets.push(RecipeAsset {
+            pattern: "musl_x86_64".into(),
+            architecture: "amd64".into(),
+            formats: vec!["alpine".into()],
+        });
+        repo.set_recipe(src, scoped).await.unwrap();
+        assert_eq!(published(&repo).await, ["d"]);
     }
 
     #[tokio::test]

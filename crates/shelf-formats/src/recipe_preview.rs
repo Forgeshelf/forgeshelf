@@ -157,6 +157,7 @@ mod tests {
             assets: vec![RecipeAsset {
                 pattern: "arm64".into(),
                 architecture: "arm64".into(),
+                formats: vec![],
             }],
             depends: vec!["libc6".into()],
             conflicts: vec![],
