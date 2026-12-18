@@ -37,9 +37,9 @@ dependencies = [
 
 [[package]]
 name = "actix-files"
-version = "0.7.8"
+version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e5f355b15ed412cdcf5a14048d6c7ba97c2a79f42e73dfd3123e37f32cebe9d"
+checksum = "101b78e02ec0bf9639a4e00d44e8c514cccac8ce2911d33e296e9e9dc6666bfe"
 dependencies = [
  "actix-http",
  "actix-service",
@@ -62,9 +62,9 @@ dependencies = [
 
 [[package]]
 name = "actix-http"
-version = "3.23.1"
+version = "3.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7550b3459a56ea1ac7f59809787ddcffb64961d73870932ebfba430c94cc185c"
+checksum = "cdc40ed53b6bab6d638bbe354c46ca62a9142f3b3b84d4579889925282c24931"
 dependencies = [
  "actix-codec",
  "actix-service",
@@ -165,9 +165,9 @@ dependencies = [
 
 [[package]]
 name = "actix-web"
-version = "4.24.0"
+version = "4.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "677b3dc34f47c6ea29d1b3da9b4ca6f8d5a95a28ff6d4b0549ba86dd8ecac185"
+checksum = "94b14233b4059049320d50468233bcfdb548feeaa8bb70d1f5feb9552b3a2684"
 dependencies = [
  "actix-codec",
  "actix-http",
@@ -192,6 +192,7 @@ dependencies = [
  "itoa",
  "language-tags",
  "log",
+ "memchr",
  "mime",
  "once_cell",
  "pin-project-lite",
@@ -2058,7 +2059,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4548,7 +4549,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5102,7 +5103,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5161,7 +5162,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7084,7 +7085,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7471,9 +7472,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
