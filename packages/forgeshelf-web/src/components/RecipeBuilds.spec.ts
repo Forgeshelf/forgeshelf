@@ -113,7 +113,6 @@ describe('RecipeBuilds', () => {
     [{ code: 'noRpmArchitecture' }, 'RPM has no such architecture.'],
     [{ code: 'noArchArchitecture' }, 'Arch Linux has no such architecture.'],
     [{ code: 'noAlpineArchitecture' }, 'Alpine has no such architecture.'],
-    [{ code: 'alpineNeedsSystemd' }, 'Alpine has no systemd: a recipe with a system user, a service or directories is not built for Alpine.'],
     [{ code: 'severalAssets', assets: ['a.tar.gz', 'b.tar.gz'] }, 'Several assets match: a.tar.gz, b.tar.gz.'],
   ] as const)('explains a skipped build: %j', async (reason, expected) => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
@@ -125,7 +124,6 @@ describe('RecipeBuilds', () => {
 
   it('explains the new skip reasons in French', async () => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
-      { ...base, format: 'alpine', input: null, status: 'skipped', reason: { code: 'alpineNeedsSystemd' } },
       { ...base, architecture: 'mips', format: 'arch', input: null, status: 'skipped', reason: { code: 'noArchArchitecture' } },
       { ...base, architecture: 'mips', format: 'alpine', input: null, status: 'skipped', reason: { code: 'noAlpineArchitecture' } },
     ]);
@@ -133,7 +131,6 @@ describe('RecipeBuilds', () => {
     try {
       const wrapper = await mountBuilds();
       const text = wrapper.get('[data-test="builds"]').text();
-      expect(text).toContain("Alpine n'a pas systemd");
       expect(text).toContain("Arch Linux n'a pas cette architecture.");
       expect(text).toContain("Alpine n'a pas cette architecture.");
     } finally {

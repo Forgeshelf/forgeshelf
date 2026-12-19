@@ -596,7 +596,6 @@
     "archConflicts": "Arch Conflicts",
     "alpineDepends": "Alpine Depends",
     "alpineConflicts": "Alpine Conflicts",
-    "alpineNoSystemd": "Alpine n'a pas systemd : avec un utilisateur système, un service ou des répertoires, aucun paquet Alpine n'est construit.",
     "alpineMusl": "La plupart des binaires publiés sont liés à la glibc et ne tournent pas sous Alpine (musl) : si la release fournit un binaire statique ou musl, ajoutez son motif restreint à Alpine dans les fichiers ci-dessus.",
     "verify": "Vérification amont",
     "verifyHint": "Contrôlée avant la construction. Le fichier de sommes (celui de la release, ou celui propre au fichier) doit lister le fichier avec le même SHA-256, ou, s'il lui est propre, seulement son binaire, vérifié une fois extrait. Avec une clé, le fichier signé (le fichier de sommes s'il est défini, sinon le fichier lui-même) doit être accompagné de sa signature dans la release.",
@@ -718,7 +717,6 @@
         "noRpmArchitecture": "RPM n'a pas cette architecture.",
         "noArchArchitecture": "Arch Linux n'a pas cette architecture.",
         "noAlpineArchitecture": "Alpine n'a pas cette architecture.",
-        "alpineNeedsSystemd": "Alpine n'a pas systemd : une recette avec un utilisateur système, un service ou des répertoires n'est pas construite pour Alpine.",
         "versionAgain": "Même version {version} que la release plus récente {newer} : seule celle-ci est construite.",
         "severalAssets": "Plusieurs fichiers correspondent : {assets}. Précisez le motif."
       }

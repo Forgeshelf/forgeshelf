@@ -596,7 +596,6 @@
     "archConflicts": "Arch Conflicts",
     "alpineDepends": "Alpine Depends",
     "alpineConflicts": "Alpine Conflicts",
-    "alpineNoSystemd": "Alpine has no systemd: with a system user, a service or directories, no Alpine package is built.",
     "alpineMusl": "Most release binaries are linked with glibc and do not run on Alpine (musl): when the release ships a static or musl build, add its pattern scoped to Alpine in the assets above.",
     "verify": "Verify upstream",
     "verifyHint": "Checked before building. The checksum file (the release's, or the asset's own) must list the asset with the same SHA-256, or, the asset's own, only its binary, checked once extracted. With a key, the signed file (the checksum file when set, otherwise the asset) must come with its signature in the release.",
@@ -718,7 +717,6 @@
         "noRpmArchitecture": "RPM has no such architecture.",
         "noArchArchitecture": "Arch Linux has no such architecture.",
         "noAlpineArchitecture": "Alpine has no such architecture.",
-        "alpineNeedsSystemd": "Alpine has no systemd: a recipe with a system user, a service or directories is not built for Alpine.",
         "versionAgain": "Same version {version} as the newer release {newer}: only that one is built.",
         "severalAssets": "Several assets match: {assets}. Make the pattern more precise."
       }
