@@ -1,9 +1,10 @@
-import { HttpError, type Source } from '@forgeshelf/client';
+import { HttpError, type Recipe, type Source, type SourceInput } from '@forgeshelf/client';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { createVuetify } from 'vuetify';
 
+import SourceDialog from '@/components/SourceDialog.vue';
 import i18n from '@/plugins/i18n';
 import { signInAs } from '@/test/session';
 import { client } from '@/services/client';
@@ -128,5 +129,78 @@ describe('SourcesView', () => {
     const rows = wrapper.findAll('tbody tr');
     expect(rows[0].find('[data-test="edit-source"]').exists()).toBe(false);
     expect(rows[1].find('[data-test="edit-source"]').exists()).toBe(true);
+  });
+  describe('adding a source from the catalog', () => {
+    const input: SourceInput = { owner: 'junegunn', repo: 'fzf', formats: ['deb'], architectures: ['amd64'], keepReleases: 3 };
+    const recipe: Recipe = { packageName: 'fzf-bin', assets: [{ pattern: 'linux_amd64', architecture: 'amd64' }] };
+
+    beforeEach(() => {
+      vi.spyOn(client, 'listSources').mockResolvedValue([]);
+      vi.spyOn(client, 'listForges').mockResolvedValue([]);
+      vi.spyOn(client, 'searchRepositories').mockResolvedValue([]);
+      vi.spyOn(client, 'previewRelease').mockRejectedValue(new HttpError(404, 'no release'));
+    });
+
+    async function submit(withRecipe: Recipe | null) {
+      const wrapper = await mountView();
+      await wrapper.get('[data-test="add-source"]').trigger('click');
+      wrapper.getComponent(SourceDialog).vm.$emit('submit', input, withRecipe);
+      await flushPromises();
+      return wrapper;
+    }
+
+    it('offers the catalog to recipe writers only', async () => {
+      const admin = await mountView();
+      expect(admin.getComponent(SourceDialog).props('catalog')).toBe(true);
+      signInAs({ instance: 'maintain' });
+      const maintainer = await mountView();
+      expect(maintainer.getComponent(SourceDialog).props('catalog')).toBe(false);
+    });
+
+    it('creates the source, then sets its recipe', async () => {
+      const create = vi.spyOn(client, 'createSource').mockResolvedValue(source({ id: 'new', owner: 'junegunn', repo: 'fzf' }));
+      const put = vi.spyOn(client, 'putRecipe').mockResolvedValue({
+        ...recipe,
+        revision: 1,
+        updatedAt: '',
+        editable: true,
+        warnings: [],
+      });
+      const wrapper = await submit(recipe);
+      expect(create).toHaveBeenCalledWith(input);
+      expect(put).toHaveBeenCalledWith('new', recipe);
+      expect(create.mock.invocationCallOrder[0]).toBeLessThan(put.mock.invocationCallOrder[0]);
+      expect(wrapper.get('[data-test="snackbar"]').text()).toContain('junegunn/fzf added with the fzf-bin recipe');
+      expect(wrapper.find('[data-test="recipe-failure"]').exists()).toBe(false);
+    });
+
+    it('sets no recipe without one', async () => {
+      vi.spyOn(client, 'createSource').mockResolvedValue(source({ id: 'new' }));
+      const put = vi.spyOn(client, 'putRecipe');
+      const wrapper = await submit(null);
+      expect(put).not.toHaveBeenCalled();
+      expect(wrapper.get('[data-test="snackbar"]').text()).toContain('junegunn/fzf added, first check queued.');
+    });
+
+    it('keeps the source and points to its page when the recipe is refused', async () => {
+      vi.spyOn(client, 'createSource').mockResolvedValue(source({ id: 'new', owner: 'junegunn', repo: 'fzf' }));
+      vi.spyOn(client, 'putRecipe').mockRejectedValue(new HttpError(400, 'assets[0].pattern: invalid regex'));
+      const wrapper = await submit(recipe);
+      const failure = wrapper.get('[data-test="recipe-failure"]');
+      expect(failure.text()).toContain('junegunn/fzf was added, but its recipe was not set');
+      expect(failure.text()).toContain('invalid regex');
+      expect(failure.find('[data-test="recipe-failure-open"]').exists()).toBe(true);
+      // The dialog is closed: the source exists, adding it again would fail.
+      expect(wrapper.getComponent(SourceDialog).props('modelValue')).toBe(false);
+    });
+
+    it('reports a source that could not be created, without trying its recipe', async () => {
+      vi.spyOn(client, 'createSource').mockRejectedValue(new HttpError(409, 'this repository is already watched'));
+      const put = vi.spyOn(client, 'putRecipe');
+      const wrapper = await submit(recipe);
+      expect(put).not.toHaveBeenCalled();
+      expect(wrapper.getComponent(SourceDialog).props('modelValue')).toBe(true);
+      expect(wrapper.getComponent(SourceDialog).props('error')).toBeTruthy();
+    });
   });
 });

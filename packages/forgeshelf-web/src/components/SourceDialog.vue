@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import type { ForgeInfo, PackageFormat, ReleasePreview, RepoSearchResult, Source, SourceInput } from '@forgeshelf/client';
+import type {
+  ForgeInfo,
+  PackageFormat,
+  Recipe,
+  ReleasePreview,
+  RepoSearchResult,
+  Source,
+  SourceInput,
+} from '@forgeshelf/client';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import { CATALOG, type CatalogEntry } from '@/services/catalog';
 import { client } from '@/services/client';
 import { forgeHost, forgeIcon, intervalLabel, parseRepository } from '@/services/format';
 
@@ -12,9 +21,14 @@ const props = defineProps<{
   /** Error returned by the server for the last submission. */
   error: string | null;
   saving: boolean;
+  /** Offer the recipe catalog when creating: the caller may write recipes. */
+  catalog?: boolean;
+  /** The entries offered; the bundled catalog by default. */
+  entries?: CatalogEntry[];
 }>();
 const open = defineModel<boolean>({ required: true });
-const emit = defineEmits<{ submit: [input: SourceInput] }>();
+/** The source to create or save, and the catalog recipe to set on it once created. */
+const emit = defineEmits<{ submit: [input: SourceInput, recipe: Recipe | null] }>();
 const { t } = useI18n();
 
 /** Pause after the last keystroke before asking the forge. */
@@ -39,8 +53,12 @@ onMounted(async () => {
   } catch {
     // GitHub only.
   }
-  // The form keeps what was typed meanwhile: only the forge is set.
-  if (!forgeName.value) {
+  // The form keeps what was typed meanwhile: only the forge is set (a
+  // catalog entry picked meanwhile has set GitHub).
+  if (chosenId.value) {
+    const github = forges.value.find((f) => f.kind === 'github');
+    if (github) forgeName.value = github.name;
+  } else if (!forgeName.value) {
     const s = props.source;
     forgeName.value = (s ? forges.value.find((f) => f.id === s.forgeId)?.name : forges.value[0]?.name) ?? '';
   }
@@ -65,6 +83,47 @@ const includePrereleases = ref(false);
 const pollIntervalSecs = ref(3600);
 const enabled = ref(true);
 
+// --- recipe catalog ---------------------------------------------------
+
+const catalogEntries = computed(() => props.entries ?? CATALOG);
+/** The catalog lists GitHub projects: offered when GitHub is a forge of
+ *  the instance (or before the forges are known, GitHub being the
+ *  default). */
+const showCatalog = computed(
+  () =>
+    !props.source &&
+    !!props.catalog &&
+    catalogEntries.value.length > 0 &&
+    (forges.value.length === 0 || forges.value.some((f) => f.kind === 'github'))
+);
+const catalogItems = computed(() =>
+  catalogEntries.value.map((e) => ({ value: e.id, title: e.id, props: { subtitle: e.summary } }))
+);
+/** `owner/repo` of the catalog entry picked; null: none. */
+const chosenId = ref<string | null>(null);
+const chosen = computed(() =>
+  showCatalog.value ? (catalogEntries.value.find((e) => e.id === chosenId.value) ?? null) : null
+);
+
+/** Fill the form from the entry picked: its repository on GitHub and the
+ *  settings of its source. */
+function choose(id: string | null) {
+  chosenId.value = id;
+  const entry = chosen.value;
+  if (!entry) return;
+  const github = forges.value.find((f) => f.kind === 'github');
+  if (github) forgeName.value = github.name;
+  picked.value = entry.id;
+  repository.value = entry.id;
+  formats.value = [...entry.source.formats];
+  architectures.value = [...entry.source.architectures];
+  keepReleases.value = entry.source.keepReleases;
+  // What was typed before could filter out the assets the recipe needs.
+  includePattern.value = '';
+  excludePattern.value = '';
+  includePrereleases.value = false;
+}
+
 function reset() {
   const s = props.source;
   forgeName.value = (s ? forges.value.find((f) => f.id === s.forgeId)?.name : forges.value[0]?.name) ?? '';
@@ -77,6 +136,7 @@ function reset() {
   includePrereleases.value = s?.includePrereleases ?? false;
   pollIntervalSecs.value = s?.pollIntervalSecs ?? 3600;
   enabled.value = s?.enabled ?? true;
+  chosenId.value = null;
 }
 watch(open, (isOpen) => isOpen && reset(), { immediate: true });
 
@@ -96,6 +156,11 @@ const unknownHost = computed(() => {
 const parsed = computed(() =>
   parsedInput.value && !unknownHost.value ? { owner: parsedInput.value.owner, repo: parsedInput.value.repo } : null
 );
+// The recipe is for this GitHub repository only: another one drops it.
+watch([parsed, currentForge], ([p, forge]) => {
+  if (!chosenId.value) return;
+  if (!p || `${p.owner}/${p.repo}` !== chosenId.value || (forge && forge.kind !== 'github')) chosenId.value = null;
+});
 const intervals = computed(() =>
   [...new Set([...INTERVALS, pollIntervalSecs.value])]
     .sort((a, b) => a - b)
@@ -210,7 +275,7 @@ function submit() {
       keepReleases.value === null || (keepReleases.value as unknown) === '' ? null : Number(keepReleases.value),
     includePrereleases: includePrereleases.value,
     pollIntervalSecs: pollIntervalSecs.value,
-  });
+  }, chosen.value?.recipe ?? null);
 }
 </script>
 
@@ -220,6 +285,21 @@ function submit() {
       <!-- Room for the floating label of the first field. -->
       <v-card-text class="pt-4">
         <v-form id="source-form" @submit.prevent="submit">
+          <v-autocomplete
+            v-if="showCatalog"
+            :model-value="chosenId"
+            :items="catalogItems"
+            :label="t('sources.catalog')"
+            :hint="t('sources.catalogHint')"
+            persistent-hint
+            prepend-inner-icon="mdi-book-open-variant"
+            clearable
+            variant="outlined"
+            density="comfortable"
+            class="mb-4"
+            data-test="catalog"
+            @update:model-value="choose"
+          />
           <v-select
             v-if="forges.length > 1"
             v-model="forgeName"
@@ -271,13 +351,44 @@ function submit() {
             </v-list-item>
           </v-list>
 
+          <div v-if="chosen" class="mb-4" data-test="catalog-recipe">
+            <v-alert type="warning" variant="tonal" density="compact" class="mb-2" data-test="catalog-review">
+              {{ t('sources.catalogReview', { pkg: chosen.recipe.packageName }) }}
+            </v-alert>
+            <v-textarea
+              :model-value="chosen.yaml"
+              readonly
+              :label="t('sources.catalogRecipe')"
+              rows="10"
+              variant="outlined"
+              hide-details
+              spellcheck="false"
+              class="recipe-yaml"
+              data-test="catalog-yaml"
+            />
+            <div class="d-flex justify-end">
+              <v-btn
+                size="small"
+                variant="text"
+                prepend-icon="mdi-close"
+                class="mt-1"
+                data-test="catalog-clear"
+                @click="choose(null)"
+              >
+                {{ t('sources.catalogClear') }}
+              </v-btn>
+            </div>
+          </div>
+
           <div class="mb-4 text-body-2" aria-live="polite" data-test="preview">
             <span v-if="previewState === 'loading'" class="text-medium-emphasis">{{ t('sources.previewLoading') }}</span>
             <span v-else-if="previewState === 'none'" class="text-medium-emphasis">{{ t('sources.previewNone') }}</span>
             <span v-else-if="previewState === 'error'" class="text-medium-emphasis">{{ t('sources.previewError') }}</span>
             <template v-else-if="preview">
               <div class="mb-1">{{ t('sources.previewRelease', { tag: preview.tag }) }}</div>
-              <div v-if="detected.length === 0" class="text-medium-emphasis">{{ t('sources.previewNoPackage') }}</div>
+              <div v-if="detected.length === 0" class="text-medium-emphasis">
+                {{ chosen ? t('sources.previewRecipe') : t('sources.previewNoPackage') }}
+              </div>
               <div class="d-flex flex-wrap align-center ga-2">
                 <v-chip
                   v-for="d in detected"
@@ -416,3 +527,10 @@ function submit() {
     </v-card>
   </v-dialog>
 </template>
+
+<style scoped>
+.recipe-yaml :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+}
+</style>

@@ -108,11 +108,20 @@
     "previewError": "Impossible de lire la release : vérifiez le nom du dépôt, ou le token de la forge pour un dépôt privé.",
     "previewRelease": "Dernière release {tag} :",
     "previewNoPackage": "Aucun fichier dans un format de paquet que Forgeshelf sait lire.",
+    "previewRecipe": "Aucun paquet dans cette release : la recette les construit à partir de ses binaires.",
     "previewServed": "{n} servi(s)",
     "previewIgnored": "{n} sans SHA-256, ignoré(s)",
     "useDetected": "Utiliser ces formats",
     "forge": "Forge",
-    "forgeUnknown": "Aucune forge configurée ne sert cette adresse."
+    "forgeUnknown": "Aucune forge configurée ne sert cette adresse.",
+    "catalog": "Depuis le catalogue",
+    "catalogHint": "Un projet GitHub avec une recette prête : remplit le formulaire, et la recette est posée sur la nouvelle source.",
+    "catalogReview": "Cette recette sera posée sur la nouvelle source : le paquet {pkg} qu'elle construit s'exécute en root sur chaque client de ses dépôts. Relisez-la avant d'ajouter la source ; elle reste modifiable depuis la page de la source.",
+    "catalogRecipe": "Recette à poser (YAML)",
+    "catalogClear": "Sans cette recette",
+    "createdWithRecipe": "{name} ajoutée avec la recette {pkg}, première vérification lancée.",
+    "recipeFailed": "{name} a été ajoutée, mais sa recette n'a pas été posée : {error}",
+    "recipeFailedOpen": "L'écrire depuis la page de la source"
   },
   "detail": {
     "back": "Sources",

@@ -44,6 +44,14 @@ export default defineStore('auth', {
         atLeast(state.user?.permissions?.instance, 'maintain') ||
         atLeast(state.user?.permissions?.sources[id], 'maintain');
     },
+    /** Write the recipe of any new source: an instance administrator. With
+     *  `FORGESHELF_RECIPES=maintainers` the maintainers of a source may too,
+     *  but the front does not know that setting before a source exists (the
+     *  server tells per source, `GET …/recipe/access`): it offers recipes
+     *  at creation to those always allowed only. */
+    canWriteRecipes(state): boolean {
+      return atLeast(state.user?.permissions?.instance, 'admin');
+    },
     /** Change this shelf's visibility. */
     canAdminShelf(state): (id: string) => boolean {
       return (id) =>

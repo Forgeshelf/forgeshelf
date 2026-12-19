@@ -108,11 +108,20 @@
     "previewError": "The release could not be read: check the repository name, or the forge token for a private repository.",
     "previewRelease": "Latest release {tag}:",
     "previewNoPackage": "No file in a package format Forgeshelf reads.",
+    "previewRecipe": "No package in this release: the recipe builds them from its binaries.",
     "previewServed": "{n} served",
     "previewIgnored": "{n} without SHA-256, ignored",
     "useDetected": "Use these formats",
     "forge": "Forge",
-    "forgeUnknown": "No configured forge serves this address."
+    "forgeUnknown": "No configured forge serves this address.",
+    "catalog": "From the catalog",
+    "catalogHint": "A GitHub project with a ready-made recipe: fills in the form, and the recipe is set on the new source.",
+    "catalogReview": "This recipe will be set on the new source: the {pkg} package it builds runs as root on every client of its repositories. Review it before adding the source; it stays editable from the source page.",
+    "catalogRecipe": "Recipe to set (YAML)",
+    "catalogClear": "Without this recipe",
+    "createdWithRecipe": "{name} added with the {pkg} recipe, first check queued.",
+    "recipeFailed": "{name} was added, but its recipe was not set: {error}",
+    "recipeFailedOpen": "Write it from the source page"
   },
   "detail": {
     "back": "Sources",
