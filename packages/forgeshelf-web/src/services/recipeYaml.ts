@@ -132,16 +132,30 @@ function scalar(value: unknown, kind: Kind, path: string): unknown {
   }
 }
 
-/** A recipe read from a YAML document with the keys of the JSON API.
- *  Throws `RecipeYamlError` on invalid YAML, an unknown key or a wrong type. */
 /** Largest YAML recipe read: far above any real recipe. */
 export const MAX_YAML_LENGTH = 256 * 1024;
 
-export function recipeFromYaml(text: string): Recipe {
+/** `text` parsed as a single YAML document, into plain values. Throws
+ *  `RecipeYamlError` when it is too large or not valid YAML. */
+export function yamlValue(text: string): unknown {
   if (text.length > MAX_YAML_LENGTH) throw new RecipeYamlError('tooLarge', { max: String(MAX_YAML_LENGTH) });
   const doc = parseDocument(text);
   if (doc.errors.length) throw new RecipeYamlError('invalid', { message: doc.errors[0].message });
-  return check(doc.toJS(), RECIPE, '') as unknown as Recipe;
+  return doc.toJS();
+}
+
+/** A recipe read from a value already parsed (a YAML mapping nested in a
+ *  larger document), with the keys of the JSON API; `path` prefixes the
+ *  key named in errors. Throws `RecipeYamlError` on an unknown key or a
+ *  wrong type. */
+export function recipeFromValue(value: unknown, path = ''): Recipe {
+  return check(value, RECIPE, path) as unknown as Recipe;
+}
+
+/** A recipe read from a YAML document with the keys of the JSON API.
+ *  Throws `RecipeYamlError` on invalid YAML, an unknown key or a wrong type. */
+export function recipeFromYaml(text: string): Recipe {
+  return recipeFromValue(yamlValue(text));
 }
 
 /** Only the keys of a recipe, in the order of the API: no revision, no

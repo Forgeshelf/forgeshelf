@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ForgeInfo, Source, SourceInput } from '@forgeshelf/client';
+import type { ForgeInfo, Recipe, Source, SourceInput } from '@forgeshelf/client';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -32,7 +32,8 @@ const confirmOpen = ref(false);
 const deleting = ref(false);
 
 const snackbar = ref({ show: false, text: '', color: 'success' });
-
+/** A source created without the recipe picked from the catalog. */
+const recipeFailure = ref<{ source: Source; error: string } | null>(null);
 
 function message(e: unknown): string {
   return errorMessage(e, t);
@@ -70,16 +71,30 @@ function openEdit(source: Source) {
   dialog.value = true;
 }
 
-async function save(input: SourceInput) {
+/** Create or save the source; a new one then gets the recipe picked from
+ *  the catalog. The source stays when its recipe is refused: say so, and
+ *  where to write it. */
+async function save(input: SourceInput, recipe: Recipe | null = null) {
   saving.value = true;
   saveError.value = null;
+  recipeFailure.value = null;
+  const name = `${input.owner}/${input.repo}`;
   try {
     if (editing.value) {
       await client.updateSource(editing.value.id, input);
-      notify(t('sources.saved', { name: `${input.owner}/${input.repo}` }));
+      notify(t('sources.saved', { name }));
     } else {
-      await client.createSource(input);
-      notify(t('sources.created', { name: `${input.owner}/${input.repo}` }));
+      const created = await client.createSource(input);
+      if (recipe) {
+        try {
+          await client.putRecipe(created.id, recipe);
+          notify(t('sources.createdWithRecipe', { name, pkg: recipe.packageName }));
+        } catch (e) {
+          recipeFailure.value = { source: created, error: message(e) };
+        }
+      } else {
+        notify(t('sources.created', { name }));
+      }
     }
     dialog.value = false;
     await load();
@@ -145,6 +160,29 @@ const headers = [
   </div>
 
   <v-alert v-if="loadError" type="error" variant="tonal" class="mb-4">{{ loadError }}</v-alert>
+  <v-alert
+    v-if="recipeFailure"
+    type="warning"
+    variant="tonal"
+    closable
+    class="mb-4"
+    data-test="recipe-failure"
+    @click:close="recipeFailure = null"
+  >
+    {{
+      t('sources.recipeFailed', {
+        name: `${recipeFailure.source.owner}/${recipeFailure.source.repo}`,
+        error: recipeFailure.error,
+      })
+    }}
+    <router-link
+      :to="{ name: 'source', params: { id: recipeFailure.source.id } }"
+      class="text-accent-text"
+      data-test="recipe-failure-open"
+    >
+      {{ t('sources.recipeFailedOpen') }}
+    </router-link>
+  </v-alert>
 
   <v-card variant="outlined">
     <v-data-table
@@ -236,7 +274,14 @@ const headers = [
     </v-data-table>
   </v-card>
 
-  <SourceDialog v-model="dialog" :source="editing" :error="saveError" :saving="saving" @submit="save" />
+  <SourceDialog
+    v-model="dialog"
+    :source="editing"
+    :error="saveError"
+    :saving="saving"
+    :catalog="auth.canWriteRecipes"
+    @submit="save"
+  />
   <ConfirmDialog
     v-model="confirmOpen"
     :title="t('sources.deleteTitle')"

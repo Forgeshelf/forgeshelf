@@ -78,7 +78,11 @@ describe('AuthStore', () => {
     expect(auth.canMaintainSource('s1')).toBe(true);
     expect(auth.canMaintainSource('s2')).toBe(false);
     expect(auth.canAdminShelf('sh1')).toBe(true);
-    expect(auth.canAdminShelf('sh2')).toBe(false);
+    expect(auth.canAdminShelf('sh2')).toBe(false);    expect(auth.canWriteRecipes).toBe(false);
+    auth.$patch({ user: { ...user, permissions: { instance: 'maintain', shelves: {}, sources: {} } } });
+    expect(auth.canWriteRecipes).toBe(false);
+    auth.$patch({ user: { ...user, permissions: { instance: 'admin', shelves: {}, sources: {} } } });
+    expect(auth.canWriteRecipes).toBe(true);
   });
 
   it('refreshes the user only when signed in', async () => {

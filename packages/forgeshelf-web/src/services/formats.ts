@@ -12,6 +12,9 @@ export const FORMAT_COLORS: Record<PackageFormat, string> = {
   appimage: 'amber',
 };
 
+/** Every package format a source may serve. */
+export const PACKAGE_FORMATS = Object.keys(FORMAT_COLORS) as PackageFormat[];
+
 /** Package format a repository of each kind publishes. */
 export const SHELF_PACKAGE_FORMAT: Record<ShelfFormat, PackageFormat> = {
   apt: 'deb',

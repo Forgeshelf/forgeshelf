@@ -1,12 +1,13 @@
-import type { Source, SourceInput } from '@forgeshelf/client';
+import type { Recipe, Source, SourceInput } from '@forgeshelf/client';
 import { HttpError } from '@forgeshelf/client';
-import { flushPromises, mount } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { createVuetify } from 'vuetify';
 
 import SourceDialog from '@/components/SourceDialog.vue';
 import i18n from '@/plugins/i18n';
+import { CATALOG } from '@/services/catalog';
 import { client } from '@/services/client';
 
 // The overlay needs browser APIs happy-dom lacks; the form is what we test.
@@ -14,16 +15,26 @@ const InlineDialog = defineComponent({
   setup: (_, { slots }) => () => h('div', slots.default?.()),
 });
 
-function mountDialog(source: Source | null = null) {
+function mountDialog(source: Source | null = null, catalog = false) {
   return mount(SourceDialog, {
-    props: { modelValue: true, source, error: null, saving: false },
+    props: { modelValue: true, source, error: null, saving: false, catalog },
     global: { plugins: [createVuetify(), i18n], stubs: { VDialog: InlineDialog } },
   });
 }
 
 function submitted(wrapper: ReturnType<typeof mountDialog>): SourceInput {
-  const events = wrapper.emitted('submit') as unknown as [SourceInput][];
-  return events[0][0];
+  return submission(wrapper)[0];
+}
+
+function submission(wrapper: ReturnType<typeof mountDialog>): [SourceInput, Recipe | null] {
+  const events = wrapper.emitted('submit') as unknown as [SourceInput, Recipe | null][];
+  return events[0];
+}
+
+/** Pick `id` in the catalog field, as selecting its option does. */
+async function choose(wrapper: ReturnType<typeof mountDialog>, id: string | null) {
+  (wrapper.getComponent('[data-test="catalog"]') as VueWrapper).vm.$emit('update:modelValue', id);
+  await flushPromises();
 }
 
 describe('SourceDialog', () => {
@@ -175,5 +186,98 @@ describe('SourceDialog', () => {
 
     await wrapper.get('[data-test="repository"] input').setValue('https://example.org/acme/tool');
     expect(wrapper.text()).toContain('No configured forge serves this address.');
+  });
+  describe('catalog', () => {
+    const entry = CATALOG[0];
+
+    it('is offered only to create a source, when the caller may write recipes', async () => {
+      expect(mountDialog(null, false).find('[data-test="catalog"]').exists()).toBe(false);
+      expect(mountDialog(null, true).find('[data-test="catalog"]').exists()).toBe(true);
+      const editing = mountDialog(
+        {
+          id: 's1',
+          forgeId: 'f',
+          owner: 'a',
+          repo: 'b',
+          enabled: true,
+          formats: ['deb'],
+          architectures: [],
+          includePattern: null,
+          excludePattern: null,
+          keepReleases: 5,
+          includePrereleases: false,
+          pollIntervalSecs: 3600,
+          lastPolledAt: null,
+          lastError: null,
+          createdAt: '',
+          updatedAt: '',
+        },
+        true
+      );
+      expect(editing.find('[data-test="catalog"]').exists()).toBe(false);
+    });
+
+    it('fills the form from the entry picked and sends its recipe', async () => {
+      const wrapper = mountDialog(null, true);
+      await flushPromises();
+      await choose(wrapper, entry.id);
+      expect((wrapper.get('[data-test="repository"] input').element as HTMLInputElement).value).toBe(entry.id);
+      expect((wrapper.get('[data-test="keep-releases"] input').element as HTMLInputElement).value).toBe(
+        String(entry.source.keepReleases ?? '')
+      );
+      expect(wrapper.get('[data-test="catalog-review"]').text()).toContain(entry.recipe.packageName);
+      expect((wrapper.get('[data-test="catalog-yaml"] textarea').element as HTMLTextAreaElement).value).toBe(entry.yaml);
+
+      await wrapper.get('form').trigger('submit');
+      const [input, recipe] = submission(wrapper);
+      expect(input).toMatchObject({
+        owner: entry.owner,
+        repo: entry.repo,
+        formats: entry.source.formats,
+        architectures: entry.source.architectures,
+        keepReleases: entry.source.keepReleases,
+      });
+      expect(input.forge).toBeUndefined();
+      expect(recipe).toEqual(entry.recipe);
+    });
+
+    it('sends no recipe once the choice is cleared or the repository changed', async () => {
+      const wrapper = mountDialog(null, true);
+      await choose(wrapper, entry.id);
+      await wrapper.get('[data-test="catalog-clear"]').trigger('click');
+      expect(wrapper.find('[data-test="catalog-yaml"]').exists()).toBe(false);
+      // The form keeps what the entry filled in.
+      expect((wrapper.get('[data-test="repository"] input').element as HTMLInputElement).value).toBe(entry.id);
+      await wrapper.get('form').trigger('submit');
+      expect(submission(wrapper)[1]).toBeNull();
+
+      const other = mountDialog(null, true);
+      await choose(other, entry.id);
+      await other.get('[data-test="repository"] input').setValue('someone/else');
+      await flushPromises();
+      expect(other.find('[data-test="catalog-yaml"]').exists()).toBe(false);
+      await other.get('form').trigger('submit');
+      expect(submission(other)).toEqual([expect.objectContaining({ owner: 'someone', repo: 'else' }), null]);
+    });
+
+    it('picks GitHub among several forges', async () => {
+      vi.spyOn(client, 'listForges').mockResolvedValue([
+        { id: 'f', name: 'GitHub', kind: 'github', webUrl: 'https://github.com' },
+        { id: 'f2', name: 'gitlab', kind: 'gitlab', webUrl: 'https://gitlab.com' },
+      ]);
+      const wrapper = mountDialog(null, true);
+      await flushPromises();
+      (wrapper.getComponent('[data-test="forge"]') as VueWrapper).vm.$emit('update:modelValue', 'gitlab');
+      await flushPromises();
+      await choose(wrapper, entry.id);
+      await wrapper.get('form').trigger('submit');
+      expect(submitted(wrapper).forge).toBeUndefined();
+      expect(submission(wrapper)[1]).toEqual(entry.recipe);
+
+      // The recipe is for the GitHub repository: another forge drops it.
+      (wrapper.getComponent('[data-test="forge"]') as VueWrapper).vm.$emit('update:modelValue', 'gitlab');
+      await flushPromises();
+      expect(wrapper.find('[data-test="catalog-yaml"]').exists()).toBe(false);
+    });
   });
 });
