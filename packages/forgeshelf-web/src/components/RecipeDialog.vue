@@ -326,11 +326,6 @@ const rpmRows = computed(() => {
   ];
 });
 
-/** Alpine has no systemd: such a recipe builds no Alpine package. */
-const alpineSkipped = computed(
-  () => form.withUser || form.withService || form.directories.some((d) => !blank(d.path, d.mode))
-);
-
 function openYaml(mode: 'export' | 'import') {
   yamlMode.value = mode;
   yamlRecipe.value = mode === 'export' ? toRecipe() : null;
@@ -517,9 +512,6 @@ function submit() {
           <p class="text-body-2 text-medium-emphasis mb-2">{{ t('recipe.relationsHint') }}</p>
           <template v-for="group in RELATIONS" :key="group.format">
             <div class="text-body-2 font-weight-medium mt-2 mb-1">{{ t(`recipe.relationsFormat.${group.format}`) }}</div>
-            <p v-if="group.format === 'alpine' && alpineSkipped" class="text-body-2 text-warning mb-2" data-test="recipe-alpine-skipped">
-              {{ t('recipe.alpineNoSystemd') }}
-            </p>
             <p v-if="group.format === 'alpine'" class="text-body-2 text-medium-emphasis mb-2" data-test="recipe-alpine-musl">
               {{ t('recipe.alpineMusl') }}
             </p>

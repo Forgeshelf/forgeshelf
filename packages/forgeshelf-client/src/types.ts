@@ -721,8 +721,6 @@ export type BuildSkipReason =
   | { code: 'noArchArchitecture' }
   /** Alpine has no such architecture. */
   | { code: 'noAlpineArchitecture' }
-  /** Alpine has no systemd: a recipe with a user, a service or directories. */
-  | { code: 'alpineNeedsSystemd' }
   /** An older release with the same version as the newer tag `newer`. */
   | { code: 'versionAgain'; version: string; newer: string }
   | { code: 'severalAssets'; assets: string[] };

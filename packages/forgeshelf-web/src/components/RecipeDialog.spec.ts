@@ -361,13 +361,6 @@ describe('RecipeDialog', () => {
     expect(wrapper.find('[data-test="recipe-error"]').exists()).toBe(false);
   });
 
-  it('warns that a recipe with systemd parts builds no Alpine package', async () => {
-    const wrapper = await mountDialog({ packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] });
-    expect(wrapper.find('[data-test="recipe-alpine-skipped"]').exists()).toBe(false);
-    await wrapper.get('[data-test="recipe-user"] input').setValue(true);
-    expect(wrapper.get('[data-test="recipe-alpine-skipped"]').text()).toContain('Alpine has no systemd');
-  });
-
   it('points to a musl pattern scoped to Alpine', async () => {
     const wrapper = await mountDialog(null);
     expect(wrapper.get('[data-test="recipe-alpine-musl"]').text()).toContain('scoped to Alpine');
