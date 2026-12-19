@@ -73,7 +73,41 @@ impl std::fmt::Debug for Config {
             .field("external_session_hours", &self.external_session_hours)
             .field("external_token_max_days", &self.external_token_max_days)
             .field("web_dir", &self.web_dir)
+            .field("sigstore_tuf", &self.sigstore_tuf)
             .finish()
+    }
+}
+
+/// Directory of the TUF cache of the Sigstore trust root, next to the
+/// `fs` binary cache directory.
+pub const SIGSTORE_TUF_DIR: &str = "sigstore-tuf";
+
+fn sigstore_tuf_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+    storage: &shelf_storage::StorageConfig,
+) -> shelf_signing::sigstore::TufSettings {
+    let enabled = lookup("FORGESHELF_SIGSTORE_TUF").is_none_or(|raw| {
+        !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    });
+    let cache_dir = lookup("FORGESHELF_SIGSTORE_TUF_CACHE")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| match storage {
+            shelf_storage::StorageConfig::Fs { root } => Some(
+                root.parent()
+                    .unwrap_or(std::path::Path::new(""))
+                    .join(SIGSTORE_TUF_DIR),
+            ),
+            _ => None,
+        });
+    shelf_signing::sigstore::TufSettings {
+        enabled,
+        cache_dir: cache_dir.filter(|_| enabled),
+        repository: None,
     }
 }
 
@@ -222,6 +256,12 @@ pub struct Config {
     /// by the server itself (native packages). Unset by default: the
     /// container images serve the interface with Caddy.
     pub web_dir: Option<std::path::PathBuf>,
+    /// The Sigstore trust root of the keyless upstream checks:
+    /// `FORGESHELF_SIGSTORE_TUF` refreshes it with TUF (on by default; `0`
+    /// keeps the root embedded in the build, for air-gapped instances),
+    /// cached in `FORGESHELF_SIGSTORE_TUF_CACHE` (default: `sigstore-tuf`
+    /// next to the `fs` cache directory; none with `s3`).
+    pub sigstore_tuf: shelf_signing::sigstore::TufSettings,
 }
 
 /// Where release emails leave from.
@@ -467,6 +507,8 @@ impl Config {
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from);
 
+        let sigstore_tuf = sigstore_tuf_config(&lookup, &storage);
+
         let config = Self {
             bind_addr,
             database_url,
@@ -494,6 +536,7 @@ impl Config {
             external_session_hours,
             external_token_max_days,
             web_dir,
+            sigstore_tuf,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -806,6 +849,44 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn the_sigstore_trust_root_is_refreshed_and_cached_next_to_the_cache() {
+        use std::path::PathBuf;
+        let c = config(&[DB, JWT]).unwrap();
+        assert!(c.sigstore_tuf.enabled);
+        assert_eq!(
+            c.sigstore_tuf.cache_dir,
+            Some(PathBuf::from("data/sigstore-tuf"))
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_STORAGE_PATH", "/var/lib/forgeshelf/cache"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.sigstore_tuf.cache_dir,
+            Some(PathBuf::from("/var/lib/forgeshelf/sigstore-tuf"))
+        );
+        let s3 = [
+            DB,
+            JWT,
+            ("FORGESHELF_STORAGE", "s3"),
+            ("FORGESHELF_S3_BUCKET", "b"),
+        ];
+        assert_eq!(config(&s3).unwrap().sigstore_tuf.cache_dir, None);
+        let mut with_cache = s3.to_vec();
+        with_cache.push(("FORGESHELF_SIGSTORE_TUF_CACHE", " /srv/tuf "));
+        assert_eq!(
+            config(&with_cache).unwrap().sigstore_tuf.cache_dir,
+            Some(PathBuf::from("/srv/tuf"))
+        );
+        // Air-gapped: the embedded root only, nothing cached.
+        let c = config(&[DB, JWT, ("FORGESHELF_SIGSTORE_TUF", "0")]).unwrap();
+        assert!(!c.sigstore_tuf.enabled);
+        assert_eq!(c.sigstore_tuf.cache_dir, None);
+    }
 
     /// A file holding `content`, in a fresh directory.
     fn secret_file(content: &str) -> String {

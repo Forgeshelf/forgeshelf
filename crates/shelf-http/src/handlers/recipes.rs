@@ -201,6 +201,7 @@ pub async fn preview(
     auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
     let source = repo.find_source(id).await?.ok_or_else(no_source)?;
     let recipe = checked(body.into_inner())?;
+    check_forge(&repo, &source, &recipe).await?;
     let releases = repo.list_releases(id).await?;
     let tag =
         shelf_core::shelf::kept_releases(&source, &releases, source.rules.include_prereleases)
@@ -376,6 +377,9 @@ pub async fn put(
     let id = id.into_inner();
     require_writer(&auth, &rbac, access, id).await?;
     let recipe = checked(body.into_inner())?;
+    if let Some(source) = repo.find_source(id).await? {
+        check_forge(&repo, &source, &recipe).await?;
+    }
     let before = repo.find_recipe(id).await?.map(|r| r.revision);
     let stored = repo.set_recipe(id, recipe).await.map_err(|e| match e {
         PersistenceError::NotFound => no_source(),
@@ -422,4 +426,22 @@ fn checked(recipe: Recipe) -> Result<Recipe, ApiError> {
             .map_err(|e| ApiError::BadRequest(format!("verify: {}", e.0)))?;
     }
     Ok(recipe)
+}
+
+/// Attestations live on GitHub: refused for a source on another forge.
+async fn check_forge(
+    repo: &SeaOrmRepository,
+    source: &shelf_core::source::Source,
+    recipe: &Recipe,
+) -> Result<(), ApiError> {
+    let attested = recipe
+        .verify
+        .as_ref()
+        .is_some_and(|v| v.attestation.is_some());
+    if attested && source.forge_id != repo.forge_id(shelf_core::model::ForgeKind::Github).await? {
+        return Err(ApiError::BadRequest(
+            "verify.attestation needs a GitHub source".into(),
+        ));
+    }
+    Ok(())
 }

@@ -51,6 +51,8 @@ fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
 struct FileForge {
     files: HashMap<String, Vec<u8>>,
     downloads: Mutex<Vec<String>>,
+    /// The GitHub client of a mocked attestations API, if any.
+    attestations: Option<shelf_forge::GitHub>,
 }
 
 #[async_trait]
@@ -85,6 +87,12 @@ impl Forge for FileForge {
     }
     fn range_reader(&self, _: &str) -> Box<dyn RangeReader> {
         unimplemented!("the builder never reads ranges")
+    }
+    async fn attestations(&self, repo: &RepoRef, sha256: &str) -> Result<Vec<Vec<u8>>, ForgeError> {
+        match &self.attestations {
+            Some(github) => github.attestations(repo, sha256).await,
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -193,13 +201,30 @@ async fn fixture_with(
     keep: u32,
     releases: impl FnOnce(&mut FileForge) -> Vec<ReleaseData>,
 ) -> Fixture {
+    fixture_on(ForgeKind::Github, formats, recipe, keep, releases).await
+}
+
+/// A source `o/tool` on a forge of `kind`: GitHub's, or a Forgejo.
+async fn fixture_on(
+    kind: ForgeKind,
+    formats: Vec<PackageFormat>,
+    recipe: Recipe,
+    keep: u32,
+    releases: impl FnOnce(&mut FileForge) -> Vec<ReleaseData>,
+) -> Fixture {
     let conn = connect("sqlite::memory:").await.unwrap();
     run_migrations(&conn).await.unwrap();
     let repo = SeaOrmRepository::new(conn);
-    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let forge = match kind {
+        ForgeKind::Github => repo.find_forge(kind).await.unwrap(),
+        _ => repo
+            .upsert_forge(kind, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap(),
+    };
     let source = repo
         .create_source(
-            github.id,
+            forge.id,
             SourceInput {
                 owner: "o".into(),
                 repo: "tool".into(),
@@ -845,6 +870,7 @@ async fn checksums_and_signatures_are_checked_before_building() {
         checksums: Some("SHA256SUMS".into()),
         minisign_key: Some(key),
         cosign_key: None,
+        ..Default::default()
     });
     let other_sums = format!("{}  {INPUT}\n", "0".repeat(64)).into_bytes();
     let none = || Some(String::new());
@@ -934,6 +960,7 @@ async fn a_cosign_signature_of_the_input_is_checked() {
                 .to_public_key_pem(LineEnding::LF)
                 .unwrap(),
         ),
+        ..Default::default()
     });
     let built = build_checked(
         recipe.clone(),
@@ -1074,6 +1101,7 @@ async fn each_format_s_input_is_checked_against_the_checksums() {
         checksums: Some("^SHA256SUMS$".into()),
         minisign_key: None,
         cosign_key: None,
+        ..Default::default()
     });
     let both = format!(
         "{}  tool_linux_amd64.tar.gz\n{}  tool_linux_amd64_musl.tar.gz\n",
@@ -1231,6 +1259,7 @@ async fn each_input_s_own_checksum_file_is_checked() {
         checksums: Some("{asset}.sha256sum".into()),
         minisign_key: key,
         cosign_key: None,
+        ..Default::default()
     };
     let with = |verify: shelf_core::recipe::Verify, files: bool| {
         let mut r = recipe();
@@ -1475,4 +1504,391 @@ async fn each_input_s_own_checksum_file_is_checked() {
             (got, _) => panic!("{names:?}: {got:?}"),
         }
     }
+}
+
+/// A recorded Sigstore fixture (see shelf-signing's fixtures README).
+fn sigstore_fixture(name: &str) -> Vec<u8> {
+    let path = format!(
+        "{}/../shelf-signing/tests/fixtures/sigstore/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// uv 0.14.0's installer: a script, so a bare input, and one of the
+/// subjects of the release's recorded attestation.
+const UV_INSTALLER: &str = "uv-installer.sh";
+
+fn uv_recipe(attestation: shelf_core::recipe::AttestationCheck) -> Recipe {
+    let mut recipe = recipe();
+    recipe.binary_name = Some("uv-installer".into());
+    recipe.assets = vec![RecipeAsset {
+        pattern: r"^uv-installer\.sh$".into(),
+        architecture: "amd64".into(),
+        formats: vec![],
+    }];
+    recipe.verify = Some(shelf_core::recipe::Verify {
+        attestation: Some(attestation),
+        ..Default::default()
+    });
+    recipe
+}
+
+/// The workflow that attested uv 0.14.0.
+const UV_WORKFLOW: &str = ".github/workflows/release.yml";
+
+/// An attestation check of astral-sh/uv, by `workflow`, on `git_ref`.
+fn uv_check(workflow: Option<&str>, git_ref: Option<&str>) -> shelf_core::recipe::AttestationCheck {
+    shelf_core::recipe::AttestationCheck {
+        repository: Some("astral-sh/uv".into()),
+        workflow: workflow.map(str::to_owned),
+        git_ref: git_ref.map(str::to_owned),
+    }
+}
+
+/// Mount the attestations API's `answer` for the file whose SHA-256 is
+/// `sha256`, asked for `times`.
+async fn mount_attestations(
+    server: &wiremock::MockServer,
+    sha256: &str,
+    answer: wiremock::ResponseTemplate,
+    times: impl Into<wiremock::Times>,
+) {
+    use wiremock::matchers::{method, path, query_param};
+    wiremock::Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/astral-sh/uv/attestations/sha256:{sha256}"
+        )))
+        .and(query_param("predicate_type", "provenance"))
+        .respond_with(answer)
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+/// Build the uv installer, its attestations served by `server` as
+/// `answer` (the API's JSON, or a status).
+async fn build_attested(
+    server: &wiremock::MockServer,
+    recipe: Recipe,
+    answer: wiremock::ResponseTemplate,
+) -> Result<Vec<String>, String> {
+    let installer = sigstore_fixture(UV_INSTALLER);
+    mount_attestations(server, &hex(&installer), answer, 1).await;
+    build_uv(server, recipe, None).await
+}
+
+/// Build the uv installer of release 0.14.0, with `sums` as its
+/// `SHA256SUMS` when given, the attestations API mocked by `server`.
+async fn build_uv(
+    server: &wiremock::MockServer,
+    recipe: Recipe,
+    sums: Option<Vec<u8>>,
+) -> Result<Vec<String>, String> {
+    let installer = sigstore_fixture(UV_INSTALLER);
+    let github = shelf_forge::GitHub::new(&server.uri(), None).unwrap();
+    let f = fixture_with(vec![PackageFormat::Deb], recipe, 1, move |forge| {
+        forge.attestations = Some(github);
+        let mut assets = vec![raw(forge, UV_INSTALLER, installer, None)];
+        if let Some(sums) = sums {
+            assets.push(raw(forge, "SHA256SUMS", sums, None));
+        }
+        vec![release("0.14.0", 1, assets)]
+    })
+    .await;
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    match summary.failed.as_slice() {
+        [] => Ok(summary.built),
+        failed => Err(failed.join("; ")),
+    }
+}
+
+fn uv_attestations() -> serde_json::Value {
+    serde_json::from_slice(&sigstore_fixture("uv-attestations.json")).unwrap()
+}
+
+#[tokio::test]
+async fn an_attestation_of_the_input_lets_it_build() {
+    let server = wiremock::MockServer::start().await;
+    let check = uv_check(Some(UV_WORKFLOW), Some("refs/heads/main"));
+    let built = build_attested(
+        &server,
+        uv_recipe(check),
+        wiremock::ResponseTemplate::new(200).set_body_json(uv_attestations()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(built, ["tool_0.14.0-1_amd64.deb"]);
+}
+
+#[tokio::test]
+async fn an_offloaded_attestation_is_read_from_its_bundle_url() {
+    use wiremock::matchers::{method, path};
+    let server = wiremock::MockServer::start().await;
+    let mut answer = uv_attestations();
+    for a in answer["attestations"].as_array_mut().unwrap() {
+        a["bundle"] = serde_json::Value::Null;
+        a["bundle_url"] = format!(
+            "{}/blob/{}.json.sn",
+            server.uri(),
+            a["initiator"].as_str().unwrap()
+        )
+        .into();
+    }
+    wiremock::Mock::given(method("GET"))
+        .and(path("/blob/user.json.sn"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_bytes(sigstore_fixture("uv-bundle.json.sn")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let built = build_attested(
+        &server,
+        // Any ref; the repository is set (the source is o/tool).
+        uv_recipe(uv_check(Some(UV_WORKFLOW), None)),
+        wiremock::ResponseTemplate::new(200).set_body_json(answer),
+    )
+    .await
+    .unwrap();
+    assert_eq!(built, ["tool_0.14.0-1_amd64.deb"]);
+}
+
+#[tokio::test]
+async fn a_missing_or_foreign_attestation_fails_the_build() {
+    let uv = uv_check;
+    let ok = || wiremock::ResponseTemplate::new(200).set_body_json(uv_attestations());
+    for (check, answer, expected) in [
+        (
+            uv(Some(".github/workflows/publish.yml"), None),
+            ok(),
+            "not workflow .github/workflows/publish.yml",
+        ),
+        // `{tag}` is the release's: uv signs on its main branch.
+        (
+            uv(Some(UV_WORKFLOW), Some("refs/tags/{tag}")),
+            ok(),
+            "not on refs/tags/0.14.0",
+        ),
+        (
+            uv(Some(UV_WORKFLOW), None),
+            wiremock::ResponseTemplate::new(404),
+            "astral-sh/uv holds no build provenance attestation of uv-installer.sh",
+        ),
+        (
+            uv(Some(UV_WORKFLOW), None),
+            wiremock::ResponseTemplate::new(500),
+            "attestations of uv-installer.sh: unexpected HTTP status 500",
+        ),
+    ] {
+        let server = wiremock::MockServer::start().await;
+        let failure = build_attested(&server, uv_recipe(check.clone()), answer)
+            .await
+            .unwrap_err();
+        assert!(failure.contains(expected), "{check:?}: {failure}");
+    }
+    // A recipe without a workflow (saved before it was required, or
+    // never validated) is refused before asking GitHub.
+    let server = wiremock::MockServer::start().await;
+    let failure = build_uv(&server, uv_recipe(uv(None, None)), None)
+        .await
+        .unwrap_err();
+    assert!(
+        failure.contains("verify.attestation.workflow is required"),
+        "{failure}"
+    );
+    // The source's repository by default: o/tool attests nothing.
+    let server = wiremock::MockServer::start().await;
+    let github = shelf_forge::GitHub::new(&server.uri(), None).unwrap();
+    let installer = sigstore_fixture(UV_INSTALLER);
+    let f = fixture_with(
+        vec![PackageFormat::Deb],
+        uv_recipe(shelf_core::recipe::AttestationCheck {
+            workflow: Some(UV_WORKFLOW.into()),
+            ..Default::default()
+        }),
+        1,
+        move |forge| {
+            forge.attestations = Some(github);
+            vec![release(
+                "0.14.0",
+                1,
+                vec![raw(forge, UV_INSTALLER, installer, None)],
+            )]
+        },
+    )
+    .await;
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert!(
+        summary
+            .failed
+            .join("; ")
+            .contains("o/tool holds no build provenance attestation"),
+        "{summary:?}"
+    );
+}
+
+/// The uv recipe, its installer listed in the release's `SHA256SUMS`.
+fn uv_recipe_with_sums(check: shelf_core::recipe::AttestationCheck) -> Recipe {
+    let mut recipe = uv_recipe(check);
+    recipe.verify.as_mut().unwrap().checksums = Some("^SHA256SUMS$".into());
+    recipe
+}
+
+// No recorded attestation names a checksum file whose bytes we hold (uv's
+// subjects are its archives, installers, source and dist-manifest.json;
+// cli/cli's, its archives): the checksum file's path is checked with the
+// installer as the attested file, and with a real bundle that is not
+// about the checksum file.
+
+#[tokio::test]
+async fn an_attested_input_listed_in_a_checksum_file_builds() {
+    let server = wiremock::MockServer::start().await;
+    let installer = sigstore_fixture(UV_INSTALLER);
+    let sums = format!("{}  {UV_INSTALLER}\n", hex(&installer)).into_bytes();
+    let ok = wiremock::ResponseTemplate::new(200).set_body_json(uv_attestations());
+    mount_attestations(&server, &hex(&installer), ok, 1).await;
+    // The input's attestation is enough: the checksum file's is not
+    // asked for.
+    mount_attestations(
+        &server,
+        &hex(&sums),
+        wiremock::ResponseTemplate::new(404),
+        0,
+    )
+    .await;
+    let recipe = uv_recipe_with_sums(uv_check(Some(UV_WORKFLOW), Some("refs/heads/main")));
+    let built = build_uv(&server, recipe, Some(sums)).await.unwrap();
+    assert_eq!(built, ["tool_0.14.0-1_amd64.deb"]);
+}
+
+#[tokio::test]
+async fn the_checksum_file_s_attestation_is_asked_for_and_must_name_it() {
+    let server = wiremock::MockServer::start().await;
+    let installer = sigstore_fixture(UV_INSTALLER);
+    let sums = format!("{}  {UV_INSTALLER}\n", hex(&installer)).into_bytes();
+    // None of the input: GitHub is asked about the checksum file, and
+    // answers with a real bundle, about other files.
+    mount_attestations(
+        &server,
+        &hex(&installer),
+        wiremock::ResponseTemplate::new(404),
+        1,
+    )
+    .await;
+    mount_attestations(
+        &server,
+        &hex(&sums),
+        wiremock::ResponseTemplate::new(200).set_body_json(uv_attestations()),
+        1,
+    )
+    .await;
+    let recipe = uv_recipe_with_sums(uv_check(Some(UV_WORKFLOW), None));
+    let failure = build_uv(&server, recipe, Some(sums)).await.unwrap_err();
+    assert!(
+        failure.contains("no attestation of uv-installer.sh or SHA256SUMS passes: SHA256SUMS #1: the attestation does not verify"),
+        "{failure}"
+    );
+}
+
+#[tokio::test]
+async fn an_attestation_never_vouches_for_a_checksum_mismatch() {
+    let installer = sigstore_fixture(UV_INSTALLER);
+    // The checksum file lists another SHA-256 for the input: refused,
+    // whichever of the two GitHub attests.
+    let sums = format!("{}  {UV_INSTALLER}\n", "0".repeat(64)).into_bytes();
+    for attested in [hex(&installer), hex(&sums)] {
+        let server = wiremock::MockServer::start().await;
+        mount_attestations(
+            &server,
+            &attested,
+            wiremock::ResponseTemplate::new(200).set_body_json(uv_attestations()),
+            0..=1,
+        )
+        .await;
+        let recipe = uv_recipe_with_sums(uv_check(Some(UV_WORKFLOW), None));
+        let failure = build_uv(&server, recipe, Some(sums.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            failure.contains("SHA256SUMS lists another SHA-256 for uv-installer.sh"),
+            "{failure}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn attestations_need_a_github_source_at_build_time() {
+    // A recipe saved before its source moved to another forge (or never
+    // validated): refused when building, before asking anyone.
+    let server = wiremock::MockServer::start().await;
+    let github = shelf_forge::GitHub::new(&server.uri(), None).unwrap();
+    let installer = sigstore_fixture(UV_INSTALLER);
+    let f = fixture_on(
+        ForgeKind::Forgejo,
+        vec![PackageFormat::Deb],
+        uv_recipe(uv_check(Some(UV_WORKFLOW), None)),
+        1,
+        move |forge| {
+            forge.attestations = Some(github);
+            vec![release(
+                "0.14.0",
+                1,
+                vec![raw(forge, UV_INSTALLER, installer, None)],
+            )]
+        },
+    )
+    .await;
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert!(
+        summary
+            .failed
+            .join("; ")
+            .contains("attestations need a GitHub source"),
+        "{summary:?}"
+    );
+    assert!(summary.built.is_empty());
+}
+
+#[tokio::test]
+async fn a_keyless_cosign_bundle_of_the_input_is_checked() {
+    const INPUT: &str = "tool_linux_amd64.tar.gz";
+    let archive = tar_gz(&[("tool", ELF)]);
+    let mut recipe = recipe();
+    recipe.verify = Some(shelf_core::recipe::Verify {
+        sigstore: Some(shelf_core::recipe::SigstoreCheck {
+            bundle: "{asset}.sigstore.json".into(),
+            identity: "keyless@projectsigstore.iam.gserviceaccount.com".into(),
+            issuer: Some("https://accounts.google.com".into()),
+        }),
+        ..Default::default()
+    });
+    // A real bundle, of another file (cosign's own binary): the check
+    // reads it, and refuses it for this input.
+    let failure = build_checked(
+        recipe.clone(),
+        vec![
+            (INPUT, archive.clone(), None),
+            (
+                "tool_linux_amd64.tar.gz.sigstore.json",
+                sigstore_fixture("cosign.sigstore.json"),
+                Some(String::new()),
+            ),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        failure
+            .contains("tool_linux_amd64.tar.gz.sigstore.json: the Sigstore bundle does not verify"),
+        "{failure}"
+    );
+    let failure = build_checked(recipe, vec![(INPUT, archive, None)])
+        .await
+        .unwrap_err();
+    assert!(
+        failure.contains("no Sigstore bundle tool_linux_amd64.tar.gz.sigstore.json"),
+        "{failure}"
+    );
 }

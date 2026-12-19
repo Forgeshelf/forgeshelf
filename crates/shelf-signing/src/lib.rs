@@ -5,6 +5,7 @@
 //! Packages are never re-signed; only the repository metadata is.
 
 pub mod jar;
+pub mod sigstore;
 pub mod upstream;
 
 use pgp::composed::{

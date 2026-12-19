@@ -22,7 +22,13 @@ pkcs8.workspace = true
 rsa.workspace = true
 sha2.workspace = true
 x509-cert.workspace = true
+sigstore-verify.workspace = true
+sigstore-trust-root.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+log.workspace = true
 # rsa 0.10 generates keys with rand 0.10's generators.
 rand10 = { package = "rand", version = "0.10.4" }
 
 [dev-dependencies]
+tokio.workspace = true

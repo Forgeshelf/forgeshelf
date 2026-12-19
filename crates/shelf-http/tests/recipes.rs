@@ -666,3 +666,96 @@ async fn api_tokens_follow_their_scope_on_recipes() {
     let resp = test::call_service(&app, post_preview(other, &secret, &recipe())).await;
     assert_eq!(resp.status(), 403, "outside its scope");
 }
+
+#[actix_web::test]
+async fn keyless_checks_are_saved_and_attestations_need_github() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let id = source(&repo).await;
+    let app = common::app_with_trigger(repo.clone(), None).await;
+
+    // What the uv catalog entry sets: its checksum files and its
+    // attestations, made on its main branch.
+    let uv = json!({
+        "packageName": "uv-bin",
+        "description": "An extremely fast Python package and project manager",
+        "license": "MIT OR Apache-2.0",
+        "homepage": "https://docs.astral.sh/uv/",
+        "binaryName": "uv",
+        "binaryPath": "uv-*/uv",
+        "assets": [
+            { "pattern": "^uv-x86_64-unknown-linux-musl\\.tar\\.gz$", "architecture": "amd64" },
+            { "pattern": "^uv-aarch64-unknown-linux-musl\\.tar\\.gz$", "architecture": "arm64" },
+        ],
+        "conflicts": ["uv"],
+        "verify": {
+            "checksums": "{asset}.sha256",
+            "attestation": { "workflow": ".github/workflows/release.yml", "ref": "refs/heads/main" },
+        },
+    });
+    let resp = test::call_service(&app, put(id, &admin, &uv)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["verify"], uv["verify"]);
+
+    let mut keyless = recipe();
+    keyless["verify"] = json!({ "sigstore": {
+        "bundle": "{asset}.sigstore.json",
+        "identity": "https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/v1.0.0",
+    }});
+    let resp = test::call_service(&app, put(id, &admin, &keyless)).await;
+    assert_eq!(resp.status(), 200);
+    // Keyless without an identity proves nothing.
+    keyless["verify"]["sigstore"]
+        .as_object_mut()
+        .unwrap()
+        .remove("identity");
+    let resp = test::call_service(&app, put(id, &admin, &keyless)).await;
+    assert_eq!(resp.status(), 400);
+
+    // A source on another forge has no attestations.
+    let codeberg = repo
+        .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+        .await
+        .unwrap();
+    let elsewhere = repo
+        .create_source(
+            codeberg.id,
+            SourceInput {
+                owner: "acme".into(),
+                repo: "tool".into(),
+                enabled: true,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: Some(1),
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    // The workflow is required: any workflow, on any branch, proves
+    // nothing.
+    let mut attested = recipe();
+    attested["verify"] = json!({ "attestation": {} });
+    let resp = test::call_service(&app, put(id, &admin, &attested)).await;
+    assert_eq!(resp.status(), 400);
+    let body: Value = test::read_body_json(resp).await;
+    assert!(
+        body.to_string()
+            .contains("verify.attestation.workflow is required"),
+        "{body}"
+    );
+    attested["verify"] = json!({ "attestation": { "workflow": ".github/workflows/release.yml" } });
+    let resp = test::call_service(&app, put(elsewhere, &admin, &attested)).await;
+    assert_eq!(resp.status(), 400);
+    let body: Value = test::read_body_json(resp).await;
+    assert!(body.to_string().contains("needs a GitHub source"), "{body}");
+    let resp = test::call_service(&app, put(id, &admin, &attested)).await;
+    assert_eq!(resp.status(), 200);
+}
