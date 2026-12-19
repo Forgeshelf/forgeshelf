@@ -216,6 +216,27 @@ pub fn spawn_indexer(
 /// How often the janitor runs (and once at startup).
 pub const JANITOR_EVERY: Duration = Duration::from_secs(3600);
 
+/// How often the Sigstore trust root is refreshed with TUF (and once at
+/// startup).
+pub const TRUST_ROOT_EVERY: Duration = Duration::from_secs(24 * 3600);
+
+/// Refresh the Sigstore trust root now, then every `TRUST_ROOT_EVERY`:
+/// from TUF, else its verified cache, else the current root is kept.
+pub fn spawn_trust_root_refresh(trust_root: Arc<shelf_signing::sigstore::TrustRoot>) {
+    use shelf_signing::sigstore::RootSource;
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(TRUST_ROOT_EVERY);
+        loop {
+            every.tick().await;
+            match trust_root.refresh().await {
+                RootSource::Tuf => log::info!("Sigstore trust root refreshed with TUF"),
+                RootSource::TufCache => log::info!("Sigstore trust root read from the TUF cache"),
+                RootSource::Embedded => {}
+            }
+        }
+    });
+}
+
 async fn publish_round(
     publisher: &Publisher<SeaOrmRepository>,
     task: &TaskHandle,

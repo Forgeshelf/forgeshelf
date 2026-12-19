@@ -85,6 +85,20 @@ p256 = { version = "0.14.0", default-features = false, features = [
   "pem",
   "std",
 ] }
+# Keyless upstream checks (Sigstore): GitHub artifact attestations and
+# cosign bundles, against the public-good trust root kept up to date with
+# TUF. Pinned exactly: young crates whose API changes between minor
+# versions. Never the `sigstore` crate: it skips the Rekor checks.
+sigstore-verify = { version = "=0.18.0", default-features = false, features = [
+  "aws-lc-rs",
+] }
+sigstore-trust-root = { version = "=0.18.0", default-features = false, features = [
+  "aws-lc-rs",
+  "tuf",
+  "rustls",
+] }
+# Attestation bundles GitHub offloads to `bundle_url` (snappy raw blocks).
+snap = "1.1.2"
 # OpenPGP signing of repository metadata: pure Rust, no gpg binary.
 pgp = "0.22.0"
 sha2 = "0.11.3"

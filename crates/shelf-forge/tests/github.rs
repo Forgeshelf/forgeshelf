@@ -308,3 +308,192 @@ async fn repositories_are_searched_by_name_within_an_owner() {
     assert_eq!(found[0].description, None, "empty descriptions are dropped");
     assert_eq!(found[0].stars, 12);
 }
+
+/// A recorded Sigstore fixture (see shelf-signing's fixtures README).
+fn sigstore_fixture(name: &str) -> Vec<u8> {
+    let path = format!(
+        "{}/../shelf-signing/tests/fixtures/sigstore/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn sigstore_json(name: &str) -> Value {
+    serde_json::from_slice(&sigstore_fixture(name)).unwrap()
+}
+
+#[tokio::test]
+async fn attestations_come_inline_and_skip_github_s_own() {
+    let server = MockServer::start().await;
+    let digest = String::from_utf8(sigstore_fixture("uv-digest.txt")).unwrap();
+    let digest = digest.trim();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/astral-sh/uv/attestations/sha256:{digest}"
+        )))
+        .and(query_param("predicate_type", "provenance"))
+        .and(header("authorization", "Bearer t0ken"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(sigstore_json("uv-attestations.json")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let bundles = github(&server, Some("t0ken"))
+        .await
+        .attestations(
+            &RepoRef::new("astral-sh", "uv"),
+            &digest.to_ascii_uppercase(),
+        )
+        .await
+        .unwrap();
+    // GitHub's own attestation (immutable release) is left out.
+    assert_eq!(bundles.len(), 1);
+    let bundle: Value = serde_json::from_slice(&bundles[0]).unwrap();
+    assert_eq!(bundle, sigstore_json("uv-bundle.json"));
+}
+
+#[tokio::test]
+async fn a_full_page_is_read_and_at_most_ten_bundles_kept() {
+    let server = MockServer::start().await;
+    let digest = "a".repeat(64);
+    let answer = sigstore_json("uv-attestations.json");
+    let list = answer["attestations"].as_array().unwrap();
+    let own = list.iter().find(|a| a["initiator"] == "github").unwrap();
+    let user = list.iter().find(|a| a["initiator"] == "user").unwrap();
+    // Twelve of GitHub's own first: a workflow's still comes through.
+    let mut page: Vec<Value> = vec![own.clone(); 12];
+    page.push(user.clone());
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/astral-sh/uv/attestations/sha256:{digest}"
+        )))
+        .and(query_param("per_page", "100"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "attestations": page })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let gh = github(&server, None).await;
+    let uv = RepoRef::new("astral-sh", "uv");
+    assert_eq!(gh.attestations(&uv, &digest).await.unwrap().len(), 1);
+    // Thirty of a workflow's: ten kept, no more bundles to verify.
+    let digest = "b".repeat(64);
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/astral-sh/uv/attestations/sha256:{digest}"
+        )))
+        .and(query_param("per_page", "100"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "attestations": vec![user.clone(); 30] })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(gh.attestations(&uv, &digest).await.unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn offloaded_attestations_are_fetched_without_the_token_and_decompressed() {
+    let server = MockServer::start().await;
+    let digest = String::from_utf8(sigstore_fixture("cli-digest.txt")).unwrap();
+    let digest = digest.trim();
+    // GitHub's own, then a workflow's: both offloaded to `bundle_url`.
+    let mut answer = sigstore_json("cli-attestations.json");
+    let list = answer["attestations"].as_array_mut().unwrap();
+    list.truncate(2);
+    list[0]["bundle_url"] = format!("{}/blob/github.json.sn", server.uri()).into();
+    list[1]["bundle_url"] = format!("{}/blob/user.json.sn", server.uri()).into();
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/cli/cli/attestations/sha256:{digest}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/blob/user.json.sn"))
+        .and(header_exists("authorization"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/blob/user.json.sn"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(sigstore_fixture("cli-bundle.json.sn")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Never trusted, so never downloaded.
+    Mock::given(method("GET"))
+        .and(path("/blob/github.json.sn"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let bundles = github(&server, Some("t0ken"))
+        .await
+        .attestations(&RepoRef::new("cli", "cli"), digest)
+        .await
+        .unwrap();
+    assert_eq!(bundles.len(), 1);
+    let bundle: Value = serde_json::from_slice(&bundles[0]).unwrap();
+    assert_eq!(bundle, sigstore_json("cli-bundle.json"));
+    // The GitHub-instance blob holds the bundle the signing tests refuse.
+    let github_blob = snap::raw::Decoder::new()
+        .decompress_vec(&sigstore_fixture("cli-github-bundle.json.sn"))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&github_blob).unwrap(),
+        sigstore_json("cli-github-bundle.json")
+    );
+}
+
+#[tokio::test]
+async fn attestation_lookups_fail_cleanly() {
+    let server = MockServer::start().await;
+    let gh = github(&server, None).await;
+    let repo = RepoRef::new("o", "r");
+    // No attestation: GitHub answers 404.
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/o/r/attestations/sha256:{SHA}")))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    assert!(gh.attestations(&repo, SHA).await.unwrap().is_empty());
+    assert!(matches!(
+        gh.attestations(&repo, "abc").await,
+        Err(ForgeError::Decode(_))
+    ));
+    // Out of quota.
+    let other = "1".repeat(64);
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/o/r/attestations/sha256:{other}")))
+        .respond_with(rate_headers(ResponseTemplate::new(403), 0))
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        gh.attestations(&repo, &other).await,
+        Err(ForgeError::RateLimited { .. })
+    ));
+    // A blob announcing more than the cap once decompressed.
+    let big = "2".repeat(64);
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/o/r/attestations/sha256:{big}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "attestations": [{ "bundle": null, "bundle_url": format!("{}/blob/big", server.uri()), "initiator": "user" }]
+        })))
+        .mount(&server)
+        .await;
+    let bomb = snap::raw::Encoder::new()
+        .compress_vec(&vec![b' '; 5 << 20])
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/blob/big"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(bomb))
+        .mount(&server)
+        .await;
+    let err = gh.attestations(&repo, &big).await.unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+}

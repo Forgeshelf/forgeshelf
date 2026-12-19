@@ -105,6 +105,11 @@ pub struct Recipe {
 /// - `cosignKey`: a cosign public key (PEM, ECDSA P-256): the signed file
 ///   must come with `<file>.sig`, the base64 signature `cosign sign-blob`
 ///   writes.
+/// - `sigstore`: a keyless cosign bundle (`cosign sign-blob --bundle`) of
+///   the signed file, published with the release, and the identity that
+///   must have signed it.
+/// - `attestation`: a GitHub artifact attestation (SLSA provenance) of the
+///   input, or of the checksum file, made by a workflow of the repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Verify {
@@ -114,6 +119,85 @@ pub struct Verify {
     pub minisign_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosign_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigstore: Option<SigstoreCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<AttestationCheck>,
+}
+
+/// The OIDC issuer of GitHub Actions workflows: the default issuer of a
+/// keyless signature, and the only one of an attestation.
+pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+/// Placeholder of an attestation's `ref`, or of a keyless signer's
+/// identity, for the release's tag.
+pub const TAG_PLACEHOLDER: &str = "{tag}";
+
+/// A keyless cosign signature: a Sigstore bundle (Fulcio certificate,
+/// Rekor entry) of the signed file, published as a release asset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SigstoreCheck {
+    /// The bundle's asset name, with `{asset}` (or `{stem}`) standing for
+    /// the signed file's: `{asset}.sigstore.json`.
+    pub bundle: String,
+    /// The certificate's exact subject: a URI
+    /// (`https://github.com/owner/repo/.github/workflows/release.yml@refs/tags/{tag}`)
+    /// or an email address, `{tag}` standing for the release's tag.
+    /// Keyless without an identity proves nothing.
+    pub identity: String,
+    /// The OIDC issuer; GitHub Actions' when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+}
+
+impl SigstoreCheck {
+    /// The issuer the certificate must name.
+    pub fn issuer(&self) -> &str {
+        self.issuer.as_deref().unwrap_or(GITHUB_ACTIONS_ISSUER)
+    }
+
+    /// The bundle name template.
+    pub fn template(&self) -> Option<ChecksumsTemplate<'_>> {
+        name_template(&self.bundle)
+    }
+
+    /// The identity to expect for the release `tag`.
+    pub fn identity_for(&self, tag: &str) -> String {
+        self.identity.replace(TAG_PLACEHOLDER, tag)
+    }
+}
+
+/// A GitHub artifact attestation: SLSA v1 provenance, signed keylessly by
+/// a GitHub Actions workflow and logged in the public Rekor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttestationCheck {
+    /// `owner/repo` whose workflow made the attestation; the source's
+    /// repository when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The workflow file (`.github/workflows/release.yml`). Required by
+    /// validation: any workflow, on any branch anyone can push to, could
+    /// attest a file otherwise. Optional here only so that a missing one
+    /// gets a clear message rather than a parse error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// The exact ref the workflow ran on (`refs/heads/main`,
+    /// `refs/tags/{tag}`); any ref when unset. Many projects release from
+    /// a branch: a tag is no safe default. Only a tag ref ties the
+    /// attestation to the release; a branch only to that branch.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+}
+
+impl AttestationCheck {
+    /// The ref to expect for the release `tag`, if any.
+    pub fn ref_for(&self, tag: &str) -> Option<String> {
+        self.git_ref
+            .as_deref()
+            .map(|r| r.replace(TAG_PLACEHOLDER, tag))
+    }
 }
 
 /// Placeholder of a checksum file template for the input's name.
@@ -155,26 +239,36 @@ impl ChecksumsTemplate<'_> {
     }
 }
 
+/// A file name template: the text around its `{asset}` or `{stem}`.
+fn name_template(text: &str) -> Option<ChecksumsTemplate<'_>> {
+    [(ASSET_PLACEHOLDER, false), (STEM_PLACEHOLDER, true)]
+        .into_iter()
+        .find_map(|(placeholder, stem)| {
+            text.split_once(placeholder)
+                .map(|(prefix, suffix)| ChecksumsTemplate {
+                    prefix,
+                    suffix,
+                    stem,
+                })
+        })
+}
+
 impl Verify {
     /// The checksum file name template (`{asset}.sha256sum`,
     /// `{stem}.sha256sum`), when `checksums` is one rather than a regex.
     pub fn checksums_template(&self) -> Option<ChecksumsTemplate<'_>> {
-        let text = self.checksums.as_deref()?;
-        [(ASSET_PLACEHOLDER, false), (STEM_PLACEHOLDER, true)]
-            .into_iter()
-            .find_map(|(placeholder, stem)| {
-                text.split_once(placeholder)
-                    .map(|(prefix, suffix)| ChecksumsTemplate {
-                        prefix,
-                        suffix,
-                        stem,
-                    })
-            })
+        name_template(self.checksums.as_deref()?)
     }
 
-    /// Whether a signature is required.
+    /// Whether the signed file must carry a signature: minisign, cosign
+    /// with a key, or keyless.
     pub fn signed(&self) -> bool {
-        self.minisign_key.is_some() || self.cosign_key.is_some()
+        self.minisign_key.is_some() || self.cosign_key.is_some() || self.sigstore.is_some()
+    }
+
+    /// Whether anything is checked.
+    pub fn checks_anything(&self) -> bool {
+        self.checksums.is_some() || self.signed() || self.attestation.is_some()
     }
 }
 
@@ -598,6 +692,107 @@ pub fn rpm_relation(value: &str) -> Option<(&str, Option<(&str, &str)>)> {
     }
 }
 
+/// A file name template of `verify`: one placeholder, no path, no
+/// control characters, something besides the file's name, not a
+/// signature's name, not a regex (`^{asset}\.sha256$` names nothing), and
+/// not an input's name (it would be its own check file).
+fn valid_file_template(pattern: &str) -> bool {
+    let placeholders =
+        pattern.matches(ASSET_PLACEHOLDER).count() + pattern.matches(STEM_PLACEHOLDER).count();
+    pattern.len() <= MAX_PATTERN_LEN
+        && placeholders == 1
+        && pattern != ASSET_PLACEHOLDER
+        && pattern != STEM_PLACEHOLDER
+        && !pattern.contains('/')
+        && !pattern.chars().any(char::is_control)
+        && !SIGNATURE_SUFFIXES.iter().any(|s| pattern.ends_with(s))
+        && !pattern.contains(['^', '$', '\\', '*', '(', ')', '[', ']', '|'])
+        && !ARCHIVE_EXTENSIONS
+            .iter()
+            .any(|ext| pattern.to_ascii_lowercase().ends_with(ext))
+}
+
+/// Text of a signer identity or ref: printable, without spaces.
+fn identity_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 512
+        && value
+            .chars()
+            .all(|c| c.is_ascii_graphic() || (!c.is_ascii() && !c.is_control()))
+}
+
+/// An email identity: `name@domain`, without a scheme.
+fn is_email_identity(value: &str) -> bool {
+    identity_text(value)
+        && !value.contains("://")
+        && value.split_once('@').is_some_and(|(user, domain)| {
+            !user.is_empty() && domain.contains('.') && !domain.contains('@')
+        })
+}
+
+/// A URI identity: `scheme://` and something after it.
+fn is_uri_identity(value: &str) -> bool {
+    identity_text(value)
+        && value.split_once("://").is_some_and(|(scheme, rest)| {
+            !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+                && !rest.is_empty()
+        })
+}
+
+fn is_https_url(value: &str) -> bool {
+    value.len() <= MAX_PATTERN_LEN
+        && identity_text(value)
+        && value
+            .strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+}
+
+/// `owner/repo`, as GitHub names them.
+fn is_github_repository(value: &str) -> bool {
+    let name = |n: &str| {
+        !n.is_empty()
+            && n.len() <= 100
+            && n != "."
+            && n != ".."
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    value
+        .split_once('/')
+        .is_some_and(|(owner, repo)| name(owner) && name(repo))
+}
+
+/// `.github/workflows/<file>.yml` (or `.yaml`), as the signing
+/// certificate names it.
+fn is_workflow_path(value: &str) -> bool {
+    value.len() <= MAX_PATTERN_LEN
+        && value
+            .strip_prefix(".github/workflows/")
+            .is_some_and(|file| {
+                (file.ends_with(".yml") || file.ends_with(".yaml"))
+                    && file
+                        .split('/')
+                        .all(|part| !part.is_empty() && part != "." && part != "..")
+                    && file
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+            })
+}
+
+/// A full git ref (`refs/heads/main`, `refs/tags/{tag}`).
+fn is_git_ref(value: &str) -> bool {
+    let without_tag = value.replace(TAG_PLACEHOLDER, "");
+    value.len() <= MAX_PATTERN_LEN
+        && identity_text(value)
+        && value.starts_with("refs/")
+        && value.len() > "refs/".len()
+        && !without_tag.contains(['{', '}', '@'])
+        && !value.contains("..")
+}
+
 fn trimmed(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
@@ -788,21 +983,7 @@ impl Recipe {
                 + pattern.matches(STEM_PLACEHOLDER).count();
             let valid = pattern.len() <= MAX_PATTERN_LEN
                 && if placeholders > 0 {
-                    // A file name: one placeholder, no path, no control
-                    // characters, something besides the input's name, and
-                    // not a signature's name.
-                    placeholders == 1
-                        && pattern != ASSET_PLACEHOLDER
-                        && pattern != STEM_PLACEHOLDER
-                        && !pattern.contains('/')
-                        && !pattern.chars().any(char::is_control)
-                        && !SIGNATURE_SUFFIXES.iter().any(|s| pattern.ends_with(s))
-                        // Not a regex (`^{asset}\.sha256$` names nothing).
-                        && !pattern.contains(['^', '$', '\\', '*', '(', ')', '[', ']', '|'])
-                        // Not an input's name: it would be its own checksums.
-                        && !ARCHIVE_EXTENSIONS
-                            .iter()
-                            .any(|ext| pattern.to_ascii_lowercase().ends_with(ext))
+                    valid_file_template(pattern)
                 } else {
                     regex::Regex::new(pattern).is_ok()
                 };
@@ -834,7 +1015,89 @@ impl Recipe {
                 "verify.cosignKey must be a PEM public key (-----BEGIN PUBLIC KEY-----…)".into(),
             ));
         }
-        if verify.checksums.is_none() && !verify.signed() {
+        if let Some(check) = &mut verify.sigstore {
+            check.bundle = check.bundle.trim().to_owned();
+            check.identity = check.identity.trim().to_owned();
+            check.issuer = trimmed(check.issuer.take());
+            if !valid_file_template(&check.bundle)
+                || verify.checksums.as_deref() == Some(check.bundle.as_str())
+            {
+                return Err(InvalidRecipe(format!(
+                    "verify.sigstore.bundle must be a file name with one {ASSET_PLACEHOLDER} \
+                     or {STEM_PLACEHOLDER} standing for the signed file's \
+                     (like {ASSET_PLACEHOLDER}.sigstore.json), of at most {MAX_PATTERN_LEN} characters"
+                )));
+            }
+            // `{tag}` at most once, and no other brace: checked as the
+            // identity of a release tagged `tag`.
+            let placeholders = check.identity.matches(TAG_PLACEHOLDER).count();
+            let other_braces = check
+                .identity
+                .replace(TAG_PLACEHOLDER, "")
+                .contains(['{', '}']);
+            let identity = check.identity_for("tag");
+            let email = is_email_identity(&identity);
+            if placeholders > 1 || other_braces || !(email || is_uri_identity(&identity)) {
+                return Err(InvalidRecipe(format!(
+                    "verify.sigstore.identity must be the exact identity of the signer: a URI \
+                     (https://github.com/owner/repo/.github/workflows/release.yml@refs/tags/{TAG_PLACEHOLDER}) \
+                     or an email address, with at most one {TAG_PLACEHOLDER} for the release's tag"
+                )));
+            }
+            if let Some(issuer) = &check.issuer
+                && !is_https_url(issuer)
+            {
+                return Err(InvalidRecipe(
+                    "verify.sigstore.issuer must be an https:// URL (the OIDC issuer)".into(),
+                ));
+            }
+            if email && check.issuer.is_none() {
+                return Err(InvalidRecipe(
+                    "verify.sigstore.issuer is required with an email identity \
+                     (https://accounts.google.com, https://github.com/login/oauth…)"
+                        .into(),
+                ));
+            }
+        }
+        if let Some(check) = &mut verify.attestation {
+            check.repository = trimmed(check.repository.take());
+            check.workflow = trimmed(check.workflow.take());
+            check.git_ref = trimmed(check.git_ref.take());
+            if let Some(repository) = &check.repository
+                && !is_github_repository(repository)
+            {
+                return Err(InvalidRecipe(
+                    "verify.attestation.repository must be a GitHub repository, owner/repo".into(),
+                ));
+            }
+            match &check.workflow {
+                None => {
+                    return Err(InvalidRecipe(
+                        "verify.attestation.workflow is required: the workflow file that \
+                         builds the release, like .github/workflows/release.yml (without it, \
+                         any workflow of the repository, on any branch, could attest a file)"
+                            .into(),
+                    ));
+                }
+                Some(workflow) if !is_workflow_path(workflow) => {
+                    return Err(InvalidRecipe(
+                        "verify.attestation.workflow must be a workflow file of the repository, \
+                         like .github/workflows/release.yml"
+                            .into(),
+                    ));
+                }
+                Some(_) => {}
+            }
+            if let Some(git_ref) = &check.git_ref
+                && !is_git_ref(git_ref)
+            {
+                return Err(InvalidRecipe(format!(
+                    "verify.attestation.ref must be a full ref, like refs/heads/main or \
+                     refs/tags/{TAG_PLACEHOLDER}, of at most {MAX_PATTERN_LEN} characters"
+                )));
+            }
+        }
+        if !verify.checks_anything() {
             self.verify = None;
         }
         Ok(())
@@ -1147,11 +1410,11 @@ impl Recipe {
                 })
                 .collect(),
             checksums: match verify.checksums_template() {
-                Some(t) => Some(ChecksumsName::Template {
+                Some(t) => Some(ChecksumsName::Template(NameTemplate {
                     prefix: t.prefix.to_owned(),
                     suffix: t.suffix.to_owned(),
                     stem: t.stem,
-                }),
+                })),
                 None => verify
                     .checksums
                     .as_deref()
@@ -1160,6 +1423,15 @@ impl Recipe {
             },
             minisign: verify.minisign_key.is_some(),
             cosign: verify.cosign_key.is_some(),
+            bundle: verify
+                .sigstore
+                .as_ref()
+                .and_then(SigstoreCheck::template)
+                .map(|t| NameTemplate {
+                    prefix: t.prefix.to_owned(),
+                    suffix: t.suffix.to_owned(),
+                    stem: t.stem,
+                }),
         }
     }
 
@@ -1183,12 +1455,34 @@ struct InputPattern {
 enum ChecksumsName {
     /// The release's one checksum file.
     Pattern(regex::Regex),
-    /// Each input's own: the input's name (or stem) between these.
-    Template {
-        prefix: String,
-        suffix: String,
-        stem: bool,
-    },
+    /// Each input's own: the input's name (or stem) in a template.
+    Template(NameTemplate),
+}
+
+/// A file name template, owned: the file of a name is
+/// `prefix + name (or its stem) + suffix`.
+struct NameTemplate {
+    prefix: String,
+    suffix: String,
+    stem: bool,
+}
+
+impl NameTemplate {
+    /// Whether `asset_name` is the file of a name `named` accepts: as is,
+    /// or with any extension `{stem}` drops (a bare binary keeps its name).
+    fn names(&self, asset_name: &str, named: impl Fn(&str) -> bool) -> bool {
+        asset_name
+            .strip_prefix(self.prefix.as_str())
+            .and_then(|rest| rest.strip_suffix(self.suffix.as_str()))
+            .is_some_and(|middle| {
+                named(middle)
+                    || (self.stem
+                        && ARCHIVE_EXTENSIONS.iter().any(|ext| {
+                            named(&format!("{middle}{ext}"))
+                                || named(&format!("{middle}{}", ext.to_ascii_uppercase()))
+                        }))
+            })
+    }
 }
 
 /// Compiled asset patterns of a recipe.
@@ -1197,6 +1491,8 @@ pub struct AssetMatcher {
     checksums: Option<ChecksumsName>,
     minisign: bool,
     cosign: bool,
+    /// How `verify.sigstore` names the bundle of the signed file.
+    bundle: Option<NameTemplate>,
 }
 
 /// The signature files the checks read: never a checksum file, even when
@@ -1207,35 +1503,35 @@ impl AssetMatcher {
     /// Whether an asset is the release's checksum file, as `verify` names
     /// it.
     pub fn is_checksums(&self, asset_name: &str) -> bool {
+        self.checksums_named(asset_name) && !self.is_bundle(asset_name)
+    }
+
+    /// Whether `verify.checksums` names an asset, whatever else it is.
+    fn checksums_named(&self, asset_name: &str) -> bool {
         if SIGNATURE_SUFFIXES.iter().any(|s| asset_name.ends_with(s)) {
             return false;
         }
         match &self.checksums {
             None => false,
             Some(ChecksumsName::Pattern(re)) => re.is_match(asset_name),
-            Some(ChecksumsName::Template {
-                prefix,
-                suffix,
-                stem,
-            }) => asset_name
-                .strip_prefix(prefix.as_str())
-                .and_then(|rest| rest.strip_suffix(suffix.as_str()))
-                .is_some_and(|middle| {
-                    // The input it names: as is, or with any extension
-                    // `{stem}` drops (a bare binary keeps its name).
-                    self.wants(middle)
-                        || (*stem
-                            && ARCHIVE_EXTENSIONS.iter().any(|ext| {
-                                self.wants(&format!("{middle}{ext}"))
-                                    || self.wants(&format!("{middle}{}", ext.to_ascii_uppercase()))
-                            }))
-                }),
+            Some(ChecksumsName::Template(t)) => t.names(asset_name, |middle| self.wants(middle)),
         }
     }
 
+    /// Whether an asset is the Sigstore bundle `verify.sigstore` names,
+    /// of an input or a checksum file: never a checksum file itself, even
+    /// when its pattern is not anchored.
+    fn is_bundle(&self, asset_name: &str) -> bool {
+        self.bundle.as_ref().is_some_and(|t| {
+            t.names(asset_name, |middle| {
+                self.wants(middle) || self.checksums_named(middle)
+            })
+        })
+    }
+
     /// Whether the checks read an asset: the checksum file, or the
-    /// signature of the signed file (the checksum file if `verify` names
-    /// one, the inputs otherwise). Never an input.
+    /// signature or Sigstore bundle of the signed file (the checksum file
+    /// if `verify` names one, the inputs otherwise). Never an input.
     pub fn wants_for_checks(&self, asset_name: &str) -> bool {
         if self.is_checksums(asset_name) {
             return true;
@@ -1249,6 +1545,10 @@ impl AssetMatcher {
         };
         (self.minisign && asset_name.strip_suffix(".minisig").is_some_and(signed))
             || (self.cosign && asset_name.strip_suffix(".sig").is_some_and(signed))
+            || self
+                .bundle
+                .as_ref()
+                .is_some_and(|t| t.names(asset_name, signed))
     }
 
     /// The architecture whose pattern matches an asset name, if any,
@@ -1637,6 +1937,7 @@ mod tests {
             checksums: Some("SHA256SUMS".into()),
             minisign_key: Some("RW".into()),
             cosign_key: None,
+            ..Default::default()
         });
         let m = recipe.matcher();
         assert!(m.is_checksums("SHA256SUMS"));
@@ -1651,6 +1952,7 @@ mod tests {
             checksums: None,
             minisign_key: None,
             cosign_key: Some("pem".into()),
+            ..Default::default()
         });
         let m = recipe.matcher();
         assert!(m.wants_for_checks("tool_linux_amd64.tar.gz.sig"));
@@ -1721,6 +2023,210 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    fn keyless_recipe(verify: serde_json::Value) -> Result<Recipe, InvalidRecipe> {
+        serde_json::from_value::<Recipe>(serde_json::json!({
+            "packageName": "tool",
+            "license": "MIT",
+            "binaryName": "tool",
+            "assets": [{ "pattern": "linux_amd64", "architecture": "amd64" }],
+            "verify": verify,
+        }))
+        .unwrap()
+        .validated()
+    }
+
+    #[test]
+    fn keyless_checks_are_parsed_trimmed_and_checked() {
+        let ok = |v: serde_json::Value| keyless_recipe(v).unwrap().verify.unwrap();
+        let err = |v: serde_json::Value| keyless_recipe(v).unwrap_err().0;
+
+        // An attestation alone is a check; its workflow is required, the
+        // rest defaults.
+        const RELEASE: &str = ".github/workflows/release.yml";
+        assert!(
+            err(serde_json::json!({ "attestation": {} }))
+                .starts_with("verify.attestation.workflow is required")
+        );
+        assert!(
+            err(serde_json::json!({ "attestation": { "workflow": "  " } }))
+                .starts_with("verify.attestation.workflow is required")
+        );
+        let v = ok(serde_json::json!({ "attestation": { "workflow": RELEASE } }));
+        assert_eq!(
+            v.attestation,
+            Some(AttestationCheck {
+                workflow: Some(RELEASE.into()),
+                ..Default::default()
+            })
+        );
+        assert!(!v.signed() && v.checks_anything());
+        assert_eq!(
+            serde_json::to_value(&v).unwrap(),
+            serde_json::json!({ "attestation": { "workflow": RELEASE } })
+        );
+        let v = ok(serde_json::json!({ "attestation": {
+            "repository": " astral-sh/uv ",
+            "workflow": ".github/workflows/release.yml",
+            "ref": "refs/tags/{tag}",
+        }}));
+        let a = v.attestation.unwrap();
+        assert_eq!(a.repository.as_deref(), Some("astral-sh/uv"));
+        assert_eq!(a.ref_for("0.14.0").as_deref(), Some("refs/tags/0.14.0"));
+        assert_eq!(
+            serde_json::to_value(&a).unwrap()["ref"],
+            serde_json::json!("refs/tags/{tag}")
+        );
+        // Unknown keys are refused, as everywhere in a recipe.
+        assert!(
+            serde_json::from_value::<Verify>(
+                serde_json::json!({ "attestation": { "branch": "main" } })
+            )
+            .is_err()
+        );
+        for (field, value) in [
+            ("repository", "uv"),
+            ("repository", "astral-sh/uv/extra"),
+            ("repository", "../uv"),
+            ("workflow", "release.yml"),
+            ("workflow", ".github/workflows/release.sh"),
+            ("workflow", ".github/workflows/../x.yml"),
+            ("workflow", ".github/workflows/release.yml@refs/heads/main"),
+            ("ref", "main"),
+            ("ref", "refs/tags/{version}"),
+            ("ref", "refs/heads/a b"),
+        ] {
+            let mut attestation = serde_json::json!({ "workflow": RELEASE });
+            attestation[field] = value.into();
+            let message = err(serde_json::json!({ "attestation": attestation }));
+            assert!(
+                message.starts_with(&format!("verify.attestation.{field}")),
+                "{field}={value}: {message}"
+            );
+        }
+
+        // Keyless cosign: a bundle template and an exact identity.
+        let v = ok(serde_json::json!({ "sigstore": {
+            "bundle": " {asset}.sigstore.json ",
+            "identity": " https://github.com/o/tool/.github/workflows/release.yml@refs/heads/main ",
+        }}));
+        let check = v.sigstore.as_ref().unwrap();
+        assert!(v.signed());
+        assert_eq!(check.bundle, "{asset}.sigstore.json");
+        assert_eq!(check.issuer(), GITHUB_ACTIONS_ISSUER);
+        let v = ok(serde_json::json!({ "sigstore": {
+            "bundle": "{stem}.bundle",
+            "identity": "keyless@projectsigstore.iam.gserviceaccount.com",
+            "issuer": "https://accounts.google.com",
+        }}));
+        assert_eq!(v.sigstore.unwrap().issuer(), "https://accounts.google.com");
+        // The identity is required: keyless without one proves nothing.
+        assert!(
+            serde_json::from_value::<Verify>(
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.sigstore.json" } })
+            )
+            .is_err()
+        );
+        let bundle = |b: &str| {
+            err(serde_json::json!({ "sigstore": { "bundle": b, "identity": "https://x.test/a" } }))
+        };
+        for b in [
+            "sigstore.json",
+            "{asset}",
+            "dir/{asset}.json",
+            "{asset}.sig",
+            "{asset}.tar.gz",
+            "^{asset}$",
+            "{asset}{stem}.json",
+        ] {
+            assert!(bundle(b).starts_with("verify.sigstore.bundle"), "{b}");
+        }
+        assert!(
+            err(serde_json::json!({
+                "checksums": "{asset}.json",
+                "sigstore": { "bundle": "{asset}.json", "identity": "https://x.test/a" },
+            }))
+            .starts_with("verify.sigstore.bundle")
+        );
+        let identity = |i: &str| {
+            err(
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.sigstore.json", "identity": i } }),
+            )
+        };
+        for i in [
+            "",
+            "  ",
+            "release.yml",
+            "https://",
+            "a b@example.org",
+            // `{tag}` once at most, and no other placeholder.
+            "https://x.test/{tag}/{tag}",
+            "https://x.test/{version}",
+            "https://x.test/{tag",
+            "{tag}",
+        ] {
+            assert!(identity(i).starts_with("verify.sigstore.identity"), "{i:?}");
+        }
+        // `{tag}` stands for the release's tag.
+        let v = ok(serde_json::json!({ "sigstore": {
+            "bundle": "{asset}.sigstore.json",
+            "identity": "https://github.com/o/tool/.github/workflows/release.yml@refs/tags/{tag}",
+        }}));
+        let check = v.sigstore.unwrap();
+        assert_eq!(
+            check.identity_for("v1.2.0"),
+            "https://github.com/o/tool/.github/workflows/release.yml@refs/tags/v1.2.0"
+        );
+        assert_eq!(
+            check.identity,
+            "https://github.com/o/tool/.github/workflows/release.yml@refs/tags/{tag}"
+        );
+        // An email identity never comes from GitHub Actions: say whose.
+        assert!(identity("me@example.org").starts_with("verify.sigstore.issuer is required"));
+        assert!(
+            err(serde_json::json!({ "sigstore": {
+                "bundle": "{asset}.sigstore.json",
+                "identity": "me@example.org",
+                "issuer": "http://accounts.google.com",
+            }}))
+            .starts_with("verify.sigstore.issuer must")
+        );
+    }
+
+    #[test]
+    fn sigstore_bundles_are_kept_for_the_checks_and_never_inputs() {
+        let matcher = |verify: serde_json::Value| keyless_recipe(verify).unwrap().matcher();
+        // The input is signed.
+        let m = matcher(serde_json::json!({ "sigstore": {
+            "bundle": "{asset}.sigstore.json",
+            "identity": "https://x.test/a",
+        }}));
+        assert!(m.wants_for_checks("tool_linux_amd64.tar.gz.sigstore.json"));
+        assert!(!m.wants_for_checks("tool_darwin_amd64.tar.gz.sigstore.json"));
+        assert!(!m.wants_for_checks("tool_linux_amd64.tar.gz"));
+        // The checksum file is signed: its bundle, never taken for it even
+        // with a pattern that is not anchored, nor the input's.
+        let m = matcher(serde_json::json!({
+            "checksums": "checksums\\.txt",
+            "sigstore": { "bundle": "{asset}.sigstore.json", "identity": "https://x.test/a" },
+        }));
+        assert!(m.is_checksums("tool_1.0_checksums.txt"));
+        assert!(!m.is_checksums("tool_1.0_checksums.txt.sigstore.json"));
+        assert!(m.wants_for_checks("tool_1.0_checksums.txt.sigstore.json"));
+        assert!(!m.wants_for_checks("tool_linux_amd64.tar.gz.sigstore.json"));
+        // `{stem}`: named after the input without its extension.
+        let m = matcher(serde_json::json!({ "sigstore": {
+            "bundle": "{stem}.bundle",
+            "identity": "https://x.test/a",
+        }}));
+        assert!(m.wants_for_checks("tool_linux_amd64.bundle"));
+        assert!(!m.wants_for_checks("tool_darwin_amd64.bundle"));
+        // An attestation needs no asset.
+        let m = matcher(
+            serde_json::json!({ "attestation": { "workflow": ".github/workflows/release.yml" } }),
+        );
+        assert!(!m.wants_for_checks("tool_linux_amd64.tar.gz.sigstore.json"));
     }
 
     #[test]
@@ -1803,6 +2309,7 @@ mod tests {
             checksums: Some(" {asset}.sha256sum ".into()),
             minisign_key: Some("RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3".into()),
             cosign_key: None,
+            ..Default::default()
         });
         let r = r.validated().unwrap();
         let verify = r.verify.as_ref().unwrap();

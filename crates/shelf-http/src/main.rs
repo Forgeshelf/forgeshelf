@@ -158,11 +158,24 @@ async fn main() -> std::io::Result<()> {
         forge.clone(),
         Arc::new(repo.clone()),
     ));
-    let builder = Arc::new(shelf_sync::Builder::new(
-        Arc::new(repo.clone()),
-        forge.clone(),
-        Arc::new(store.clone()),
+    // The Sigstore trust root of the keyless upstream checks: embedded,
+    // then refreshed with TUF at startup and every day.
+    let trust_root = Arc::new(shelf_signing::sigstore::TrustRoot::new(
+        config.sigstore_tuf.clone(),
     ));
+    if config.sigstore_tuf.enabled {
+        worker::spawn_trust_root_refresh(trust_root.clone());
+    } else {
+        log::info!("FORGESHELF_SIGSTORE_TUF is off: keyless checks use the embedded Sigstore root");
+    }
+    let builder = Arc::new(
+        shelf_sync::Builder::new(
+            Arc::new(repo.clone()),
+            forge.clone(),
+            Arc::new(store.clone()),
+        )
+        .with_trust_root(trust_root),
+    );
     let built_forge: Arc<dyn shelf_forge::Forge> = Arc::new(
         shelf_http::built::BuiltAwareForge::new(forge.clone(), store.clone()),
     );

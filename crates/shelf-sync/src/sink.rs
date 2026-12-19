@@ -284,6 +284,7 @@ mod tests {
             checksums: Some("^SHA256SUMS$".into()),
             minisign_key: Some("RW".into()),
             cosign_key: None,
+            ..Default::default()
         });
         let data = release_data(
             ForgeRelease {
@@ -309,5 +310,40 @@ mod tests {
             .collect();
         assert_eq!(kept, [("SHA256SUMS", ""), ("SHA256SUMS.minisig", "")]);
         assert_eq!(package_count(&data), 0);
+
+        // A keyless cosign bundle of the input is kept for the checks.
+        recipe.verify = Some(shelf_core::recipe::Verify {
+            sigstore: Some(shelf_core::recipe::SigstoreCheck {
+                bundle: "{asset}.sigstore.json".into(),
+                identity: "https://github.com/o/r/.github/workflows/release.yml@refs/heads/main"
+                    .into(),
+                issuer: None,
+            }),
+            ..Default::default()
+        });
+        let data = release_data(
+            ForgeRelease {
+                id: "1".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                assets: vec![
+                    asset("tool_linux_amd64.tar.gz", Some(&sha)),
+                    asset("tool_linux_amd64.tar.gz.sigstore.json", None),
+                    asset("tool_darwin_arm64.tar.gz.sigstore.json", None),
+                ],
+                url: None,
+            },
+            Some(&recipe),
+        );
+        let kept: Vec<_> = data.assets.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "tool_linux_amd64.tar.gz",
+                "tool_linux_amd64.tar.gz.sigstore.json"
+            ]
+        );
     }
 }

@@ -268,6 +268,7 @@ mod tests {
             checksums: None,
             minisign_key: Some(minisign_key.clone()),
             cosign_key: None,
+            ..Default::default()
         };
         check_keys(&ok).unwrap();
         let short = Verify {

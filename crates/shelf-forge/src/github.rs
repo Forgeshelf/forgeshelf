@@ -20,6 +20,17 @@ const PER_PAGE: usize = 100;
 /// Releases fetched at most, prereleases included (a project publishing only
 /// prereleases never reaches its stable count).
 const MAX_RELEASES: usize = 1000;
+/// Largest attestations answer read, and largest bundle once
+/// decompressed (a bundle is about 15 KiB).
+const MAX_ATTESTATION_BYTES: usize = 4 << 20;
+/// Attestations read per file, at most: of the first page (100, GitHub's
+/// own left out, so that they never push a workflow's out of it), the
+/// first ones only, so that a file never costs more than this many
+/// bundle downloads and verifications.
+const MAX_ATTESTATIONS: usize = 10;
+/// Attestations GitHub makes itself (immutable releases), signed by its
+/// own Sigstore instance, which Forgeshelf does not trust.
+const GITHUB_INITIATOR: &str = "github";
 
 pub struct GitHub {
     client: Client,
@@ -243,6 +254,48 @@ impl Forge for GitHub {
             .collect())
     }
 
+    /// `GET /repos/{owner}/{repo}/attestations/sha256:{hex}`, build
+    /// provenance only, with the token when there is one (the endpoint
+    /// works without, within the anonymous quota). GitHub offloads most
+    /// bundles to `bundle_url`, snappy-compressed: fetched without the
+    /// token. A 404 means no attestation.
+    async fn attestations(&self, repo: &RepoRef, sha256: &str) -> Result<Vec<Vec<u8>>, ForgeError> {
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ForgeError::Decode(format!("not a SHA-256: {sha256}")));
+        }
+        let url = format!(
+            "{}/repos/{}/{}/attestations/sha256:{}?predicate_type=provenance&per_page={PER_PAGE}",
+            self.base_url,
+            repo.owner,
+            repo.repo,
+            sha256.to_ascii_lowercase()
+        );
+        let resp = self.get(&url, None).await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        check_status(resp.status(), resp.headers())?;
+        let body = read_capped(resp, MAX_ATTESTATION_BYTES, "attestations answer").await?;
+        let found: ApiAttestations =
+            serde_json::from_slice(&body).map_err(|e| ForgeError::Decode(e.to_string()))?;
+        let mut bundles = Vec::new();
+        for attestation in found
+            .attestations
+            .into_iter()
+            .filter(|a| a.initiator.as_deref() != Some(GITHUB_INITIATOR))
+            .take(MAX_ATTESTATIONS)
+        {
+            match (attestation.bundle, attestation.bundle_url) {
+                (Some(bundle), _) if !bundle.is_null() => bundles.push(
+                    serde_json::to_vec(&bundle).map_err(|e| ForgeError::Decode(e.to_string()))?,
+                ),
+                (_, Some(url)) => bundles.push(self.offloaded_bundle(&url).await?),
+                _ => {}
+            }
+        }
+        Ok(bundles)
+    }
+
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
         let reader = HttpRangeReader::new(self.client.clone(), self.guard.clone(), download_url);
         Box::new(match &self.private {
@@ -256,6 +309,34 @@ impl Forge for GitHub {
 }
 
 impl GitHub {
+    /// An attestation bundle from its `bundle_url` (a signed storage URL:
+    /// no token), a snappy raw block, at most `MAX_ATTESTATION_BYTES`
+    /// either way.
+    async fn offloaded_bundle(&self, url: &str) -> Result<Vec<u8>, ForgeError> {
+        self.guard.check(url)?;
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Status {
+                status: resp.status().as_u16(),
+            });
+        }
+        let compressed = read_capped(resp, MAX_ATTESTATION_BYTES, "attestation bundle").await?;
+        let too_large = || ForgeError::Decode("attestation bundle too large".into());
+        let size = snap::raw::decompress_len(&compressed)
+            .map_err(|e| ForgeError::Decode(format!("attestation bundle: {e}")))?;
+        if size > MAX_ATTESTATION_BYTES {
+            return Err(too_large());
+        }
+        snap::raw::Decoder::new()
+            .decompress_vec(&compressed)
+            .map_err(|e| ForgeError::Decode(format!("attestation bundle: {e}")))
+    }
+
     async fn stream(&self, url: &str) -> Result<Download, ForgeError> {
         use futures_util::TryStreamExt;
         self.guard.check(url)?;
@@ -367,6 +448,47 @@ fn next_link(headers: &HeaderMap) -> Option<String> {
                     .to_owned()
             })
     })
+}
+
+/// A response body, at most `max` bytes, whatever the server announces.
+async fn read_capped(
+    resp: reqwest::Response,
+    max: usize,
+    what: &str,
+) -> Result<Vec<u8>, ForgeError> {
+    use futures_util::StreamExt;
+    let too_large = || ForgeError::Decode(format!("{what} too large"));
+    if resp.content_length().is_some_and(|l| l > max as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+        if body.len() + chunk.len() > max {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+#[derive(Deserialize)]
+struct ApiAttestations {
+    #[serde(default)]
+    attestations: Vec<ApiAttestation>,
+}
+
+#[derive(Deserialize)]
+struct ApiAttestation {
+    /// Inline, or null when offloaded to `bundle_url`.
+    #[serde(default)]
+    bundle: Option<serde_json::Value>,
+    #[serde(default)]
+    bundle_url: Option<String>,
+    /// `user` (a workflow's), or `github` (GitHub's own).
+    #[serde(default)]
+    initiator: Option<String>,
 }
 
 #[derive(Deserialize)]

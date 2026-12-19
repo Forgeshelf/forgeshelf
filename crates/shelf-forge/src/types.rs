@@ -149,6 +149,18 @@ pub trait Forge: Send + Sync {
     /// while serving the first client. Private assets as for `range_reader`.
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError>;
 
+    /// The Sigstore bundles (JSON) of the build provenance attestations
+    /// `repo` holds for the file whose SHA-256 is `sha256`, made by its
+    /// own workflows: GitHub's artifact attestations. Forges without
+    /// attestations have none.
+    async fn attestations(
+        &self,
+        _repo: &RepoRef,
+        _sha256: &str,
+    ) -> Result<Vec<Vec<u8>>, ForgeError> {
+        Ok(Vec::new())
+    }
+
     /// Repositories matching `query` (`name`, or `owner/name` to search one
     /// owner's repositories), at most `limit`. Forges without a search
     /// return nothing.

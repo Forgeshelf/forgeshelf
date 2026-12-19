@@ -6,11 +6,13 @@ rev = "v5.0.0"
 
 [[repos.hooks]]
 id = "trailing-whitespace"
-# Keep the upstream MPL-2.0 text byte for byte.
-exclude = "^LICENSE$"
+# Keep the upstream MPL-2.0 text and the recorded test fixtures (whose
+# digests are checked) byte for byte.
+exclude = "^(LICENSE|crates/[^/]+/tests/fixtures/.*)$"
 
 [[repos.hooks]]
 id = "end-of-file-fixer"
+exclude = "^crates/[^/]+/tests/fixtures/"
 
 [[repos.hooks]]
 id = "check-yaml"

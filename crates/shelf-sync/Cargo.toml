@@ -27,6 +27,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+wiremock.workspace = true
 ed25519-dalek.workspace = true
 p256.workspace = true
 base64.workspace = true

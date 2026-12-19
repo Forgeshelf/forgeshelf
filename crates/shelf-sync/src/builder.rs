@@ -34,6 +34,7 @@ use shelf_formats::deb_writer::build_recipe_deb;
 use shelf_formats::extract::{MAX_BINARY_SIZE, extract_files_cancellable};
 use shelf_formats::recipe_layout::RecipeBuild;
 use shelf_formats::rpm_writer::{build_recipe_rpm, target_arch};
+use shelf_signing::sigstore::{AttestationPolicy, TrustRoot};
 use shelf_storage::{BlobStore, built_key};
 
 /// A failed build is tried again after this long (or after a restart).
@@ -158,6 +159,8 @@ pub struct Builder {
     repo: Arc<dyn BuildRepository>,
     forge: Arc<dyn Forge>,
     store: Arc<dyn BuiltStore>,
+    /// The Sigstore trust root of the keyless checks.
+    trust_root: Arc<TrustRoot>,
     /// Failed builds and reports, by key (a built id, or what was
     /// reported), with when to try again.
     failures: Mutex<HashMap<String, Failure>>,
@@ -320,8 +323,17 @@ impl Builder {
             repo,
             forge,
             store,
+            trust_root: Arc::new(TrustRoot::embedded()),
             failures: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Check keyless signatures and attestations against this trust root
+    /// (refreshed with TUF) rather than the embedded one.
+    #[must_use]
+    pub fn with_trust_root(mut self, trust_root: Arc<TrustRoot>) -> Self {
+        self.trust_root = trust_root;
+        self
     }
 
     fn backed_off(&self, key: &str, now: DateTime<Utc>) -> bool {
@@ -1104,7 +1116,105 @@ impl Builder {
             shelf_signing::upstream::verify_cosign(key, &sig, signed)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
+        if let Some(check) = &verify.sigstore {
+            let name = check
+                .template()
+                .ok_or("verify.sigstore.bundle names no file")?
+                .file_of(signed_name);
+            let bundle = self.check_file(job, |n| n == name, &format!("Sigstore bundle {name}"))?;
+            let bundle = self.download_check(bundle).await?;
+            shelf_signing::sigstore::verify_bundle(
+                &self.trust_root.verifier(),
+                &bundle,
+                &hex_sha256(signed),
+                &check.identity_for(&job.release.tag),
+                check.issuer(),
+            )
+            .map_err(|e| format!("{name}: {e}"))?;
+        }
+        if let Some(check) = &verify.attestation {
+            // The input itself, or else the checksum file that lists it.
+            let mut files = vec![(job.input.name.as_str(), hex_sha256(data))];
+            if let Some((name, bytes)) = &sums {
+                files.push((name, hex_sha256(bytes)));
+            }
+            self.verify_attestation(job, check, &files).await?;
+        }
         Ok(binary_sha)
+    }
+
+    /// A GitHub artifact attestation of one of `files` (name, SHA-256),
+    /// by a workflow of the repository the check names (the source's by
+    /// default): any attestation that verifies is enough.
+    async fn verify_attestation(
+        &self,
+        job: &Job<'_>,
+        check: &shelf_core::recipe::AttestationCheck,
+        files: &[(&str, String)],
+    ) -> Result<(), String> {
+        let github = self
+            .repo
+            .forge_id(shelf_core::model::ForgeKind::Github)
+            .await
+            .map_err(|e| e.to_string())?;
+        if job.source.forge_id != github {
+            return Err("attestations need a GitHub source".into());
+        }
+        let repository = check
+            .repository
+            .clone()
+            .unwrap_or_else(|| format!("{}/{}", job.source.owner, job.source.repo));
+        let (owner, repo) = repository
+            .split_once('/')
+            .ok_or("verify.attestation.repository is not owner/repo")?;
+        let git_ref = check.ref_for(&job.release.tag);
+        // Validation requires it: any workflow, on any branch, proves
+        // nothing.
+        let workflow = check
+            .workflow
+            .as_deref()
+            .ok_or("verify.attestation.workflow is required")?;
+        let policy = AttestationPolicy {
+            repository: &repository,
+            workflow,
+            git_ref: git_ref.as_deref(),
+        };
+        let verifier = self.trust_root.verifier();
+        let mut refused = Vec::new();
+        for (name, sha256) in files {
+            let bundles = self
+                .forge
+                .attestations(&shelf_forge::RepoRef::new(owner, repo), sha256)
+                .await
+                .map_err(|e| format!("attestations of {name}: {e}"))?;
+            for (i, bundle) in bundles.iter().enumerate() {
+                match shelf_signing::sigstore::verify_attestation(
+                    &verifier, bundle, sha256, &policy,
+                ) {
+                    Ok(signer) => {
+                        log::info!(
+                            "{name} of {repository} {}: attested by {signer}",
+                            job.release.tag
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => refused.push(format!("{name} #{}: {e}", i + 1)),
+                }
+            }
+        }
+        let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+        if refused.is_empty() {
+            Err(format!(
+                "{repository} holds no build provenance attestation of {}",
+                names.join(" or ")
+            ))
+        } else {
+            Err(format!(
+                "no attestation of {} passes: {}",
+                names.join(" or "),
+                refused.join("; ")
+            ))
+        }
     }
 
     /// Store, index and record one built package.
