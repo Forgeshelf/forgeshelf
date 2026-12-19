@@ -14,6 +14,8 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 
 COPY packages/forgeshelf-client ./packages/forgeshelf-client
 COPY packages/forgeshelf-web ./packages/forgeshelf-web
+# The recipe catalog, built into the interface.
+COPY recipes ./recipes
 
 ARG VITE_API_BASE_URL=""
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
