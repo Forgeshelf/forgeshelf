@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.5.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.4.0...v0.5.0) (2026-12-19)
+
+
+### Features
+
+* **recipes:** add uv to the catalog, checked by its GitHub attestations ([12bee8f](https://github.com/Forgeshelf/forgeshelf/commit/12bee8f3f14352440bfb5fd05245ac86bfd5e667))
+* **recipes:** build Alpine packages with users, directories and OpenRC services ([2c392b0](https://github.com/Forgeshelf/forgeshelf/commit/2c392b06108bbebaf754a6c19f1763a46118d678)), refs [#50](https://github.com/Forgeshelf/forgeshelf/issues/50)
+* **recipes:** check each input against its own checksum file ([f18e544](https://github.com/Forgeshelf/forgeshelf/commit/f18e5447f9916dce0e546fa8fefa01e2bd1c89e5)), refs [#48](https://github.com/Forgeshelf/forgeshelf/issues/48)
+* **recipes:** scope asset patterns to package formats ([cdd7540](https://github.com/Forgeshelf/forgeshelf/commit/cdd754004d7d75366911be299947f8cbdd7f7fb1)), refs [#47](https://github.com/Forgeshelf/forgeshelf/issues/47)
+* **recipes:** ship a catalog of tested recipes ([0fb8995](https://github.com/Forgeshelf/forgeshelf/commit/0fb899529b26155e45ca2520a474b6bff9c2e288)), refs [#51](https://github.com/Forgeshelf/forgeshelf/issues/51)
+* **recipes:** verify GitHub attestations and keyless cosign signatures ([50ffbd3](https://github.com/Forgeshelf/forgeshelf/commit/50ffbd3f2641b31f66faee9d07d9f77b20af3cce)), refs [#49](https://github.com/Forgeshelf/forgeshelf/issues/49)
+* **web:** add a source from the recipe catalog ([190dd48](https://github.com/Forgeshelf/forgeshelf/commit/190dd4802300bdb0d5de92aea79d2b79f2c054ff))
+* **web:** drop the Alpine systemd warning from the recipe editor ([d49161c](https://github.com/Forgeshelf/forgeshelf/commit/d49161cf993f6da62175080325565c538914df18))
+* **web:** edit GitHub attestation and keyless signature checks ([5258bed](https://github.com/Forgeshelf/forgeshelf/commit/5258bede71b73e202d88b9c65490ada08a08b5be))
+* **web:** edit the formats of recipe asset patterns ([c3955d8](https://github.com/Forgeshelf/forgeshelf/commit/c3955d8915dbdcce290cbb9b73265d9dfa52bcba)), refs [#47](https://github.com/Forgeshelf/forgeshelf/issues/47)
+* **web:** explain checksum file templates in the recipe editor ([c9d10fe](https://github.com/Forgeshelf/forgeshelf/commit/c9d10fe60c9dec4afaffe235f5fc5ae21baffa25))
+
+
+### Bug Fixes
+
+* **deps:** Update Rust crate ed25519-dalek (2.2.0 → 3.0.0) ([9cbbf0a](https://github.com/Forgeshelf/forgeshelf/commit/9cbbf0a5a5f200d53f0c7bedc49bf22bfbc0e632))
+* **deps:** Update Rust crates ([06d40d8](https://github.com/Forgeshelf/forgeshelf/commit/06d40d87730bed53ff10aa92c296c8ad14131177))
+* **deps:** Update Rust crates ([9364557](https://github.com/Forgeshelf/forgeshelf/commit/936455769997b353c8bd17651bf92f804909c962))
+
 ## [0.4.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.3.1...v0.4.0) (2026-12-16)
 
 
