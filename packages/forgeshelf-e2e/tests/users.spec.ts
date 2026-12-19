@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { loginForm, signIn } from '../fixtures/ui';
+import { logIn, signIn } from '../fixtures/ui';
 
 test('an administrator creates a maintainer, who sees only what they may use', async ({ page }) => {
   const username = `maint-${Date.now()}`;
@@ -30,11 +30,7 @@ test('an administrator creates a maintainer, who sees only what they may use', a
   // Their own session: read tokens, but no user administration.
   await page.getByTestId('user-menu').click();
   await page.getByText('Sign out').click();
-  const form = await loginForm(page);
-  await form.username.fill(username);
-  await form.password.fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.getByTestId('user-menu').waitFor();
+  await logIn(page, username, password);
   await expect(page.getByRole('link', { name: 'Read tokens' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0);
 });

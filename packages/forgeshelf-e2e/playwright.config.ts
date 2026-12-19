@@ -48,6 +48,9 @@ export default defineConfig({
       cwd: root,
       url: `http://127.0.0.1:${WEB_PORT}`,
       env: { VITE_API_PROXY_TARGET: `http://127.0.0.1:${API_PORT}` },
+      // In CI, Vite's log tells whether a dependency optimized late
+      // reloaded the open pages.
+      stdout: process.env.CI ? 'pipe' : 'ignore',
       timeout: 120_000,
       reuseExistingServer: !process.env.CI,
     },

@@ -11,19 +11,24 @@ export async function loginForm(page: Page) {
   return { username, password: page.getByLabel('Password', { exact: true }) };
 }
 
-/** Sign in through the login page as the initial administrator. The form
- *  is filled until both values hold: the page may still be remounted by the
- *  redirect to /login, which empties it. */
-export async function signIn(page: Page, path = '/'): Promise<void> {
-  await page.goto(path);
+/** Sign in from the login page already open: fill the form, submit it and
+ *  wait until signed in, again from the start if the page is reloaded
+ *  meanwhile (a remount empties the form and takes the autofocus back to
+ *  the username, which `loginForm` waits for). */
+export async function logIn(page: Page, username = ADMIN_USERNAME, password = ADMIN_PASSWORD): Promise<void> {
   await expect(async () => {
     const form = await loginForm(page);
-    await form.username.fill(ADMIN_USERNAME);
-    await form.password.fill(ADMIN_PASSWORD);
-    await expect(form.username).toHaveValue(ADMIN_USERNAME, { timeout: 500 });
-    await expect(form.password).toHaveValue(ADMIN_PASSWORD, { timeout: 500 });
-    await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled({ timeout: 500 });
-  }).toPass({ timeout: 15_000 });
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.getByTestId('user-menu').waitFor();
+    await form.username.fill(username);
+    await form.password.fill(password);
+    await expect(form.username).toHaveValue(username, { timeout: 500 });
+    await expect(form.password).toHaveValue(password, { timeout: 500 });
+    await page.getByRole('button', { name: 'Sign in' }).click({ timeout: 1000 });
+    await page.getByTestId('user-menu').waitFor({ timeout: 5000 });
+  }).toPass({ timeout: 30_000 });
+}
+
+/** Sign in through the login page as the initial administrator. */
+export async function signIn(page: Page, path = '/'): Promise<void> {
+  await page.goto(path);
+  await logIn(page);
 }
