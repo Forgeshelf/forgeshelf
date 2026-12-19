@@ -582,6 +582,39 @@ export interface RecipeVerify {
   /** Cosign public key (PEM): `<file>.sig`, the base64 `cosign sign-blob`
    *  signature, must sign the file. */
   cosignKey?: string | null;
+  /** Keyless cosign signature: a Sigstore bundle published with the release. */
+  sigstore?: RecipeSigstoreCheck | null;
+  /** GitHub artifact attestation (SLSA build provenance) of the input, or of
+   *  the checksum file, made by a given workflow. Only for GitHub sources. */
+  attestation?: RecipeAttestationCheck | null;
+}
+
+/** A keyless cosign signature (`cosign sign-blob --bundle`). */
+export interface RecipeSigstoreCheck {
+  /** The bundle's asset name, with one `{asset}` or `{stem}` standing for the
+   *  signed file's: `{asset}.sigstore.json`. */
+  bundle: string;
+  /** The certificate's exact identity: a URI
+   *  (`https://github.com/o/r/.github/workflows/release.yml@refs/tags/{tag}`)
+   *  or an email address, `{tag}` (at most once) standing for the release's
+   *  tag. Keyless without an identity proves nothing. */
+  identity: string;
+  /** The OIDC issuer (https://); GitHub Actions' when unset, required with
+   *  an email identity. */
+  issuer?: string | null;
+}
+
+/** A GitHub artifact attestation. */
+export interface RecipeAttestationCheck {
+  /** `owner/repo` whose workflow made the attestation; the source's when unset. */
+  repository?: string | null;
+  /** The workflow file (`.github/workflows/release.yml`), required: any
+   *  workflow, on any branch, would prove nothing. */
+  workflow: string;
+  /** The exact ref the workflow ran on (`refs/heads/main`,
+   *  `refs/tags/{tag}`); any when unset. Only a tag ref ties the attestation
+   *  to the release; a branch ref only to that branch. */
+  ref?: string | null;
 }
 
 /** A systemd service running the binary, hardened by default. */

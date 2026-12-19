@@ -31,9 +31,9 @@ const stored: RecipeView = {
   ],
 };
 
-async function mountCard() {
+async function mountCard(repository?: string) {
   const wrapper = mount(RecipeCard, {
-    props: { sourceId: 's1' },
+    props: { sourceId: 's1', repository },
     global: {
       plugins: [createVuetify(), i18n],
       stubs: { VDialog: Inline, VTooltip: Inline, VSelect: Inline },
@@ -98,6 +98,32 @@ describe('RecipeCard', () => {
     const summary = wrapper.get('[data-test="recipe-summary"]').text();
     expect(summary).toContain('Upstream verification');
     expect(summary).toContain('checksums (^SHA256SUMS$) + minisign');
+  });
+
+  it('sums up keyless and attestation checks', async () => {
+    const identity = 'https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/v1';
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({
+      ...stored,
+      verify: {
+        checksums: '{asset}.sha256',
+        attestation: { repository: 'acme/tool', workflow: '.github/workflows/release.yml' },
+        sigstore: { bundle: '{asset}.sigstore.json', identity },
+      },
+    });
+    const wrapper = await mountCard();
+    expect(wrapper.get('[data-test="recipe-summary"]').text()).toContain(
+      `checksums ({asset}.sha256) + attestation (acme/tool, release.yml) + sigstore (${identity})`
+    );
+  });
+
+  it('names the source\'s repository for an attestation without one, when known', async () => {
+    const workflow = '.github/workflows/release.yml';
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({ ...stored, verify: { attestation: { workflow, ref: 'refs/tags/{tag}' } } });
+    const known = await mountCard('acme/tool');
+    expect(known.get('[data-test="recipe-summary"]').text()).toContain('attestation (acme/tool, release.yml, refs/tags/{tag})');
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({ ...stored, verify: { attestation: { workflow } } });
+    const unknown = await mountCard();
+    expect(unknown.get('[data-test="recipe-summary"]').text()).toMatch(/Upstream verification\s*attestation \(release\.yml\)/);
   });
 
   it('shows no verification row without one', async () => {

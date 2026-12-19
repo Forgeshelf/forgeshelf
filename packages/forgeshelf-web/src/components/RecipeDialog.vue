@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Recipe, RecipeFormat, RecipePreviewResult, RecipeService } from '@forgeshelf/client';
+import type { ForgeInfo, Recipe, RecipeFormat, RecipePreviewResult, RecipeService, RecipeVerify } from '@forgeshelf/client';
 import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -16,6 +16,10 @@ const props = defineProps<{
   /** Error returned by the server for the last submission. */
   error: string | null;
   saving: boolean;
+  /** The source's `owner/repo`, when known: the default of an attestation's repository. */
+  repository?: string | null;
+  /** The source's forge, when known: attestations are only for GitHub. */
+  forgeKind?: ForgeInfo['kind'] | null;
 }>();
 const open = defineModel<boolean>({ required: true });
 const emit = defineEmits<{ submit: [recipe: Recipe] }>();
@@ -70,6 +74,13 @@ const form = reactive({
   checksums: '',
   minisignKey: '',
   cosignKey: '',
+  withAttestation: false,
+  attestationRepository: '',
+  attestationWorkflow: '',
+  attestationRef: '',
+  sigstoreBundle: '',
+  sigstoreIdentity: '',
+  sigstoreIssuer: '',
   withUser: false,
   userName: '',
   userHome: '',
@@ -117,6 +128,13 @@ function fill(r: Recipe | null) {
     checksums: r?.verify?.checksums ?? '',
     minisignKey: r?.verify?.minisignKey ?? '',
     cosignKey: r?.verify?.cosignKey ?? '',
+    withAttestation: !!r?.verify?.attestation,
+    attestationRepository: r?.verify?.attestation?.repository ?? '',
+    attestationWorkflow: r?.verify?.attestation?.workflow ?? '',
+    attestationRef: r?.verify?.attestation?.ref ?? '',
+    sigstoreBundle: r?.verify?.sigstore?.bundle ?? '',
+    sigstoreIdentity: r?.verify?.sigstore?.identity ?? '',
+    sigstoreIssuer: r?.verify?.sigstore?.issuer ?? '',
     withUser: !!r?.user,
     userName: r?.user?.name ?? '',
     userHome: r?.user?.home ?? '',
@@ -205,9 +223,86 @@ const incomplete = computed(() =>
 const required = (isMissing: boolean | undefined, row: object) =>
   isMissing && touched.has(toRaw(row)) ? [t('recipe.required')] : [];
 
+/** Whether the keyless signature is asked for: any of its fields filled. */
+const withSigstore = computed(() => !blank(form.sigstoreBundle, form.sigstoreIdentity, form.sigstoreIssuer));
+/** Attestations come from GitHub: offered when the forge is GitHub or not
+ *  known, and kept switchable off when a recipe already has one. */
+const attestationOffered = computed(() => !props.forgeKind || props.forgeKind === 'github' || form.withAttestation);
+
+/** One `{asset}` or `{stem}`, as a file name: no path, no regex. */
+function fileTemplate(value: string): boolean {
+  const placeholders = (value.match(/\{asset\}|\{stem\}/g) ?? []).length;
+  return (
+    placeholders === 1 &&
+    value !== '{asset}' &&
+    value !== '{stem}' &&
+    value.length <= 256 &&
+    !/[/^$\\*()[\]|]/.test(value) &&
+    !/\.(minisig|sig)$/.test(value) &&
+    // Not an archive: that would be an input.
+    !/\.(tar|tgz|txz|tzst|zip|gz|xz|zst)$/i.test(value)
+  );
+}
+const isEmail = (value: string) => !value.includes('://') && /^[^@\s]+@[^@\s]*\.[^@\s]*$/.test(value);
+const isUri = (value: string) => /^[A-Za-z0-9+.-]+:\/\/\S+$/.test(value);
+/** A signer's identity: a URI or an email address, with at most one
+ *  `{tag}` (the release's tag) and no other brace. */
+const isIdentity = (value: string) => {
+  const placeholders = value.split('{tag}').length - 1;
+  const identity = value.replaceAll('{tag}', 'tag');
+  return placeholders <= 1 && !/[{}]/.test(value.replaceAll('{tag}', '')) && (isEmail(identity) || isUri(identity));
+};
+const isHttps = (value: string) => /^https:\/\/[^/\s]\S*$/.test(value);
+const isRepository = (value: string) =>
+  /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/.test(value) && value.split('/').every((n) => n !== '.' && n !== '..');
+const isWorkflow = (value: string) =>
+  /^\.github\/workflows\/[A-Za-z0-9._/-]+\.ya?ml$/.test(value) &&
+  value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+const isRef = (value: string) =>
+  value.startsWith('refs/') &&
+  value.length > 'refs/'.length &&
+  !/\s/.test(value) &&
+  !value.includes('..') &&
+  !/[{}@]/.test(value.replaceAll('{tag}', ''));
+
+/** A signing workflow's identity, of the source's repository when known. */
+const identityPlaceholder = computed(
+  () => `https://github.com/${props.repository || 'owner/repo'}/.github/workflows/release.yml@refs/tags/v1.0.0`
+);
+
+/** Errors of the keyless and attestation fields, as the server would
+ *  refuse them (it stays the authority): a message, or null. */
+const verifyErrors = computed(() => {
+  const bundle = form.sigstoreBundle.trim();
+  const identity = form.sigstoreIdentity.trim();
+  const issuer = form.sigstoreIssuer.trim();
+  const sigstore = withSigstore.value;
+  const attestation = form.withAttestation;
+  const repository = form.attestationRepository.trim();
+  const workflow = form.attestationWorkflow.trim();
+  const gitRef = form.attestationRef.trim();
+  const error = (failed: boolean, key: string) => (failed ? t(`recipe.verifyError.${key}`) : null);
+  return {
+    sigstoreBundle: error(sigstore && (!fileTemplate(bundle) || bundle === form.checksums.trim()), 'bundle'),
+    sigstoreIdentity: sigstore && !identity ? t('recipe.verifyError.identityRequired') : error(sigstore && !isIdentity(identity), 'identity'),
+    sigstoreIssuer: issuer
+      ? error(sigstore && !isHttps(issuer), 'issuer')
+      : error(sigstore && isEmail(identity.replaceAll('{tag}', 'tag')), 'issuerRequired'),
+    attestationRepository: error(attestation && !!repository && !isRepository(repository), 'repository'),
+    attestationWorkflow: attestation && !workflow ? t('recipe.verifyError.workflowRequired') : error(attestation && !isWorkflow(workflow), 'workflow'),
+    attestationRef: error(attestation && !!gitRef && !isRef(gitRef), 'ref'),
+  };
+});
+/** The messages of a field of `verifyErrors`. */
+const verifyError = (key: keyof typeof verifyErrors.value) => {
+  const message = verifyErrors.value[key];
+  return message ? [message] : [];
+};
+
 const valid = computed(
   () =>
     form.packageName.trim().length > 0 &&
+    !Object.values(verifyErrors.value).some(Boolean) &&
     form.assets.some((a) => !blank(a.pattern, a.architecture)) &&
     !incomplete.value &&
     !duplicates.value.some(Boolean) &&
@@ -236,12 +331,28 @@ function toRecipe(): Recipe {
     const entries = list(form[key]);
     if (entries.length) recipe[key] = entries;
   }
-  const verify = {
+  const verify: RecipeVerify = {
     checksums: text(form.checksums),
     minisignKey: text(form.minisignKey),
     cosignKey: text(form.cosignKey),
   };
-  if (verify.checksums || verify.minisignKey || verify.cosignKey) recipe.verify = verify;
+  if (withSigstore.value) {
+    verify.sigstore = {
+      bundle: form.sigstoreBundle.trim(),
+      identity: form.sigstoreIdentity.trim(),
+      issuer: text(form.sigstoreIssuer),
+    };
+  }
+  // The workflow is required (checked above); the repository defaults to
+  // the source's.
+  if (form.withAttestation) {
+    verify.attestation = {
+      repository: text(form.attestationRepository),
+      workflow: form.attestationWorkflow.trim(),
+      ref: text(form.attestationRef),
+    };
+  }
+  if (Object.values(verify).some((v) => v !== undefined)) recipe.verify = verify;
   if (form.withUser) recipe.user = { name: form.userName.trim(), home: text(form.userHome) };
   if (form.withService) {
     const args = list(form.arguments, /\n/);
@@ -573,6 +684,110 @@ function submit() {
                 spellcheck="false"
                 class="recipe-key"
                 data-test="recipe-cosign-key"
+              />
+            </v-col>
+          </v-row>
+
+          <h4 class="text-subtitle-2 font-weight-medium mt-3">{{ t('recipe.sigstore') }}</h4>
+          <p class="text-body-2 text-medium-emphasis mb-2" data-test="recipe-sigstore-hint">{{ t('recipe.sigstoreHint') }}</p>
+          <v-row dense>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.sigstoreBundle"
+                :label="t('recipe.sigstoreBundle')"
+                :hint="t('recipe.sigstoreBundleHint')"
+                persistent-hint
+                placeholder="{asset}.sigstore.json"
+                :error-messages="verifyError('sigstoreBundle')"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-sigstore-bundle"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.sigstoreIssuer"
+                :label="t('recipe.sigstoreIssuer')"
+                :hint="t('recipe.sigstoreIssuerHint')"
+                persistent-hint
+                placeholder="https://token.actions.githubusercontent.com"
+                :error-messages="verifyError('sigstoreIssuer')"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-sigstore-issuer"
+              />
+            </v-col>
+            <v-col cols="12">
+              <v-text-field
+                v-model="form.sigstoreIdentity"
+                :label="t('recipe.sigstoreIdentity')"
+                :hint="t('recipe.sigstoreIdentityHint')"
+                persistent-hint
+                :placeholder="identityPlaceholder"
+                :error-messages="verifyError('sigstoreIdentity')"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-sigstore-identity"
+              />
+            </v-col>
+          </v-row>
+
+          <h4 class="text-subtitle-2 font-weight-medium mt-3">{{ t('recipe.attestation') }}</h4>
+          <p class="text-body-2 text-medium-emphasis" data-test="recipe-attestation-hint">{{ t('recipe.attestationHint') }}</p>
+          <v-switch
+            v-model="form.withAttestation"
+            :label="t('recipe.withAttestation')"
+            :disabled="!attestationOffered"
+            :messages="attestationOffered ? [] : [t('recipe.attestationGithubOnly')]"
+            :hide-details="attestationOffered"
+            color="accent"
+            inset
+            data-test="recipe-attestation"
+          />
+          <v-row v-if="form.withAttestation" dense>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.attestationRepository"
+                :label="t('recipe.attestationRepository')"
+                :hint="t('recipe.attestationRepositoryHint')"
+                persistent-hint
+                :placeholder="repository || 'owner/repo'"
+                :error-messages="verifyError('attestationRepository')"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-attestation-repository"
+              />
+            </v-col>
+            <v-col cols="12" sm="6">
+              <v-text-field
+                v-model="form.attestationWorkflow"
+                :label="t('recipe.attestationWorkflow')"
+                :hint="t('recipe.attestationWorkflowHint')"
+                persistent-hint
+                placeholder=".github/workflows/release.yml"
+                :error-messages="verifyError('attestationWorkflow')"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-attestation-workflow"
+              />
+            </v-col>
+            <v-col cols="12">
+              <v-text-field
+                v-model="form.attestationRef"
+                :label="t('recipe.attestationRef')"
+                :hint="t('recipe.attestationRefHint')"
+                persistent-hint
+                placeholder="refs/tags/{tag}"
+                :error-messages="verifyError('attestationRef')"
+                variant="outlined"
+                density="comfortable"
+                spellcheck="false"
+                data-test="recipe-attestation-ref"
               />
             </v-col>
           </v-row>
