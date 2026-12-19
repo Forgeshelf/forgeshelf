@@ -1,0 +1,29 @@
+# Python package and project manager. Static musl builds, for every
+# distribution; each archive has its own checksum file, and GitHub
+# artifact attestations made by the release workflow on the main branch.
+summary: "Python package and project manager"
+source:
+  formats: ["deb", "rpm", "arch", "alpine"]
+  architectures: ["amd64", "arm64"]
+  keepReleases: 3
+recipe:
+  packageName: "uv-bin"
+  description: "An extremely fast Python package and project manager"
+  license: "MIT OR Apache-2.0"
+  homepage: "https://docs.astral.sh/uv/"
+  binaryName: "uv"
+  binaryPath: "uv-*/uv"
+  assets:
+    - pattern: "^uv-x86_64-unknown-linux-musl\\.tar\\.gz$"
+      architecture: "amd64"
+    - pattern: "^uv-aarch64-unknown-linux-musl\\.tar\\.gz$"
+      architecture: "arm64"
+  conflicts: ["uv"]
+  rpmConflicts: ["uv"]
+  archConflicts: ["uv"]
+  alpineConflicts: ["uv"]
+  verify:
+    checksums: "{asset}.sha256"
+    attestation:
+      workflow: ".github/workflows/release.yml"
+      ref: "refs/heads/main"
