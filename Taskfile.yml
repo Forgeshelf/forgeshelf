@@ -173,6 +173,11 @@ tasks:
     cmds:
       - "bun scripts/client-e2e.ts"
 
+  test:catalog:
+    desc: "Recettes du catalogue (recipes/) construites depuis les vrais projets, vérifications amont comprises, installées par apt (Debian 13) et apk (Alpine) (podman, réseau)"
+    cmds:
+      - "bun scripts/catalog-e2e.ts"
+
   test:recipes:
     desc: "Paquets construits par une recette (fzf, zellij) installés par apt (Debian 13, Ubuntu 26.04), dnf (Fedora 45), pacman (Arch) et apk (Alpine) : binaire, utilisateur, répertoire, unit systemd ou script OpenRC (podman, réseau)"
     cmds:

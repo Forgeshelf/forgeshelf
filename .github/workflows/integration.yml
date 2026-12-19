@@ -1,8 +1,9 @@
 # The podman suites against real clients and services: apt, dnf, pacman,
 # apk and fdroidcl installing what Forgeshelf serves, Forgejo, OIDC (Dex),
 # LDAP (lldap), S3 (SeaweedFS). They need podman and the network, and some
-# follow third-party releases (recipes: fzf and lazygit on GitHub), so they
-# run nightly and by hand rather than on every pull request; a pull request
+# follow third-party releases (recipes: fzf and zellij; the catalog: every
+# project in recipes/), so they run nightly and by hand rather than on
+# every pull request; a pull request
 # changing them, the Taskfile or the devbox tools runs them too (a backend
 # change waits for the nightly run). On main, one open issue per suite
 # (label `integration`) tracks a failure, closed once it passes again.
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - "scripts/*-e2e.ts"
+      - "recipes/**"
       - "Taskfile.yml"
       - "devbox.json"
       - "devbox.lock"
@@ -48,6 +50,7 @@ jobs:
         task:
           - "test:clients"
           - "test:recipes"
+          - "test:catalog"
           - "test:forgejo"
           - "test:oidc"
           - "test:ldap"
