@@ -1,0 +1,24 @@
+# A command-line fuzzy finder. Static Go binaries.
+summary: "Command-line fuzzy finder"
+source:
+  formats: ["deb", "rpm", "arch", "alpine"]
+  architectures: ["amd64", "arm64"]
+  keepReleases: 3
+recipe:
+  packageName: "fzf-bin"
+  description: "Command-line fuzzy finder"
+  license: "MIT"
+  homepage: "https://junegunn.github.io/fzf/"
+  binaryName: "fzf"
+  binaryPath: "fzf"
+  assets:
+    - pattern: "^fzf-[^-]+-linux_amd64\\.tar\\.gz$"
+      architecture: "amd64"
+    - pattern: "^fzf-[^-]+-linux_arm64\\.tar\\.gz$"
+      architecture: "arm64"
+  conflicts: ["fzf"]
+  rpmConflicts: ["fzf"]
+  archConflicts: ["fzf"]
+  alpineConflicts: ["fzf"]
+  verify:
+    checksums: "^fzf_.+_checksums\\.txt$"

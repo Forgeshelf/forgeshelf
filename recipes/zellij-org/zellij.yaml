@@ -1,0 +1,25 @@
+# A terminal workspace. Static musl builds, for every distribution; each
+# archive's checksum file lists the binary inside it.
+summary: "Terminal workspace (multiplexer)"
+source:
+  formats: ["deb", "rpm", "arch", "alpine"]
+  architectures: ["amd64", "arm64"]
+  keepReleases: 3
+recipe:
+  packageName: "zellij-bin"
+  description: "Terminal workspace with batteries included"
+  license: "MIT"
+  homepage: "https://zellij.dev"
+  binaryName: "zellij"
+  binaryPath: "zellij"
+  assets:
+    - pattern: "^zellij-x86_64-unknown-linux-musl\\.tar\\.gz$"
+      architecture: "amd64"
+    - pattern: "^zellij-aarch64-unknown-linux-musl\\.tar\\.gz$"
+      architecture: "arm64"
+  conflicts: ["zellij"]
+  rpmConflicts: ["zellij"]
+  archConflicts: ["zellij"]
+  alpineConflicts: ["zellij"]
+  verify:
+    checksums: "{stem}.sha256sum"

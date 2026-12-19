@@ -1,0 +1,24 @@
+# A YAML, JSON and XML processor. Static Go binaries, published bare.
+summary: "YAML, JSON and XML processor"
+source:
+  formats: ["deb", "rpm", "arch", "alpine"]
+  architectures: ["amd64", "arm64"]
+  keepReleases: 3
+recipe:
+  packageName: "yq-bin"
+  description: "Portable command-line YAML, JSON and XML processor"
+  license: "MIT"
+  homepage: "https://mikefarah.gitbook.io/yq"
+  binaryName: "yq"
+  assets:
+    - pattern: "^yq_linux_amd64$"
+      architecture: "amd64"
+    - pattern: "^yq_linux_arm64$"
+      architecture: "arm64"
+  conflicts: ["yq"]
+  rpmConflicts: ["yq"]
+  # The jq wrapper in Python installs /usr/bin/yq too.
+  archConflicts: ["go-yq", "yq"]
+  alpineConflicts: ["yq-go", "yq-python"]
+  verify:
+    checksums: "^checksums-bsd$"

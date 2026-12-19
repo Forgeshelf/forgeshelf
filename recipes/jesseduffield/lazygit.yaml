@@ -1,0 +1,28 @@
+# A terminal UI for git. Static Go binaries.
+summary: "Terminal UI for git"
+source:
+  formats: ["deb", "rpm", "arch", "alpine"]
+  architectures: ["amd64", "arm64"]
+  keepReleases: 3
+recipe:
+  packageName: "lazygit-bin"
+  description: "Terminal UI for git commands"
+  license: "MIT"
+  homepage: "https://github.com/jesseduffield/lazygit"
+  binaryName: "lazygit"
+  binaryPath: "lazygit"
+  assets:
+    - pattern: "^lazygit_[^_]+_linux_x86_64\\.tar\\.gz$"
+      architecture: "amd64"
+    - pattern: "^lazygit_[^_]+_linux_arm64\\.tar\\.gz$"
+      architecture: "arm64"
+  depends: ["git"]
+  rpmRequires: ["git"]
+  archDepends: ["git"]
+  alpineDepends: ["git"]
+  conflicts: ["lazygit"]
+  rpmConflicts: ["lazygit"]
+  archConflicts: ["lazygit"]
+  alpineConflicts: ["lazygit"]
+  verify:
+    checksums: "^checksums\\.txt$"

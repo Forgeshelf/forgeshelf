@@ -1,0 +1,25 @@
+# A shell prompt. Static musl builds, for every distribution; each
+# archive has its own checksum file.
+summary: "Cross-shell prompt"
+source:
+  formats: ["deb", "rpm", "arch", "alpine"]
+  architectures: ["amd64", "arm64"]
+  keepReleases: 3
+recipe:
+  packageName: "starship-bin"
+  description: "Minimal, fast and customizable prompt for any shell"
+  license: "ISC"
+  homepage: "https://starship.rs"
+  binaryName: "starship"
+  binaryPath: "starship"
+  assets:
+    - pattern: "^starship-x86_64-unknown-linux-musl\\.tar\\.gz$"
+      architecture: "amd64"
+    - pattern: "^starship-aarch64-unknown-linux-musl\\.tar\\.gz$"
+      architecture: "arm64"
+  conflicts: ["starship"]
+  rpmConflicts: ["starship"]
+  archConflicts: ["starship"]
+  alpineConflicts: ["starship"]
+  verify:
+    checksums: "{asset}.sha256"

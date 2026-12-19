@@ -18,6 +18,8 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 
 COPY packages/forgeshelf-client ./packages/forgeshelf-client
 COPY packages/forgeshelf-web ./packages/forgeshelf-web
+# The recipe catalog, built into the interface.
+COPY recipes ./recipes
 
 RUN bun run --filter '@forgeshelf/web' build
 
