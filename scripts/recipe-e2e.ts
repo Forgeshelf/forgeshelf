@@ -3,7 +3,8 @@
 // Starts a Forgeshelf instance on a throw-away SQLite database and watches
 // two projects that only publish archives of their binary:
 // - junegunn/fzf, with a recipe holding a system user, a directory and a
-//   systemd unit, built for Debian, RPM and Arch Linux;
+//   service, built for Debian, RPM and Arch Linux (systemd) and Alpine
+//   (OpenRC);
 // - zellij-org/zellij, with a plain recipe built for Alpine (which has no
 //   systemd) from its static musl build, checked against the release's
 //   own checksum file of that archive (`{stem}.sha256sum`), which lists
@@ -132,6 +133,27 @@ function pacmanScript(fingerprint: string): string {
   `;
 }
 
+/** fzf on Alpine: its user, directory and OpenRC script, with OpenRC. */
+function apkOpenrcScript(keyName: string): string {
+  return `
+    apk add -q openrc
+    # OpenRC did not boot this container: let rc-service work all the same.
+    mkdir -p /run/openrc && touch /run/openrc/softlevel
+    wget -qO /etc/apk/keys/${keyName}.rsa.pub ${API}/alpine/${keyName}.rsa.pub
+    echo '${API}/alpine/stable' >> /etc/apk/repositories
+    apk update
+    apk add ${PACKAGE}
+    ${PACKAGE} --version
+    getent passwd ${PACKAGE}
+    test "$(stat -c '%U:%G %a' /var/log/${PACKAGE})" = "${PACKAGE}:${PACKAGE} 750"
+    test "$(stat -c '%U:%G %a' /var/lib/${PACKAGE})" = "${PACKAGE}:${PACKAGE} 750"
+    test -x /etc/init.d/${PACKAGE}
+    rc-service ${PACKAGE} describe
+    apk del ${PACKAGE}
+    ! test -e /usr/bin/${PACKAGE}
+  `;
+}
+
 function apkScript(keyName: string): string {
   return `
     wget -qO /etc/apk/keys/${keyName}.rsa.pub ${API}/alpine/${keyName}.rsa.pub
@@ -215,7 +237,7 @@ try {
   const source = await api<{ id: string }>('/api/v1/sources', {
     method: 'POST',
     token: session,
-    body: JSON.stringify({ ...SOURCE, formats: ['deb', 'rpm', 'arch'], architectures: ['amd64'], keepReleases: 1 }),
+    body: JSON.stringify({ ...SOURCE, formats: ['deb', 'rpm', 'arch', 'alpine'], architectures: ['amd64'], keepReleases: 1 }),
   });
   await api(`/api/v1/sources/${source.id}/recipe`, {
     method: 'PUT',
@@ -242,7 +264,7 @@ try {
       body: JSON.stringify({ visibility: 'public' }),
     });
   }
-  await waitForBuilds(session, source.id, ['deb', 'rpm', 'arch']);
+  await waitForBuilds(session, source.id, ['deb', 'rpm', 'arch', 'alpine']);
   await waitForBuilds(session, alpineSource.id, ['alpine']);
   await waitForPublication(session);
   const key = await api<{ fingerprint: string; fdroid: { fingerprint: string } }>('/api/v1/signing-key');
@@ -257,7 +279,10 @@ try {
   await container(ARCH, pacmanScript(key.fingerprint));
   log(`apk on Alpine ${tag(ALPINE)}`);
   // The key name the Repositories page shows (services/formats.ts).
-  await container(ALPINE, apkScript(`forgeshelf-${key.fdroid.fingerprint.slice(0, 8)}`), 'sh');
+  const alpineKey = `forgeshelf-${key.fdroid.fingerprint.slice(0, 8)}`;
+  await container(ALPINE, apkScript(alpineKey), 'sh');
+  log(`apk and OpenRC on Alpine ${tag(ALPINE)}`);
+  await container(ALPINE, apkOpenrcScript(alpineKey), 'sh');
   log('every distribution installed the built package');
 } catch (e) {
   console.error(`\nFAILED: ${(e as Error).message}\nbackend log: ${join(work, 'backend.log')}`);
