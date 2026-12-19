@@ -262,7 +262,6 @@ pub enum SkipReasonView {
     NoRpmArchitecture,
     NoArchArchitecture,
     NoAlpineArchitecture,
-    AlpineNeedsSystemd,
 }
 
 impl From<shelf_sync::SkipReason> for SkipReasonView {
@@ -278,7 +277,6 @@ impl From<shelf_sync::SkipReason> for SkipReasonView {
             R::NoRpmArchitecture => Self::NoRpmArchitecture,
             R::NoArchArchitecture => Self::NoArchArchitecture,
             R::NoAlpineArchitecture => Self::NoAlpineArchitecture,
-            R::AlpineNeedsSystemd => Self::AlpineNeedsSystemd,
         }
     }
 }

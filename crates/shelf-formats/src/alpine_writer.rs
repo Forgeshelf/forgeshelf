@@ -16,7 +16,7 @@ use std::io::Write;
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
-use shelf_core::recipe::{Recipe, alpine_arch, alpine_version};
+use shelf_core::recipe::{alpine_arch, alpine_version};
 
 use crate::FormatError;
 use crate::deb_writer::BUILT_MAINTAINER;
@@ -118,13 +118,24 @@ fn data_stream(files: &[ApkFile], mtime: u64) -> Result<Vec<u8>, FormatError> {
         .map_err(bad_tar)
 }
 
-/// The control stream: a gzipped tar segment holding `.PKGINFO`.
-fn control_stream(pkginfo: &str, mtime: u64) -> Result<Vec<u8>, FormatError> {
+/// The control stream: a gzipped tar segment holding `.PKGINFO` and the
+/// package scripts.
+fn control_stream(
+    pkginfo: &str,
+    scripts: &recipe_layout::ApkScripts,
+    mtime: u64,
+) -> Result<Vec<u8>, FormatError> {
     let mut builder = tar::Builder::new(Vec::new());
     let mut header = tar_header(tar::EntryType::Regular, 0o644, pkginfo.len() as u64, mtime);
     builder
         .append_data(&mut header, ".PKGINFO", pkginfo.as_bytes())
         .map_err(bad_tar)?;
+    for (name, body) in scripts.named() {
+        let mut header = tar_header(tar::EntryType::Regular, 0o755, body.len() as u64, mtime);
+        builder
+            .append_data(&mut header, name, body.as_bytes())
+            .map_err(bad_tar)?;
+    }
     let mut segment = builder.into_inner().map_err(bad_tar)?;
     // Without the end-of-archive blocks: the data entries follow on.
     segment.truncate(segment.len() - 1024);
@@ -192,39 +203,16 @@ fn pkginfo(build: &RecipeBuild<'_>, arch: &str, installed_size: u64, datahash: &
     out
 }
 
-/// Alpine has no systemd: users, services and their directories need it.
-fn check_supported(recipe: &Recipe) -> Result<(), FormatError> {
-    let mut systemd = Vec::new();
-    if recipe.user.is_some() {
-        systemd.push("user");
-    }
-    if recipe.service.is_some() {
-        systemd.push("service");
-    }
-    if !recipe.directories.is_empty() {
-        systemd.push("directories");
-    }
-    if systemd.is_empty() {
-        Ok(())
-    } else {
-        Err(FormatError::Unsupported(format!(
-            "Alpine packages cannot hold a recipe with {}: Alpine has no systemd",
-            systemd.join(", ")
-        )))
-    }
-}
-
 /// The control and data streams of the package a recipe describes.
 fn build_streams(build: &RecipeBuild<'_>) -> Result<(Vec<u8>, Vec<u8>), FormatError> {
     let recipe = build.recipe;
-    check_supported(recipe)?;
     let arch = alpine_arch(build.architecture).ok_or_else(|| {
         FormatError::Unsupported(format!(
             "no Alpine architecture for the Debian {}",
             build.architecture
         ))
     })?;
-    let files: Vec<ApkFile> = recipe_layout::files(
+    let files: Vec<ApkFile> = recipe_layout::alpine_files(
         recipe,
         build.repository,
         build.binary.clone(),
@@ -242,13 +230,14 @@ fn build_streams(build: &RecipeBuild<'_>) -> Result<(Vec<u8>, Vec<u8>), FormatEr
     let datahash = hex(&Sha256::digest(&data));
     let control = control_stream(
         &pkginfo(build, arch, installed_size, &datahash),
+        &recipe_layout::apk_scripts(recipe),
         build.mtime,
     )?;
     Ok((control, data))
 }
 
-/// The Alpine package a recipe describes: refused for a recipe needing
-/// systemd (a user, a service or directories).
+/// The Alpine package a recipe describes: a system user and directories
+/// through its scripts, a service through OpenRC.
 pub fn build_recipe_apk(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> {
     let (mut control, data) = build_streams(&build)?;
     control.extend_from_slice(&data);
@@ -261,7 +250,7 @@ mod tests {
 
     use base64::Engine;
     use shelf_core::model::PackageFormat;
-    use shelf_core::recipe::RecipeAsset;
+    use shelf_core::recipe::{Recipe, RecipeAsset};
 
     use super::*;
 
@@ -417,22 +406,93 @@ mod tests {
         assert_eq!(short, "6 k=v\n");
     }
 
+    /// The entries of a gzipped tar stream: path, mode, content.
+    fn entries(stream: &[u8]) -> Vec<(String, u32, String)> {
+        let mut gz = flate2::read::GzDecoder::new(stream);
+        let mut raw = Vec::new();
+        gz.read_to_end(&mut raw).unwrap();
+        // The control segment has no end blocks: add them to read it.
+        raw.extend([0; 1024]);
+        let mut archive = tar::Archive::new(raw.as_slice());
+        archive
+            .entries()
+            .unwrap()
+            .map(|e| {
+                let mut e = e.unwrap();
+                let path = e.path().unwrap().to_string_lossy().into_owned();
+                let mode = e.header().mode().unwrap();
+                let mut content = String::new();
+                let _ = e.read_to_string(&mut content);
+                (path, mode, content)
+            })
+            .collect()
+    }
+
     #[test]
-    fn recipes_needing_systemd_are_refused() {
+    fn users_directories_and_services_go_through_scripts_and_openrc() {
         let mut r = recipe();
+        r.user = Some(shelf_core::recipe::SystemUser {
+            name: "tool".into(),
+            home: Some("/var/lib/tool".into()),
+        });
+        r.directories = vec![shelf_core::recipe::RecipeDirectory {
+            path: "/var/log/tool".into(),
+            mode: Some("0700".into()),
+        }];
         r.service = Some(shelf_core::recipe::Service {
-            arguments: vec![],
-            environment_file: None,
-            working_directory: None,
+            arguments: vec!["serve".into(), "--name=it's".into()],
+            environment_file: Some("/etc/default/tool".into()),
+            working_directory: Some("/var/lib/tool".into()),
             restart: Default::default(),
             enable: true,
             restart_on_upgrade: true,
         });
-        let err = build_recipe_apk(build_of(&r)).unwrap_err();
-        assert!(
-            matches!(&err, FormatError::Unsupported(m) if m.contains("service")),
-            "{err}"
+        let (control, data) = build_streams(&build_of(&r)).unwrap();
+        let control = entries(&control);
+        let names: Vec<(&str, u32)> = control.iter().map(|(p, m, _)| (p.as_str(), *m)).collect();
+        assert_eq!(
+            names,
+            [
+                (".PKGINFO", 0o644),
+                (".pre-install", 0o755),
+                (".post-install", 0o755),
+                (".pre-upgrade", 0o755),
+                (".post-upgrade", 0o755),
+                (".pre-deinstall", 0o755),
+                (".post-deinstall", 0o755),
+            ]
         );
+        let pre = &control[1].2;
+        assert!(pre.contains("exists without its user"), "{pre}");
+        assert!(
+            pre.contains("adduser -S -D -H -h '/var/lib/tool' -s /sbin/nologin -G tool"),
+            "{pre}"
+        );
+        let post = &control[2].2;
+        assert!(
+            post.contains("fs_directory '/var/log/tool' tool:tool 0700"),
+            "{post}"
+        );
+        assert!(post.contains("rc-update add tool default"), "{post}");
+        let data = entries(&data);
+        let paths: Vec<&str> = data.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert!(paths.contains(&"etc/init.d/tool"), "{paths:?}");
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.contains("systemd") || p.contains("sysusers") || p.contains("tmpfiles")),
+            "{paths:?}"
+        );
+        let (_, mode, script) = data
+            .iter()
+            .find(|(p, _, _)| p == "etc/init.d/tool")
+            .unwrap();
+        assert_eq!(*mode, 0o755);
+        assert!(script.starts_with("#!/sbin/openrc-run\n"), "{script}");
+        assert!(script.contains("command_user=tool:tool\n"), "{script}");
+        assert!(script.contains("supervisor=supervise-daemon\n"), "{script}");
+        assert!(script.contains("command_args="), "{script}");
+        assert!(script.contains("start_pre()"), "{script}");
     }
 
     #[test]

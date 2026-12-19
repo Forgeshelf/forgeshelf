@@ -69,32 +69,18 @@ impl SkipReason {
             Self::NoRpmArchitecture => "RPM has no such architecture".into(),
             Self::NoArchArchitecture => "Arch Linux has no such architecture".into(),
             Self::NoAlpineArchitecture => "Alpine has no such architecture".into(),
-            Self::AlpineNeedsSystemd => {
-                "Alpine has no systemd: no user, service or directories there".into()
-            }
         }
     }
 }
 
 /// Why a format is not built for an architecture, if it is not.
-fn format_skip(
-    recipe: &shelf_core::recipe::Recipe,
-    format: PackageFormat,
-    arch: &str,
-) -> Option<SkipReason> {
+fn format_skip(format: PackageFormat, arch: &str) -> Option<SkipReason> {
     use shelf_core::recipe::{alpine_arch, arch_arch};
     match format {
         PackageFormat::Rpm if rpm_arch(arch).is_none() => Some(SkipReason::NoRpmArchitecture),
         PackageFormat::Arch if arch_arch(arch).is_none() => Some(SkipReason::NoArchArchitecture),
         PackageFormat::Alpine if alpine_arch(arch).is_none() => {
             Some(SkipReason::NoAlpineArchitecture)
-        }
-        PackageFormat::Alpine
-            if recipe.user.is_some()
-                || recipe.service.is_some()
-                || !recipe.directories.is_empty() =>
-        {
-            Some(SkipReason::AlpineNeedsSystemd)
         }
         _ => None,
     }
@@ -225,9 +211,6 @@ pub enum SkipReason {
     NoArchArchitecture,
     /// Alpine has no name for this Debian architecture.
     NoAlpineArchitecture,
-    /// Alpine has no systemd: a recipe with a user, a service or
-    /// directories is not built for it.
-    AlpineNeedsSystemd,
 }
 
 /// The build state of one package of a source.
@@ -475,9 +458,7 @@ impl Builder {
                         if release.assets.iter().any(|a| a.forge_asset_id == id) {
                             continue;
                         }
-                        if let Some(reason) =
-                            format_skip(&recipe.recipe, *format, &job.architecture)
-                        {
+                        if let Some(reason) = format_skip(*format, &job.architecture) {
                             let key = format!(
                                 "skip:{}:{}:{}:{}",
                                 source.id,
@@ -613,7 +594,7 @@ impl Builder {
                         }),
                     },
                     // Not built anyway (planning says why): no ambiguity to fix.
-                    _ if format_skip(&recipe.recipe, format, architecture).is_some() => {}
+                    _ if format_skip(format, architecture).is_some() => {}
                     several => {
                         let names: Vec<&str> = several.iter().map(|a| a.name.as_str()).collect();
                         self.report_once(
@@ -744,8 +725,7 @@ impl Builder {
                         };
                         // A format not built anyway says why, rather than
                         // what its input lacks.
-                        let pick = pick
-                            .map_err(|e| format_skip(&recipe.recipe, format, arch).unwrap_or(e));
+                        let pick = pick.map_err(|e| format_skip(format, arch).unwrap_or(e));
                         (format, pick)
                     })
                     .collect();
@@ -784,7 +764,7 @@ impl Builder {
                         BuildStatus::Built {
                             name: built.name.clone(),
                         }
-                    } else if let Some(reason) = format_skip(&recipe.recipe, format, arch) {
+                    } else if let Some(reason) = format_skip(format, arch) {
                         BuildStatus::Skipped { reason }
                     } else if let Some(failure) = self.failure(&failure_key(source_id, &id), now) {
                         BuildStatus::Failed {
