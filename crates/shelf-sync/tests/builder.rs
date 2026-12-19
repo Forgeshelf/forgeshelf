@@ -968,7 +968,8 @@ async fn arch_and_alpine_packages_are_built_when_they_can_be() {
         PackageFormat::Arch,
         PackageFormat::Alpine,
     ];
-    for (recipe, alpine) in [(recipe(), true), (with_user, false)] {
+    // A system user: Alpine's scripts create it, as the others'.
+    for recipe in [recipe(), with_user] {
         let f = fixture_with(formats.clone(), recipe, 1, |forge| {
             vec![release(
                 "v2.0.0",
@@ -984,24 +985,15 @@ async fn arch_and_alpine_packages_are_built_when_they_can_be() {
         .await;
         let mut built = f.builder.build_pending(Utc::now()).await.unwrap().built;
         built.sort();
-        let mut expected = vec![
-            "tool-2.0.0-1-x86_64.pkg.tar.zst",
-            "tool-2.0.0-1.x86_64.rpm",
-            "tool_2.0.0-1_amd64.deb",
-        ];
-        if alpine {
-            expected.insert(0, "tool-2.0.0-r1.apk");
-        }
-        expected.sort();
-        assert_eq!(built, expected);
-        let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
-        let skipped = states.iter().any(|s| {
-            s.status
-                == shelf_sync::BuildStatus::Skipped {
-                    reason: shelf_sync::SkipReason::AlpineNeedsSystemd,
-                }
-        });
-        assert_eq!(skipped, !alpine, "{states:?}");
+        assert_eq!(
+            built,
+            [
+                "tool-2.0.0-1-x86_64.pkg.tar.zst",
+                "tool-2.0.0-1.x86_64.rpm",
+                "tool-2.0.0-r1.apk",
+                "tool_2.0.0-1_amd64.deb",
+            ]
+        );
     }
 }
 
