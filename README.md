@@ -9,7 +9,7 @@ Release-driven, multi-forge package proxy cache. Forgeshelf watches GitHub, GitL
 - **Repositories from releases**: `.deb`, `.rpm`, Android and Alpine `.apk`, Arch `.pkg.tar.zst` and `.AppImage` assets of GitHub, GitLab, Forgejo and Gitea releases (gitlab.com and Codeberg included) become apt, dnf, F-Droid, Alpine and pacman repositories, and an AppImage index, with stable and prerelease channels.
 - **Signed metadata**: OpenPGP for apt and rpm, JAR signatures for F-Droid, made in Rust with keys kept by the instance. Packages are served as the projects published them, and only when their SHA-256 is known: published by GitHub or the GitLab package registry, or listed in a checksum file of the release.
 - **Lazy cache**: package headers are read with a few HTTP ranges; a file is downloaded once, on its first request, checked, then served from disk or S3.
-- **Built packages**: for projects that only publish a bare binary, a declarative recipe builds a `.deb`, an `.rpm`, an Arch and an Alpine package at each release, after checking the project's checksums and minisign or cosign signatures, with a system user and a service if needed (a hardened systemd unit, an OpenRC script on Alpine), stored and published with the rest.
+- **Built packages**: for projects that only publish a bare binary, a declarative recipe builds a `.deb`, an `.rpm`, an Arch and an Alpine package at each release, after checking the project's checksums and minisign or cosign signatures, with a system user and a service if needed (a hardened systemd unit, an OpenRC script on Alpine), stored and published with the rest; a catalog of tested recipes (fzf, lazygit, zellij, yq, starship…) adds one with its source in a click.
 - **Private repositories**: public or private shelves, with read tokens for apt, dnf and F-Droid. Private GitHub repositories are read through the API, and the token never leaves the server.
 - **Environments**: pin a state as `prod`, promote it or roll it back, with metadata dated and signed again.
 - **Web interface**: sources with repository search, repositories with copy-ready install commands and QR codes, users and permissions, sign-in with an OpenID Connect provider, GitHub or LDAP, read tokens, API tokens for automation (CI, Ansible), live tasks, cache statistics, notifications.
@@ -71,6 +71,7 @@ task test:rust:pg     # schema scenarios on a disposable PostgreSQL 19 (podman)
 task test:e2e         # Playwright
 task test:clients     # apt, dnf and fdroidcl against a real instance, anonymous then with a token (podman)
 task test:recipes     # packages built from a recipe, installed by apt, dnf, pacman and apk (podman)
+task test:catalog     # every catalog recipe built from the real releases, installed by apt and apk (podman)
 task test:oidc        # OIDC sign-in end to end against Dex (podman)
 task test:ldap        # LDAP sign-in end to end against lldap (podman)
 task test:forgejo     # a private Forgejo repository served through apt, apk, pacman and the AppImage index (podman)
@@ -83,7 +84,7 @@ Git hooks are managed by [prek](https://github.com/j178/prek) (`prek.toml`).
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the same tasks through devbox on every push to `main` and every pull request: `task lint`, `task test`, `task test:rust:pg` and `task test:e2e` (Playwright, report kept as an artifact on failure). The dependency audit runs on `main` at every push and daily, and opens (then closes) an issue labelled `audit` while it fails; on pull requests it fails only on advisories `main` does not already have, so an advisory published for an existing dependency does not block every pull request until Renovate, which opens security updates at once, brings the fix.
 
-`.github/workflows/integration.yml` runs the podman suites every night and by hand: `task test:clients`, `test:recipes`, `test:forgejo`, `test:oidc`, `test:ldap` and `test:storage:s3`, each in its own job. A pull request changing them (`scripts/*-e2e.ts`, `Taskfile.yml`, `devbox.json`, `devbox.lock` or the workflow) runs them too. On `main`, a failing suite (setup and build included) opens an issue labelled `integration`, updated while it fails and closed once it passes again. CI pulls Docker Hub images through Google's mirror (`.github/containers/docker-hub-mirror.conf`): Docker Hub limits anonymous pulls per IP, and runners share theirs.
+`.github/workflows/integration.yml` runs the podman suites every night and by hand: `task test:clients`, `test:recipes`, `test:catalog`, `test:forgejo`, `test:oidc`, `test:ldap` and `test:storage:s3`, each in its own job. A pull request changing them (`scripts/*-e2e.ts`, `recipes/`, `Taskfile.yml`, `devbox.json`, `devbox.lock` or the workflow) runs them too. On `main`, a failing suite (setup and build included) opens an issue labelled `integration`, updated while it fails and closed once it passes again. CI pulls Docker Hub images through Google's mirror (`.github/containers/docker-hub-mirror.conf`): Docker Hub limits anonymous pulls per IP, and runners share theirs.
 
 ### Checking with real clients
 

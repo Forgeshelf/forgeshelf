@@ -111,6 +111,18 @@ The source page has a **Package recipe** section: the recipe and its warnings, a
 
 Built packages are not signed one by one, like the other packages of a shelf: clients trust them through the signed repository metadata, which lists their SHA-256 (`repo_gpgcheck=1` for dnf, the signed `InRelease` for apt).
 
+### Recipe catalog
+
+Forgeshelf ships tested recipes for projects that only publish binaries: `recipes/<owner>/<repo>.yaml` in the repository, built into the interface (nothing is fetched at run time). When adding a source, **From the catalog** fills the repository, formats, architectures and kept releases, and shows the recipe that will be set with it, which stays editable from the source page. Whoever adds it is its author as much as for any recipe (see [Trust model](#trust-model)): read it before saving. The catalog is offered to instance administrators (with `FORGESHELF_RECIPES=maintainers`, maintainers write recipes from the source page). The recipe is copied onto the source: a later Forgeshelf version with a fixed catalog entry changes no existing source; import the new one by hand.
+
+An entry holds a `summary` (one line for the list), `source` (`formats`, `architectures`, `keepReleases`: what the source needs) and `recipe` (the keys of the API and of the YAML import). The catalog favours static builds (Go, or Rust with musl), which run on every distribution, Alpine included, and always checks the upstream project's checksums (see **Upstream checks**). Each package is named `<project>-bin` and conflicts with the distributions' own package of the project.
+
+To contribute one:
+
+1. Add `recipes/<owner>/<repo>.yaml`, with the project's real asset names and checksum files.
+2. `task test:web` and `task test:e2e` check that it parses and that the server accepts it.
+3. `task test:catalog` builds every catalog recipe from the real latest releases, for every format and architecture of its entry, upstream checks included, and installs the amd64 packages with apt (Debian 13) and apk (Alpine): each binary must run. CI runs it every night, so a project renaming its assets is noticed.
+
 ## Package headers
 
 After each poll, the **headers of new packages are indexed**: read by HTTP `Range` requests through the GitHub download redirect (usually a single request of 64 KiB, never the whole package), parsed in Rust (`.deb` control file, `.rpm` header) and stored once per `{format}/v{parser version}/{sha256}`. A file that is not a valid package is not retried; a network error is retried with a growing delay (up to 6 hours). Each package of `GET /api/v1/sources/{id}/releases` carries its `index` state: `pending`, `indexed` (name, version, architecture), `failed` (error, next retry) or `unsupported` (a package format without a parser).
