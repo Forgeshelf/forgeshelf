@@ -24,6 +24,7 @@ Use the tasks rather than calling `cargo` or `bun` directly; `task` lists them a
 - One logical change per commit, with a [Conventional Commits](https://www.conventionalcommits.org/) message in English (`feat(fdroid): …`, `fix(cache): …`). The changelog and the next version are computed from them: only `feat`, `fix`, `perf` and breaking changes lead to a release, so use `chore`, `ci`, `docs`, `test` or `refactor` for anything that does not change the shipped software.
 - A backend feature comes with its screen, and with unit (Vitest) and end-to-end (Playwright) tests when it touches the interface.
 - Update the documentation (`README.md`, `docs/`) when behaviour or configuration changes.
+- A recipe for the catalog goes in `recipes/<owner>/<repo>.yaml`: see [Recipe catalog](docs/reference.md#recipe-catalog), and run `task test:catalog`.
 
 ## License
 
