@@ -83,7 +83,11 @@ test('a source is added from the catalog with its recipe', async ({ page }) => {
   await forget(page.request, entry.owner, entry.repo);
 
   await page.getByTestId('add-source').click();
-  await page.getByTestId('catalog').locator('input').fill(entry.repo);
+  // The repository field takes the delayed autofocus: typed in the
+  // catalog before it lands, the menu would close.
+  await expect(page.getByTestId('repository').locator('input')).toBeFocused();
+  const catalogInput = page.getByTestId('catalog').locator('input');
+  await catalogInput.fill(entry.repo);
   await page.getByRole('option', { name: new RegExp(name) }).click();
   await expect(page.getByTestId('repository').locator('input')).toHaveValue(name);
   await expect(page.getByTestId('catalog-review')).toContainText(entry.recipe.packageName);
