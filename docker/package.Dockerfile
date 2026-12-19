@@ -4,7 +4,7 @@
 # packed for any Linux distribution. `task package:build` writes the result
 # to dist/packages; the architecture is the one of the build machine.
 
-FROM docker.io/oven/bun:1.4-slim AS web
+FROM docker.io/oven/bun:1.5-slim AS web
 
 WORKDIR /build
 

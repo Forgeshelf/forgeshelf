@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29
 
-FROM docker.io/oven/bun:1.4-slim AS builder
+FROM docker.io/oven/bun:1.5-slim AS builder
 
 WORKDIR /build
 
