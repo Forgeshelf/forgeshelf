@@ -98,3 +98,75 @@ test('a recipe is imported from YAML, verifies upstream and is exported again', 
   await expect(exported).toHaveValue(/checksums: "\^SHA256SUMS\$"/);
   await expect(exported).toHaveValue(/architecture: "amd64"\n {4}formats:\n {6}- "alpine"/);
 });
+
+test('a recipe checks a keyless signature and a GitHub attestation', async ({ page }) => {
+  const stamp = Date.now();
+  const repo = `recipe-keyless-${stamp}`;
+  const name = `e2ekeyless${stamp}`;
+  // `{tag}`: the release's tag, at each build.
+  const identity = `https://github.com/example/${repo}/.github/workflows/release.yml@refs/tags/{tag}`;
+  await signIn(page, '/sources');
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('added');
+  await page.getByRole('link', { name: `example/${repo}` }).click();
+  await expect(page.getByTestId('source-title')).toHaveText(`example/${repo}`);
+
+  await page.getByTestId('create-recipe').click();
+  await page.getByTestId('recipe-package-name').locator('input').fill(name);
+  await page.getByTestId('recipe-asset-pattern-0').locator('input').fill('linux_amd64\\.tar\\.gz$');
+  await page.getByTestId('recipe-asset-arch-0').locator('input').fill('amd64');
+  await page.getByTestId('recipe-checksums').locator('input').fill('{asset}.sha256');
+
+  // A bundle without an identity proves nothing: refused before saving.
+  await page.getByTestId('recipe-sigstore-bundle').locator('input').fill('{asset}.sigstore.json');
+  await expect(page.getByTestId('recipe-sigstore-identity')).toContainText('without an identity');
+  await expect(page.getByTestId('save-recipe')).toBeDisabled();
+  await page.getByTestId('recipe-sigstore-identity').locator('input').fill(identity);
+
+  // The attestation: the source's repository by default; the workflow is
+  // required.
+  await page.getByTestId('recipe-attestation').locator('input').check();
+  await expect(page.getByTestId('recipe-attestation-repository').locator('input')).toHaveAttribute('placeholder', `example/${repo}`);
+  await expect(page.getByTestId('recipe-attestation-workflow')).toContainText('Required');
+  await expect(page.getByTestId('save-recipe')).toBeDisabled();
+  await page.getByTestId('recipe-attestation-workflow').locator('input').fill('.github/workflows/release.yml');
+  await page.getByTestId('recipe-attestation-ref').locator('input').fill('refs/tags/{tag}');
+
+  await page.getByTestId('save-recipe').click();
+  await expect(page.getByTestId('snackbar')).toContainText('Recipe saved (revision 1)');
+  await expect(page.getByTestId('recipe-summary')).toContainText(
+    `checksums ({asset}.sha256) + attestation (example/${repo}, release.yml, refs/tags/{tag}) + sigstore (${identity})`
+  );
+
+  // The server keeps both.
+  const sources = (await (await page.request.get('/api/v1/sources')).json()) as { id: string; owner: string; repo: string }[];
+  const id = sources.find((s) => s.repo === repo)!.id;
+  const stored = (await (await page.request.get(`/api/v1/sources/${id}/recipe`)).json()) as { verify: unknown };
+  expect(stored.verify).toEqual({
+    checksums: '{asset}.sha256',
+    sigstore: { bundle: '{asset}.sigstore.json', identity },
+    attestation: { workflow: '.github/workflows/release.yml', ref: 'refs/tags/{tag}' },
+  });
+  // Without a workflow, any workflow on any branch could attest a file:
+  // refused by the server too.
+  const put = (verify: unknown) =>
+    page.request.put(`/api/v1/sources/${id}/recipe`, {
+      headers: { 'X-Forgeshelf-Csrf': '1' },
+      data: { packageName: name, assets: [{ pattern: 'amd64', architecture: 'amd64' }], verify },
+    });
+  const refused = await put({ attestation: {} });
+  expect(refused.status()).toBe(400);
+  expect(await refused.text()).toContain('verify.attestation.workflow is required');
+  const workflowOnly = { attestation: { workflow: '.github/workflows/release.yml' } };
+  const saved = await put(workflowOnly);
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect(((await saved.json()) as { verify: unknown }).verify).toEqual(workflowOnly);
+
+  // Exported again, the attestation keeps its workflow.
+  await page.reload();
+  await page.getByTestId('export-recipe').click();
+  const exported = page.getByTestId('recipe-yaml').filter({ visible: true }).getByTestId('recipe-yaml-text').locator('textarea');
+  await expect(exported).toHaveValue(/verify:\n {2}attestation:\n {4}workflow: "\.github\/workflows\/release\.yml"\n/);
+});

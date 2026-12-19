@@ -81,9 +81,14 @@ const previewed: RecipePreviewResult = {
 };
 
 /** `selects`: real Vuetify selects instead of stubs, for the asset formats. */
-async function mountDialog(recipe: Recipe | null, error: string | null = null, selects = false) {
+async function mountDialog(
+  recipe: Recipe | null,
+  error: string | null = null,
+  selects = false,
+  source: { repository?: string; forgeKind?: 'github' | 'forgejo' | 'gitlab' } = {}
+) {
   const wrapper = mount(RecipeDialog, {
-    props: { modelValue: false, sourceId: 's1', recipe, error, saving: false },
+    props: { modelValue: false, sourceId: 's1', recipe, error, saving: false, ...source },
     global: {
       plugins: [createVuetify(), i18n],
       stubs: selects ? { VDialog: Inline } : { VDialog: Inline, VSelect: Inline },
@@ -156,6 +161,134 @@ describe('RecipeDialog', () => {
       expect(hint).toContain('{stem}.sha256sum');
       expect(hint).toContain('^SHA256SUMS$');
     }
+  });
+
+  it('gives back the keyless and attestation checks, an attestation of only a workflow included', async () => {
+    const keyless: Recipe = {
+      packageName: 'tool',
+      assets: [{ pattern: 'amd64', architecture: 'amd64' }],
+      verify: {
+        checksums: '{asset}.sha256',
+        sigstore: { bundle: '{asset}.sigstore.json', identity: 'jane@example.org', issuer: 'https://accounts.google.com' },
+        attestation: { repository: 'acme/tool', workflow: '.github/workflows/release.yml', ref: 'refs/tags/{tag}' },
+      },
+    };
+    const wrapper = await mountDialog(keyless);
+    expect(wrapper.get<HTMLInputElement>('[data-test="recipe-sigstore-identity"] input').element.value).toBe('jane@example.org');
+    expect(wrapper.get<HTMLInputElement>('[data-test="recipe-attestation-workflow"] input').element.value).toBe('.github/workflows/release.yml');
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    expect(wrapper.emitted('submit')?.[0]).toEqual([keyless]);
+
+    // Only the workflow: by the source's own repository, on any ref.
+    const workflowOnly: Recipe = {
+      packageName: 'tool',
+      assets: keyless.assets,
+      verify: { attestation: { workflow: '.github/workflows/release.yml' } },
+    };
+    const other = await mountDialog(workflowOnly);
+    expect(other.get<HTMLInputElement>('[data-test="recipe-attestation"] input').element.checked).toBe(true);
+    await other.get('[data-test="save-recipe"]').trigger('click');
+    const [sent] = other.emitted('submit')![0] as [Recipe];
+    expect(JSON.parse(JSON.stringify(sent))).toEqual(workflowOnly);
+  });
+
+  it('adds an attestation, the source\'s repository as placeholder, and a keyless signature', async () => {
+    const wrapper = await mountDialog({ packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] }, null, false, {
+      repository: 'acme/tool',
+      forgeKind: 'github',
+    });
+    expect(wrapper.find('[data-test="recipe-attestation-repository"]').exists()).toBe(false);
+    await wrapper.get('[data-test="recipe-attestation"] input').setValue(true);
+    expect(wrapper.get('[data-test="recipe-attestation-repository"] input').attributes('placeholder')).toBe('acme/tool');
+    expect(wrapper.get('[data-test="recipe-sigstore-identity"] input').attributes('placeholder')).toBe(
+      'https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/v1.0.0'
+    );
+    await wrapper.get('[data-test="recipe-attestation-ref"] input').setValue(' refs/heads/main ');
+    // The workflow is required.
+    expect(wrapper.get('[data-test="recipe-attestation-workflow"]').text()).toContain('Required: without it, any workflow');
+    expect(wrapper.get('[data-test="save-recipe"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="recipe-attestation-workflow"] input').setValue(' .github/workflows/release.yml ');
+    await wrapper.get('[data-test="recipe-sigstore-bundle"] input').setValue('{stem}.bundle');
+    await wrapper
+      .get('[data-test="recipe-sigstore-identity"] input')
+      .setValue('https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/{tag}');
+    await wrapper.get('[data-test="save-recipe"]').trigger('click');
+    const [sent] = wrapper.emitted('submit')![0] as [Recipe];
+    expect(JSON.parse(JSON.stringify(sent.verify))).toEqual({
+      sigstore: { bundle: '{stem}.bundle', identity: 'https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/{tag}' },
+      attestation: { workflow: '.github/workflows/release.yml', ref: 'refs/heads/main' },
+    });
+  });
+
+  it('refuses a keyless signature without an identity, and malformed checks', async () => {
+    const wrapper = await mountDialog({ packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] });
+    const save = wrapper.get('[data-test="save-recipe"]');
+    const field = (name: string) => wrapper.get(`[data-test="recipe-${name}"]`);
+
+    await field('sigstore-bundle').get('input').setValue('{asset}.sigstore.json');
+    expect(field('sigstore-identity').text()).toContain('without an identity, a keyless signature proves nothing');
+    expect(save.attributes('disabled')).toBeDefined();
+    await field('sigstore-identity').get('input').setValue('not an identity');
+    expect(field('sigstore-identity').text()).toContain('A URI (https://…) or an email address');
+    // `{tag}` once at most, and no other placeholder.
+    for (const identity of ['https://x.test/{tag}/{tag}', 'https://x.test/{version}', 'https://x.test/{tag', '{tag}']) {
+      await field('sigstore-identity').get('input').setValue(identity);
+      expect(field('sigstore-identity').text(), identity).toContain('at most one {tag}');
+    }
+    // An email needs its issuer, an https:// one.
+    await field('sigstore-identity').get('input').setValue('jane@example.org');
+    expect(field('sigstore-issuer').text()).toContain('Required with an email identity');
+    await field('sigstore-issuer').get('input').setValue('http://accounts.google.com');
+    expect(field('sigstore-issuer').text()).toContain('An https:// URL');
+    await field('sigstore-issuer').get('input').setValue('https://accounts.google.com');
+    expect(save.attributes('disabled')).toBeUndefined();
+    for (const bundle of ['sigstore.json', '{asset}/{stem}.json', 'dir/{asset}.json', '{asset}.sig', '{asset}.tar.gz', '{asset}']) {
+      await field('sigstore-bundle').get('input').setValue(bundle);
+      expect(save.attributes('disabled'), bundle).toBeDefined();
+    }
+    // Emptied: no keyless check, nothing to fix.
+    for (const name of ['sigstore-bundle', 'sigstore-identity', 'sigstore-issuer']) await field(name).get('input').setValue('');
+    expect(save.attributes('disabled')).toBeUndefined();
+
+    await field('attestation').get('input').setValue(true);
+    expect(field('attestation-workflow').text()).toContain('Required: without it, any workflow');
+    expect(save.attributes('disabled')).toBeDefined();
+    const cases = [
+      ['attestation-workflow', 'release.yml', 'A file under .github/workflows/', '.github/workflows/release.yaml'],
+      ['attestation-repository', 'acme', 'owner/repo', 'acme/tool'],
+      ['attestation-ref', 'main', 'A full ref starting with refs/, like refs/tags/{tag}', 'refs/tags/{tag}'],
+    ];
+    for (const [name, bad, message, good] of cases) {
+      await field(name).get('input').setValue(bad);
+      expect(field(name).text()).toContain(message);
+      expect(save.attributes('disabled'), name).toBeDefined();
+      await field(name).get('input').setValue(good);
+      expect(save.attributes('disabled'), name).toBeUndefined();
+    }
+  });
+
+  it('offers attestations only on GitHub, but lets an existing one be turned off', async () => {
+    const plain = { packageName: 'tool', assets: [{ pattern: 'amd64', architecture: 'amd64' }] };
+    const forgejo = await mountDialog(plain, null, false, { forgeKind: 'forgejo' });
+    expect(forgejo.get('[data-test="recipe-attestation"] input').attributes('disabled')).toBeDefined();
+    expect(forgejo.get('[data-test="recipe-attestation"]').text()).toContain('Only for sources on GitHub.');
+    const attested = await mountDialog({ ...plain, verify: { attestation: { workflow: '.github/workflows/release.yml' } } }, null, false, {
+      forgeKind: 'forgejo',
+    });
+    expect(attested.get('[data-test="recipe-attestation"] input').attributes('disabled')).toBeUndefined();
+  });
+
+  it('explains what keyless checks prove, in both languages', () => {
+    for (const locale of ['en', 'fr'] as const) {
+      const tr = (key: string) => i18n.global.t(key, {}, { locale });
+      expect(tr('recipe.sigstoreBundleHint')).toContain('{asset}.sigstore.json');
+      expect(tr('recipe.sigstoreIdentityHint')).toContain('release.yml@refs/tags/{tag}');
+      expect(tr('recipe.attestationRefHint')).toContain('refs/tags/{tag}');
+      expect(tr('recipe.attestationWorkflowHint')).toContain('.github/workflows/release.yml');
+      expect(tr('recipe.verifyError.ref')).toContain('refs/tags/{tag}');
+    }
+    expect(i18n.global.t('recipe.sigstoreHint', {}, { locale: 'en' })).toContain('only the identity proves who signed');
+    expect(i18n.global.t('recipe.attestationHint', {}, { locale: 'en' })).toContain('not that its code is safe');
   });
 
   it('scopes an asset pattern to formats, empty meaning every format', async () => {

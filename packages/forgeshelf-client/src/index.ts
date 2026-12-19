@@ -35,6 +35,8 @@ export type {
   RecipePreviewResult,
   RecipeScript,
   RecipeVerify,
+  RecipeSigstoreCheck,
+  RecipeAttestationCheck,
   RecipeView,
   RecipeWarning,
   BuildState,

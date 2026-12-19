@@ -48,7 +48,25 @@ const RECIPE: Shape = {
   archConflicts: 'strings',
   alpineDepends: 'strings',
   alpineConflicts: 'strings',
-  verify: { shape: { checksums: 'string', minisignKey: 'string', cosignKey: 'string' } },
+  verify: {
+    shape: {
+      checksums: 'string',
+      minisignKey: 'string',
+      cosignKey: 'string',
+      sigstore: {
+        shape: {
+          bundle: { kind: 'string', required: true },
+          identity: { kind: 'string', required: true },
+          issuer: 'string',
+        },
+      },
+      // The workflow is required: any workflow, on any branch, proves
+      // nothing. The repository defaults to the source's.
+      attestation: {
+        shape: { repository: 'string', workflow: { kind: 'string', required: true }, ref: 'string' },
+      },
+    },
+  },
   user: { shape: { name: { kind: 'string', required: true }, home: 'string' } },
   service: {
     shape: {

@@ -293,7 +293,7 @@ function rules(s: Source): { label: string; value: string }[] {
       </v-col>
     </v-row>
 
-    <RecipeCard :source-id="source.id" @notify="notify" />
+    <RecipeCard :source-id="source.id" :repository="`${source.owner}/${source.repo}`" :forge-kind="forge?.kind" @notify="notify" />
 
     <template v-if="ownShelves.length">
       <h2 class="text-h6 mt-6 mb-1">{{ t('shelves.ownRepositories') }}</h2>

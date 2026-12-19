@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { HttpError, type Recipe, type RecipeView } from '@forgeshelf/client';
+import { type ForgeInfo, HttpError, type Recipe, type RecipeVerify, type RecipeView } from '@forgeshelf/client';
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -13,7 +13,13 @@ import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
 import { warningText } from '@/services/recipe';
 
-const props = defineProps<{ sourceId: string }>();
+const props = defineProps<{
+  sourceId: string;
+  /** The source's `owner/repo`, when known. */
+  repository?: string | null;
+  /** The source's forge, when known. */
+  forgeKind?: ForgeInfo['kind'] | null;
+}>();
 const emit = defineEmits<{ notify: [text: string, color?: string] }>();
 const { t, locale } = useI18n();
 
@@ -49,6 +55,13 @@ async function load() {
 }
 onMounted(load);
 
+/** An attestation check in short: who built the file, with what, from where. */
+function attestationSummary(check: RecipeVerify['attestation']): string | null {
+  if (!check) return null;
+  const details = [check.repository || props.repository, check.workflow?.split('/').pop(), check.ref].filter(Boolean);
+  return details.length ? `attestation (${details.join(', ')})` : 'attestation';
+}
+
 /** The summary rows of a stored recipe. */
 const summary = computed(() => {
   const r = recipe.value;
@@ -67,6 +80,8 @@ const summary = computed(() => {
       r.verify.checksums ? t('recipe.verifyChecksums', { pattern: r.verify.checksums }) : null,
       r.verify.minisignKey ? 'minisign' : null,
       r.verify.cosignKey ? 'cosign' : null,
+      attestationSummary(r.verify.attestation),
+      r.verify.sigstore ? `sigstore (${r.verify.sigstore.identity})` : null,
     ].filter((c): c is string => !!c);
     if (checks.length) rows.push({ label: t('recipe.verification'), value: checks.join(' + ') });
   }
@@ -187,6 +202,8 @@ async function remove() {
       :recipe="recipe"
       :error="saveError"
       :saving="saving"
+      :repository="repository"
+      :forge-kind="forgeKind"
       @submit="save"
     />
     <RecipeYamlDialog v-if="recipe" v-model="exporting" mode="export" :recipe="recipe" />

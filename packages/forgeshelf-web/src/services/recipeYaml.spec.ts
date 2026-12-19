@@ -48,6 +48,28 @@ describe('recipe YAML', () => {
     expect(recipeFromYaml(recipeToYaml(full))).toEqual(full);
   });
 
+  it('round-trips the keyless and attestation checks, an attestation of only a workflow included', () => {
+    const recipe: Recipe = {
+      packageName: 'tool',
+      assets: [{ pattern: 'amd64', architecture: 'amd64' }],
+      verify: {
+        checksums: '{asset}.sha256',
+        sigstore: {
+          bundle: '{asset}.sigstore.json',
+          identity: 'https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/{tag}',
+          issuer: 'https://token.actions.githubusercontent.com',
+        },
+        attestation: { repository: 'acme/tool', workflow: '.github/workflows/release.yml', ref: 'refs/tags/{tag}' },
+      },
+    };
+    expect(recipeFromYaml(recipeToYaml(recipe))).toEqual(recipe);
+    const workflowOnly: Recipe = { ...recipe, verify: { attestation: { workflow: '.github/workflows/release.yml' } } };
+    const yaml = recipeToYaml(workflowOnly);
+    expect(yaml).toContain('verify:\n  attestation:\n    workflow: ".github/workflows/release.yml"\n');
+    expect(recipeFromYaml(yaml)).toEqual(workflowOnly);
+    expect(recipeFromYaml(`${yaml}    ref: ~\n`)).toEqual(workflowOnly);
+  });
+
   it('double quotes strings, keeps modes strings and writes a PEM key as a block', () => {
     const yaml = recipeToYaml(full);
     expect(yaml).toContain('packageName: "tool"');
@@ -119,6 +141,24 @@ verify:
     ['packageName: "t"\nassets: []\n__proto__:\n  polluted: true', 'unknownKey', { path: '__proto__' }],
     ['packageName: "t"\nassets: []\nverify:\n  gpgKey: "x"', 'unknownKey', { path: 'verify.gpgKey' }],
     ['packageName: "t"\nassets:\n  - pattern: "a"\n    arch: "amd64"', 'unknownKey', { path: 'assets[0].arch' }],
+    [
+      'packageName: "t"\nassets: []\nverify:\n  sigstore:\n    bundle: "{asset}.sigstore.json"\n    identity: "a@b.c"\n    subject: "x"',
+      'unknownKey',
+      { path: 'verify.sigstore.subject' },
+    ],
+    ['packageName: "t"\nassets: []\nverify:\n  attestation:\n    branch: "main"', 'unknownKey', { path: 'verify.attestation.branch' }],
+    ['packageName: "t"\nassets: []\nverify:\n  sigstore:\n    bundle: "{asset}.sigstore.json"', 'required', { path: 'verify.sigstore.identity' }],
+    ['packageName: "t"\nassets: []\nverify:\n  sigstore:\n    identity: "a@b.c"', 'required', { path: 'verify.sigstore.bundle' }],
+    ['packageName: "t"\nassets: []\nverify:\n  sigstore: "{asset}.sigstore.json"', 'type', { path: 'verify.sigstore', expected: 'mapping' }],
+    [
+      'packageName: "t"\nassets: []\nverify:\n  sigstore:\n    bundle: "{asset}.sigstore.json"\n    identity: ["a@b.c"]',
+      'type',
+      { path: 'verify.sigstore.identity', expected: 'string' },
+    ],
+    ['packageName: "t"\nassets: []\nverify:\n  attestation: true', 'type', { path: 'verify.attestation', expected: 'mapping' }],
+    ['packageName: "t"\nassets: []\nverify:\n  attestation:\n    workflow: "w"\n    ref: 1', 'type', { path: 'verify.attestation.ref', expected: 'string' }],
+    // Without a workflow, any workflow on any branch could attest a file.
+    ['packageName: "t"\nassets: []\nverify:\n  attestation: {}', 'required', { path: 'verify.attestation.workflow' }],
     ['assets: []', 'required', { path: 'packageName' }],
     ['packageName: "t"', 'required', { path: 'assets' }],
     ['packageName: "t"\nassets:\n  - pattern: "a"', 'required', { path: 'assets[0].architecture' }],
