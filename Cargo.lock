@@ -5661,7 +5661,6 @@ dependencies = [
  "pgp",
  "pkcs8 0.11.0",
  "rand 0.10.5",
- "rand 0.8.8",
  "reqwest",
  "rsa 0.10.0",
  "serde_json",
