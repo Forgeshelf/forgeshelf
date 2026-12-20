@@ -51,7 +51,7 @@ impl Signer {
             .build()
             .map_err(|e| SigningError::InvalidKey(e.to_string()))?;
         let secret = params
-            .generate(rand::thread_rng())
+            .generate(&mut rand10::rng())
             .map_err(|e| SigningError::InvalidKey(e.to_string()))?;
         Ok(Self::from_secret(secret))
     }
@@ -115,7 +115,7 @@ impl Signer {
         if let Some(pw) = passphrase.filter(|p| !p.is_empty()) {
             secret
                 .primary_key
-                .set_password(rand::thread_rng(), &Password::from(pw))
+                .set_password(&mut rand10::rng(), &Password::from(pw))
                 .map_err(|e| SigningError::Sign(e.to_string()))?;
         }
         secret
@@ -126,7 +126,7 @@ impl Signer {
     /// A cleartext-signed copy of `text`: apt's `InRelease`.
     pub fn clearsign(&self, text: &str) -> Result<String, SigningError> {
         CleartextSignedMessage::sign(
-            rand::thread_rng(),
+            &mut rand10::rng(),
             text,
             &self.secret.primary_key,
             &Password::empty(),
@@ -139,7 +139,7 @@ impl Signer {
     /// rpm's `repomd.xml.asc`.
     pub fn sign_detached(&self, data: &[u8]) -> Result<String, SigningError> {
         DetachedSignature::sign_binary_data(
-            rand::thread_rng(),
+            &mut rand10::rng(),
             &self.secret.primary_key,
             &Password::empty(),
             HashAlgorithm::Sha512,
@@ -153,7 +153,7 @@ impl Signer {
     pub fn sign_detached_binary(&self, data: &[u8]) -> Result<Vec<u8>, SigningError> {
         use pgp::ser::Serialize;
         DetachedSignature::sign_binary_data(
-            rand::thread_rng(),
+            &mut rand10::rng(),
             &self.secret.primary_key,
             &Password::empty(),
             HashAlgorithm::Sha512,
