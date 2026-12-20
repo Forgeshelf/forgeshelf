@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/Forgeshelf/forgeshelf/compare/v0.5.0...v0.5.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **deps:** Update Rust crate pgp (0.22.1 → 0.23.0) ([3d8957c](https://github.com/Forgeshelf/forgeshelf/commit/3d8957c1d86bd250195480c8432c037ffa97944d))
+* **signing:** pass rand 0.10 generators to pgp 0.23 ([10c5197](https://github.com/Forgeshelf/forgeshelf/commit/10c5197b8f9b50c14103bc2ce8ff78f8f386e496))
+
 ## [0.5.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.4.0...v0.5.0) (2026-12-19)
 
 
