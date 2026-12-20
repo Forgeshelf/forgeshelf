@@ -100,7 +100,7 @@ sigstore-trust-root = { version = "=0.18.0", default-features = false, features 
 # Attestation bundles GitHub offloads to `bundle_url` (snappy raw blocks).
 snap = "1.1.2"
 # OpenPGP signing of repository metadata: pure Rust, no gpg binary.
-pgp = "0.22.0"
+pgp = "0.23.0"
 sha2 = "0.11.3"
 sha1 = "0.11.0"
 hmac = "0.13.0"
