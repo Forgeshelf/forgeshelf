@@ -70,7 +70,7 @@ A shelf can sign with keys of its own instead (see [reference.md](reference.md#s
 
 ## Forges
 
-A source lives on one forge: GitHub, or one listed in `FORGESHELF_FORGES`. Forgejo and Gitea publish no digest of release files: Forgeshelf reads their SHA-256 from the checksum files of the same release (`SHA256SUMS`, `checksums.txt`, `<file>.sha256`…), and serves only the packages listed there. Such a file is as trustworthy as the person publishing the release. A forge's token is sent to its own host only, never to another one (object storage, links).
+A source lives on one forge: GitHub, or one listed in `FORGESHELF_FORGES`. Forgejo and Gitea publish no digest of release files: Forgeshelf reads their SHA-256 from the checksum files of the same release (`SHA256SUMS`, `checksums.txt`, `<file>.sha256`…), and serves only the packages listed there. Such a file is as trustworthy as the person publishing the release. A forge's token is sent to its own address only (same scheme, host and port), never to another one (object storage, links, another port of the forge's host).
 
 GitLab release files are links: their size and SHA-256 come from the generic package registry when a link points at it, else the size from a `HEAD` request and the SHA-256 from a checksum file. GitLab has no prerelease flag: a tag with a pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks a prerelease, and upcoming releases are left out until their date. Projects in subgroups have an owner such as `group/subgroup`.
 

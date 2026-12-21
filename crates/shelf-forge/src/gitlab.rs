@@ -22,6 +22,7 @@ use shelf_core::range::RangeReader;
 
 use crate::checksums;
 use crate::guard::Guard;
+use crate::origin::Origin;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
@@ -36,7 +37,8 @@ pub struct GitLab {
     downloads: Client,
     anonymous: Client,
     base_url: String,
-    host: String,
+    /// Scheme, host and port the token may go to.
+    origin: Origin,
     /// Keeps downloads off internal addresses but the forge's.
     guard: Guard,
     /// Size and SHA-256 of release files, by URL: looked up once.
@@ -123,9 +125,7 @@ impl GitLab {
         guard: Guard,
     ) -> Result<Self, ForgeError> {
         let base_url = base_url.trim_end_matches('/').to_owned();
-        let host = Url::parse(&base_url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
+        let origin = Origin::parse(&base_url)
             .ok_or_else(|| ForgeError::Decode(format!("invalid forge address {base_url}")))?;
         let mut headers = HeaderMap::new();
         if let Some(token) = token.filter(|t| !t.is_empty()) {
@@ -155,7 +155,7 @@ impl GitLab {
             downloads: build(headers, false)?,
             anonymous: build(HeaderMap::new(), false)?,
             base_url,
-            host,
+            origin,
             guard: guard.clone(),
             files: Mutex::default(),
             checksum_files: Mutex::default(),
@@ -196,10 +196,10 @@ impl GitLab {
 
     /// The generic package file a URL of this instance points at.
     fn generic_file(&self, url: &str) -> Option<GenericFile> {
-        let parsed = Url::parse(url).ok()?;
-        if parsed.host_str() != Some(self.host.as_str()) {
+        if !self.serves(url) {
             return None;
         }
+        let parsed = Url::parse(url).ok()?;
         let path = parsed.path();
         let rest = path.split_once("/api/v4/projects/")?.1;
         let (project, rest) = rest.split_once("/packages/generic/")?;
@@ -305,7 +305,7 @@ impl Forge for GitLab {
     }
 
     fn serves(&self, url: &str) -> bool {
-        Url::parse(url).is_ok_and(|u| u.host_str() == Some(self.host.as_str()))
+        self.origin.contains(url)
     }
 
     async fn list_releases(

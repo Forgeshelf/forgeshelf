@@ -13,6 +13,7 @@ use std::sync::Arc;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Url};
 
+use crate::origin::normalize;
 use crate::types::ForgeError;
 
 /// Redirects followed per request, as reqwest's default policy.
@@ -96,13 +97,6 @@ impl Guard {
                 }
             }))
     }
-}
-
-fn normalize(host: &str) -> String {
-    host.trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
 }
 
 struct Resolver {

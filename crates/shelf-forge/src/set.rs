@@ -1,5 +1,5 @@
 //! The configured forges, by id, and the routing of downloads: an asset
-//! URL goes to the forge serving its host, with that forge's credentials;
+//! URL goes to the forge serving its origin, with that forge's credentials;
 //! a URL no forge serves is downloaded anonymously.
 
 use std::sync::Arc;
@@ -64,7 +64,7 @@ impl ForgeSet {
         self.entries[0].client.as_ref()
     }
 
-    /// The forge serving `url`: the first claiming its host, else the
+    /// The forge serving `url`: the first claiming its origin, else the
     /// default one when it does, else none (anonymous).
     fn route(&self, url: &str) -> &dyn Forge {
         self.entries

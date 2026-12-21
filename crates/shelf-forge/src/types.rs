@@ -121,8 +121,8 @@ impl ForgeError {
 pub trait Forge: Send + Sync {
     fn kind(&self) -> ForgeKind;
 
-    /// Whether downloads from `url` belong to this forge (its host), and
-    /// may carry its credentials.
+    /// Whether downloads from `url` belong to this forge (its scheme, host
+    /// and port), and may carry its credentials.
     fn serves(&self, _url: &str) -> bool {
         false
     }

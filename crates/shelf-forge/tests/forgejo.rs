@@ -98,7 +98,9 @@ async fn the_token_only_goes_to_the_forge_host() {
     // Both servers are on 127.0.0.1: tell them apart by host name.
     let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
     // 127.0.0.1 stands for a public host here.
-    let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
+    let guard = shelf_forge::Guard::for_forge(&forge_url)
+        .exempting("127.0.0.1")
+        .exempting("localhost");
     let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
     let read = |d: shelf_forge::Download| async move {
         d.body.map(|c| c.unwrap().to_vec()).concat().await
@@ -117,6 +119,23 @@ async fn the_token_only_goes_to_the_forge_host() {
         .await
         .unwrap();
     assert_eq!(read(foreign).await, b"other bytes");
+    // The forge's host on another port or scheme is another host.
+    let other_port = format!("http://localhost:{}", other.address().port());
+    let https = forge_url.replace("http://", "https://");
+    assert!(!forge.serves(&format!("{other_port}/x")));
+    assert!(!forge.serves(&format!("{https}/x")));
+    let foreign = forge
+        .download(&format!("{other_port}/elsewhere/tool.deb"))
+        .await
+        .unwrap();
+    assert_eq!(read(foreign).await, b"other bytes");
+    let requests = other.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization"))
+    );
     // Without the exemption, that internal host is refused outright.
     let strict = Forgejo::new(&forge_url, Some("s3cret".into())).unwrap();
     assert!(
