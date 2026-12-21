@@ -302,3 +302,50 @@ async fn ranged_reads_keep_the_token_on_the_forge_s_own_origin() {
     assert_eq!(reader.read_at(0, 8).await.unwrap(), data[..8]);
     assert_eq!(reader.read_at(8, 8).await.unwrap(), data[8..16]);
 }
+
+#[tokio::test]
+async fn an_expired_redirect_target_is_resolved_again_without_the_token() {
+    let forge = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    let base = forge.uri().replace("127.0.0.1", "localhost");
+    let data: Vec<u8> = (0..=255).collect();
+    Mock::given(path("/g/p/-/releases/v1/downloads/x.deb"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/x.deb", elsewhere.uri())),
+        )
+        .expect(2)
+        .mount(&forge)
+        .await;
+    let served = data.clone();
+    Mock::given(path("/x.deb"))
+        .respond_with(move |req: &Request| partial(&served, req))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&elsewhere)
+        .await;
+    Mock::given(path("/x.deb"))
+        .respond_with(ResponseTemplate::new(404))
+        .up_to_n_times(1)
+        .with_priority(2)
+        .mount(&elsewhere)
+        .await;
+    let served = data.clone();
+    Mock::given(path("/x.deb"))
+        .respond_with(move |req: &Request| partial(&served, req))
+        .with_priority(3)
+        .mount(&elsewhere)
+        .await;
+    let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
+    let reader = gitlab.range_reader(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"));
+    assert_eq!(reader.read_at(0, 8).await.unwrap(), data[..8]);
+    assert_eq!(reader.read_at(8, 8).await.unwrap(), data[8..16]);
+    let requests = elsewhere.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization"))
+    );
+}
