@@ -40,7 +40,7 @@ Shelf            = a published repository of one format
 - **Source**: a repository on a forge, the formats to publish, and filters: include or exclude regexes on asset names, architectures, the N latest releases, prereleases or not.
 - **Shelf**: what clients see. Each format has a `default` shelf (`/apt`, `/rpm`, `/fdroid/repo`, …) gathering every source of that format; more shelves can be created (`/s/{shelf}/{format}`), and each source also gets its own (`/gh/{owner}/{repo}/{format}`).
 - **Visibility**: a shelf is `public` (anonymous access) or `private`. Clients authenticate with HTTP Basic and a **read token** as the password. A source only appears in the shelves that contain it: indexes never depend on who asks.
-- **Lazy cache**: a binary is downloaded at the **first client request**, streamed to the client while it is written to the cache, then checked against the digest. Later requests are served from the cache, and an eviction policy (maximum size, least recently used first, or idle days) empties it.
+- **Lazy cache**: a binary is downloaded at the **first client request**, streamed to the client while it is written to the cache, then checked against the digest. The last byte of a response waits for that check: a file whose digest does not match never reaches a client whole, and its response ends on an error. Later requests are served from the cache, and an eviction policy (maximum size, least recently used first, or idle days) empties it.
 
 ## Components
 

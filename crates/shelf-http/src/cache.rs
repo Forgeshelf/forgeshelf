@@ -58,6 +58,8 @@ pub enum CacheError {
     Spool(#[from] std::io::Error),
     #[error("built packages: {0}")]
     Build(String),
+    #[error("the forge announces {announced} bytes, {expected} expected")]
+    Size { announced: u64, expected: u64 },
 }
 
 /// How far a download got.
@@ -255,7 +257,7 @@ impl PackageCache {
         };
         Ok(Served {
             size: asset.size,
-            body: follow(inflight, asset.size, range.clone()).await?,
+            body: follow(inflight, range.clone()).await?,
             range,
             hit: false,
             cached_at: None,
@@ -324,6 +326,14 @@ impl PackageCache {
 
         let opened = async {
             let download = self.forge.download(&asset.download_url).await?;
+            if let Some(length) = download.content_length
+                && length != asset.size
+            {
+                return Err(CacheError::Size {
+                    announced: length,
+                    expected: asset.size,
+                });
+            }
             let key = package_key(&asset.sha256);
             let writer = self.store.writer(&key).await?;
             Ok::<_, CacheError>((spool, download, key, writer))
@@ -371,12 +381,10 @@ type FollowState = (
 );
 
 /// A client's view of a download: the spool from its start, then as it
-/// grows; it ends on an error unless the download was verified.
-async fn follow(
-    inflight: Arc<Inflight>,
-    size: u64,
-    range: std::ops::Range<u64>,
-) -> Result<Body, CacheError> {
+/// grows. The last byte of the range waits for the download to be
+/// verified: a client never gets a complete body the digest does not vouch
+/// for, and a download that fails ends the body on an error.
+async fn follow(inflight: Arc<Inflight>, range: std::ops::Range<u64>) -> Result<Body, CacheError> {
     let file = tokio::fs::File::open(&inflight.path).await?;
     let progress = inflight.progress.clone();
     let end = range.end;
@@ -385,8 +393,12 @@ async fn follow(
         let (inflight, mut progress, mut file, read) = state?;
         loop {
             let current = progress.borrow_and_update().clone();
-            // The bytes of the range already in the spool.
-            let available = current.written.min(end);
+            let verified = matches!(current.done, Some(Ok(())));
+            let available = if verified {
+                current.written.min(end)
+            } else {
+                current.written.min(end.saturating_sub(1))
+            };
             if read < available {
                 let want = usize::try_from(available - read)
                     .unwrap_or(CHUNK)
@@ -406,13 +418,10 @@ async fn follow(
                     Err(e) => (Err(e), None),
                 });
             }
-            if read == end && end < size {
-                // A range before the end of the file: complete once its own
-                // bytes arrived. Clients verify the whole file anyway.
+            if read >= end {
                 return None;
             }
             match current.done {
-                Some(Ok(())) if read == size => return None,
                 Some(Ok(())) => {
                     return Some((Err(std::io::Error::other("download ended early")), None));
                 }

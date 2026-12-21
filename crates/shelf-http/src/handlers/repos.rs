@@ -603,6 +603,7 @@ fn cache_error(e: CacheError) -> ApiError {
         CacheError::Forge(e) => {
             ApiError::BadGateway(format!("the forge could not provide the file: {e}"))
         }
+        e @ CacheError::Size { .. } => ApiError::BadGateway(e.to_string()),
         other => ApiError::Internal(other.to_string()),
     }
 }

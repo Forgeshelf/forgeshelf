@@ -258,6 +258,53 @@ async fn followers_of_a_corrupt_download_all_fail() {
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
 
+/// A download the digest does not vouch for: everything but the last
+/// byte of the range, then an error, whole file or range alike.
+#[actix_web::test]
+async fn an_unverified_download_never_completes_a_body() {
+    let forged = "f".repeat(64);
+    let repo = repo_with(&forged).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let cache = common::test_cache(&repo, forge.clone());
+    let asset = repo
+        .find_asset_by_sha256(PackageFormat::Deb, &forged)
+        .await
+        .unwrap()
+        .unwrap();
+
+    for range in [0..25_000, 0..24_999, 100..200] {
+        let served = cache.serve_range(&asset, range.clone()).await.unwrap();
+        let items: Vec<_> = served.body.collect().await;
+        let (last, bytes) = items.split_last().unwrap();
+        assert!(last.is_err(), "{range:?} ends on an error");
+        let received: usize = bytes.iter().map(|c| c.as_ref().unwrap().len()).sum();
+        assert!(
+            received < range.end as usize - range.start as usize,
+            "{range:?}"
+        );
+    }
+    assert!(repo.find_cache_entry(&forged).await.unwrap().is_none());
+}
+
+#[actix_web::test]
+async fn a_download_of_another_size_is_refused_before_any_byte() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package()[..20_000].to_vec());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 502);
+    assert_eq!(forge.downloads(), 1);
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
 #[actix_web::test]
 async fn head_requests_never_download() {
     let digest = sha(&package());
