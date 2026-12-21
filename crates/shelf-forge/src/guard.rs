@@ -5,7 +5,9 @@
 //! the server fetch `http://169.254.169.254/` or a service of its own
 //! network. Hosts resolving to loopback, private, link-local or otherwise
 //! internal addresses are refused, at every redirect too. The forge's own
-//! host is exempt, for forges on the local network.
+//! address (scheme, host and port) is exempt, for forges on the local
+//! network; its host on another port or scheme is refused outright, since
+//! name resolution cannot tell ports apart.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -13,16 +15,17 @@ use std::sync::Arc;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Url};
 
-use crate::origin::normalize;
+use crate::origin::{Origin, normalize};
 use crate::types::ForgeError;
 
 /// Redirects followed per request, as reqwest's default policy.
 const MAX_REDIRECTS: usize = 10;
 
-/// The hosts exempt from the check: those of the forge itself.
+/// What is exempt from the check: the forge's origin, and whole hosts.
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
-    exempt: Arc<[String]>,
+    origins: Arc<[Origin]>,
+    hosts: Arc<[String]>,
 }
 
 impl Guard {
@@ -31,41 +34,49 @@ impl Guard {
         Self::default()
     }
 
-    /// Exempts the host of `base_url`, the forge's address.
+    /// Exempts `base_url`'s origin, the forge's address.
     pub fn for_forge(base_url: &str) -> Self {
         Self {
-            exempt: Url::parse(base_url)
-                .ok()
-                .and_then(|u| u.host_str().map(normalize))
-                .into_iter()
-                .collect(),
+            origins: Origin::parse(base_url).into_iter().collect(),
+            hosts: Arc::default(),
         }
     }
 
-    /// Exempts `host` as well.
+    /// Exempts `host` as well, on any port.
     #[must_use]
     pub fn exempting(self, host: &str) -> Self {
-        let mut exempt = self.exempt.to_vec();
-        exempt.push(normalize(host));
+        let mut hosts = self.hosts.to_vec();
+        hosts.push(normalize(host));
         Self {
-            exempt: exempt.into(),
+            hosts: hosts.into(),
+            ..self
         }
     }
 
-    fn is_exempt(&self, host: &str) -> bool {
+    /// Whether the resolver may return internal addresses for `host`.
+    fn resolves_internal(&self, host: &str) -> bool {
         let host = normalize(host);
-        self.exempt.contains(&host)
+        self.hosts.contains(&host) || self.origins.iter().any(|o| o.host() == host)
     }
 
-    /// Whether `url` names an internal address itself: such hosts skip the
-    /// resolver, so they are checked here.
+    fn is_exempt(&self, url: &Url) -> bool {
+        url.host_str()
+            .is_some_and(|h| self.hosts.contains(&normalize(h)))
+            || Origin::of(url).is_some_and(|o| self.origins.contains(&o))
+    }
+
+    /// Whether `url` names an internal address itself (such hosts skip the
+    /// resolver), or a host exempt at resolution on an origin that is not.
     fn blocked(&self, url: &Url) -> bool {
         let Some(host) = url.host_str() else {
             return false;
         };
+        if self.is_exempt(url) {
+            return false;
+        }
         match normalize(host).parse::<IpAddr>() {
-            Ok(ip) => is_internal(ip) && !self.is_exempt(host),
-            Err(_) => false,
+            Ok(ip) => is_internal(ip),
+            Err(_) => self.resolves_internal(host),
         }
     }
 
@@ -106,7 +117,7 @@ struct Resolver {
 impl Resolve for Resolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
-        let exempt = self.guard.is_exempt(&host);
+        let exempt = self.guard.resolves_internal(&host);
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
@@ -204,6 +215,20 @@ mod tests {
         let forge = Guard::for_forge("http://127.0.0.1:3000");
         assert!(forge.check("http://127.0.0.1:3000/attachments/x").is_ok());
         assert!(forge.check("http://127.0.0.2/x").is_err());
+        assert!(forge.check("http://127.0.0.1:6379/x").is_err());
+        assert!(forge.check("https://127.0.0.1:3000/x").is_err());
+    }
+
+    #[test]
+    fn the_forge_s_host_name_is_exempt_on_its_own_origin_only() {
+        let forge = Guard::for_forge("https://git.lan");
+        assert!(forge.check("https://git.lan/a/b").is_ok());
+        assert!(forge.check("https://git.lan:443/a/b").is_ok());
+        assert!(forge.check("https://git.lan:6379/x").is_err());
+        assert!(forge.check("http://git.lan/x").is_err());
+        assert!(forge.check("https://example.org:8443/x").is_ok());
+        let any_port = Guard::strict().exempting("git.lan");
+        assert!(any_port.check("http://git.lan:6379/x").is_ok());
     }
 
     #[tokio::test]
@@ -222,6 +247,19 @@ mod tests {
         let client = Guard::for_forge(&server.uri()).client().build().unwrap();
         let err = client
             .get(format!("{}/asset", server.uri()))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_redirect(), "{err}");
+        // So does the forge's own host on another port.
+        Mock::given(path("/port"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("Location", "http://127.0.0.1:1/secret"),
+            )
+            .mount(&server)
+            .await;
+        let err = client
+            .get(format!("{}/port", server.uri()))
             .send()
             .await
             .unwrap_err();

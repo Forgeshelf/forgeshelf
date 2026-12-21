@@ -263,4 +263,4 @@ Monitoring: the backend serves `GET /metrics` in the Prometheus text format. It 
 - `GET /api/v1/forges` lists the configured forges, GitHub first: `id`, `name`, `kind` (`github`, `forgejo`, `gitlab`) and `webUrl`.
 - `POST /api/v1/sources` takes `forge` (a name, GitHub by default); a source keeps its forge.
 - `GET /api/v1/forge/repositories` and `/api/v1/forge/preview` take `forge` too.
-- Downloads never reach internal addresses (loopback, private, link-local such as `169.254.169.254`, unique local IPv6…), whether a release link points there, a redirect leads there, or a host name resolves there. The forge's own host is exempt, so a forge on the local network works.
+- Downloads never reach internal addresses (loopback, private, link-local such as `169.254.169.254`, unique local IPv6…), whether a release link points there, a redirect leads there, or a host name resolves there. The forge's own address (same scheme, host and port) is exempt, so a forge on the local network works; another port or scheme of its host is refused, so object storage on the forge's host must use the forge's own port.

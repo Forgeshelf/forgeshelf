@@ -22,6 +22,10 @@ impl Origin {
         })
     }
 
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
     /// Whether `url` is on this origin.
     pub(crate) fn contains(&self, url: &str) -> bool {
         Self::parse(url).as_ref() == Some(self)
