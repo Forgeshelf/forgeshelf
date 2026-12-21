@@ -9,6 +9,7 @@ use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
 use crate::guard::Guard;
+use crate::origin::Origin;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
@@ -114,17 +115,17 @@ impl Forge for GitHub {
         ForgeKind::Github
     }
 
-    /// The API host, and `github.com` (downloads) for the public API.
+    /// The API's origin, and `https://github.com` (downloads) for the
+    /// public API.
     fn serves(&self, url: &str) -> bool {
-        let host = |u: &str| {
-            reqwest::Url::parse(u)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-        };
-        let (Some(url_host), Some(api_host)) = (host(url), host(&self.base_url)) else {
+        let Some(api) = Origin::parse(&self.base_url) else {
             return false;
         };
-        url_host == api_host || (api_host == "api.github.com" && url_host == "github.com")
+        api.contains(url)
+            || (api == Origin::parse("https://api.github.com").expect("valid origin")
+                && Origin::parse("https://github.com")
+                    .expect("valid origin")
+                    .contains(url))
     }
 
     async fn list_releases(

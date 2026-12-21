@@ -9,6 +9,7 @@ mod forgejo;
 mod github;
 mod gitlab;
 mod guard;
+mod origin;
 mod private;
 mod range;
 mod set;

@@ -497,3 +497,21 @@ async fn attestation_lookups_fail_cleanly() {
     let err = gh.attestations(&repo, &big).await.unwrap_err();
     assert!(err.to_string().contains("too large"), "{err}");
 }
+
+#[test]
+fn only_the_api_and_github_com_origins_are_served() {
+    let public = GitHub::new("https://api.github.com", None).unwrap();
+    assert!(public.serves("https://github.com/o/r/releases/download/v1/x.deb"));
+    assert!(public.serves("https://api.github.com/repos/o/r"));
+    for other in [
+        "http://github.com/o/r/releases/download/v1/x.deb",
+        "https://github.com:8443/o/r/releases/download/v1/x.deb",
+        "https://objects.githubusercontent.com/x",
+    ] {
+        assert!(!public.serves(other), "{other}");
+    }
+    let enterprise = GitHub::new("https://ghe.example/api/v3", None).unwrap();
+    assert!(enterprise.serves("https://ghe.example/o/r/releases/download/v1/x.deb"));
+    assert!(!enterprise.serves("https://ghe.example:444/o/r/releases/download/v1/x.deb"));
+    assert!(!enterprise.serves("https://github.com/o/r/releases/download/v1/x.deb"));
+}

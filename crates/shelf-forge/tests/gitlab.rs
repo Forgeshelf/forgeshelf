@@ -114,6 +114,13 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
     }
     assert!(forge.serves(&generic));
     assert!(!forge.serves(&external));
+    let port = server.address().port();
+    for elsewhere in [
+        format!("http://localhost:{}/x.deb", other.address().port()),
+        format!("https://localhost:{port}/x.deb"),
+    ] {
+        assert!(!forge.serves(&elsewhere), "{elsewhere}");
+    }
 }
 
 #[tokio::test]
