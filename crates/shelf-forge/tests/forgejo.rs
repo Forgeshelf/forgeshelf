@@ -247,3 +247,40 @@ async fn oversized_checksum_files_are_ignored_even_without_a_length() {
         "the file is over the limit"
     );
 }
+
+#[tokio::test]
+async fn ranged_reads_never_send_the_token_to_the_attachment_storage() {
+    let forge_server = MockServer::start().await;
+    let storage = MockServer::start().await;
+    let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
+    Mock::given(path("/attachments/abc"))
+        .and(header("authorization", "token s3cret"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/bucket/abc", storage.uri())),
+        )
+        .expect(1)
+        .mount(&forge_server)
+        .await;
+    Mock::given(path("/bucket/abc"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("content-range", "bytes 0-3/4")
+                .set_body_bytes(b"data".to_vec()),
+        )
+        .mount(&storage)
+        .await;
+    let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
+    let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
+    let reader = forge.range_reader(&format!("{forge_url}/attachments/abc"));
+    for _ in 0..3 {
+        assert_eq!(reader.read_at(0, 4).await.unwrap(), b"data");
+    }
+    let requests = storage.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization"))
+    );
+}

@@ -8,6 +8,7 @@ use reqwest::{Client, StatusCode};
 use shelf_core::range::{RangeError, RangeReader};
 
 use crate::guard::Guard;
+use crate::origin::Origin;
 
 /// Reads byte ranges of a downloadable asset over HTTP.
 ///
@@ -16,9 +17,13 @@ use crate::guard::Guard;
 /// sends the next ranges there directly; when that URL has expired, it goes
 /// through the download URL again. Servers that ignore `Range` and send the
 /// whole file are handled too: the body is read only up to the bytes asked
-/// for.
+/// for. A forge's credentials go only to URLs on its origin: never to the
+/// URL a redirect landed on elsewhere, on that read or the next ones.
 pub struct HttpRangeReader {
+    /// Never carries credentials.
     client: Client,
+    /// Carries the forge's credentials, for URLs on its origin only.
+    credentials: Option<(Client, Origin)>,
     /// Refuses URLs naming an internal address.
     guard: Guard,
     url: String,
@@ -36,6 +41,7 @@ impl HttpRangeReader {
     pub fn new(client: Client, guard: Guard, url: impl Into<String>) -> Self {
         Self {
             client,
+            credentials: None,
             guard,
             url: url.into(),
             resolved: Mutex::new(None),
@@ -48,6 +54,20 @@ impl HttpRangeReader {
     pub fn with_fallback(mut self, fallback: Arc<dyn Fallback>) -> Self {
         self.fallback = Some(fallback);
         self
+    }
+
+    /// Sends `client`'s credentials to URLs on `origin`.
+    #[must_use]
+    pub(crate) fn with_credentials(mut self, client: Client, origin: Origin) -> Self {
+        self.credentials = Some((client, origin));
+        self
+    }
+
+    fn client_for(&self, url: &str) -> &Client {
+        match &self.credentials {
+            Some((client, origin)) if origin.contains(url) => client,
+            _ => &self.client,
+        }
     }
 
     fn resolved(&self) -> Option<String> {
@@ -64,7 +84,7 @@ impl HttpRangeReader {
             .map_err(|e| RangeError::Protocol(e.to_string()))?;
         let last = offset.saturating_add(len - 1);
         let mut resp = self
-            .client
+            .client_for(url)
             .get(url)
             .header(RANGE, format!("bytes={offset}-{last}"))
             // A compressed body would make the byte offsets meaningless.
