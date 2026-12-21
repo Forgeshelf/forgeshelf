@@ -222,3 +222,83 @@ async fn the_token_never_follows_a_redirect_to_another_host() {
     let bytes = download.body.map(|c| c.unwrap().to_vec()).concat().await;
     assert_eq!(bytes, b"package");
 }
+
+fn partial(data: &[u8], req: &Request) -> ResponseTemplate {
+    let range = req.headers["range"].to_str().unwrap();
+    let (start, end) = range
+        .strip_prefix("bytes=")
+        .and_then(|r| r.split_once('-'))
+        .unwrap();
+    let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+    let end = end.min(data.len() - 1);
+    ResponseTemplate::new(206)
+        .insert_header(
+            "content-range",
+            format!("bytes {start}-{end}/{}", data.len()),
+        )
+        .set_body_bytes(data[start..=end].to_vec())
+}
+
+#[tokio::test]
+async fn ranged_reads_never_send_the_token_to_where_a_redirect_landed() {
+    let forge = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    let base = forge.uri().replace("127.0.0.1", "localhost");
+    let data: Vec<u8> = (0..=255).collect();
+    // A release link's direct URL redirects to the link's own URL.
+    Mock::given(path("/g/p/-/releases/v1/downloads/x.deb"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/x.deb", elsewhere.uri())),
+        )
+        .expect(1)
+        .mount(&forge)
+        .await;
+    let served = data.clone();
+    Mock::given(path("/x.deb"))
+        .respond_with(move |req: &Request| partial(&served, req))
+        .mount(&elsewhere)
+        .await;
+    let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
+    let reader = gitlab.range_reader(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"));
+    for (offset, len) in [(0, 16), (16, 32), (100, 50)] {
+        assert_eq!(
+            reader.read_at(offset, len).await.unwrap(),
+            data[offset as usize..(offset + len) as usize]
+        );
+    }
+    let requests = elsewhere.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3, "the redirect target is cached");
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization")),
+        "token sent to the redirect target"
+    );
+}
+
+#[tokio::test]
+async fn ranged_reads_keep_the_token_on_the_forge_s_own_origin() {
+    let forge = MockServer::start().await;
+    let base = forge.uri().replace("127.0.0.1", "localhost");
+    let data: Vec<u8> = (0..=255).collect();
+    Mock::given(path("/g/p/-/releases/v1/downloads/x.deb"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", format!("{base}/storage/x.deb")),
+        )
+        .expect(1)
+        .mount(&forge)
+        .await;
+    let served = data.clone();
+    Mock::given(path("/storage/x.deb"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(move |req: &Request| partial(&served, req))
+        .expect(2)
+        .mount(&forge)
+        .await;
+    let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
+    let reader = gitlab.range_reader(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"));
+    assert_eq!(reader.read_at(0, 8).await.unwrap(), data[..8]);
+    assert_eq!(reader.read_at(8, 8).await.unwrap(), data[8..16]);
+}

@@ -2,8 +2,9 @@
 //!
 //! Neither publishes a digest of release attachments: SHA-256 come from
 //! the checksum files of the release (`checksums`). The token, when set,
-//! goes only to the forge's own host; reqwest drops it on a redirect to
-//! another host (object storage).
+//! goes only to the forge's own origin: reqwest drops it on a redirect to
+//! another host (object storage), and ranged reads never send it to the
+//! URL such a redirect landed on.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -31,7 +32,7 @@ const MAX_RELEASES: usize = 1000;
 pub struct Forgejo {
     /// API calls: with the token, when set.
     api: Client,
-    /// Downloads from the forge's host: with the token, no overall timeout.
+    /// Downloads from the forge's origin: with the token, no overall timeout.
     downloads: Client,
     /// Downloads from any other host: never with the token.
     anonymous: Client,
@@ -275,11 +276,10 @@ impl Forge for Forgejo {
     }
 
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        Box::new(HttpRangeReader::new(
-            self.client_for(download_url).clone(),
-            self.guard.clone(),
-            download_url,
-        ))
+        Box::new(
+            HttpRangeReader::new(self.anonymous.clone(), self.guard.clone(), download_url)
+                .with_credentials(self.downloads.clone(), self.origin.clone()),
+        )
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {

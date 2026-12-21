@@ -4,8 +4,9 @@
 //! package registry when a link points at it; otherwise the size comes
 //! from a `HEAD` request and the SHA-256 from the checksum files of the
 //! release. The token goes as `Authorization: Bearer`, which never
-//! follows a redirect to another host. GitLab has no prerelease flag: a tag with a semver pre-release
-//! part (`v2.0.0-rc.1`, `1.0-beta`) marks one. Upcoming releases (dated in
+//! follows a redirect to another host; ranged reads never send it to the
+//! URL such a redirect landed on either. GitLab has no prerelease flag: a
+//! tag with a semver pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks one. Upcoming releases (dated in
 //! the future) are left out, like drafts. Projects in subgroups have an
 //! owner such as `group/subgroup`.
 
@@ -404,11 +405,10 @@ impl Forge for GitLab {
     }
 
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        Box::new(HttpRangeReader::new(
-            self.client_for(download_url).clone(),
-            self.guard.clone(),
-            download_url,
-        ))
+        Box::new(
+            HttpRangeReader::new(self.anonymous.clone(), self.guard.clone(), download_url)
+                .with_credentials(self.downloads.clone(), self.origin.clone()),
+        )
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
