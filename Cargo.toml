@@ -61,7 +61,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 wiremock = "0.6.5"
 # Package parsing: pure Rust decompressors, no system library.
 flate2 = "1.1.11"
-lzma-rust2 = { version = "0.26.0", default-features = false, features = [
+lzma-rust2 = { version = "0.27.0", default-features = false, features = [
   "std",
   "xz",
 ] }
