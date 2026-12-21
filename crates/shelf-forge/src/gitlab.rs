@@ -6,9 +6,9 @@
 //! release. The token goes as `Authorization: Bearer`, which never
 //! follows a redirect to another host; ranged reads never send it to the
 //! URL such a redirect landed on either. GitLab has no prerelease flag: a
-//! tag with a semver pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks one. Upcoming releases (dated in
-//! the future) are left out, like drafts. Projects in subgroups have an
-//! owner such as `group/subgroup`.
+//! tag with a semver pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks
+//! one. Upcoming releases (dated in the future) are left out, like drafts.
+//! Projects in subgroups have an owner such as `group/subgroup`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
