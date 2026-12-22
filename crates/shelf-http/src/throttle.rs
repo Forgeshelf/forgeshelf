@@ -41,6 +41,8 @@ const MAX_KNOWN_PER_ACCOUNT: usize = 8;
 /// Accounts with vouched addresses; only real sign-ins add one, so this is
 /// far above any instance's accounts.
 const MAX_KNOWN_ACCOUNTS: usize = 50_000;
+/// Names remembered per directory entry, for an unlock to clear them too.
+const MAX_ALIASES_PER_ENTRY: usize = 8;
 
 pub struct LoginThrottle {
     state: Mutex<State>,
@@ -64,6 +66,9 @@ struct State {
     /// Per account key, the addresses that signed in to it and when, oldest
     /// first.
     known: HashMap<String, Vec<(String, Instant)>>,
+    /// Per directory subject, the names lately typed to reach it, oldest
+    /// first.
+    aliases: HashMap<String, Vec<String>>,
 }
 
 /// The failures counted on one key, and the limit it is first checked
@@ -145,7 +150,13 @@ impl LoginThrottle {
     /// `check` for the directory entry with this subject, once the typed
     /// name has passed its own: names that reach the same entry (`uid`,
     /// `mail`…) share its limits.
-    pub fn check_directory(&self, subject: &str, address: &str) -> Result<(), Duration> {
+    pub fn check_directory(
+        &self,
+        subject: &str,
+        name: &str,
+        address: &str,
+    ) -> Result<(), Duration> {
+        self.lock().alias(subject, name, self.max_known_accounts);
         self.check_at(Who::Directory(subject), address, Instant::now())
     }
 
@@ -158,17 +169,20 @@ impl LoginThrottle {
     }
 
     /// Forgets the failures on the account, and on its directory entry if
-    /// it has one, from every address: an administrator lets the owner back
-    /// in. The addresses keep their own failures.
+    /// it has one along with the other names lately typed to reach it, from
+    /// every address: an administrator lets the owner back in. The
+    /// addresses keep their own failures.
     pub fn unlock(&self, account: &str, directory_subject: Option<&str>) {
         let mut state = self.lock();
-        let whos = [
-            Some(Who::Name(account)),
-            directory_subject.map(Who::Directory),
-        ];
+        let aliases = directory_subject
+            .and_then(|s| state.aliases.get(s))
+            .cloned()
+            .unwrap_or_default();
+        let mut whos = vec![Who::Name(account)];
+        whos.extend(directory_subject.map(Who::Directory));
+        whos.extend(aliases.iter().map(|name| Who::Name(name)));
         let owners: Vec<_> = whos
             .into_iter()
-            .flatten()
             .map(|who| {
                 let (prefix, id) = who.pair_owner();
                 (who.key(), prefix, id)
@@ -287,6 +301,24 @@ impl LoginThrottle {
 }
 
 impl State {
+    fn alias(&mut self, subject: &str, name: &str, max_entries: usize) {
+        let name = normalize(name);
+        if !self.aliases.contains_key(subject)
+            && self.aliases.len() >= max_entries
+            && let Some(any) = self.aliases.keys().next().cloned()
+        {
+            self.aliases.remove(&any);
+        }
+        let names = self.aliases.entry(subject.to_owned()).or_default();
+        if names.contains(&name) {
+            return;
+        }
+        if names.len() >= MAX_ALIASES_PER_ENTRY {
+            names.remove(0);
+        }
+        names.push(name);
+    }
+
     fn is_known(&self, account: &str, address: &str, now: Instant) -> bool {
         self.known.get(account).is_some_and(|list| {
             list.iter()
@@ -764,6 +796,21 @@ mod tests {
                 .map(|c| c.times.len()),
             Some(3)
         );
+    }
+
+    #[test]
+    fn unlocking_a_directory_entry_clears_the_names_that_reached_it() {
+        let t = LoginThrottle::default();
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            assert!(t.check("carol@example.org", "10.0.0.1").is_ok());
+            assert!(
+                t.check_directory("s-1", "Carol@example.org", "10.0.0.1")
+                    .is_ok()
+            );
+        }
+        assert!(t.check("carol@example.org", "10.0.0.1").is_err());
+        t.unlock("carol", Some("s-1"));
+        assert!(t.check("carol@example.org", "10.0.0.1").is_ok());
     }
 
     #[test]

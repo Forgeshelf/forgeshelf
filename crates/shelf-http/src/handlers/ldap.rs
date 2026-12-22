@@ -40,7 +40,7 @@ pub async fn sign_in(
         return Ok(None);
     };
     let subject = candidate.identity.subject.clone();
-    if let Err(wait) = throttle.check_directory(&subject, address) {
+    if let Err(wait) = throttle.check_directory(&subject, username, address) {
         return Err(ApiError::TooManyRequests(
             "too many failed sign-in attempts, retry later".into(),
             wait.as_secs(),

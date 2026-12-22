@@ -360,11 +360,15 @@ async fn unlocking_clears_the_directory_entry_and_needs_the_csrf_header() {
     for i in 0..PER_ACCOUNT_MAX {
         assert!(
             throttle
-                .check_directory("s-1", &format!("198.51.100.{i}"))
+                .check_directory("s-1", "carol", &format!("198.51.100.{i}"))
                 .is_ok()
         );
     }
-    assert!(throttle.check_directory("s-1", "203.0.113.1").is_err());
+    assert!(
+        throttle
+            .check_directory("s-1", "carol", "203.0.113.1")
+            .is_err()
+    );
 
     let cookie = session_cookie(&test::call_service(&app, login("root", common::PASSWORD)).await);
     let unlock = |id: uuid::Uuid, csrf: bool| {
@@ -378,10 +382,18 @@ async fn unlocking_clears_the_directory_entry_and_needs_the_csrf_header() {
     };
     let status = async |req| test::call_service(&app, req).await.status();
     assert_eq!(status(unlock(carol.id, false)).await, 403);
-    assert!(throttle.check_directory("s-1", "203.0.113.1").is_err());
+    assert!(
+        throttle
+            .check_directory("s-1", "carol", "203.0.113.1")
+            .is_err()
+    );
     assert_eq!(status(unlock(uuid::Uuid::now_v7(), true)).await, 404);
     assert_eq!(status(unlock(carol.id, true)).await, 204);
-    assert!(throttle.check_directory("s-1", "203.0.113.1").is_ok());
+    assert!(
+        throttle
+            .check_directory("s-1", "carol", "203.0.113.1")
+            .is_ok()
+    );
 }
 
 #[actix_web::test]
