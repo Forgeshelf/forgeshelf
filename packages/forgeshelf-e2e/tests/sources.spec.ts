@@ -213,3 +213,38 @@ test('the source of a private repository stays out of the shared repositories', 
   expect(apt).toBeDefined();
   expect(apt!.sources.map((s) => s.repo)).not.toContain(repo);
 });
+
+test('the source of a repository the forge reports public joins the shared repositories', async ({ page }) => {
+  const repo = `public-${Date.now()}`;
+  await page.route('**/api/v1/forge/preview?*', (route) =>
+    route.fulfill({
+      json: {
+        tag: 'v1.0.0',
+        name: null,
+        prerelease: false,
+        publishedAt: new Date().toISOString(),
+        assets: [{ name: 'tool_1_amd64.deb', size: 10, format: 'deb', verifiable: true }],
+        private: false,
+      },
+    })
+  );
+  await signIn(page, '/sources');
+  await page.getByTestId('add-source').click();
+  const privateSwitch = page.getByTestId('source-private-switch').locator('input');
+  await expect(privateSwitch).toBeChecked();
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
+  await expect(page.getByTestId('preview')).toContainText('Latest release v1.0.0');
+  await expect(privateSwitch).not.toBeChecked();
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`example/${repo} added`);
+  const row = page.getByRole('row', { name: new RegExp(`example/${repo}`) });
+  await expect(row.getByTestId('source-private')).toHaveCount(0);
+
+  const shelves = (await (await page.request.get('/api/v1/shelves')).json()) as {
+    format: string;
+    slug: string;
+    sources: { repo: string }[];
+  }[];
+  const apt = shelves.find((s) => s.format === 'apt' && s.slug === 'default');
+  expect(apt!.sources.map((s) => s.repo)).toContain(repo);
+});

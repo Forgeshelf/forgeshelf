@@ -227,7 +227,11 @@ watch(
     preview.value = null;
     previewState.value = 'idle';
     // A new source stays private until the forge reports its repository public.
-    if (!props.source && !privateTouched.value) isPrivate.value = true;
+    if (!props.source) {
+      // A repository made public by hand does not make the next one public.
+      if (privateTouched.value && !isPrivate.value) privateTouched.value = false;
+      if (!privateTouched.value) isPrivate.value = true;
+    }
     if (!target) return;
     previewTimer = setTimeout(async () => {
       previewState.value = 'loading';

@@ -317,6 +317,7 @@ async fn private_repositories_make_private_sources_unless_told_otherwise() {
         ("open", false),
         ("tool", false),
         ("open2", false),
+        ("open3", false),
     ]
     .map(|(name, private)| shelf_forge::RepoSummary {
         owner: "acme".into(),
@@ -355,7 +356,7 @@ async fn private_repositories_make_private_sources_unless_told_otherwise() {
     );
     assert_eq!(create("acme", "other", Some(true)).await["private"], true);
 
-    // Pointed at the private repository, a public source turns private.
+    // Moved, a public source follows the forge's answer for the new repository.
     let open = create("acme", "tool", None).await;
     let uri = format!("/api/v1/sources/{}", open["id"].as_str().unwrap());
     let resp = test::call_service(
@@ -400,6 +401,29 @@ async fn private_repositories_make_private_sources_unless_told_otherwise() {
         test::read_body_json::<Value, _>(resp).await["private"],
         true,
         "left out, it stays"
+    );
+    let put = |uri: String, repo: &str| {
+        let app = &app;
+        let token = token.clone();
+        let body = json!({"owner": "acme", "repo": repo, "formats": ["deb"]});
+        async move {
+            let resp =
+                test::call_service(app, req(Method::PUT, &uri, Some(&token), Some(body))).await;
+            assert_eq!(resp.status(), 200);
+            test::read_body_json::<Value, _>(resp).await["private"].clone()
+        }
+    };
+    assert_eq!(
+        put(uri.clone(), "open3").await,
+        true,
+        "a private source moved to a public repository stays private"
+    );
+    let public = create("acme", "pub", Some(false)).await;
+    let public_uri = format!("/api/v1/sources/{}", public["id"].as_str().unwrap());
+    assert_eq!(
+        put(public_uri, "nowhere").await,
+        true,
+        "moved to a repository the forge cannot tell about"
     );
 }
 

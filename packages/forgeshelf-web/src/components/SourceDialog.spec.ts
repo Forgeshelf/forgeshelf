@@ -217,14 +217,16 @@ describe('SourceDialog', () => {
     await wrapper.get('form').trigger('submit');
     expect(submitted(wrapper)).toMatchObject({ owner: 'acme', repo: 'secret', private: true });
 
-    // Turned off by hand, the forge does not turn it back on.
+    // Turned off by hand, it stays off for this repository only.
     await wrapper.get('[data-test="source-private-switch"] input').setValue(false);
+    await wrapper.get('form').trigger('submit');
     await wrapper.get('[data-test="repository"] input').setValue('acme/secret2');
     await vi.advanceTimersByTimeAsync(400);
     await flushPromises();
     await wrapper.get('form').trigger('submit');
     const events = wrapper.emitted('submit') as unknown as [SourceInput][];
-    expect(events[1][0]).toMatchObject({ repo: 'secret2', private: false });
+    expect(events[1][0]).toMatchObject({ repo: 'secret', private: false });
+    expect(events[2][0]).toMatchObject({ repo: 'secret2', private: true });
   });
 
   it('makes public only the source of a repository the forge reports public', async () => {

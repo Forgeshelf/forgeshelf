@@ -252,6 +252,7 @@ pub async fn update(
     }
     input.private = match private {
         Some(private) => private,
+        None if existing.private => true,
         None if moved => match forges.get(existing.forge_id) {
             Some(forge) => {
                 forge_says_private(forge.client.as_ref(), &input.owner, &input.repo).await
