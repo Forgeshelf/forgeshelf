@@ -206,19 +206,26 @@ impl LoginThrottle {
         address: &str,
         now: Instant,
     ) -> Result<(), Duration> {
+        let account = who.key();
+        let known = state.is_known(&account, address, now);
         let mut wait = Duration::ZERO;
         let mut failed_here = Duration::ZERO;
         for (i, net) in networks(address).iter().enumerate() {
+            // The /48 only weighs on addresses the account does not know:
+            // its neighbours cannot lock the owner out of their own /64.
+            let around = i > 0;
+            if known && around {
+                continue;
+            }
             let pair = who.pair(net);
             wait = wait.max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
             if let Who::Name(_) = who {
-                let limit = if i == 0 { PER_ADDRESS } else { PER_NETWORK };
+                let limit = if around { PER_NETWORK } else { PER_ADDRESS };
                 wait = wait.max(state.wait(&address_key(net), limit, now));
             }
             failed_here = failed_here.max(state.wait(&pair, 1, now));
         }
-        let account = who.key();
-        if !state.is_known(&account, address, now) {
+        if !known {
             let hard = state.wait(&account, PER_ACCOUNT_MAX, now);
             let soft = state.wait(&account, PER_ACCOUNT, now).min(failed_here);
             wait = wait.max(hard).max(soft);
@@ -551,6 +558,27 @@ mod tests {
         );
         t.record_success_at("admin", "2001:db8:1:1::/64", now);
         assert!(t.lock().failures.is_empty());
+    }
+
+    #[test]
+    fn neighbours_in_the_48_do_not_lock_a_known_64_out() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        t.record_success_at("admin", "2001:db8:1:1::/64", now);
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            t.record_failure_at("admin", "2001:db8:1:2::/64", now);
+        }
+        for i in 0..PER_NETWORK {
+            t.record_failure_at(
+                &format!("user{i}"),
+                &format!("2001:db8:1:{:x}::/64", 0x100 + i),
+                now,
+            );
+        }
+        assert!(t.peek_at("admin", "2001:db8:1:1::/64", now).is_ok());
+        // Not for an address it does not know, nor for another account.
+        assert!(t.peek_at("admin", "2001:db8:1:3::/64", now).is_err());
+        assert!(t.peek_at("bob", "2001:db8:1:1::/64", now).is_err());
     }
 
     #[test]
