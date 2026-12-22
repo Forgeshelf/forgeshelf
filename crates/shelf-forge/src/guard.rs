@@ -6,8 +6,10 @@
 //! network. Hosts resolving to loopback, private, link-local or otherwise
 //! internal addresses are refused, at every redirect too. The forge's own
 //! address (scheme, host and port) is exempt, for forges on the local
-//! network; its host on another port or scheme is refused outright, since
-//! name resolution cannot tell ports apart.
+//! network. Name resolution cannot tell ports apart, so clients guarded for
+//! the forge refuse its host on another port or scheme outright; requests
+//! elsewhere go through `without_forge`, whose resolver judges that host on
+//! the addresses it resolves to.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -42,6 +44,14 @@ impl Guard {
         }
     }
 
+    /// The same exemptions but the forge's own: for requests away from it.
+    pub(crate) fn without_forge(&self) -> Self {
+        Self {
+            origins: Arc::default(),
+            hosts: self.hosts.clone(),
+        }
+    }
+
     /// Exempts `host` as well, on any port.
     #[must_use]
     pub fn exempting(self, host: &str) -> Self {
@@ -65,28 +75,29 @@ impl Guard {
             || Origin::of(url).is_some_and(|o| self.origins.contains(&o))
     }
 
-    /// Whether `url` names an internal address itself (such hosts skip the
-    /// resolver), or a host exempt at resolution on an origin that is not.
-    fn blocked(&self, url: &Url) -> bool {
-        let Some(host) = url.host_str() else {
-            return false;
-        };
+    /// Why `url` is refused: it names an internal address itself (such
+    /// hosts skip the resolver), or a host exempt at resolution on an
+    /// origin that is not.
+    fn refusal(&self, url: &Url) -> Option<&'static str> {
+        let host = url.host_str()?;
         if self.is_exempt(url) {
-            return false;
+            return None;
         }
         match normalize(host).parse::<IpAddr>() {
-            Ok(ip) => is_internal(ip),
-            Err(_) => self.resolves_internal(host),
+            Ok(ip) => is_internal(ip).then_some("an internal address"),
+            Err(_) => self
+                .resolves_internal(host)
+                .then_some("the forge's host on another port or scheme"),
         }
     }
 
     /// Refuses `url` when it names an internal address.
     pub fn check(&self, url: &str) -> Result<(), ForgeError> {
-        match Url::parse(url) {
-            Ok(u) if self.blocked(&u) => Err(ForgeError::Network(
-                "refusing to download from an internal address".into(),
-            )),
-            _ => Ok(()),
+        match Url::parse(url).ok().and_then(|u| self.refusal(&u)) {
+            Some(reason) => Err(ForgeError::Network(format!(
+                "refusing to download from {reason}"
+            ))),
+            None => Ok(()),
         }
     }
 
@@ -101,8 +112,8 @@ impl Guard {
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() >= MAX_REDIRECTS {
                     attempt.error("too many redirects")
-                } else if guard.blocked(attempt.url()) {
-                    attempt.error("redirect to an internal address")
+                } else if let Some(reason) = guard.refusal(attempt.url()) {
+                    attempt.error(format!("redirect to {reason}"))
                 } else {
                     attempt.follow()
                 }
@@ -235,6 +246,12 @@ mod tests {
         assert!(forge.check("http://git.lan/x").is_err());
         assert!(forge.check("https://git.lan./x").is_err());
         assert!(forge.check("https://example.org:8443/x").is_ok());
+        let elsewhere = forge.without_forge();
+        assert!(elsewhere.check("https://git.lan:6379/x").is_ok());
+        assert!(elsewhere.check("http://git.lan/x").is_ok());
+        assert!(elsewhere.check("http://10.0.0.1/x").is_err());
+        let err = forge.check("https://git.lan:6379/x").unwrap_err();
+        assert!(err.to_string().contains("another port"), "{err}");
         let any_port = Guard::strict().exempting("git.lan");
         assert!(any_port.check("http://git.lan:6379/x").is_ok());
     }

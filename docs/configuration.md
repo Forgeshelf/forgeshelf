@@ -12,7 +12,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_ADMIN_PASSWORD` | *(unset)* | Password of that first administrator; nothing is created without it |
 | `FORGESHELF_GITHUB_TOKEN` | *(unset)* | GitHub token: 5000 API requests per hour instead of 60, and private repositories |
 | `FORGESHELF_FORGES` | `codeberg,gitlab` | Forges besides GitHub, comma-separated names; empty for none. `codeberg` and `gitlab` (gitlab.com) need nothing more |
-| `FORGESHELF_FORGE_<NAME>_KIND`, `_URL`, `_TOKEN` | *(per name)* | For each other forge: `forgejo`, `gitea` or `gitlab`, its web address as the forge serves it, scheme and port included (`https://git.example.org`, not an `http://` address redirecting there), and an optional token (private repositories). `<NAME>` is the name in capitals, dashes as underscores |
+| `FORGESHELF_FORGE_<NAME>_KIND`, `_URL`, `_TOKEN` | *(per name)* | For each other forge: `forgejo`, `gitea` or `gitlab`, its web address as the forge serves it, scheme and port included (`https://git.example.org`, not an `http://` address redirecting there: the forge's redirects to another port or scheme of its host are refused), and an optional token (private repositories). `<NAME>` is the name in capitals, dashes as underscores |
 | `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
 | `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
