@@ -18,12 +18,18 @@ use crate::cache::{CacheError, PackageCache};
 pub struct JanitorSummary {
     pub evicted_files: u64,
     pub evicted_bytes: u64,
+    /// Blobs of downloads cut short, deleted.
+    pub orphans: u64,
     pub snapshots: PruneSummary,
     /// Finished tasks older than `TASK_RETENTION_DAYS`, deleted.
     pub tasks: u64,
     /// Built packages deleted.
     pub built: u64,
 }
+
+/// A blob no cache entry names is an orphan once this old: a download in
+/// flight in another process sharing the store is younger.
+pub const ORPHAN_AGE_HOURS: i64 = 24;
 
 /// Days the task history is kept.
 pub const TASK_RETENTION_DAYS: i64 = 7;
@@ -62,6 +68,10 @@ impl Janitor {
     /// publication: a blob an ongoing publication reuses must not go.
     pub async fn run(&self, now: DateTime<Utc>) -> Result<JanitorSummary, CacheError> {
         let (evicted_files, evicted_bytes) = self.cache.evict(&self.policy, now).await?;
+        let orphans = self
+            .cache
+            .sweep(now - chrono::Duration::hours(ORPHAN_AGE_HOURS))
+            .await?;
         let snapshots = self.snapshots.prune_snapshots(KEPT_SNAPSHOTS).await?;
         // After the snapshots: those just pruned no longer hold anything.
         let built = match &self.builder {
@@ -87,6 +97,7 @@ impl Janitor {
         Ok(JanitorSummary {
             evicted_files,
             evicted_bytes,
+            orphans,
             snapshots,
             tasks,
             built,

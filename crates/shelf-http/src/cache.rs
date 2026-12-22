@@ -84,6 +84,8 @@ struct Progress {
 struct Inflight {
     path: PathBuf,
     progress: watch::Receiver<Progress>,
+    /// The blob it writes.
+    blob: String,
 }
 
 impl Inflight {
@@ -235,6 +237,50 @@ impl PackageCache {
             bytes += entry.size;
         }
         Ok((files, bytes))
+    }
+
+    /// Deletes the package blobs no cache entry names and no download in
+    /// flight writes, last written before `before`: those of downloads cut
+    /// short by a restart, which nothing else would ever remove. Returns
+    /// how many.
+    pub async fn sweep(&self, before: chrono::DateTime<Utc>) -> Result<u64, CacheError> {
+        let blobs = self.store.list("packages/").await?;
+        let indexed: std::collections::HashSet<String> = self
+            .index
+            .list_cache_entries()
+            .await?
+            .into_iter()
+            .map(|e| e.storage_key)
+            .collect();
+        let before = std::time::SystemTime::from(before);
+        let mut removed = 0;
+        for (key, modified) in blobs {
+            if indexed.contains(&key) || modified.is_some_and(|m| m >= before) {
+                continue;
+            }
+            let writing = self
+                .inflight
+                .lock()
+                .expect("inflight lock")
+                .values()
+                .any(|i| i.blob == key);
+            // Committed since the listing, maybe: the index decides.
+            if writing || self.committed(&key).await? {
+                continue;
+            }
+            self.store.delete(&key).await?;
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
+    async fn committed(&self, key: &str) -> Result<bool, CacheError> {
+        Ok(self
+            .index
+            .list_cache_entries()
+            .await?
+            .iter()
+            .any(|e| e.storage_key == key))
     }
 
     /// Whether the storage answers (readiness probe).
@@ -402,6 +448,7 @@ impl PackageCache {
             let inflight = Arc::new(Inflight {
                 path: path.clone(),
                 progress,
+                blob: blob.clone(),
             });
             map.insert(key.clone(), inflight.clone());
             (inflight, tokio::fs::File::from_std(spool))

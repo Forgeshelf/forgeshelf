@@ -439,6 +439,121 @@ async fn concurrent_copies_of_a_file_cache_one() {
     );
     assert_eq!(store.size(&entry.storage_key).await.unwrap(), Some(25_000));
     assert_eq!(forge.downloads(), 2);
+    assert_eq!(
+        blobs(&store).await,
+        [entry.storage_key],
+        "the other one removed"
+    );
+}
+
+async fn blobs(store: &shelf_storage::BlobStore) -> Vec<String> {
+    let mut keys: Vec<_> = store
+        .list("packages/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// A download that fails verification leaves no blob behind.
+#[actix_web::test]
+async fn a_corrupt_download_leaves_no_blob() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let mut corrupt = package();
+    corrupt[1234] ^= 0xff;
+    forge.serve(URL, corrupt);
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache =
+        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let items: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    assert!(items.iter().any(Result::is_err));
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(blobs(&store).await.is_empty());
+}
+
+/// Blobs of downloads cut short by a restart: deleted by the janitor's
+/// sweep, unlike the cached file and a download in flight.
+#[actix_web::test]
+async fn unfinished_downloads_are_swept() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store.clone(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let asset = stored(&repo, &digest).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    let entry = wait_for_entry(&repo, &digest).await;
+    let stray = format!("packages/{}/{digest}-cut-short", &digest[..2]);
+    let mut writer = store.writer(&stray).await.unwrap();
+    writer
+        .write(bytes::Bytes::from_static(b"partial"))
+        .await
+        .unwrap();
+    writer.finish().await.unwrap();
+
+    let removed = cache
+        .sweep(Utc::now() + chrono::Duration::seconds(5))
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert_eq!(blobs(&store).await, [entry.storage_key]);
+}
+
+/// A blob written after the cut-off may be a download in flight in
+/// another process sharing the store: kept.
+#[actix_web::test]
+async fn young_blobs_are_not_swept() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let root = std::env::temp_dir().join(format!("forgeshelf-sweep-{}", uuid::Uuid::now_v7()));
+    let store =
+        shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Fs { root: root.clone() })
+            .unwrap();
+    let cache = shelf_http::cache::PackageCache::new(
+        store.clone(),
+        Arc::new(common::FileForge::default()),
+        Arc::new(repo.clone()),
+    );
+    let stray = format!("packages/{}/{digest}-elsewhere", &digest[..2]);
+    let mut writer = store.writer(&stray).await.unwrap();
+    writer
+        .write(bytes::Bytes::from_static(b"partial"))
+        .await
+        .unwrap();
+    writer.finish().await.unwrap();
+    let young = cache.sweep(Utc::now() - chrono::Duration::hours(1)).await;
+    let old = cache.sweep(Utc::now() + chrono::Duration::seconds(5)).await;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(young.unwrap(), 0);
+    assert_eq!(old.unwrap(), 1);
 }
 
 #[actix_web::test]
