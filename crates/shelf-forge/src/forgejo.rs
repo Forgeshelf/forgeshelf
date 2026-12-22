@@ -98,15 +98,24 @@ struct ApiRepo {
 
 #[derive(Deserialize)]
 struct ApiVisibility {
-    #[serde(default)]
-    private: bool,
+    private: Option<bool>,
     #[serde(default)]
     internal: bool,
+    owner: Option<ApiOwner>,
 }
 
 #[derive(Deserialize)]
 struct ApiOwner {
     login: String,
+    /// `public`, `limited` or `private`: a public repository of a limited
+    /// or private owner is not readable anonymously.
+    visibility: Option<String>,
+}
+
+impl ApiOwner {
+    fn public(&self) -> Option<bool> {
+        self.visibility.as_deref().map(|v| v == "public")
+    }
 }
 
 impl Forgejo {
@@ -348,7 +357,12 @@ impl Forge for Forgejo {
             self.base_url, repo.owner, repo.repo
         );
         let found: ApiVisibility = self.get_json(&url).await?;
-        Ok(Some(found.private || found.internal))
+        Ok(match found.private {
+            None => None,
+            Some(true) => Some(true),
+            Some(false) if found.internal => Some(true),
+            Some(false) => found.owner.and_then(|o| o.public()).map(|public| !public),
+        })
     }
 
     async fn search_repositories(
@@ -383,11 +397,11 @@ impl Forge for Forgejo {
             .into_iter()
             .filter(|r| owner.is_none_or(|o| r.owner.login.eq_ignore_ascii_case(o)))
             .map(|r| RepoSummary {
+                private: r.private || r.internal || r.owner.public() != Some(true),
                 owner: r.owner.login,
                 repo: r.name,
                 description: r.description.filter(|d| !d.trim().is_empty()),
                 stars: r.stars_count,
-                private: r.private || r.internal,
             })
             .collect())
     }

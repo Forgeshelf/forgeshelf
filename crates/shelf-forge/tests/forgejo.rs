@@ -249,14 +249,16 @@ async fn repositories_are_searched_and_filtered_by_owner() {
     Mock::given(path("/api/v1/repos/search"))
         .and(query_param("q", "tool"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true, "data": [
-            {"name": "tool", "owner": {"login": "acme"}, "description": "A tool", "stars_count": 12, "private": false},
-            {"name": "tool", "owner": {"login": "other"}, "description": "", "stars_count": 1, "private": false, "internal": true},
+            {"name": "tool", "owner": {"login": "acme", "visibility": "public"}, "description": "A tool", "stars_count": 12, "private": false},
+            {"name": "tool", "owner": {"login": "other", "visibility": "public"}, "description": "", "stars_count": 1, "private": false, "internal": true},
+            {"name": "tool", "owner": {"login": "third", "visibility": "limited"}, "description": "", "stars_count": 0, "private": false},
         ]})))
         .mount(&server)
         .await;
     let forge = Forgejo::new(&server.uri(), None).unwrap();
     let all = forge.search_repositories("tool", 8).await.unwrap();
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.len(), 3);
+    assert!(all[2].private, "a limited owner hides its repositories");
     assert_eq!(all[1].description, None);
     assert!(
         !all[0].private && all[1].private,
@@ -267,26 +269,54 @@ async fn repositories_are_searched_and_filtered_by_owner() {
 }
 
 #[tokio::test]
-async fn private_and_internal_repositories_are_private() {
+async fn repositories_not_readable_anonymously_are_private() {
     let server = MockServer::start().await;
-    for (repo, private, internal) in [
-        ("open", false, false),
-        ("secret", true, false),
-        ("staff", false, true),
+    let public = json!({"login": "acme", "visibility": "public"});
+    for (repo, body) in [
+        (
+            "open",
+            json!({"name": "open", "private": false, "internal": false, "owner": public}),
+        ),
+        (
+            "secret",
+            json!({"name": "secret", "private": true, "owner": public}),
+        ),
+        (
+            "staff",
+            json!({"name": "staff", "private": false, "internal": true, "owner": public}),
+        ),
+        (
+            "limited",
+            json!({"name": "limited", "private": false, "owner": {"login": "acme", "visibility": "limited"}}),
+        ),
+        (
+            "hidden-org",
+            json!({"name": "hidden-org", "private": false, "owner": {"login": "acme", "visibility": "private"}}),
+        ),
+        (
+            "no-owner-visibility",
+            json!({"name": "x", "private": false, "owner": {"login": "acme"}}),
+        ),
+        ("no-private", json!({"name": "x", "owner": public})),
     ] {
         Mock::given(path(format!("/api/v1/repos/acme/{repo}")))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"name": repo, "private": private, "internal": internal})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .mount(&server)
             .await;
     }
     let forge = Forgejo::new(&server.uri(), None).unwrap();
-    for (repo, expected) in [("open", false), ("secret", true), ("staff", true)] {
+    for (repo, expected) in [
+        ("open", Some(false)),
+        ("secret", Some(true)),
+        ("staff", Some(true)),
+        ("limited", Some(true)),
+        ("hidden-org", Some(true)),
+        ("no-owner-visibility", None),
+        ("no-private", None),
+    ] {
         assert_eq!(
             forge.is_private(&RepoRef::new("acme", repo)).await.unwrap(),
-            Some(expected),
+            expected,
             "{repo}"
         );
     }
