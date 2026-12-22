@@ -497,7 +497,9 @@ impl PackageCache {
         // A blob per download: a concurrent one never touches it.
         let blob = format!("{}-{}", package_key(&asset.sha256), uuid::Uuid::now_v7());
         let (progress_tx, progress) = watch::channel(Progress::default());
-        // The spool exists before others can join: they open it at once.
+        // The spool exists before others can join: they open it at once. A
+        // request going away during the creation may leave it, empty: the
+        // spool directory is the instance's own, removed with it.
         let spool = tokio::fs::File::create(&path).await?;
         let registered = {
             let mut map = lock(&self.inflight);
