@@ -90,6 +90,16 @@ impl Who<'_> {
         }
     }
 
+    fn owns_pair(self, key: &str) -> bool {
+        let (prefix, id) = match self {
+            Who::Name(name) => ("account-address:", normalize(name)),
+            Who::Directory(subject) => ("directory-address:", subject.to_owned()),
+        };
+        key.strip_prefix(prefix)
+            .and_then(|rest| rest.split_once(' '))
+            .is_some_and(|(_, owner)| owner == id)
+    }
+
     /// What one attempt counts against. The address itself only for the
     /// name: a directory check follows the name's, already counted.
     fn attempt_keys(self, address: &str) -> Vec<String> {
@@ -139,6 +149,21 @@ impl LoginThrottle {
 
     pub fn record_directory_success(&self, subject: &str, address: &str) {
         self.succeed(Who::Directory(subject), address, Instant::now());
+    }
+
+    /// Forgets the failures on the account, and on its directory entry if
+    /// it has one, from every address: an administrator lets the owner back
+    /// in. The addresses keep their own failures.
+    pub fn unlock(&self, account: &str, directory_subject: Option<&str>) {
+        let mut state = self.lock();
+        let whos = [
+            Some(Who::Name(account)),
+            directory_subject.map(Who::Directory),
+        ];
+        for who in whos.into_iter().flatten() {
+            let key = who.key();
+            state.failures.retain(|k, _| *k != key && !who.owns_pair(k));
+        }
     }
 
     /// `Err(wait)` when the address sent too many wrong API tokens lately.
@@ -624,6 +649,32 @@ mod tests {
         t.succeed(Who::Directory("s-1"), "10.0.0.1", now);
         t.succeed(Who::Name("alice"), "10.0.0.1", now);
         assert!(t.lock().failures.is_empty());
+    }
+
+    #[test]
+    fn unlocking_lets_every_address_try_again() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        fail_from_many(&t, "admin", PER_ACCOUNT_MAX, now);
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            t.record_failure_at("admin", "10.0.0.1", now);
+            t.record_failure_at("admin x", "10.0.0.1", now);
+        }
+        assert!(t.check_at(Who::Directory("s-1"), "10.0.0.1", now).is_ok());
+        t.unlock("ADMIN", Some("s-1"));
+        assert!(t.peek_at("admin", "10.0.0.1", now).is_ok());
+        assert!(t.peek_at("admin", "10.0.0.2", now).is_ok());
+        let state = t.lock();
+        assert!(!state.failures.contains_key("directory:s-1"));
+        assert!(
+            state
+                .failures
+                .contains_key("account-address:10.0.0.1 admin x")
+        );
+        assert_eq!(
+            state.failures["address:10.0.0.1"].len(),
+            2 * PER_ACCOUNT_ADDRESS
+        );
     }
 
     #[test]

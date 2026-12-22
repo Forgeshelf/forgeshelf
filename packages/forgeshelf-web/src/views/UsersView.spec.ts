@@ -146,6 +146,16 @@ describe('UsersView', () => {
     expect(update).toHaveBeenCalledWith('carol', { displayName: 'CAROL', role: 'user', disabled: false, rolePinned: true });
   });
 
+  it('clears the failed sign-ins of an account', async () => {
+    const unlock = vi.spyOn(client, 'unlockUser').mockResolvedValue();
+    const wrapper = await mountView([user('bob')]);
+    expect(wrapper.find('[data-test="unlock-user"]').exists()).toBe(false);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="unlock-user"]').trigger('click');
+    await flushPromises();
+    expect(unlock).toHaveBeenCalledWith('bob');
+  });
+
   it('shows the provider of an account and links or unlinks an identity', async () => {
     const link = vi
       .spyOn(client, 'linkIdentity')

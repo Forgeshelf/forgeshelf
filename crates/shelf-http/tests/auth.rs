@@ -295,6 +295,37 @@ async fn overlong_user_names_are_refused_without_being_counted() {
 }
 
 #[actix_web::test]
+async fn an_administrator_unlocks_an_account_kept_out_by_others() {
+    use shelf_http::throttle::PER_ACCOUNT_MAX;
+    let repo = common::repo().await;
+    let root = common::token(&common::create_user(&repo, "root", Role::Admin).await);
+    let alice = common::create_user(&repo, "alice", Role::User).await;
+    let bob = common::token(&common::create_user(&repo, "bob", Role::User).await);
+    let app = common::app(repo).await;
+    let status = async |req| test::call_service(&app, req).await.status();
+    for i in 0..PER_ACCOUNT_MAX {
+        let address = format!("198.51.100.{i}");
+        assert_eq!(status(login_from("alice", "wrong", &address)).await, 401);
+    }
+    assert_eq!(
+        status(login_from("alice", common::PASSWORD, "203.0.113.1")).await,
+        429
+    );
+    let unlock = |token: &str| {
+        test::TestRequest::post()
+            .uri(&format!("/api/v1/users/{}/unlock", alice.id))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request()
+    };
+    assert_eq!(status(unlock(&bob)).await, 403);
+    assert_eq!(status(unlock(&root)).await, 204);
+    assert_eq!(
+        status(login_from("alice", common::PASSWORD, "203.0.113.1")).await,
+        200
+    );
+}
+
+#[actix_web::test]
 async fn me_lists_the_permissions_of_the_user() {
     use shelf_core::access::{Object, Subject};
     use shelf_core::model::GrantLevel;

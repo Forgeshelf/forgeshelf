@@ -58,3 +58,21 @@ test('an administrator links an account to an identity provider subject', async 
   await expect(page.getByTestId('link-identity')).toBeVisible();
   await expect(row.getByTestId('user-provider')).toHaveCount(0);
 });
+
+test('an administrator clears the failed sign-ins of an account', async ({ page }) => {
+  const username = `locked-${Date.now()}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Users' }).click();
+  await page.getByTestId('create-user').click();
+  const first = page.getByTestId('user-username').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(username);
+  await page.getByTestId('user-password').getByLabel('Password').fill('e2e password');
+  await page.getByTestId('save-user').click();
+  const row = page.getByTestId(`user-${username}`);
+  await expect(row).toBeVisible();
+
+  await row.getByTestId('edit-user').click();
+  await page.getByTestId('unlock-user').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Failed sign-ins of “${username}” cleared.`);
+});

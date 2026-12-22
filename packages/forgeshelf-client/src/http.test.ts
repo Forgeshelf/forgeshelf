@@ -365,12 +365,14 @@ describe('ForgeshelfClient', () => {
     await client.authProviders();
     await client.linkIdentity('u1', 'oidc', 'sub-1');
     await client.unlinkIdentity('u1');
+    await client.unlockUser('u1');
     const calls = fetchImpl.mock.calls.map((c) => [c[0], c[1].method ?? 'GET', c[1].body]);
     expect(calls).toEqual([
       ['/api/v1/auth/session', 'GET', undefined],
       ['/api/v1/auth/providers', 'GET', undefined],
       ['/api/v1/users/u1/identity', 'PUT', JSON.stringify({ provider: 'oidc', subject: 'sub-1' })],
       ['/api/v1/users/u1/identity', 'DELETE', undefined],
+      ['/api/v1/users/u1/unlock', 'POST', undefined],
     ]);
   });
 

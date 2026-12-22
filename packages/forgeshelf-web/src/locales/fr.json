@@ -384,7 +384,11 @@
     "linked": "« {name} » lié à {provider}.",
     "unlinked": "« {name} » délié.",
     "linkedTo": "Lié à {provider} : {subject}",
-    "noPasswordUnlink": "Définissez un mot de passe avant de délier : sinon personne ne pourrait plus se connecter."
+    "noPasswordUnlink": "Définissez un mot de passe avant de délier : sinon personne ne pourrait plus se connecter.",
+    "signIn": "Connexion",
+    "unlockHint": "Les échecs de connexion d’autres personnes peuvent bloquer le titulaire jusqu’à 15 minutes. Les effacer laisse de nouveau essayer toutes les adresses.",
+    "unlock": "Effacer les échecs de connexion",
+    "unlocked": "Échecs de connexion de « {name} » effacés."
   },
   "groupRules": {
     "title": "Règles de groupes",
