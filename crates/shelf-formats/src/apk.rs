@@ -5,6 +5,7 @@
 //!
 //! A few requests of a few kilobytes each, whatever the size of the APK.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
@@ -310,8 +311,9 @@ async fn signer<R: RangeReader + ?Sized>(
     while at + 12 <= pairs.len() {
         let len = usize::try_from(u64_at(pairs, at)?)
             .map_err(|_| FormatError::invalid("bad signing block pair"))?;
-        let value = pairs
-            .get(at + 8..at + 8 + len)
+        let value = (at + 8)
+            .checked_add(len)
+            .and_then(|end| pairs.get(at + 8..end))
             .ok_or_else(|| FormatError::invalid("truncated signing block pair"))?;
         let id = u32_at(value, 0)?;
         if SCHEME_IDS.contains(&id) {
@@ -373,86 +375,209 @@ const TYPE_STRING: u8 = 0x03;
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
 
-#[derive(Debug)]
+/// Bytes of text one parse may decode: string pool offsets are free, so
+/// every entry can point at the same large string.
+const MAX_DECODED_TEXT: usize = 16 * 1024 * 1024;
+const MAX_XML_DEPTH: usize = 256;
+/// The manifest fields read sit at most this deep (`manifest/application`).
+const READ_DEPTH: usize = 2;
+const MIN_ATTRIBUTE_SIZE: usize = 20;
+
+#[derive(Debug, Clone, Copy)]
 enum Value {
-    Text(String),
+    /// A string pool index.
+    Text(u32),
     Int(u32),
     Reference(u32),
     Other,
 }
 
 struct Attribute {
-    name: String,
+    name: u32,
     resource_id: Option<u32>,
     value: Value,
 }
 
-fn string_pool(chunk: &[u8]) -> Result<Vec<String>, FormatError> {
-    let count = u32_at(chunk, 8)? as usize;
-    let flags = u32_at(chunk, 16)?;
-    let strings_start = u32_at(chunk, 20)? as usize;
-    let header_size = usize::from(u16_at(chunk, 2)?);
-    if count > 1_000_000 {
-        return Err(FormatError::invalid("string pool too large"));
-    }
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let offset = strings_start + u32_at(chunk, header_size + 4 * i)? as usize;
-        out.push(if flags & UTF8_FLAG != 0 {
-            utf8_string(chunk, offset)?
-        } else {
-            utf16_string(chunk, offset)?
-        });
-    }
-    Ok(out)
+/// A string pool decoded on demand, against a budget shared by one parse.
+struct StringPool<'a> {
+    chunk: &'a [u8],
+    count: usize,
+    utf8: bool,
+    offsets_start: usize,
+    strings_start: usize,
+    budget: &'a Cell<usize>,
 }
 
-fn utf8_string(b: &[u8], mut at: usize) -> Result<String, FormatError> {
-    let length = |at: &mut usize| -> Result<usize, FormatError> {
-        let first = *b
-            .get(*at)
-            .ok_or_else(|| FormatError::invalid("bad string"))?;
-        *at += 1;
-        if first & 0x80 == 0 {
-            return Ok(usize::from(first));
+impl<'a> StringPool<'a> {
+    fn empty(budget: &'a Cell<usize>) -> Self {
+        Self {
+            chunk: &[],
+            count: 0,
+            utf8: false,
+            offsets_start: 0,
+            strings_start: 0,
+            budget,
         }
-        let second = *b
-            .get(*at)
-            .ok_or_else(|| FormatError::invalid("bad string"))?;
-        *at += 1;
-        Ok((usize::from(first & 0x7f) << 8) | usize::from(second))
-    };
-    let _utf16_len = length(&mut at)?;
-    let len = length(&mut at)?;
-    let bytes = b
-        .get(at..at + len)
-        .ok_or_else(|| FormatError::invalid("truncated string"))?;
-    Ok(String::from_utf8_lossy(bytes).into_owned())
-}
-
-fn utf16_string(b: &[u8], mut at: usize) -> Result<String, FormatError> {
-    let mut len = usize::from(u16_at(b, at)?);
-    at += 2;
-    if len & 0x8000 != 0 {
-        len = ((len & 0x7fff) << 16) | usize::from(u16_at(b, at)?);
-        at += 2;
     }
-    let units = (0..len)
-        .map(|i| u16_at(b, at + 2 * i))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(String::from_utf16_lossy(&units))
+
+    fn parse(chunk: &'a [u8], budget: &'a Cell<usize>) -> Result<Self, FormatError> {
+        let count = u32_at(chunk, 8)? as usize;
+        let flags = u32_at(chunk, 16)?;
+        let strings_start = u32_at(chunk, 20)? as usize;
+        let offsets_start = usize::from(u16_at(chunk, 2)?);
+        if count
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(offsets_start))
+            .is_none_or(|end| end > chunk.len())
+        {
+            return Err(FormatError::invalid("truncated string pool"));
+        }
+        Ok(Self {
+            chunk,
+            count,
+            utf8: flags & UTF8_FLAG != 0,
+            offsets_start,
+            strings_start,
+            budget,
+        })
+    }
+
+    /// String `i`, None past the end of the pool.
+    fn get(&self, i: u32) -> Result<Option<String>, FormatError> {
+        let i = i as usize;
+        if i >= self.count {
+            return Ok(None);
+        }
+        let offset = self
+            .strings_start
+            .checked_add(u32_at(self.chunk, self.offsets_start + 4 * i)? as usize)
+            .ok_or_else(|| FormatError::invalid("bad string"))?;
+        if self.utf8 {
+            self.utf8_string(offset).map(Some)
+        } else {
+            self.utf16_string(offset).map(Some)
+        }
+    }
+
+    fn text(&self, i: u32) -> Result<String, FormatError> {
+        Ok(self.get(i)?.unwrap_or_default())
+    }
+
+    fn bytes(&self, at: usize, len: usize) -> Result<&'a [u8], FormatError> {
+        let bytes = at
+            .checked_add(len)
+            .and_then(|end| self.chunk.get(at..end))
+            .ok_or_else(|| FormatError::invalid("truncated string"))?;
+        let left = self
+            .budget
+            .get()
+            .checked_sub(len)
+            .ok_or_else(|| FormatError::invalid("string pool decodes to too much text"))?;
+        self.budget.set(left);
+        Ok(bytes)
+    }
+
+    fn utf8_string(&self, mut at: usize) -> Result<String, FormatError> {
+        let b = self.chunk;
+        let length = |at: &mut usize| -> Result<usize, FormatError> {
+            let first = *b
+                .get(*at)
+                .ok_or_else(|| FormatError::invalid("bad string"))?;
+            *at += 1;
+            if first & 0x80 == 0 {
+                return Ok(usize::from(first));
+            }
+            let second = *b
+                .get(*at)
+                .ok_or_else(|| FormatError::invalid("bad string"))?;
+            *at += 1;
+            Ok((usize::from(first & 0x7f) << 8) | usize::from(second))
+        };
+        let _utf16_len = length(&mut at)?;
+        let len = length(&mut at)?;
+        Ok(String::from_utf8_lossy(self.bytes(at, len)?).into_owned())
+    }
+
+    fn utf16_string(&self, mut at: usize) -> Result<String, FormatError> {
+        let mut len = usize::from(u16_at(self.chunk, at)?);
+        at += 2;
+        if len & 0x8000 != 0 {
+            len = ((len & 0x7fff) << 16) | usize::from(u16_at(self.chunk, at)?);
+            at += 2;
+        }
+        let units: Vec<u16> = self
+            .bytes(at, 2 * len)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|u| u16::from_le_bytes(*u))
+            .collect();
+        Ok(String::from_utf16_lossy(&units))
+    }
 }
 
-/// Walks the binary XML, calling `on_element` with the element path
-/// (`manifest/uses-sdk`) and its attributes.
-fn walk_xml(xml: &[u8], mut on_element: impl FnMut(&str, &[Attribute])) -> Result<(), FormatError> {
+/// An element of the binary XML, its strings decoded on demand.
+struct Element<'e, 'a> {
+    strings: &'e StringPool<'a>,
+    attrs: &'e [Attribute],
+}
+
+impl Element<'_, '_> {
+    /// The attribute with resource `id`, else the one named `name` without
+    /// a resource id (obfuscated APKs strip the names).
+    fn attr(&self, id: u32, name: &str) -> Result<Option<Value>, FormatError> {
+        if let Some(a) = self.attrs.iter().find(|a| a.resource_id == Some(id)) {
+            return Ok(Some(a.value));
+        }
+        for a in self.attrs.iter().filter(|a| a.resource_id.is_none()) {
+            if self.strings.text(a.name)? == name {
+                return Ok(Some(a.value));
+            }
+        }
+        Ok(None)
+    }
+
+    fn named(&self, name: &str) -> Result<Option<Value>, FormatError> {
+        for a in self.attrs {
+            if self.strings.text(a.name)? == name {
+                return Ok(Some(a.value));
+            }
+        }
+        Ok(None)
+    }
+
+    fn text(&self, v: Option<Value>) -> Result<Option<String>, FormatError> {
+        Ok(match v {
+            Some(Value::Text(i)) => Some(self.strings.text(i)?).filter(|t| !t.is_empty()),
+            _ => None,
+        })
+    }
+
+    fn int(&self, v: Option<Value>) -> Result<Option<u32>, FormatError> {
+        Ok(match v {
+            Some(Value::Int(i)) => Some(i),
+            // Some build tools write numbers as text.
+            Some(Value::Text(i)) => self.strings.text(i)?.parse().ok(),
+            _ => None,
+        })
+    }
+}
+
+/// Walks the binary XML, calling `on_element` with the path (`manifest/uses-sdk`)
+/// of each element up to `READ_DEPTH` deep.
+fn walk_xml(
+    xml: &[u8],
+    mut on_element: impl FnMut(&str, &Element) -> Result<(), FormatError>,
+) -> Result<(), FormatError> {
     if u16_at(xml, 0)? != RES_XML {
         return Err(FormatError::invalid(
             "AndroidManifest.xml is not binary XML",
         ));
     }
-    let mut strings: Vec<String> = Vec::new();
+    let budget = Cell::new(MAX_DECODED_TEXT);
+    let mut strings = StringPool::empty(&budget);
     let mut resource_ids: Vec<u32> = Vec::new();
+    let mut depth = 0usize;
     let mut path: Vec<String> = Vec::new();
     let mut at = usize::from(u16_at(xml, 2)?);
     while at + 8 <= xml.len() {
@@ -463,8 +588,9 @@ fn walk_xml(xml: &[u8], mut on_element: impl FnMut(&str, &[Attribute])) -> Resul
             return Err(FormatError::invalid("bad binary XML chunk"));
         }
         let chunk = &xml[at..at + size];
+        at += size;
         match kind {
-            RES_STRING_POOL => strings = string_pool(chunk)?,
+            RES_STRING_POOL => strings = StringPool::parse(chunk, &budget)?,
             RES_XML_RESOURCE_MAP => {
                 resource_ids = (header_size..size)
                     .step_by(4)
@@ -472,12 +598,21 @@ fn walk_xml(xml: &[u8], mut on_element: impl FnMut(&str, &[Attribute])) -> Resul
                     .collect::<Result<_, _>>()?;
             }
             RES_XML_START_ELEMENT => {
-                let name_idx = u32_at(chunk, header_size + 4)? as usize;
+                depth += 1;
+                if depth > MAX_XML_DEPTH {
+                    return Err(FormatError::invalid("binary XML nested too deep"));
+                }
+                if depth > READ_DEPTH {
+                    continue;
+                }
+                let name_idx = u32_at(chunk, header_size + 4)?;
                 let attr_start = usize::from(u16_at(chunk, header_size + 8)?);
                 let attr_size = usize::from(u16_at(chunk, header_size + 10)?);
                 let attr_count = usize::from(u16_at(chunk, header_size + 12)?);
-                let string = |i: u32| strings.get(i as usize).cloned().unwrap_or_default();
-                let mut attrs = Vec::with_capacity(attr_count);
+                if attr_count > 0 && attr_size < MIN_ATTRIBUTE_SIZE {
+                    return Err(FormatError::invalid("bad binary XML attribute size"));
+                }
+                let mut attrs = Vec::new();
                 for n in 0..attr_count {
                     let a = header_size + attr_start + n * attr_size;
                     let name = u32_at(chunk, a + 4)?;
@@ -487,57 +622,33 @@ fn walk_xml(xml: &[u8], mut on_element: impl FnMut(&str, &[Attribute])) -> Resul
                         .ok_or_else(|| FormatError::invalid("truncated attribute"))?;
                     let data = u32_at(chunk, a + 16)?;
                     let value = match data_type {
-                        TYPE_STRING => Value::Text(string(data)),
+                        TYPE_STRING => Value::Text(data),
                         TYPE_INT_DEC | TYPE_INT_HEX => Value::Int(data),
                         TYPE_REFERENCE => Value::Reference(data),
-                        _ if raw != u32::MAX => Value::Text(string(raw)),
+                        _ if raw != u32::MAX => Value::Text(raw),
                         _ => Value::Other,
                     };
                     attrs.push(Attribute {
-                        name: string(name),
+                        name,
                         resource_id: resource_ids.get(name as usize).copied(),
                         value,
                     });
                 }
-                path.push(strings.get(name_idx).cloned().unwrap_or_default());
-                on_element(&path.join("/"), &attrs);
+                path.truncate(depth - 1);
+                path.push(strings.text(name_idx)?);
+                on_element(
+                    &path.join("/"),
+                    &Element {
+                        strings: &strings,
+                        attrs: &attrs,
+                    },
+                )?;
             }
-            RES_XML_END_ELEMENT => {
-                path.pop();
-            }
+            RES_XML_END_ELEMENT => depth = depth.saturating_sub(1),
             _ => {}
         }
-        at += size;
     }
     Ok(())
-}
-
-fn attr<'a>(attrs: &'a [Attribute], id: u32, name: &str) -> Option<&'a Value> {
-    attrs
-        .iter()
-        .find(|a| a.resource_id == Some(id))
-        .or_else(|| {
-            attrs
-                .iter()
-                .find(|a| a.name == name && a.resource_id.is_none())
-        })
-        .map(|a| &a.value)
-}
-
-fn text(v: Option<&Value>) -> Option<String> {
-    match v {
-        Some(Value::Text(t)) if !t.is_empty() => Some(t.clone()),
-        _ => None,
-    }
-}
-
-fn int(v: Option<&Value>) -> Option<u32> {
-    match v {
-        Some(Value::Int(i)) => Some(*i),
-        // Some build tools write numbers as text.
-        Some(Value::Text(t)) => t.parse().ok(),
-        _ => None,
-    }
 }
 
 fn parse_binary_manifest(xml: &[u8]) -> Result<ApkManifest, FormatError> {
@@ -557,34 +668,35 @@ fn parse_binary_manifest(xml: &[u8]) -> Result<ApkManifest, FormatError> {
         icon_size: None,
     };
     let mut version_code = None;
-    walk_xml(xml, |path, attrs| match path {
-        "manifest" => {
-            if let Some(Value::Text(p)) =
-                attrs.iter().find(|a| a.name == "package").map(|a| &a.value)
-            {
-                m.package_name.clone_from(p);
+    walk_xml(xml, |path, e| {
+        match path {
+            "manifest" => {
+                if let Some(Value::Text(p)) = e.named("package")? {
+                    m.package_name = e.strings.text(p)?;
+                }
+                version_code = e.int(e.attr(ATTR_VERSION_CODE, "versionCode")?)?;
+                m.version_name = e.text(e.attr(ATTR_VERSION_NAME, "versionName")?)?;
             }
-            version_code = int(attr(attrs, ATTR_VERSION_CODE, "versionCode"));
-            m.version_name = text(attr(attrs, ATTR_VERSION_NAME, "versionName"));
-        }
-        "manifest/uses-sdk" => {
-            m.min_sdk = int(attr(attrs, ATTR_MIN_SDK, "minSdkVersion"));
-            m.target_sdk = int(attr(attrs, ATTR_TARGET_SDK, "targetSdkVersion"));
-            m.max_sdk = int(attr(attrs, ATTR_MAX_SDK, "maxSdkVersion"));
-        }
-        "manifest/uses-permission" | "manifest/uses-permission-sdk-23" => {
-            if let Some(name) = text(attr(attrs, ATTR_NAME, "name")) {
-                m.permissions.push(name);
+            "manifest/uses-sdk" => {
+                m.min_sdk = e.int(e.attr(ATTR_MIN_SDK, "minSdkVersion")?)?;
+                m.target_sdk = e.int(e.attr(ATTR_TARGET_SDK, "targetSdkVersion")?)?;
+                m.max_sdk = e.int(e.attr(ATTR_MAX_SDK, "maxSdkVersion")?)?;
             }
+            "manifest/uses-permission" | "manifest/uses-permission-sdk-23" => {
+                if let Some(name) = e.text(e.attr(ATTR_NAME, "name")?)? {
+                    m.permissions.push(name);
+                }
+            }
+            "manifest/application" => {
+                m.label = e.text(e.attr(ATTR_LABEL, "label")?)?;
+                m.icon_resource = match e.attr(ATTR_ICON, "icon")? {
+                    Some(Value::Reference(id)) => Some(id),
+                    _ => None,
+                };
+            }
+            _ => {}
         }
-        "manifest/application" => {
-            m.label = text(attr(attrs, ATTR_LABEL, "label"));
-            m.icon_resource = match attr(attrs, ATTR_ICON, "icon") {
-                Some(Value::Reference(id)) => Some(*id),
-                _ => None,
-            };
-        }
-        _ => {}
+        Ok(())
     })?;
     if m.package_name.is_empty() {
         return Err(FormatError::MissingField("package"));
@@ -599,6 +711,8 @@ fn parse_binary_manifest(xml: &[u8]) -> Result<ApkManifest, FormatError> {
 
 const MAX_RESOURCE_TABLE: u64 = 16 * 1024 * 1024;
 const MAX_ICON: u64 = 2 * 1024 * 1024;
+/// Distinct resources followed at each step of a reference chain.
+const MAX_ICON_REFERENCES: usize = 8;
 
 const RES_TABLE: u16 = 0x0002;
 const RES_TABLE_PACKAGE: u16 = 0x0200;
@@ -637,7 +751,11 @@ enum ResValue {
 }
 
 /// Values of resource `id` in every configuration, with their density.
-fn resource_values(table: &[u8], id: u32) -> Result<Vec<(u16, ResValue)>, FormatError> {
+fn resource_values(
+    table: &[u8],
+    id: u32,
+    budget: &Cell<usize>,
+) -> Result<Vec<(u16, ResValue)>, FormatError> {
     if u16_at(table, 0)? != RES_TABLE {
         return Err(FormatError::invalid(
             "resources.arsc is not a resource table",
@@ -645,7 +763,7 @@ fn resource_values(table: &[u8], id: u32) -> Result<Vec<(u16, ResValue)>, Format
     }
     let (package_id, type_id, entry_id) =
         ((id >> 24) as u8, ((id >> 16) & 0xff) as u8, id & 0xffff);
-    let mut strings = Vec::new();
+    let mut strings = StringPool::empty(budget);
     let mut out = Vec::new();
     let mut at = usize::from(u16_at(table, 2)?);
     while at + 8 <= table.len() {
@@ -656,7 +774,7 @@ fn resource_values(table: &[u8], id: u32) -> Result<Vec<(u16, ResValue)>, Format
         }
         let chunk = &table[at..at + size];
         match kind {
-            RES_STRING_POOL => strings = string_pool(chunk)?,
+            RES_STRING_POOL => strings = StringPool::parse(chunk, budget)?,
             RES_TABLE_PACKAGE if u32_at(chunk, 8)? == u32::from(package_id) => {
                 package_values(chunk, type_id, entry_id, &strings, &mut out)?;
             }
@@ -671,7 +789,7 @@ fn package_values(
     package: &[u8],
     type_id: u8,
     entry_id: u32,
-    strings: &[String],
+    strings: &StringPool,
     out: &mut Vec<(u16, ResValue)>,
 ) -> Result<(), FormatError> {
     let mut at = usize::from(u16_at(package, 2)?);
@@ -684,12 +802,26 @@ fn package_values(
         }
         let chunk = &package[at..at + size];
         if kind == RES_TABLE_TYPE && chunk.get(8) == Some(&type_id) {
-            let flags = chunk[9];
+            let flags = *chunk
+                .get(9)
+                .ok_or_else(|| FormatError::invalid("truncated resource type"))?;
             let count = u32_at(chunk, 12)?;
             let entries_start = u32_at(chunk, 16)? as usize;
             // ResTable_config: size, imsi, locale, then screenType whose
             // last two bytes are the density.
             let density = u16_at(chunk, 20 + 14)?;
+            let index_width = if flags & FLAG_OFFSET16 != 0 && flags & FLAG_SPARSE == 0 {
+                2
+            } else {
+                4
+            };
+            if (count as usize)
+                .checked_mul(index_width)
+                .and_then(|n| n.checked_add(header_size))
+                .is_none_or(|end| end > chunk.len())
+            {
+                return Err(FormatError::invalid("truncated resource type"));
+            }
             let offset = if flags & FLAG_SPARSE != 0 {
                 // (index, offset / 4) pairs, sorted by index.
                 (0..count as usize).find_map(|i| {
@@ -714,7 +846,13 @@ fn package_values(
                 None
             };
             if let Some(offset) = offset
-                && let Some(value) = entry_value(chunk, entries_start + offset, strings)?
+                && let Some(value) = entry_value(
+                    chunk,
+                    entries_start
+                        .checked_add(offset)
+                        .ok_or_else(|| FormatError::invalid("bad resource entry"))?,
+                    strings,
+                )?
             {
                 out.push((density, value));
             }
@@ -727,7 +865,7 @@ fn package_values(
 fn entry_value(
     chunk: &[u8],
     at: usize,
-    strings: &[String],
+    strings: &StringPool,
 ) -> Result<Option<ResValue>, FormatError> {
     let flags = u16_at(chunk, at + 2)?;
     let (data_type, data) = if flags & ENTRY_FLAG_COMPACT != 0 {
@@ -736,7 +874,9 @@ fn entry_value(
     } else if flags & ENTRY_FLAG_COMPLEX != 0 {
         return Ok(None); // a style or array, not a file
     } else {
-        let value = at + usize::from(u16_at(chunk, at)?);
+        let value = at
+            .checked_add(usize::from(u16_at(chunk, at)?))
+            .ok_or_else(|| FormatError::invalid("bad resource entry"))?;
         (
             *chunk
                 .get(value + 3)
@@ -745,7 +885,7 @@ fn entry_value(
         )
     };
     Ok(match data_type {
-        TYPE_STRING => strings.get(data as usize).cloned().map(ResValue::Path),
+        TYPE_STRING => strings.get(data)?.map(ResValue::Path),
         TYPE_REFERENCE => Some(ResValue::Reference(data)),
         _ => None,
     })
@@ -754,25 +894,28 @@ fn entry_value(
 /// The bitmap to show for resource `id`: the highest density PNG or WebP,
 /// following references; adaptive icons (XML) are skipped.
 fn best_icon_path(table: &[u8], id: u32) -> Result<Option<String>, FormatError> {
-    let mut ids = vec![id];
+    let budget = Cell::new(MAX_DECODED_TEXT);
+    let mut ids = BTreeSet::from([id]);
     let mut candidates: Vec<(u16, String)> = Vec::new();
     for _ in 0..4 {
-        let mut next = Vec::new();
+        let mut next = BTreeSet::new();
         for id in &ids {
-            for (density, value) in resource_values(table, *id)? {
+            for (density, value) in resource_values(table, *id, &budget)? {
                 match value {
                     ResValue::Path(p) if p.ends_with(".png") || p.ends_with(".webp") => {
                         candidates.push((density, p));
                     }
                     ResValue::Path(_) => {}
-                    ResValue::Reference(r) => next.push(r),
+                    ResValue::Reference(r) => {
+                        next.insert(r);
+                    }
                 }
             }
         }
         if !candidates.is_empty() || next.is_empty() {
             break;
         }
-        ids = next;
+        ids = next.into_iter().take(MAX_ICON_REFERENCES).collect();
     }
     let rank = |d: u16| match d {
         DENSITY_ANY | DENSITY_NONE => 0,
@@ -812,4 +955,126 @@ async fn icon_in<R: RangeReader + ?Sized>(
     };
     let bytes = read_entry(reader, entry, MAX_ICON).await?;
     Ok(Some(Icon { path, bytes }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(kind: u16, header: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut c = Vec::new();
+        c.extend(kind.to_le_bytes());
+        c.extend(((8 + header.len()) as u16).to_le_bytes());
+        c.extend(((8 + header.len() + body.len()) as u32).to_le_bytes());
+        c.extend(header);
+        c.extend(body);
+        c
+    }
+
+    /// A UTF-16 pool of `count` entries all pointing at one string of
+    /// `units` code units, then `manifest`.
+    fn shared_pool(count: u32, units: u32) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend((count + 1).to_le_bytes());
+        header.extend(0u32.to_le_bytes());
+        header.extend(0u32.to_le_bytes());
+        header.extend((28 + 4 * (count + 1)).to_le_bytes());
+        header.extend(0u32.to_le_bytes());
+        let mut body = vec![0u8; 4 * count as usize];
+        body.extend((4 + 2 * units).to_le_bytes());
+        body.extend(((units >> 16) as u16 | 0x8000).to_le_bytes());
+        body.extend((units as u16).to_le_bytes());
+        body.extend(std::iter::repeat_n(b'a', 2 * units as usize));
+        body.extend(8u16.to_le_bytes());
+        body.extend("manifest".encode_utf16().flat_map(u16::to_le_bytes));
+        chunk(RES_STRING_POOL, &header, &body)
+    }
+
+    fn start_element(name: u32, attr_size: u16, attrs: &[(u32, u8, u32)]) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend(1u32.to_le_bytes());
+        header.extend(u32::MAX.to_le_bytes());
+        let mut body = Vec::new();
+        body.extend(u32::MAX.to_le_bytes());
+        body.extend(name.to_le_bytes());
+        body.extend(20u16.to_le_bytes());
+        body.extend(attr_size.to_le_bytes());
+        body.extend((attrs.len() as u16).to_le_bytes());
+        body.extend([0u8; 6]);
+        for (name, ty, data) in attrs {
+            body.extend(u32::MAX.to_le_bytes());
+            body.extend(name.to_le_bytes());
+            body.extend(u32::MAX.to_le_bytes());
+            body.extend(8u16.to_le_bytes());
+            body.push(0);
+            body.push(*ty);
+            body.extend(data.to_le_bytes());
+        }
+        chunk(RES_XML_START_ELEMENT, &header, &body)
+    }
+
+    fn xml(chunks: &[Vec<u8>]) -> Vec<u8> {
+        chunk(RES_XML, &[], &chunks.concat())
+    }
+
+    #[test]
+    fn pool_entries_sharing_one_large_string_stay_within_budget() {
+        // Small enough to fail by assertion, not memory, without the budget.
+        let count = 40u32;
+        let attrs: Vec<_> = (0..count).map(|i| (i, TYPE_INT_DEC, 1)).collect();
+        let doc = xml(&[
+            shared_pool(count, 512 * 1024),
+            start_element(count, 20, &attrs),
+        ]);
+        let err = parse_binary_manifest(&doc).unwrap_err();
+        assert!(err.to_string().contains("too much text"), "{err}");
+    }
+
+    #[test]
+    fn attributes_smaller_than_their_layout_are_refused() {
+        let mut element = start_element(0, 0, &[]);
+        let count_at = 8 + 8 + 12;
+        element[count_at..count_at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        let doc = xml(&[shared_pool(1, 4), element]);
+        let err = parse_binary_manifest(&doc).unwrap_err();
+        assert!(err.to_string().contains("attribute size"), "{err}");
+    }
+
+    #[test]
+    fn deeply_nested_elements_are_refused() {
+        let elements = vec![start_element(0, 20, &[]); MAX_XML_DEPTH + 1];
+        let doc = xml(&[vec![shared_pool(1, 4)], elements].concat());
+        let err = parse_binary_manifest(&doc).unwrap_err();
+        assert!(err.to_string().contains("nested too deep"), "{err}");
+    }
+
+    #[test]
+    fn resource_type_counts_past_their_chunk_are_refused() {
+        let mut type_header = vec![1u8, FLAG_SPARSE, 0, 0];
+        type_header.extend(u32::MAX.to_le_bytes());
+        type_header.extend(0u32.to_le_bytes());
+        type_header.extend([0u8; 64]);
+        let types = chunk(RES_TABLE_TYPE, &type_header, &[]);
+        let mut package_header = 0x7fu32.to_le_bytes().to_vec();
+        package_header.extend([0u8; 276]);
+        let package = chunk(RES_TABLE_PACKAGE, &package_header, &types);
+        let table = chunk(RES_TABLE, &1u32.to_le_bytes(), &package);
+        let err = best_icon_path(&table, 0x7f01_0000).unwrap_err();
+        assert!(err.to_string().contains("truncated resource type"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn signing_block_pair_lengths_cannot_overflow() {
+        let mut pairs = (u64::MAX - 4).to_le_bytes().to_vec();
+        pairs.extend(SCHEME_IDS[0].to_le_bytes());
+        let block_size = (pairs.len() + 24) as u64;
+        let mut file = block_size.to_le_bytes().to_vec();
+        file.extend(&pairs);
+        file.extend(block_size.to_le_bytes());
+        file.extend(SIGNING_BLOCK_MAGIC);
+        let err = signer(file.as_slice(), file.len() as u64)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("signing block pair"), "{err}");
+    }
 }
