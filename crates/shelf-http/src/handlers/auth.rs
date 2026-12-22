@@ -194,7 +194,9 @@ pub async fn login(
     {
         Ok(signed_in) => signed_in,
         Err(e) => {
-            throttle.release(&username, &address);
+            if !counts_as_failure(&e) {
+                throttle.release(&username, &address);
+            }
             return Err(e);
         }
     };
@@ -209,6 +211,13 @@ pub async fn login(
             expires_at,
             user: user_view(&repo, &settings, &user).await?,
         }))
+}
+
+/// A directory entry refusing the attempt (`429`) still costs the address
+/// a failure: otherwise a locked entry would answer, for free and without
+/// end, every search sent to the directory.
+fn counts_as_failure(e: &ApiError) -> bool {
+    matches!(e, ApiError::TooManyRequests(..))
 }
 
 /// The account `username` and `password` open, `None` for wrong
@@ -305,7 +314,8 @@ pub async fn me(
 
 #[cfg(test)]
 mod tests {
-    use super::client_address;
+    use super::{client_address, counts_as_failure};
+    use crate::handlers::error::ApiError;
     use actix_web::test::TestRequest;
 
     fn address(headers: &[(&str, &str)], trust_proxy: bool) -> String {
@@ -334,6 +344,13 @@ mod tests {
         assert_eq!(from("2001:db8:1:2:bbbb::9"), "2001:db8:1:2::/64");
         assert_eq!(from("2001:db8:1:3::1"), "2001:db8:1:3::/64");
         assert_eq!(from("::ffff:198.51.100.20"), "198.51.100.20");
+    }
+
+    #[test]
+    fn only_a_refusal_keeps_the_attempt_counted() {
+        assert!(counts_as_failure(&ApiError::TooManyRequests("x".into(), 1)));
+        assert!(!counts_as_failure(&ApiError::Unavailable("x".into())));
+        assert!(!counts_as_failure(&ApiError::Internal("x".into())));
     }
 
     #[test]
