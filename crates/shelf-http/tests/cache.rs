@@ -729,6 +729,78 @@ async fn a_store_refusing_writes_still_serves_the_file() {
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
 
+/// An S3 endpoint accepting connections and never answering.
+async fn silent_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::S3 {
+        bucket: "cache".into(),
+        region: Some("us-east-1".into()),
+        endpoint: Some(format!("http://127.0.0.1:{port}")),
+        prefix: "forgeshelf".into(),
+        access_key_id: Some("key".into()),
+        secret_access_key: Some("secret".into()),
+    })
+    .unwrap();
+    (store, server)
+}
+
+async fn settled(cache: &shelf_http::cache::PackageCache) {
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("a download is still in flight");
+}
+
+/// A store that never answers holds neither the clients nor the next
+/// requests: a download that fails verification ends at once, one that
+/// passes is served without being cached.
+#[actix_web::test]
+async fn a_silent_store_never_holds_a_download() {
+    let (store, server) = silent_s3().await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    for (digest, verified) in [("f".repeat(64), false), (sha(&package()), true)] {
+        let repo = repo_with(&digest).await;
+        let cache = shelf_http::cache::PackageCache::new(
+            store.clone(),
+            forge.clone(),
+            Arc::new(repo.clone()),
+        )
+        .with_store_timeout(Duration::from_millis(300));
+        let asset = stored(&repo, &digest).await;
+        for _ in 0..2 {
+            let items: Vec<_> = tokio::time::timeout(Duration::from_secs(10), async {
+                match cache.serve(&origin(), &asset).await {
+                    Ok(served) => served.body.collect::<Vec<_>>().await,
+                    Err(e) => vec![Err(std::io::Error::other(e.to_string()))],
+                }
+            })
+            .await
+            .expect("not held by the store");
+            if verified {
+                let body: Vec<u8> = items.into_iter().flat_map(|c| c.unwrap()).collect();
+                assert_eq!(body, package());
+            } else {
+                assert!(items.iter().any(Result::is_err));
+            }
+            settled(&cache).await;
+        }
+        assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    }
+    assert_eq!(forge.downloads(), 4, "each request downloads anew");
+    server.abort();
+}
+
 #[actix_web::test]
 async fn a_download_of_another_size_is_refused_before_any_byte() {
     let digest = sha(&package());

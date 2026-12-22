@@ -21,7 +21,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from `X-Forwarded-For`/`Forwarded` (login throttling); only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
 | `FORGESHELF_STORAGE` | `fs` | Where package files are cached: `fs` (a directory) or `s3` (an S3-compatible bucket) |
 | `FORGESHELF_STORAGE_PATH` | `data/cache` | Cache directory with `fs` (`/app/data/cache` in the image) |
-| `FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` | *(prefix `forgeshelf`)* | Bucket with `s3`; the endpoint is for MinIO, Garage, SeaweedFS… |
+| `FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` | *(prefix `forgeshelf`)* | Bucket with `s3`; the endpoint is for MinIO, Garage, SeaweedFS…. Add a lifecycle rule aborting incomplete multipart uploads (`AbortIncompleteMultipartUpload`, after a day): an upload cut short whose abort the store did not answer is otherwise kept, and billed, for ever |
 | `FORGESHELF_S3_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | *(unset)* | Credentials with `s3`; without them, the usual AWS environment and files apply |
 | `FORGESHELF_CACHE_MAX_SIZE` | *(unlimited)* | Cache size limit (`50G`, `512M`…, powers of 1024): the least recently used files go first |
 | `FORGESHELF_CACHE_MAX_IDLE_DAYS` | *(unlimited)* | Files not requested for this many days go |

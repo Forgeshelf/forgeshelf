@@ -31,6 +31,12 @@ use shelf_storage::{BlobStore, package_key};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
+/// Longest wait for the store to take a write, the end of a blob or a new
+/// writer: past it, the file is served without being cached.
+pub const STORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Longest wait for the store to remove a blob left by a download.
+const DISCARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Bytes read from the spool per chunk sent to a client.
 const CHUNK: usize = 64 * 1024;
 
@@ -229,6 +235,7 @@ pub struct PackageCache {
     spool_dir: PathBuf,
     inflight: InflightMap,
     counters: Counters,
+    store_timeout: std::time::Duration,
 }
 
 impl PackageCache {
@@ -248,7 +255,16 @@ impl PackageCache {
             spool_dir,
             inflight: Arc::default(),
             counters: Counters::default(),
+            store_timeout: STORE_TIMEOUT,
         }
+    }
+
+    /// Waits at most `timeout` for each store operation of a download
+    /// (`STORE_TIMEOUT` by default).
+    #[must_use]
+    pub fn with_store_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.store_timeout = timeout;
+        self
     }
 
     /// Evicts what `policy` rejects, least recently used first. Returns the
@@ -526,6 +542,7 @@ impl PackageCache {
         };
         let fill = Fill {
             store: self.store.clone(),
+            store_timeout: self.store_timeout,
             index: self.index.clone(),
             inflight: self.inflight.clone(),
             inflight_key: key,
@@ -553,7 +570,9 @@ impl PackageCache {
                         expected: fill.size,
                     });
                 }
-                let writer = fill.store.writer(&fill.key).await?;
+                let writer = tokio::time::timeout(fill.store_timeout, fill.store.writer(&fill.key))
+                    .await
+                    .map_err(|_| CacheError::Internal("the store does not answer".into()))??;
                 Ok::<_, CacheError>((download, writer))
             }
             .await;
@@ -657,6 +676,8 @@ async fn follow(
 /// One download filling the cache.
 struct Fill {
     store: BlobStore,
+    /// Longest wait for one write to the store, or its completion.
+    store_timeout: std::time::Duration,
     index: Arc<dyn CacheRepository>,
     inflight: InflightMap,
     inflight_key: InflightKey,
@@ -694,11 +715,17 @@ impl Fill {
                     .map_err(|e| format!("spool: {e}"))?;
                 spool.flush().await.map_err(|e| format!("spool: {e}"))?;
                 progress.send_modify(|p| p.written = received);
-                if let Some(w) = writer.as_mut()
-                    && let Err(e) = w.write(chunk).await
-                {
-                    log::error!("caching {} failed, serving without cache: {e}", self.sha256);
-                    self.discard(writer.take()).await;
+                if let Some(w) = writer.as_mut() {
+                    let failure = match tokio::time::timeout(self.store_timeout, w.write(chunk)).await
+                    {
+                        Ok(Ok(())) => None,
+                        Ok(Err(e)) => Some(e.to_string()),
+                        Err(_) => Some("the store does not answer".into()),
+                    };
+                    if let Some(e) = failure {
+                        log::error!("caching {} failed, serving without cache: {e}", self.sha256);
+                        self.discard_later(writer.take());
+                    }
                 }
             }
             let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -712,37 +739,45 @@ impl Fill {
         }
         .await;
 
-        let outcome = match (outcome, writer) {
+        // What to remove of the blob, once the clients are told: its
+        // writer to abort as well, or the blob alone.
+        let (outcome, discard) = match (outcome, writer) {
             (Ok(()), Some(writer)) => {
-                match writer.finish().await {
-                    Ok(_) => match self
+                let stored = match tokio::time::timeout(self.store_timeout, writer.finish()).await {
+                    Ok(Ok(_)) => true,
+                    Ok(Err(e)) => {
+                        log::error!("storing {} failed: {e}", self.sha256);
+                        false
+                    }
+                    Err(_) => {
+                        log::error!("storing {} failed: the store does not answer", self.sha256);
+                        false
+                    }
+                };
+                let kept = stored
+                    && match self
                         .index
                         .commit_cache_entry(&self.sha256, self.size, &self.key, Utc::now())
                         .await
                     {
                         Ok(entry) if entry.storage_key == self.key => {
                             log::info!("cached {} ({} bytes)", self.sha256, self.size);
+                            true
                         }
                         // Another download of these bytes was cached first.
-                        Ok(_) => self.discard(None).await,
+                        Ok(_) => false,
                         Err(e) => {
                             log::error!("indexing cached {} failed: {e}", self.sha256);
-                            self.discard(None).await;
+                            false
                         }
-                    },
-                    Err(e) => {
-                        log::error!("storing {} failed: {e}", self.sha256);
-                        self.discard(None).await;
-                    }
-                }
+                    };
                 // Verified: clients may trust what they got.
-                Ok(())
+                (Ok(()), (!kept).then_some(None))
             }
-            (Ok(()), None) => Ok(()),
+            (Ok(()), None) => (Ok(()), None),
             (Err(reason), writer) => {
                 log::warn!("not caching {}: {reason}", self.sha256);
-                self.discard(writer).await;
-                Err(reason)
+                (Err(reason), Some(writer))
             }
         };
         // Later requests go to the cache (or start a new download).
@@ -750,15 +785,32 @@ impl Fill {
         // Clients end on an error unless the bytes were verified.
         progress.send_modify(|p| p.done = Some(outcome));
         drop(inflight);
+        if let Some(writer) = discard {
+            self.discard_later(writer);
+        }
     }
 
-    /// Drops this download's blob.
-    async fn discard(&self, writer: Option<shelf_storage::BlobWriter>) {
-        if let Some(w) = writer {
-            let _ = w.abort().await;
-        }
-        if let Err(e) = self.store.delete(&self.key).await {
-            log::warn!("removing the partial {} failed: {e}", self.key);
-        }
+    /// Removes this download's blob (aborting its writer if given) in the
+    /// background, within `DISCARD_TIMEOUT`: a store that never answers
+    /// holds neither the download nor its clients. The key is this
+    /// download's own, never another's.
+    fn discard_later(&self, writer: Option<shelf_storage::BlobWriter>) {
+        let (store, key) = (self.store.clone(), self.key.clone());
+        tokio::spawn(async move {
+            let removed = tokio::time::timeout(DISCARD_TIMEOUT, async {
+                if let Some(w) = writer {
+                    let _ = w.abort().await;
+                }
+                store.delete(&key).await
+            })
+            .await;
+            match removed {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("removing the partial {key} failed: {e}"),
+                Err(_) => {
+                    log::warn!("removing the partial {key} failed: the store does not answer")
+                }
+            }
+        });
     }
 }
