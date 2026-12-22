@@ -3,9 +3,10 @@
 
 use std::fmt::Write as _;
 
-use actix_web::{HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use serde::Serialize;
-use shelf_core::model::Channel;
+use sha2::{Digest, Sha256};
+use shelf_core::model::{Channel, Visibility};
 use shelf_core::repository::{
     CacheRepository, ShelfRepository, SnapshotRepository, SourceRepository,
 };
@@ -16,13 +17,46 @@ use crate::handlers::error::ApiError;
 use crate::metrics::{HttpMetrics, escape, help, sample};
 use crate::task_hub::TaskHub;
 
-/// `GET /metrics`
+/// `FORGESHELF_METRICS_TOKEN`: the Bearer token `/metrics` asks for.
+#[derive(Clone, Default)]
+pub struct MetricsAccess {
+    pub token: Option<String>,
+}
+
+fn bearer_matches(req: &HttpRequest, token: &str) -> bool {
+    let Some(given) = req
+        .headers()
+        .get(actix_web::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, given)| given)
+    else {
+        return false;
+    };
+    Sha256::digest(given.trim().as_bytes()) == Sha256::digest(token.as_bytes())
+}
+
+/// `GET /metrics`: with a token configured, 401 without it, and every
+/// shelf; otherwise open, and the public shelves only, since slugs name
+/// private shelves and the repositories of `/gh/` shelves.
 pub async fn get(
+    req: HttpRequest,
+    access: Option<web::Data<MetricsAccess>>,
     repo: web::Data<SeaOrmRepository>,
     http: web::Data<HttpMetrics>,
     cache: web::Data<PackageCache>,
     hub: web::Data<TaskHub>,
 ) -> Result<HttpResponse, ApiError> {
+    let token = access.as_ref().and_then(|a| a.token.as_deref());
+    if let Some(token) = token
+        && !bearer_matches(&req, token)
+    {
+        return Ok(HttpResponse::Unauthorized()
+            .insert_header(("WWW-Authenticate", "Bearer realm=\"forgeshelf metrics\""))
+            .finish());
+    }
+    let every_shelf = token.is_some();
     let mut out = String::new();
     help(
         &mut out,
@@ -126,10 +160,13 @@ pub async fn get(
         &mut out,
         "forgeshelf_published_packages",
         "gauge",
-        "Packages in the current snapshot of each shelf channel.",
+        "Packages in the current snapshot of each shelf channel (public shelves only without a metrics token).",
     );
     let mut published_at = String::new();
     for shelf in repo.list_shelves().await? {
+        if !every_shelf && shelf.visibility != Visibility::Public {
+            continue;
+        }
         for channel in Channel::ALL.iter().copied() {
             if let Some(s) = repo.current_snapshot(shelf.id, channel).await? {
                 let labels = format!(

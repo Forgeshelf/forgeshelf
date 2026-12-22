@@ -247,6 +247,9 @@ async fn main() -> std::io::Result<()> {
         ))
     });
     let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
+    let metrics_access = web::Data::new(shelf_http::handlers::metrics::MetricsAccess {
+        token: config.metrics_token.as_ref().map(|t| t.0.clone()),
+    });
     let policy_data = web::Data::new(config.cache_policy);
     let recipe_access = web::Data::new(shelf_http::handlers::recipes::RecipeAccess {
         maintainers: config.recipes_for_maintainers,
@@ -368,6 +371,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(icons.clone())
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())
+            .app_data(metrics_access.clone())
             .app_data(publisher_data.clone())
             .configure(|cfg| {
                 if let Some(oidc) = &oidc_data {

@@ -75,6 +75,7 @@ impl std::fmt::Debug for Config {
             .field("external_token_max_days", &self.external_token_max_days)
             .field("web_dir", &self.web_dir)
             .field("sigstore_tuf", &self.sigstore_tuf)
+            .field("metrics_token", &self.metrics_token)
             .finish()
     }
 }
@@ -348,6 +349,10 @@ pub struct Config {
     /// cached in `FORGESHELF_SIGSTORE_TUF_CACHE` (default: `sigstore-tuf`
     /// next to the `fs` cache directory; none with `s3`).
     pub sigstore_tuf: shelf_signing::sigstore::TufSettings,
+    /// `FORGESHELF_METRICS_TOKEN` (or `_FILE`): `/metrics` asks for it as
+    /// a Bearer token, and then reports every shelf; without it, only the
+    /// public shelves.
+    pub metrics_token: Option<Secret>,
 }
 
 /// Where release emails leave from.
@@ -525,6 +530,11 @@ impl Config {
             }
         };
 
+        let metrics_token = resolve_file(&lookup, "FORGESHELF_METRICS_TOKEN")?
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .map(Secret);
+
         let source_shelves = lookup("FORGESHELF_SOURCE_SHELVES").is_none_or(|raw| {
             !matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
@@ -626,6 +636,7 @@ impl Config {
             external_token_max_days,
             web_dir,
             sigstore_tuf,
+            metrics_token,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -1144,6 +1155,23 @@ mod tests {
             "kind and URL needed"
         );
         assert!(config(&[DB, JWT, ("FORGESHELF_FORGES", "Bad Name")]).is_err());
+    }
+
+    #[test]
+    fn the_metrics_token_is_optional_and_hidden() {
+        assert_eq!(config(&[DB, JWT]).unwrap().metrics_token, None);
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN", "  ")])
+                .unwrap()
+                .metrics_token,
+            None
+        );
+        let c = config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN", " m3trics-s3cret\n")]).unwrap();
+        assert_eq!(
+            c.metrics_token,
+            Some(super::Secret("m3trics-s3cret".into()))
+        );
+        assert!(!format!("{c:?}").contains("m3trics-s3cret"));
     }
 
     #[test]

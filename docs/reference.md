@@ -264,7 +264,9 @@ Monitoring: the backend serves `GET /metrics` in the Prometheus text format. It 
 - the packages and the publication time of each shelf channel;
 - the version.
 
-`GET /ready` answers `200` once the database and the cache storage respond, `503` otherwise; `GET /health` stays the liveness probe. The web front does not proxy `/metrics` or `/ready`: scrape the `http` service on its internal network (port 8080).
+Shelf series are labelled with the shelf slug, which names private shelves and, for `gh-<owner>-<repo>` shelves, watched repositories. Without `FORGESHELF_METRICS_TOKEN`, `/metrics` answers anyone and reports the public shelves only. With it, `/metrics` answers `401` unless the request carries `Authorization: Bearer <token>`, and reports every shelf.
+
+`GET /ready` answers `200` once the database and the cache storage respond, `503` otherwise; `GET /health` stays the liveness probe. The web front does not proxy `/metrics` or `/ready`: scrape the `http` service on its internal network (port 8080). A native install serves everything on one port: keep these two paths off its public proxy (see [install.md](install.md#configure)).
 
 ## Forges
 
