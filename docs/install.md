@@ -91,7 +91,7 @@ networks:
           ip_range: "172.30.0.0/25"
 ```
 
-Add it to `COMPOSE_FILE` in `.env` (`compose.sqlite.yml:compose.override.yml`, or with `compose.postgres.yml`), so that every `docker compose` command, upgrades included, loads it. A command with an explicit `-f` loads neither `COMPOSE_FILE` nor the override, and publishes the port again. Check that nothing is published: `docker compose port web 8081` (or your `WEB_HTTP_PORT`) must fail, and `docker compose ps` must show no `127.0.0.1:…->` or `0.0.0.0:…->` mapping for `web`; the bare `8081/tcp` it lists is only exposed on the network. `!reset` needs Docker Compose 2.24.4 or later.
+Add it to `COMPOSE_FILE` in `.env` (`compose.sqlite.yml:compose.override.yml`, or with `compose.postgres.yml`), so that every `docker compose` command, upgrades included, loads it. A command with an explicit `-f` loads neither `COMPOSE_FILE` nor the override, and publishes the port again. Check that nothing is published: `docker compose port web 8081` (or your `WEB_HTTP_PORT`) must fail, and `docker compose ps` must show no `127.0.0.1:…->` or `0.0.0.0:…->` mapping for `web`; the bare `<port>/tcp` entries it lists are only exposed on the network. `!reset` needs Docker Compose 2.24.4 or later.
 
 With podman-compose, which rejects `!reset`, use one edited copy of the compose file instead of the override: remove the `ports:` of `web`, add the `ipam` block above to the `internal` network, and name the copy alone in `COMPOSE_FILE`. Check that your podman-compose reads `COMPOSE_FILE` from `.env` (older versions do not); otherwise pass the copy with `-f` every time.
 
