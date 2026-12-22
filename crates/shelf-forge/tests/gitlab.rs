@@ -350,3 +350,20 @@ async fn an_expired_redirect_target_is_resolved_again_without_the_token() {
             .all(|r| !r.headers.contains_key("authorization"))
     );
 }
+
+#[tokio::test]
+async fn the_forge_s_internal_host_stays_refused_on_other_ports() {
+    let forge = MockServer::start().await;
+    let service = MockServer::start().await;
+    Mock::given(path("/secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"secret".to_vec()))
+        .mount(&service)
+        .await;
+    // `localhost` is the forge, internal, exempt on its own port only.
+    let base = forge.uri().replace("127.0.0.1", "localhost");
+    let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
+    let elsewhere = format!("http://localhost:{}/secret", service.address().port());
+    assert!(gitlab.download(&elsewhere).await.is_err());
+    assert!(gitlab.range_reader(&elsewhere).read_at(0, 4).await.is_err());
+    assert!(service.received_requests().await.unwrap().is_empty());
+}

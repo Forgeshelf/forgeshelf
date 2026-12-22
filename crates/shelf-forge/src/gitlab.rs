@@ -42,6 +42,8 @@ pub struct GitLab {
     origin: Origin,
     /// Keeps downloads off internal addresses but the forge's.
     guard: Guard,
+    /// Keeps anonymous downloads off internal addresses, the forge's too.
+    anonymous_guard: Guard,
     /// Size and SHA-256 of release files, by URL: looked up once.
     files: Mutex<HashMap<String, (u64, Option<String>)>>,
     /// Parsed checksum files, by URL.
@@ -137,7 +139,8 @@ impl GitLab {
             value.set_sensitive(true);
             headers.insert(reqwest::header::AUTHORIZATION, value);
         }
-        let build = |headers: HeaderMap, overall: bool| {
+        let anonymous_guard = guard.without_forge();
+        let build = |guard: &Guard, headers: HeaderMap, overall: bool| {
             let builder = guard
                 .client()
                 .default_headers(headers)
@@ -152,22 +155,23 @@ impl GitLab {
                 .map_err(|e| ForgeError::Network(e.to_string()))
         };
         Ok(Self {
-            api: build(headers.clone(), true)?,
-            downloads: build(headers, false)?,
-            anonymous: build(HeaderMap::new(), false)?,
+            api: build(&guard, headers.clone(), true)?,
+            downloads: build(&guard, headers, false)?,
+            anonymous: build(&anonymous_guard, HeaderMap::new(), false)?,
             base_url,
             origin,
             guard: guard.clone(),
+            anonymous_guard,
             files: Mutex::default(),
             checksum_files: Mutex::default(),
         })
     }
 
-    fn client_for(&self, url: &str) -> &Client {
+    fn client_for(&self, url: &str) -> (&Client, &Guard) {
         if self.serves(url) {
-            &self.downloads
+            (&self.downloads, &self.guard)
         } else {
-            &self.anonymous
+            (&self.anonymous, &self.anonymous_guard)
         }
     }
 
@@ -264,9 +268,9 @@ impl GitLab {
     }
 
     async fn head_size(&self, url: &str) -> Option<u64> {
-        self.guard.check(url).ok()?;
-        let resp = self
-            .client_for(url)
+        let (client, guard) = self.client_for(url);
+        guard.check(url).ok()?;
+        let resp = client
             .head(url)
             .timeout(std::time::Duration::from_secs(15))
             .send()
@@ -287,9 +291,8 @@ impl GitLab {
         if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(url) {
             return Some(parsed.clone());
         }
-        let text = checksums::read_capped(self.client_for(url), &self.guard, url)
-            .await
-            .ok()?;
+        let (client, guard) = self.client_for(url);
+        let text = checksums::read_capped(client, guard, url).await.ok()?;
         let parsed = checksums::parse(name, &text);
         self.checksum_files
             .lock()
@@ -406,13 +409,22 @@ impl Forge for GitLab {
 
     fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
         Box::new(
-            HttpRangeReader::new(self.anonymous.clone(), self.guard.clone(), download_url)
-                .with_credentials(self.downloads.clone(), self.origin.clone()),
+            HttpRangeReader::new(
+                self.anonymous.clone(),
+                self.anonymous_guard.clone(),
+                download_url,
+            )
+            .with_credentials(
+                self.downloads.clone(),
+                self.guard.clone(),
+                self.origin.clone(),
+            ),
         )
     }
 
     async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        crate::anonymous::stream(self.client_for(download_url), &self.guard, download_url).await
+        let (client, guard) = self.client_for(download_url);
+        crate::anonymous::stream(client, guard, download_url).await
     }
 
     async fn search_repositories(

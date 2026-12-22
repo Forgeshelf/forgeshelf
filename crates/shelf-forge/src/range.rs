@@ -22,10 +22,10 @@ use crate::origin::Origin;
 pub struct HttpRangeReader {
     /// Never carries credentials.
     client: Client,
-    /// Carries the forge's credentials, for URLs on its origin only.
-    credentials: Option<(Client, Origin)>,
     /// Refuses URLs naming an internal address.
     guard: Guard,
+    /// Carries the forge's credentials, for URLs on its origin only.
+    credentials: Option<(Client, Guard, Origin)>,
     url: String,
     resolved: Mutex<Option<String>>,
     fallback: Option<Arc<dyn Fallback>>,
@@ -56,17 +56,17 @@ impl HttpRangeReader {
         self
     }
 
-    /// Sends `client`'s credentials to URLs on `origin`.
+    /// Sends `client`'s credentials to URLs on `origin`, under `guard`.
     #[must_use]
-    pub(crate) fn with_credentials(mut self, client: Client, origin: Origin) -> Self {
-        self.credentials = Some((client, origin));
+    pub(crate) fn with_credentials(mut self, client: Client, guard: Guard, origin: Origin) -> Self {
+        self.credentials = Some((client, guard, origin));
         self
     }
 
-    fn client_for(&self, url: &str) -> &Client {
+    fn client_for(&self, url: &str) -> (&Client, &Guard) {
         match &self.credentials {
-            Some((client, origin)) if origin.contains(url) => client,
-            _ => &self.client,
+            Some((client, guard, origin)) if origin.contains(url) => (client, guard),
+            _ => (&self.client, &self.guard),
         }
     }
 
@@ -79,12 +79,12 @@ impl HttpRangeReader {
     }
 
     async fn fetch(&self, url: &str, offset: u64, len: u64) -> Result<Fetched, RangeError> {
-        self.guard
+        let (client, guard) = self.client_for(url);
+        guard
             .check(url)
             .map_err(|e| RangeError::Protocol(e.to_string()))?;
         let last = offset.saturating_add(len - 1);
-        let mut resp = self
-            .client_for(url)
+        let mut resp = client
             .get(url)
             .header(RANGE, format!("bytes={offset}-{last}"))
             // A compressed body would make the byte offsets meaningless.
