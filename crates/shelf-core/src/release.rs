@@ -32,6 +32,16 @@ impl PackageFormat {
     }
 }
 
+/// Whether an asset name can become a file name in a repository: some forges
+/// take free text, which must not reach an index line or a path.
+pub fn safe_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+}
+
 /// A release as fetched from the forge, ready to be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseData {
@@ -109,6 +119,25 @@ pub struct SyncReport {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn asset_names_with_paths_or_control_characters_are_unsafe() {
+        for ok in ["tool_1.0_amd64.deb", "Tool 1.0.AppImage", "app-release.apk"] {
+            assert!(safe_asset_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "x\n\nPackage: evil\n.deb",
+            "x\r.deb",
+            "../x.deb",
+            "a/b.deb",
+            "a\\b.deb",
+            ".hidden.deb",
+            "x\u{85}.deb",
+        ] {
+            assert!(!safe_asset_name(bad), "{bad:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

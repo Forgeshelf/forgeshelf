@@ -158,6 +158,7 @@ pub fn select<'a>(
                 .assets
                 .iter()
                 .filter(|a| a.format == format)
+                .filter(|a| crate::release::safe_asset_name(&a.name))
                 // The patterns pick among the forge's assets; a built
                 // package was already picked by its recipe.
                 .filter(|a| a.is_built() || include.as_ref().is_none_or(|re| re.is_match(&a.name)))
@@ -504,6 +505,18 @@ mod tests {
                 "tool_v2_amd64.deb"
             ]
         );
+    }
+
+    #[test]
+    fn assets_stored_with_unsafe_names_are_left_out() {
+        let mut rel = releases();
+        rel[1]
+            .assets
+            .push(asset("x\n\nPackage: evil\n.deb", PackageFormat::Deb));
+        rel[1].assets.push(asset("../x.deb", PackageFormat::Deb));
+        let src = source(rules());
+        let selected = select(&src, &rel, PackageFormat::Deb, Channel::Stable);
+        assert_eq!(selected.len(), 4);
     }
 
     #[test]
