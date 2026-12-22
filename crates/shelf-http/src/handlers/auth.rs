@@ -114,16 +114,32 @@ pub(crate) fn session_cookie(
 
 const BAD_CREDENTIALS: &str = "invalid username or password";
 
-/// The client address: the peer, or the address a trusted reverse proxy
-/// reports (`FORGESHELF_TRUSTED_PROXY`).
+/// The client address: the peer, or with `FORGESHELF_TRUSTED_PROXY` the
+/// right-most `X-Forwarded-For` entry, the one the proxy in front added.
+/// Entries further left, and `Forwarded`/`X-Real-IP`, come from the client
+/// unchecked: they are ignored.
 pub(crate) fn client_address(req: &HttpRequest, trust_proxy: bool) -> String {
-    let info = req.connection_info();
-    let address = if trust_proxy {
-        info.realip_remote_addr()
-    } else {
-        info.peer_addr()
-    };
-    address.unwrap_or("unknown").to_owned()
+    if trust_proxy && let Some(ip) = last_forwarded_for(req.headers()) {
+        return ip.to_string();
+    }
+    req.connection_info()
+        .peer_addr()
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+fn last_forwarded_for(headers: &actix_web::http::header::HeaderMap) -> Option<std::net::IpAddr> {
+    let last = headers
+        .get_all("x-forwarded-for")
+        .last()?
+        .to_str()
+        .ok()?
+        .rsplit(',')
+        .next()?
+        .trim();
+    last.parse()
+        .ok()
+        .or_else(|| last.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()))
 }
 
 /// `POST /api/v1/auth/login`: throttled per account and per client address
@@ -243,4 +259,48 @@ pub async fn me(
     settings: web::Data<AuthSettings>,
 ) -> Result<web::Json<UserView>, ApiError> {
     Ok(web::Json(user_view(&repo, &settings, &auth.0).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_address;
+    use actix_web::test::TestRequest;
+
+    fn address(headers: &[(&str, &str)], trust_proxy: bool) -> String {
+        let mut req = TestRequest::default().peer_addr("172.18.0.3:40000".parse().unwrap());
+        for header in headers {
+            req = req.append_header(*header);
+        }
+        client_address(&req.to_http_request(), trust_proxy)
+    }
+
+    #[test]
+    fn the_proxy_s_own_entry_is_the_right_most_one() {
+        let spoofed = [
+            ("X-Forwarded-For", "203.0.113.7, 198.51.100.20"),
+            ("Forwarded", "for=192.0.2.1"),
+            ("X-Real-IP", "192.0.2.2"),
+        ];
+        assert_eq!(address(&spoofed, true), "198.51.100.20");
+        assert_eq!(address(&spoofed, false), "172.18.0.3");
+    }
+
+    #[test]
+    fn forwarded_and_x_real_ip_are_ignored() {
+        let headers = [("Forwarded", "for=192.0.2.1"), ("X-Real-IP", "192.0.2.2")];
+        assert_eq!(address(&headers, true), "172.18.0.3");
+    }
+
+    #[test]
+    fn the_last_header_line_counts_and_garbage_falls_back_to_the_peer() {
+        let lines = [
+            ("X-Forwarded-For", "198.51.100.20"),
+            ("X-Forwarded-For", "203.0.113.7,[2001:db8::1]:443"),
+        ];
+        assert_eq!(address(&lines, true), "2001:db8::1");
+        assert_eq!(
+            address(&[("X-Forwarded-For", "203.0.113.7, unknown")], true),
+            "172.18.0.3"
+        );
+    }
 }

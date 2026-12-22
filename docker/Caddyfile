@@ -25,9 +25,11 @@
 		path /api/* /health /apt /apt/* /rpm /rpm/* /fdroid /fdroid/* /alpine /alpine/* /arch /arch/* /appimage /appimage/* /s/* /gh/*
 	}
 	handle @backend {
-		# Do NOT override X-Forwarded-For: behind an edge proxy that would
-		# clobber the real client IP.
-		reverse_proxy {$API_HOST:http}:{$API_PORT:8080}
+		reverse_proxy {$API_HOST:http}:{$API_PORT:8080} {
+			# The backend reads the client address from X-Forwarded-For only.
+			header_up -Forwarded
+			header_up -X-Real-IP
+		}
 	}
 
 	handle {
