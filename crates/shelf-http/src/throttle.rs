@@ -31,11 +31,17 @@ pub const KNOWN_ADDRESS_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// fewest failures: a flood of new keys cannot wipe out the counters that
 /// matter, such as an attacked account's.
 const MAX_KEYS: usize = 100_000;
-const MAX_KNOWN: usize = 10_000;
+/// Addresses vouched for per account: one account signing in from many
+/// places only pushes out its own oldest.
+const MAX_KNOWN_PER_ACCOUNT: usize = 8;
+/// Accounts with vouched addresses; only real sign-ins add one, so this is
+/// far above any instance's accounts.
+const MAX_KNOWN_ACCOUNTS: usize = 50_000;
 
 pub struct LoginThrottle {
     state: Mutex<State>,
     max_keys: usize,
+    max_known_accounts: usize,
 }
 
 impl Default for LoginThrottle {
@@ -43,6 +49,7 @@ impl Default for LoginThrottle {
         Self {
             state: Mutex::default(),
             max_keys: MAX_KEYS,
+            max_known_accounts: MAX_KNOWN_ACCOUNTS,
         }
     }
 }
@@ -50,8 +57,9 @@ impl Default for LoginThrottle {
 #[derive(Default)]
 struct State {
     failures: HashMap<String, VecDeque<Instant>>,
-    /// Last successful sign-in per account and address.
-    known: HashMap<String, Instant>,
+    /// Per account key, the addresses that signed in to it and when, oldest
+    /// first.
+    known: HashMap<String, Vec<(String, Instant)>>,
 }
 
 impl LoginThrottle {
@@ -92,9 +100,9 @@ impl LoginThrottle {
     }
 
     /// Takes back the attempt, clears the failures of this address on the
-    /// account, and vouches for
-    /// it should the account come under attack. Failures from other
-    /// addresses stay: signing in does not reopen the account to them.
+    /// account, and vouches for it should the account come under attack.
+    /// Failures from other addresses stay: signing in does not reopen the
+    /// account to them.
     pub fn record_success(&self, account: &str, address: &str) {
         self.record_success_at(account, address, Instant::now());
     }
@@ -128,12 +136,8 @@ impl LoginThrottle {
         let mut wait = state
             .wait(&address_key(address), PER_ADDRESS, now)
             .max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
-        let known = state
-            .known
-            .get(&pair)
-            .is_some_and(|at| now.duration_since(*at) < KNOWN_ADDRESS_TTL);
-        if !known {
-            let account = account_key(account);
+        let account = account_key(account);
+        if !state.is_known(&account, address, now) {
             let hard = state.wait(&account, PER_ACCOUNT_MAX, now);
             let soft = state
                 .wait(&account, PER_ACCOUNT, now)
@@ -167,25 +171,43 @@ impl LoginThrottle {
         state.unrecord(&account_key(account));
         state.unrecord(&address_key(address));
         state.failures.remove(&pair);
-        if state.known.len() >= MAX_KNOWN && !state.known.contains_key(&pair) {
-            state
-                .known
-                .retain(|_, at| now.duration_since(*at) < KNOWN_ADDRESS_TTL);
-            if state.known.len() >= MAX_KNOWN
-                && let Some(oldest) = state
-                    .known
-                    .iter()
-                    .min_by_key(|(_, at)| **at)
-                    .map(|(k, _)| k.clone())
-            {
-                state.known.remove(&oldest);
-            }
-        }
-        state.known.insert(pair, now);
+        state.vouch(account_key(account), address, now, self.max_known_accounts);
     }
 }
 
 impl State {
+    fn is_known(&self, account: &str, address: &str, now: Instant) -> bool {
+        self.known.get(account).is_some_and(|list| {
+            list.iter()
+                .any(|(a, at)| a == address && now.duration_since(*at) < KNOWN_ADDRESS_TTL)
+        })
+    }
+
+    fn vouch(&mut self, account: String, address: &str, now: Instant, max_accounts: usize) {
+        let fresh = |at: &Instant| now.duration_since(*at) < KNOWN_ADDRESS_TTL;
+        if !self.known.contains_key(&account) && self.known.len() >= max_accounts {
+            self.known.retain(|_, list| {
+                list.retain(|(_, at)| fresh(at));
+                !list.is_empty()
+            });
+            if self.known.len() >= max_accounts
+                && let Some(stalest) = self
+                    .known
+                    .iter()
+                    .min_by_key(|(_, list)| list.last().map(|(_, at)| *at))
+                    .map(|(k, _)| k.clone())
+            {
+                self.known.remove(&stalest);
+            }
+        }
+        let list = self.known.entry(account).or_default();
+        list.retain(|(a, at)| a != address && fresh(at));
+        if list.len() >= MAX_KNOWN_PER_ACCOUNT {
+            list.remove(0);
+        }
+        list.push((address.to_owned(), now));
+    }
+
     fn unrecord(&mut self, key: &str) {
         if let Some(times) = self.failures.get_mut(key) {
             times.pop_back();
@@ -346,6 +368,41 @@ mod tests {
         let later = start + KNOWN_ADDRESS_TTL;
         fail_from_many(&t, "admin", PER_ACCOUNT_MAX, later);
         assert!(t.peek_at("admin", "10.0.0.1", later).is_err());
+    }
+
+    #[test]
+    fn each_account_keeps_its_own_few_known_addresses() {
+        let t = LoginThrottle {
+            max_known_accounts: 2,
+            ..LoginThrottle::default()
+        };
+        let start = Instant::now();
+        let now = start + Duration::from_secs(2);
+        t.record_success_at("admin", "10.0.0.1", start);
+        for i in 0..1_000 {
+            let at = start + Duration::from_secs(1);
+            t.record_success_at("bob", &format!("10.1.{}.{}", i / 250, i % 250), at);
+        }
+        for i in 0..=MAX_KNOWN_PER_ACCOUNT {
+            t.record_success_at("alice", &format!("10.2.0.{i}"), now);
+        }
+        let state = t.lock();
+        assert!(!state.is_known("account:admin", "10.0.0.1", now));
+        assert_eq!(state.known["account:bob"].len(), MAX_KNOWN_PER_ACCOUNT);
+        assert!(!state.is_known("account:alice", "10.2.0.0", now));
+        assert!(state.is_known("account:alice", "10.2.0.1", now));
+        assert_eq!(state.known.len(), 2);
+    }
+
+    #[test]
+    fn bob_signing_in_everywhere_does_not_push_admin_out() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        t.record_success_at("admin", "10.0.0.1", now);
+        for i in 0..1_000 {
+            t.record_success_at("bob", &format!("10.1.{}.{}", i / 250, i % 250), now);
+        }
+        assert!(t.lock().is_known("account:admin", "10.0.0.1", now));
     }
 
     #[test]
