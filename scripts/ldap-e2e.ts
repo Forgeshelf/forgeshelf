@@ -174,20 +174,19 @@ try {
   check((await signIn('bob', '')).status === 401, 'empty password accepted');
   check((await signIn('nobody', 'whatever')).status === 401, 'unknown user accepted');
 
-  log('carol: failures under her email lock her entry, whatever name she types, until unlocked');
+  log('carol: failures under her uid lock her entry, also under her email, until unlocked');
   const carol = await signIn('carol', CAROL_PASSWORD);
   check(carol.status === 200, `carol sign-in: ${carol.status} ${carol.body}`);
   for (let i = 0; i < 5; i++) {
-    const attempt = await signIn('carol@example.org', 'wrong password');
+    const attempt = await signIn('carol', 'wrong password');
     check(attempt.status === 401, `carol wrong password ${i}: ${attempt.status}`);
   }
-  check((await signIn('carol@example.org', CAROL_PASSWORD)).status === 429, 'the email is not throttled by its own failures');
-  // The uid has no failures of its own: only the entry can refuse it. Its
-  // refusals cost the address, not the uid, which an unlock must find
-  // free again.
+  // The email has no failures of its own, and the entry never accepted it,
+  // so an unlock does not know it: only the entry refuses it, and its
+  // refusals must cost the address, not the email.
   for (let i = 0; i < 6; i++) {
-    const attempt = await signIn('carol', i === 0 ? CAROL_PASSWORD : 'wrong password');
-    check(attempt.status === 429, `entry not throttled under the uid (${i}): ${attempt.status}`);
+    const attempt = await signIn('carol@example.org', i === 0 ? CAROL_PASSWORD : 'wrong password');
+    check(attempt.status === 429, `entry not throttled under the email (${i}): ${attempt.status}`);
   }
   const users: any[] = await api(root.cookie, 'GET', '/api/v1/users');
   const carolId = users.find((u) => u.username === 'carol').id;
