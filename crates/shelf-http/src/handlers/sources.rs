@@ -225,12 +225,14 @@ pub async fn get(
 /// source at another repository, or changing whether it is private, takes
 /// what creating one takes, and the right to write its recipe when it has
 /// one for the former.
+#[allow(clippy::too_many_arguments)]
 pub async fn update(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     recipes: Option<web::Data<crate::handlers::recipes::RecipeAccess>>,
     forges: web::Data<shelf_forge::ForgeSet>,
+    publisher: web::Data<shelf_sync::Publisher<SeaOrmRepository>>,
     id: web::Path<Uuid>,
     body: web::Json<SourceRequest>,
 ) -> Result<web::Json<SourceView>, ApiError> {
@@ -275,10 +277,25 @@ pub async fn update(
             auth.actor()
         );
     }
-    let source = repo.update_source(id, input).await.map_err(|e| match e {
+    let private = input.private;
+    let gone = |e| match e {
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
-    })?;
+    };
+    let mut source = repo.update_source(id, input).await.map_err(gone)?;
+    if private != existing.private {
+        repo.set_source_private(id, private).await.map_err(gone)?;
+        source.private = private;
+        log::info!(
+            "source {id} made {} by {}",
+            if private { "private" } else { "public" },
+            auth.actor()
+        );
+        // Out of the shared shelves and its /gh/ ones now, not at the next round.
+        if private && let Err(e) = publisher.publish_all(chrono::Utc::now()).await {
+            log::warn!("publishing after source {id} was made private: {e}");
+        }
+    }
     log::info!("source {id} updated by {}", auth.actor());
     Ok(web::Json(source.into()))
 }

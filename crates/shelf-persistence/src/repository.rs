@@ -494,8 +494,11 @@ impl SourceRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        let private = existing.private;
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
+        // Changed with `set_source_private` only: a concurrent switch stays.
+        row.private = sea_orm::ActiveValue::Unchanged(private);
         // New rules may need releases the last list did not include (more
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);

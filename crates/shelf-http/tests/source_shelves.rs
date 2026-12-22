@@ -160,15 +160,52 @@ async fn a_private_source_is_only_in_the_shelves_that_list_it() {
         "a shelf listing it publishes it"
     );
 
-    repo.update_source(id, input(false)).await.unwrap();
+    repo.set_source_private(id, false).await.unwrap();
     publisher.publish_all(Utc::now()).await.unwrap();
     assert_eq!(managed().await, 2);
     assert!(in_default().await);
 
-    repo.update_source(id, input(true)).await.unwrap();
+    repo.set_source_private(id, true).await.unwrap();
     publisher.publish_all(Utc::now()).await.unwrap();
     assert_eq!(managed().await, 0, "made private, its /gh/ shelves go");
     assert!(!in_default().await);
+}
+
+#[actix_web::test]
+async fn a_source_made_private_leaves_the_shared_shelves_at_once() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let managed = || async {
+        repo.list_shelves()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.source_id == Some(id))
+            .count()
+    };
+    assert_eq!(managed().await, 2);
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("/api/v1/sources/{id}"))
+            .insert_header(("Authorization", format!("Bearer {}", common::token(&admin))))
+            .set_json(
+                json!({"owner": "Cli", "repo": "gh", "formats": ["deb", "rpm"], "private": true}),
+            )
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(managed().await, 0, "no wait for the next round");
+    let resp = test::call_service(&app, get("/apt/dists/stable/main/binary-amd64/Packages")).await;
+    let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    assert!(!packages.contains("Package: gh"), "{packages}");
 }
 
 #[actix_web::test]

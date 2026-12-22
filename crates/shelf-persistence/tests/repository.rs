@@ -129,7 +129,9 @@ mod sources {
         changed.rules.keep_releases = None;
         let updated = repo.update_source(created.id, changed).await.unwrap();
         assert!(!updated.enabled);
-        assert!(updated.private);
+        assert!(!updated.private, "only set_source_private changes it");
+        repo.set_source_private(created.id, true).await.unwrap();
+        assert!(repo.find_source(created.id).await.unwrap().unwrap().private);
         assert_eq!(updated.rules.formats, [PackageFormat::Apk]);
         assert_eq!(updated.rules.keep_releases, None);
         assert_eq!(updated.created_at, created.created_at);
