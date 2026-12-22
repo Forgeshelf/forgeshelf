@@ -11,19 +11,23 @@
 //! address meanwhile.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::Ipv6Addr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Failed attempts on one account from one address within `WINDOW`.
 pub const PER_ACCOUNT_ADDRESS: usize = 5;
-/// Failed attempts from one address, on any account, within `WINDOW`.
+/// Failed attempts from one address (an IPv6 /64), on any account, within
+/// `WINDOW`.
 pub const PER_ADDRESS: usize = 20;
+/// Failed attempts from one IPv6 /48, on any account, within `WINDOW`.
+pub const PER_NETWORK: usize = 50;
 /// Failed attempts on one account, from any address, within `WINDOW`, past
 /// which an address that failed on it is refused.
 pub const PER_ACCOUNT: usize = 5;
 /// Failed attempts on one account, from any address, within `WINDOW`, past
 /// which only addresses that signed in to it lately may try.
-pub const PER_ACCOUNT_MAX: usize = 50;
+pub const PER_ACCOUNT_MAX: usize = 20;
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How long a successful sign-in vouches for its address on that account.
 pub const KNOWN_ADDRESS_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -74,11 +78,7 @@ impl LoginThrottle {
     /// credentials (an unreachable directory, a database error).
     pub fn release(&self, account: &str, address: &str) {
         let mut state = self.lock();
-        for key in [
-            account_key(account),
-            pair_key(account, address),
-            address_key(address),
-        ] {
+        for key in attempt_keys(account, address) {
             state.unrecord(&key);
         }
     }
@@ -114,15 +114,7 @@ impl LoginThrottle {
     fn check_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
         let mut state = self.lock();
         Self::allowed(&mut state, account, address, now)?;
-        state.record(
-            &[
-                account_key(account),
-                pair_key(account, address),
-                address_key(address),
-            ],
-            now,
-            self.max_keys,
-        );
+        state.record(&attempt_keys(account, address), now, self.max_keys);
         Ok(())
     }
 
@@ -132,16 +124,20 @@ impl LoginThrottle {
         address: &str,
         now: Instant,
     ) -> Result<(), Duration> {
-        let pair = pair_key(account, address);
-        let mut wait = state
-            .wait(&address_key(address), PER_ADDRESS, now)
-            .max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
+        let mut wait = Duration::ZERO;
+        let mut failed_here = Duration::ZERO;
+        for (i, net) in networks(address).iter().enumerate() {
+            let limit = if i == 0 { PER_ADDRESS } else { PER_NETWORK };
+            let pair = pair_key(account, net);
+            wait = wait
+                .max(state.wait(&address_key(net), limit, now))
+                .max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
+            failed_here = failed_here.max(state.wait(&pair, 1, now));
+        }
         let account = account_key(account);
         if !state.is_known(&account, address, now) {
             let hard = state.wait(&account, PER_ACCOUNT_MAX, now);
-            let soft = state
-                .wait(&account, PER_ACCOUNT, now)
-                .min(state.wait(&pair, 1, now));
+            let soft = state.wait(&account, PER_ACCOUNT, now).min(failed_here);
             wait = wait.max(hard).max(soft);
         }
         refused_for(wait)
@@ -154,23 +150,21 @@ impl LoginThrottle {
 
     #[cfg(test)]
     fn record_failure_at(&self, account: &str, address: &str, now: Instant) {
-        self.lock().record(
-            &[
-                account_key(account),
-                pair_key(account, address),
-                address_key(address),
-            ],
-            now,
-            self.max_keys,
-        );
+        self.lock()
+            .record(&attempt_keys(account, address), now, self.max_keys);
     }
 
     fn record_success_at(&self, account: &str, address: &str, now: Instant) {
         let mut state = self.lock();
-        let pair = pair_key(account, address);
+        let nets = networks(address);
         state.unrecord(&account_key(account));
-        state.unrecord(&address_key(address));
-        state.failures.remove(&pair);
+        for net in &nets[1..] {
+            state.unrecord(&pair_key(account, net));
+        }
+        for net in &nets {
+            state.unrecord(&address_key(net));
+        }
+        state.failures.remove(&pair_key(account, address));
         state.vouch(account_key(account), address, now, self.max_known_accounts);
     }
 }
@@ -298,6 +292,30 @@ fn pair_key(account: &str, address: &str) -> String {
     format!("account-address:{address} {}", normalize(account))
 }
 
+/// The address, and for an IPv6 /64 the /48 around it, which whoever holds
+/// the /64 often holds too.
+fn networks(address: &str) -> Vec<String> {
+    let mut networks = vec![address.to_owned()];
+    if let Some(v6) = address
+        .strip_suffix("/64")
+        .and_then(|a| a.parse::<Ipv6Addr>().ok())
+    {
+        let prefix = Ipv6Addr::from(u128::from(v6) & !(u128::MAX >> 48));
+        networks.push(format!("{prefix}/48"));
+    }
+    networks
+}
+
+/// What one sign-in attempt counts against.
+fn attempt_keys(account: &str, address: &str) -> Vec<String> {
+    let mut keys = vec![account_key(account)];
+    for net in networks(address) {
+        keys.push(pair_key(account, &net));
+        keys.push(address_key(&net));
+    }
+    keys
+}
+
 fn api_token_key(address: &str) -> String {
     format!("api-token:{address}")
 }
@@ -414,6 +432,36 @@ mod tests {
             t.record_failure_at("admin", "10.0.0.1", now);
         }
         assert!(t.peek_at("admin", "10.0.0.1", now).is_err());
+    }
+
+    #[test]
+    fn ipv6_clients_also_count_per_48() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        for i in 0..PER_NETWORK {
+            t.record_failure_at(&format!("user{i}"), &format!("2001:db8:1:{i:x}::/64"), now);
+        }
+        assert!(t.peek_at("someone", "2001:db8:1:ffff::/64", now).is_err());
+        assert!(t.peek_at("someone", "2001:db8:2:1::/64", now).is_ok());
+    }
+
+    #[test]
+    fn a_fresh_64_waits_when_its_48_failed_on_a_busy_account() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        fail_from_many(&t, "admin", PER_ACCOUNT, now);
+        t.record_failure_at("admin", "2001:db8:1:1::/64", now);
+        assert!(t.peek_at("admin", "2001:db8:1:2::/64", now).is_err());
+        assert!(t.peek_at("admin", "2001:db8:2:1::/64", now).is_ok());
+    }
+
+    #[test]
+    fn success_takes_back_the_attempt_on_every_network() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        assert!(t.check_at("admin", "2001:db8:1:1::/64", now).is_ok());
+        t.record_success_at("admin", "2001:db8:1:1::/64", now);
+        assert!(t.lock().failures.is_empty());
     }
 
     #[test]
