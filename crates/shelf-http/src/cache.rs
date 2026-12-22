@@ -156,6 +156,9 @@ struct Spool {
     slots: Arc<Semaphore>,
     /// Bytes the downloads in flight have still to write.
     reserved: Arc<AtomicU64>,
+    /// Removals of partial blobs waiting on the store, and their limit.
+    cleanups: Arc<Semaphore>,
+    max_cleanups: usize,
 }
 
 impl Spool {
@@ -173,6 +176,8 @@ impl Spool {
             dir: Mutex::default(),
             slots: Arc::new(Semaphore::new(config.max_downloads.max(1))),
             reserved: Arc::default(),
+            cleanups: Arc::new(Semaphore::new(2 * config.max_downloads.max(1))),
+            max_cleanups: 2 * config.max_downloads.max(1),
         }
     }
 
@@ -722,6 +727,11 @@ impl PackageCache {
         lock(&self.spool.clients).len()
     }
 
+    /// Removals of partial blobs waiting on the store.
+    pub fn cleanups_in_flight(&self) -> usize {
+        self.spool.max_cleanups - self.spool.cleanups.available_permits()
+    }
+
     /// Downloads in flight right now.
     pub fn downloads_in_flight(&self) -> usize {
         lock(&self.inflight).len()
@@ -927,6 +937,7 @@ impl PackageCache {
             slot,
             min_rate: (self.spool.min_bytes, self.spool.window),
             deadline,
+            cleanups: self.spool.cleanups.clone(),
         };
         let forge = self.forge.clone();
         let url = asset.download_url.clone();
@@ -1185,6 +1196,7 @@ struct Fill {
     min_rate: (u64, std::time::Duration),
     /// When the download, its opening included, is given up.
     deadline: tokio::time::Instant,
+    cleanups: Arc<Semaphore>,
 }
 
 impl Fill {
@@ -1318,10 +1330,17 @@ impl Fill {
     /// Removes this download's blob (aborting its writer if given) in the
     /// background, within `DISCARD_TIMEOUT`: a store that never answers
     /// holds neither the download nor its clients. The key is this
-    /// download's own, never another's.
+    /// download's own, never another's. Removals waiting on a store that
+    /// stopped answering are bounded: past them, the blob is left to the
+    /// sweep (and an S3 upload to the bucket's lifecycle rule).
     fn discard_later(&self, writer: Option<shelf_storage::BlobWriter>) {
         let (store, key) = (self.store.clone(), self.key.clone());
+        let Ok(permit) = self.cleanups.clone().try_acquire_owned() else {
+            log::warn!("too many partial blobs being removed: {key} is left to the sweep");
+            return;
+        };
         tokio::spawn(async move {
+            let _permit = permit;
             let removed = tokio::time::timeout(DISCARD_TIMEOUT, async {
                 if let Some(w) = writer {
                     let _ = w.abort().await;

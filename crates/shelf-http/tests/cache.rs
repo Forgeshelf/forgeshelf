@@ -1749,3 +1749,33 @@ async fn a_forge_slow_to_start_the_download_runs_out_of_time() {
     drop(cache);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Removals of partial blobs from a store that stopped answering are
+/// bounded: past twice the download slots, the blobs are left to the sweep.
+#[actix_web::test]
+async fn removals_waiting_on_a_silent_store_are_bounded() {
+    let (store, server) = silent_s3().await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let digest = "f".repeat(64);
+    let repo = repo_with(&digest).await;
+    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()))
+        .with_store_timeout(Duration::from_millis(300))
+        .with_spool(shelf_http::cache::SpoolConfig {
+            max_downloads: 1,
+            min_free: 0,
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    // Each download fails verification: its blob is removed in the
+    // background, from a store that never answers.
+    for _ in 0..3 {
+        if let Ok(served) = cache.serve(&origin(), &asset).await {
+            let _: Vec<_> = served.body.collect().await;
+        }
+        settled(&cache).await;
+    }
+    assert_eq!(forge.downloads(), 3);
+    assert_eq!(cache.cleanups_in_flight(), 2, "two slots, then the sweep");
+    server.abort();
+}
