@@ -91,7 +91,7 @@ networks:
           ip_range: "172.30.0.0/25"
 ```
 
-Add it to `COMPOSE_FILE` in `.env` (`compose.sqlite.yml:compose.override.yml`, or with `compose.postgres.yml`), so that every `docker compose` command, upgrades included, loads it. A command with an explicit `-f` loads neither `COMPOSE_FILE` nor the override, and publishes the port again. `docker compose ps` then shows no published port for `web`. `!reset` needs Docker Compose 2.24.4 or later; podman-compose does not support it: use a copy of the compose file without the `ports:` of `web` instead of an override.
+Add it to `COMPOSE_FILE` in `.env` (`compose.sqlite.yml:compose.override.yml`, or with `compose.postgres.yml`), so that every `docker compose` command, upgrades included, loads it. A command with an explicit `-f` loads neither `COMPOSE_FILE` nor the override, and publishes the port again. `docker compose ps` then shows no published port for `web`. `!reset` needs Docker Compose 2.24.4 or later; podman-compose does not support it: drop the `ports:` of `web` from a copy of the compose file instead, and keep the override for its `networks:` block, which the pinned address below needs (check that your podman-compose applies `ip_range`, or pin the proxy in a subnet of its own).
 
 The fixed subnet lets the proxy's own compose file pin its address on that network outside the range Docker hands out (`ipv4_address: "172.30.0.200"`), so that no container of the stack can take it, and `WEB_TRUSTED_PROXIES` name it alone (`172.30.0.200/32`). Changing the subnet of an existing network takes `docker compose … down`, then `up`.
 
