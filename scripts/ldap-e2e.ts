@@ -95,6 +95,8 @@ const backend = spawn(['cargo', 'run', '-q', '-p', 'shelf-http'], {
     FORGESHELF_LDAP_BIND_DN: `uid=admin,ou=people,${BASE_DN}`,
     FORGESHELF_LDAP_BIND_PASSWORD: LDAP_ADMIN_PASSWORD,
     FORGESHELF_LDAP_USER_BASE: `ou=people,${BASE_DN}`,
+    // Test only: lldap users cannot change their mail here; never match a
+    // self-service attribute in production (see configuration.md).
     FORGESHELF_LDAP_USER_FILTER: '(&(objectClass=person)(|(uid={username})(mail={username})))',
     FORGESHELF_LDAP_NAME: 'Example LDAP',
     FORGESHELF_LDAP_AUTO_CREATE: '1',
@@ -179,7 +181,8 @@ try {
     const attempt = await signIn('carol@example.org', 'wrong password');
     check(attempt.status === 401, `carol wrong password ${i}: ${attempt.status}`);
   }
-  check((await signIn('carol@example.org', CAROL_PASSWORD)).status === 429, 'email not throttled');
+  check((await signIn('carol@example.org', CAROL_PASSWORD)).status === 429, 'the email is not throttled by its own failures');
+  // The uid has no failures of its own: only the entry can refuse it.
   check((await signIn('carol', CAROL_PASSWORD)).status === 429, 'entry not throttled under the uid');
   const users: any[] = await api(root.cookie, 'GET', '/api/v1/users');
   const carolId = users.find((u) => u.username === 'carol').id;
