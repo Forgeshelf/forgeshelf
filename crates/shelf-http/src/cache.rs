@@ -103,7 +103,8 @@ impl Inflight {
                 return opened.map_err(CacheError::from);
             }
             if progress.changed().await.is_err() {
-                return Err(CacheError::Open("download interrupted".into()));
+                // The download's task is gone (a panic): ours, not the forge's.
+                return Err(CacheError::Internal("download interrupted".into()));
             }
         }
     }

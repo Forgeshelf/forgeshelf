@@ -679,6 +679,34 @@ async fn a_download_whose_task_panics_is_forgotten() {
     assert_eq!(forge.downloads(), 2);
 }
 
+/// A store refusing writes only stops the caching: the client still gets
+/// the file, from the spool, and nothing is recorded.
+#[actix_web::test]
+async fn a_store_refusing_writes_still_serves_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let (store, root) = fs_store();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_with(repo.clone(), None, cache).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    let status = resp.status();
+    let body = test::read_body(resp).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(status, 200);
+    assert_eq!(body.to_vec(), package());
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
 #[actix_web::test]
 async fn a_download_of_another_size_is_refused_before_any_byte() {
     let digest = sha(&package());
