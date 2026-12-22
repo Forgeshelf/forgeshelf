@@ -54,17 +54,34 @@ pub async fn sign_in(
             return Err(unavailable(e));
         }
     };
-    // Only an account that may sign in clears the entry's failures and
-    // vouches for the address.
     let accepted = accept(ldap, repo, rbac, &identity).await;
-    match &accepted {
-        Ok(Some(user)) if !user.is_disabled() => {
-            throttle.record_directory_success(&subject, address);
-        }
-        Ok(_) => {}
-        Err(_) => throttle.release_directory(&subject, address),
+    match outcome(&accepted, |user| !user.is_disabled()) {
+        Outcome::Success => throttle.record_directory_success(&subject, address),
+        Outcome::Failure => {}
+        Outcome::Release => throttle.release_directory(&subject, address),
     }
     accepted
+}
+
+/// What a bound sign-in leaves on its directory entry's counters.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// Clears the entry's failures from the address, and vouches for it.
+    Success,
+    /// Stays counted.
+    Failure,
+    /// Taken back: the attempt was not about credentials.
+    Release,
+}
+
+/// Only an account that may sign in is a success; one turned away (out of
+/// the required group, not creatable, disabled) stays a failure.
+fn outcome<T>(accepted: &Result<Option<T>, ApiError>, enabled: impl Fn(&T) -> bool) -> Outcome {
+    match accepted {
+        Ok(Some(user)) if enabled(user) => Outcome::Success,
+        Ok(_) => Outcome::Failure,
+        Err(_) => Outcome::Release,
+    }
 }
 
 /// The account of a directory identity whose password was accepted, with
@@ -174,4 +191,20 @@ pub fn spawn_daily_check(ldap: web::Data<LdapAuth>, repo: SeaOrmRepository, rbac
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Outcome, outcome};
+    use crate::handlers::error::ApiError;
+
+    #[test]
+    fn only_an_enabled_account_clears_the_entry() {
+        let enabled = |e: &bool| *e;
+        assert_eq!(outcome(&Ok(Some(true)), enabled), Outcome::Success);
+        assert_eq!(outcome(&Ok(Some(false)), enabled), Outcome::Failure);
+        assert_eq!(outcome(&Ok(None), enabled), Outcome::Failure);
+        let error: Result<Option<bool>, ApiError> = Err(ApiError::Internal("db".into()));
+        assert_eq!(outcome(&error, enabled), Outcome::Release);
+    }
 }
