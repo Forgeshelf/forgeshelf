@@ -74,6 +74,10 @@ Sign-in attempts are throttled per client address, which must survive both proxi
 
 If your proxy runs on another host, set `WEB_BIND` to the address it connects to, and `WEB_TRUSTED_PROXIES` to the proxy's exact address (`192.0.2.10/32`), so that nobody else's `X-Forwarded-For` is believed.
 
+If your proxy runs in a container of its own, it cannot reach the host's loopback, nor `172.17.0.1:8081` or `host.docker.internal:8081` any more: attach it to the compose network (`external: true` on the `forgeshelf_internal` network, or whatever name `docker network ls` shows) and proxy to `web:8081`, or set `WEB_BIND` to an address it reaches. Either way, set `WEB_TRUSTED_PROXIES` to that container's address rather than leaving all private ranges.
+
+With Docker's userland proxy (its default), connections to the published port from the host itself arrive from the bridge gateway, a private address: users of that host, if any are not trusted, could still choose the address they are throttled under. Turn the userland proxy off (`"userland-proxy": false` in `/etc/docker/daemon.json`) so that the real source shows, or keep `WEB_TRUSTED_PROXIES` to the proxy's exact address.
+
 Your proxy must put the real client address last in `X-Forwarded-For`. Behind a CDN or another proxy, restore it there first (nginx `real_ip_header` and `set_real_ip_from`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).
 
 When clients themselves come from private addresses (an internal deployment), set `WEB_TRUSTED_PROXIES` to your proxy's exact address as the web container sees it; otherwise such a client could add a fake address to `X-Forwarded-For` and be throttled under it. Avoid the Docker network gateway (`172.18.0.1`): every client relayed by Docker's port forwarding shows up under it.
