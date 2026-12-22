@@ -337,6 +337,30 @@ fn to_u32(value: i32, field: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| PersistenceError::Mapping(format!("negative {field}")))
 }
 
+impl SeaOrmRepository {
+    /// Sets whether a source is private, and nothing else: a concurrent
+    /// edit of its other fields is kept.
+    pub async fn set_source_private(&self, id: Uuid, private: bool) -> Result<()> {
+        let done = source::Entity::update_many()
+            .col_expr(
+                source::Column::Private,
+                sea_orm::sea_query::Expr::value(private),
+            )
+            .col_expr(
+                source::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(Utc::now()),
+            )
+            .filter(source::Column::Id.eq(id))
+            .exec(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        if done.rows_affected == 0 {
+            return Err(PersistenceError::NotFound);
+        }
+        Ok(())
+    }
+}
+
 fn source_from_row(row: source::Model) -> Result<Source> {
     Ok(Source {
         id: row.id,

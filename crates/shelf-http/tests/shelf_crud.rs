@@ -292,3 +292,93 @@ async fn a_shelf_admin_adds_only_sources_they_can_read() {
         assert_eq!(resp.status(), status, "{body}");
     }
 }
+
+#[actix_web::test]
+async fn only_instance_maintainers_publish_a_private_source_anonymously() {
+    use shelf_core::access::Object;
+    use shelf_core::model::{GrantLevel, ShelfFormat, Visibility};
+    use shelf_core::repository::{AccessRepository, ShelfRepository};
+    use shelf_core::shelf::ShelfInput;
+
+    let repo = common::repo().await;
+    let open = source(&repo, "open", 'a').await;
+    let secret = source(&repo, "secret", 'b').await;
+    repo.set_source_private(secret, true).await.unwrap();
+    let root = common::create_user(&repo, "admin", Role::Admin).await;
+    let keeper = common::create_user(&repo, "keeper", Role::User).await;
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    let shelf = |slug: &'static str, visibility, sources: Vec<Uuid>| {
+        let repo = repo.clone();
+        async move {
+            repo.create_shelf(
+                ShelfFormat::Apt,
+                slug,
+                ShelfInput {
+                    name: slug.into(),
+                    visibility,
+                    auto_include: false,
+                    source_ids: sources,
+                },
+            )
+            .await
+            .unwrap()
+            .id
+        }
+    };
+    let public = shelf("public", Visibility::Public, vec![open]).await;
+    let hidden = shelf("hidden", Visibility::Private, vec![secret]).await;
+    for user in [&keeper, &maintainer] {
+        let instance = if user.id == maintainer.id {
+            GrantLevel::Maintain
+        } else {
+            GrantLevel::Read
+        };
+        let grants = vec![
+            (Object::Shelf(public), GrantLevel::Admin),
+            (Object::Shelf(hidden), GrantLevel::Admin),
+            (Object::Instance, instance),
+        ];
+        repo.replace_user_grants(user.id, grants, root.id)
+            .await
+            .unwrap();
+    }
+    let app = common::app(repo.clone()).await;
+    let status = |user: &shelf_core::user::User, uri: String, body: Value| {
+        let token = common::token(user);
+        let app = &app;
+        async move {
+            test::call_service(app, req(Method::PUT, &uri, &token, Some(body)))
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    let add_secret = json!({"name": "public", "visibility": "public", "autoInclude": false, "sourceIds": [open, secret]});
+    let make_public = json!({"visibility": "public"});
+    let shelf_uri = format!("/api/v1/shelves/{public}");
+    let visibility_uri = format!("/api/v1/shelves/{hidden}/visibility");
+
+    assert_eq!(
+        status(&keeper, shelf_uri.clone(), add_secret.clone()).await,
+        403
+    );
+    assert_eq!(
+        status(&keeper, visibility_uri.clone(), make_public.clone()).await,
+        403
+    );
+    let rename = json!({"name": "renamed", "visibility": "public", "autoInclude": false, "sourceIds": [open]});
+    assert_eq!(
+        status(&keeper, shelf_uri.clone(), rename).await,
+        200,
+        "public sources are fine"
+    );
+    let private_too = json!({"name": "hidden", "visibility": "private", "autoInclude": false, "sourceIds": [secret, open]});
+    assert_eq!(
+        status(&keeper, format!("/api/v1/shelves/{hidden}"), private_too).await,
+        200,
+        "a private shelf may list private sources"
+    );
+
+    assert_eq!(status(&maintainer, shelf_uri, add_secret).await, 200);
+    assert_eq!(status(&maintainer, visibility_uri, make_public).await, 200);
+}

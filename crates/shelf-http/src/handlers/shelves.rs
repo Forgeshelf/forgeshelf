@@ -162,7 +162,9 @@ pub struct VisibilityRequest {
 }
 
 /// `PUT /api/v1/shelves/{id}/visibility`: `public` (anonymous clients) or
-/// `private` (read tokens only). Needs `admin` on the shelf or instance.
+/// `private` (read tokens only). Needs `admin` on the shelf or instance,
+/// and `maintain` on the instance to make public a shelf listing private
+/// sources.
 pub async fn set_visibility(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -181,6 +183,20 @@ pub async fn set_visibility(
         .visibility
         .parse()
         .map_err(|_| ApiError::bad_request("visibility must be public or private"))?;
+    let existing = repo
+        .list_shelves()
+        .await?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| ApiError::not_found("shelf not found"))?;
+    let sources = repo.shelf_source_ids(id).await?;
+    let published = if existing.visibility == Visibility::Public {
+        sources.clone()
+    } else {
+        Vec::new()
+    };
+    require_private_sources_publishable(&auth, &rbac, &repo, visibility, &sources, &published)
+        .await?;
     let shelf = repo.set_shelf_visibility(id, visibility).await?;
     log::info!(
         "shelf {id} made {} by {}",
@@ -237,6 +253,30 @@ async fn input(repo: &SeaOrmRepository, body: &ShelfRequest) -> Result<ShelfInpu
     })
 }
 
+/// Publishing a private source anonymously takes what creating a public
+/// source takes: `maintain` on the instance. `published` are the sources
+/// the shelf already serves to anonymous clients.
+async fn require_private_sources_publishable(
+    auth: &AuthUser,
+    rbac: &Rbac,
+    repo: &SeaOrmRepository,
+    visibility: Visibility,
+    sources: &[Uuid],
+    published: &[Uuid],
+) -> Result<(), ApiError> {
+    if visibility != Visibility::Public {
+        return Ok(());
+    }
+    for id in sources.iter().filter(|s| !published.contains(s)) {
+        if repo.find_source(*id).await?.is_some_and(|s| s.private) {
+            return auth
+                .require(rbac, &[Object::Instance], GrantLevel::Maintain)
+                .await;
+        }
+    }
+    Ok(())
+}
+
 async fn publish_now(publisher: &Publisher<SeaOrmRepository>, shelf: &Shelf) {
     for channel in Channel::ALL.iter().copied() {
         if let Err(e) = publisher.publish(shelf, channel, Utc::now()).await {
@@ -270,6 +310,15 @@ pub async fn create(
         ));
     }
     let input = input(&repo, &body).await?;
+    require_private_sources_publishable(
+        &auth,
+        &rbac,
+        &repo,
+        input.visibility,
+        &input.source_ids,
+        &[],
+    )
+    .await?;
     let shelf = repo.create_shelf(format, &slug, input).await?;
     log::info!("shelf {} created by {}", shelf.id, auth.actor());
     tokens::reload(&rbac, &repo).await?;
@@ -337,6 +386,20 @@ pub async fn update(
         }
         input
     };
+    let published = if existing.visibility == Visibility::Public {
+        repo.shelf_source_ids(id).await?
+    } else {
+        Vec::new()
+    };
+    require_private_sources_publishable(
+        &auth,
+        &rbac,
+        &repo,
+        input.visibility,
+        &input.source_ids,
+        &published,
+    )
+    .await?;
     let shelf = repo.update_shelf(id, input).await?;
     log::info!("shelf {id} updated by {}", auth.actor());
     tokens::reload(&rbac, &repo).await?;
