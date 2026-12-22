@@ -70,7 +70,9 @@ location / {
 }
 ```
 
-The server trusts the `X-Forwarded-For` header it receives from Caddy (`FORGESHELF_TRUSTED_PROXY=1` in the compose files), to throttle sign-in attempts per client. Keep the web container reachable only through your proxy.
+Sign-in attempts are throttled per client address, which must survive both proxies. Your proxy appends the client address to `X-Forwarded-For` (Caddy and the nginx example above do). The web container believes that header only from `WEB_TRUSTED_PROXIES` (CIDR ranges, space-separated; `private_ranges` by default, which covers a proxy on the host or in a container): it takes the right-most address that is not one of them, drops `Forwarded` and `X-Real-IP`, and passes the server that address alone, which the server trusts (`FORGESHELF_TRUSTED_PROXY=1` in the compose files). Keep the server reachable only through the web container.
+
+When clients themselves come from private addresses (an internal deployment), set `WEB_TRUSTED_PROXIES` to your proxy's address as the web container sees it, such as the Docker network gateway (`172.18.0.1/32`); otherwise such a client could add a fake address to `X-Forwarded-For` and be throttled under it.
 
 ## 5. First steps
 

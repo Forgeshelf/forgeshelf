@@ -45,7 +45,8 @@ services:
       FORGESHELF_PUBLIC_URL: "${FORGESHELF_PUBLIC_URL:-}"
       FORGESHELF_CACHE_MAX_SIZE: "${FORGESHELF_CACHE_MAX_SIZE:-}"
       FORGESHELF_CACHE_MAX_IDLE_DAYS: "${FORGESHELF_CACHE_MAX_IDLE_DAYS:-}"
-      # Only Caddy reaches this service: trust its X-Forwarded-For.
+      # Only Caddy reaches this service: trust the client address it puts
+      # in X-Forwarded-For.
       FORGESHELF_TRUSTED_PROXY: "1"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
@@ -66,6 +67,8 @@ services:
         condition: "service_healthy"
     environment:
       WEB_HTTP_PORT: "${WEB_HTTP_PORT:-8081}"
+      # Peers whose X-Forwarded-For is believed: your TLS proxy.
+      TRUSTED_PROXIES: "${WEB_TRUSTED_PROXIES:-private_ranges}"
       API_HOST: "http"
       API_PORT: "8080"
     ports:

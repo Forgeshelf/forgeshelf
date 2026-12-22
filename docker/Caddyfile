@@ -2,6 +2,13 @@
 	admin off
 	auto_https off
 	persist_config off
+	# The client address is the right-most X-Forwarded-For entry that is not
+	# a trusted proxy: the edge proxy in front appends the real one.
+	servers {
+		trusted_proxies static {$TRUSTED_PROXIES:private_ranges}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
 }
 
 :{$WEB_HTTP_PORT:8081} {
@@ -27,6 +34,7 @@
 	handle @backend {
 		reverse_proxy {$API_HOST:http}:{$API_PORT:8080} {
 			# The backend reads the client address from X-Forwarded-For only.
+			header_up X-Forwarded-For {client_ip}
 			header_up -Forwarded
 			header_up -X-Real-IP
 		}
