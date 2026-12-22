@@ -192,20 +192,17 @@ impl Projects {
         }
     }
 
-    fn forget(&self, repo: &RepoRef) {
-        self.ids
-            .lock()
-            .expect("project ids lock")
-            .remove(&repo_path(repo));
-    }
-
-    async fn learn(&self, repo: &RepoRef) {
+    /// Learns the id of `repo`'s project unless known, or again when
+    /// `again`: a renamed project's path may be taken by another one. The
+    /// id known stays until a new one is read.
+    async fn learn(&self, repo: &RepoRef, again: bool) {
         let path = repo_path(repo);
-        if self
-            .ids
-            .lock()
-            .expect("project ids lock")
-            .contains_key(&path)
+        if !again
+            && self
+                .ids
+                .lock()
+                .expect("project ids lock")
+                .contains_key(&path)
         {
             return;
         }
@@ -240,16 +237,52 @@ impl Projects {
     }
 }
 
+/// Whether `query` only holds parameters named in `allowed`.
+fn query_only(query: Option<&str>, allowed: &[&str]) -> bool {
+    query.is_none_or(|q| {
+        q.is_empty()
+            || q.split('&').all(|pair| {
+                let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+                allowed.contains(&name)
+            })
+    })
+}
+
+/// Whether `rest` is a job's artifacts: on the web
+/// `jobs/<id>/artifacts/raw/…` or `jobs/<id>/artifacts/download`, through
+/// the API `jobs/<id>/artifacts` or `jobs/<id>/artifacts/…`.
+fn job_artifact(rest: &str, api: bool) -> bool {
+    let Some((id, rest)) = rest.strip_prefix("jobs/").and_then(|r| r.split_once('/')) else {
+        return false;
+    };
+    let file = if api {
+        rest == "artifacts" || rest.starts_with("artifacts/")
+    } else {
+        rest.starts_with("artifacts/raw/") || rest == "artifacts/download"
+    };
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && file
+}
+
 /// The project whose file a path below the instance's root (and its
 /// query) names, for the routes release files take: generic packages,
-/// release permalinks, uploads, raw files, job artifacts and package file
-/// downloads. Any other route of a project (its settings, variables…)
-/// names no file: the token never goes there.
+/// release permalinks, uploads, raw repository files, job artifacts and
+/// package file downloads, on the web or through the API. Any other route
+/// of a project (its settings, variables…), or a query parameter these
+/// routes do not take, names no file: the token never goes there.
 fn file_route(path: &str, query: Option<&str>) -> Option<ProjectRef> {
-    let no_query = query.is_none_or(str::is_empty);
     if let Some(rest) = path.strip_prefix("/api/v4/projects/") {
         let (raw, rest) = rest.split_once('/')?;
-        if raw.is_empty() || !rest.starts_with("packages/generic/") || !no_query {
+        let file = if rest.starts_with("jobs/artifacts/") {
+            (rest.contains("/raw/") || rest.ends_with("/download")) && query_only(query, &["job"])
+        } else if rest.starts_with("repository/files/") {
+            rest.ends_with("/raw") && query_only(query, &["ref", "lfs"])
+        } else {
+            query_only(query, &[])
+                && (rest.starts_with("packages/generic/")
+                    || (rest.starts_with("releases/") && rest.contains("/downloads/"))
+                    || job_artifact(rest, true))
+        };
+        if raw.is_empty() || !file {
             return None;
         }
         let decoded = percent_decode(raw);
@@ -260,26 +293,28 @@ fn file_route(path: &str, query: Option<&str>) -> Option<ProjectRef> {
     }
     if let Some(rest) = path.strip_prefix("/-/project/") {
         let (id, rest) = rest.split_once('/')?;
-        return (rest.starts_with("uploads/") && no_query)
+        return (rest.starts_with("uploads/") && query_only(query, &[]))
             .then(|| id.parse().ok().map(ProjectRef::Id))
             .flatten();
     }
-    let (project, allowed) = match path.split_once("/-/") {
+    let (project, file) = match path.split_once("/-/") {
         Some((project, rest)) => {
-            let allowed = if rest.starts_with("jobs/artifacts/") {
-                query.is_none_or(|q| q.is_empty() || q.split('&').all(|p| p.starts_with("job=")))
+            let file = if rest.starts_with("jobs/artifacts/") {
+                query_only(query, &["job"])
+            } else if rest.starts_with("raw/") {
+                query_only(query, &["inline"])
             } else {
-                no_query
+                query_only(query, &[])
                     && ((rest.starts_with("releases/") && rest.contains("/downloads/"))
-                        || rest.starts_with("raw/")
+                        || job_artifact(rest, false)
                         || (rest.starts_with("package_files/") && rest.ends_with("/download")))
             };
-            (project, allowed)
+            (project, file)
         }
-        None => (path.split_once("/uploads/")?.0, no_query),
+        None => (path.split_once("/uploads/")?.0, query_only(query, &[])),
     };
     let project = percent_decode(project.trim_start_matches('/')).to_ascii_lowercase();
-    (allowed && project.contains('/')).then_some(ProjectRef::Path(project))
+    (file && project.contains('/')).then_some(ProjectRef::Path(project))
 }
 
 /// The generic package file an API path below the instance's root names;
@@ -394,7 +429,7 @@ async fn resolve(
     repo: &RepoRef,
     url: &str,
 ) -> (bool, String) {
-    projects.learn(repo).await;
+    projects.learn(repo, false).await;
     if !projects.owns(repo, url) || clients.guard.check(url).is_err() {
         return (false, url.to_owned());
     }
@@ -664,9 +699,7 @@ impl Forge for GitLab {
         max_releases: usize,
     ) -> Result<ReleaseList, ForgeError> {
         let project = project_id(repo);
-        // A project renamed, and its path taken again, has another id.
-        self.projects.forget(repo);
-        self.projects.learn(repo).await;
+        self.projects.learn(repo, true).await;
         let now = Utc::now();
         let mut api_releases = Vec::new();
         let mut stable = 0;
@@ -931,6 +964,35 @@ mod tests {
         assert_eq!(route("/g/p/-/raw/main/dist/x.deb"), path("g/p"));
         assert_eq!(route("/g/p/-/package_files/7/download"), path("g/p"));
         assert_eq!(
+            route("/g/p/-/jobs/12/artifacts/raw/dist/x.apk"),
+            path("g/p")
+        );
+        assert_eq!(route("/g/p/-/jobs/12/artifacts/download"), path("g/p"));
+        assert_eq!(
+            file_route("/g/p/-/raw/main/x.deb", Some("inline=false")),
+            path("g/p")
+        );
+        let id = Some(ProjectRef::Id(42));
+        for (api, query) in [
+            ("/api/v4/projects/42/releases/v1/downloads/x.deb", None),
+            ("/api/v4/projects/42/jobs/12/artifacts/dist/x.apk", None),
+            ("/api/v4/projects/42/jobs/12/artifacts", None),
+            (
+                "/api/v4/projects/42/jobs/artifacts/main/raw/x.apk",
+                Some("job=build"),
+            ),
+            (
+                "/api/v4/projects/42/jobs/artifacts/main/download",
+                Some("job=build"),
+            ),
+            (
+                "/api/v4/projects/42/repository/files/dist%2Fx.deb/raw",
+                Some("ref=main"),
+            ),
+        ] {
+            assert_eq!(file_route(api, query), id, "{api}");
+        }
+        assert_eq!(
             file_route("/g/p/-/jobs/artifacts/main/raw/x.deb", Some("job=build")),
             path("g/p")
         );
@@ -952,7 +1014,10 @@ mod tests {
             "/api/v4/projects/",
             "/g/p/raw/main/x",
             "/api/v4/projects/42/variables",
-            "/api/v4/projects/42/repository/files/x/raw",
+            "/api/v4/projects/42/repository/files/x",
+            "/api/v4/projects/42/jobs/12",
+            "/g/p/-/jobs/12/artifacts/browse",
+            "/g/p/-/jobs/x/artifacts/download",
             "/g/p/-/settings/ci_cd",
             "/g/p/-/releases/v1",
             "/g/p/-/variables",
@@ -970,6 +1035,12 @@ mod tests {
                 "/g/p/-/jobs/artifacts/main/raw/x.deb",
                 "job=build&private_token=x",
             ),
+            ("/g/p/-/raw/main/x.deb", "inline=false&ref=x"),
+            (
+                "/api/v4/projects/42/repository/files/x/raw",
+                "ref=main&private_token=x",
+            ),
+            ("/g/p/-/jobs/12/artifacts/download", "file_type=archive"),
         ] {
             assert_eq!(file_route(query.0, Some(query.1)), None, "{query:?}");
         }

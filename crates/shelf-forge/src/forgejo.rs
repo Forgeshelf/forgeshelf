@@ -375,13 +375,13 @@ impl Forge for Forgejo {
 }
 
 /// `owner/repo` (lower case) of a URL of the forge at `base` naming a
-/// file of a repository: a release attachment, or a file of its tree. Any
-/// other route of a repository names no file: the token never goes there.
+/// file of a repository: a release attachment, or a file of its tree (on
+/// the web or through the API, which takes a `ref`). Any other route of a
+/// repository, or another query, names no file: the token never goes there.
 fn file_repository(base: &Url, url: &Url) -> Option<String> {
     if url.scheme() != base.scheme()
         || url.host_str() != base.host_str()
         || url.port_or_known_default() != base.port_or_known_default()
-        || url.query().is_some_and(|q| !q.is_empty())
     {
         return None;
     }
@@ -389,11 +389,15 @@ fn file_repository(base: &Url, url: &Url) -> Option<String> {
         .path()
         .strip_prefix(base.path().trim_end_matches('/'))?
         .strip_prefix('/')?;
+    let query: Vec<_> = url.query_pairs().map(|(name, _)| name).collect();
+    let (path, routes, params): (_, &[&str], &[&str]) = match path.strip_prefix("api/v1/repos/") {
+        Some(path) => (path, &["raw/", "media/"], &["ref"]),
+        None => (path, &["releases/download/", "raw/", "media/"], &[]),
+    };
     let mut segments = path.splitn(3, '/');
     let (owner, repo, rest) = (segments.next()?, segments.next()?, segments.next()?);
-    let file = ["releases/download/", "raw/", "media/"]
-        .iter()
-        .any(|route| rest.starts_with(route));
+    let file = routes.iter().any(|route| rest.starts_with(route))
+        && query.iter().all(|name| params.contains(&name.as_ref()));
     (file && !owner.is_empty() && !repo.is_empty())
         .then(|| format!("{owner}/{repo}").to_ascii_lowercase())
 }
@@ -439,6 +443,8 @@ mod tests {
             "https://codeberg.example/acme/tool/releases/download/v1/x.deb",
             "https://codeberg.example/acme/tool/raw/branch/main/x.deb",
             "https://codeberg.example/acme/tool/media/tag/v1/x.deb",
+            "https://codeberg.example/api/v1/repos/acme/tool/raw/dist/x.deb?ref=v1",
+            "https://codeberg.example/api/v1/repos/acme/tool/media/dist/x.deb",
         ] {
             assert!(owns(&base, &repo, own), "{own}");
         }
@@ -451,6 +457,9 @@ mod tests {
             "https://codeberg.example/acme/tool/settings",
             "https://codeberg.example/acme/tool/releases/download/v1/x.deb?token=x",
             "https://codeberg.example/api/v1/repos/acme/tool/releases",
+            "https://codeberg.example/api/v1/repos/acme/tool/raw/x.deb?ref=v1&token=x",
+            "https://codeberg.example/acme/tool/raw/branch/main/x.deb?ref=v1",
+            "https://codeberg.example/api/v1/repos/acme/tool/hooks",
         ] {
             assert!(!owns(&base, &repo, foreign), "{foreign}");
         }
