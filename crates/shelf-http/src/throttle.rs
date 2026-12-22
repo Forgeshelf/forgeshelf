@@ -1,28 +1,51 @@
-//! Login throttling: failed attempts are counted per account and per client
-//! address over a sliding window; past the limit, attempts are refused
-//! before the (deliberately slow) password check.
+//! Login throttling over a sliding window, checked before the (deliberately
+//! slow) password check.
+//!
+//! An address is refused after too many failures, on any account or on one
+//! account. Failures on an account from all addresses only narrow who may
+//! still try it: past `PER_ACCOUNT`, addresses that have not failed on it;
+//! past `PER_ACCOUNT_MAX`, only addresses that signed in to it lately.
+//! Others cannot lock the owner out of an address they signed in from, and
+//! a distributed attack gets at most `PER_ACCOUNT_MAX` guesses per window;
+//! the price is that it can keep the owner from signing in from a new
+//! address meanwhile.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Failed attempts allowed per account within `WINDOW`.
-pub const PER_ACCOUNT: usize = 5;
-/// Failed attempts allowed per client address within `WINDOW`.
+/// Failed attempts on one account from one address within `WINDOW`.
+pub const PER_ACCOUNT_ADDRESS: usize = 5;
+/// Failed attempts from one address, on any account, within `WINDOW`.
 pub const PER_ADDRESS: usize = 20;
+/// Failed attempts on one account, from any address, within `WINDOW`, past
+/// which an address that failed on it is refused.
+pub const PER_ACCOUNT: usize = 5;
+/// Failed attempts on one account, from any address, within `WINDOW`, past
+/// which only addresses that signed in to it lately may try.
+pub const PER_ACCOUNT_MAX: usize = 50;
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
+/// How long a successful sign-in vouches for its address on that account.
+pub const KNOWN_ADDRESS_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Keys tracked at most: old ones are pruned first, then the map is cleared
 /// rather than growing without bound under a flood of random user names.
 const MAX_KEYS: usize = 100_000;
+const MAX_KNOWN: usize = 10_000;
 
 #[derive(Default)]
 pub struct LoginThrottle {
-    failures: Mutex<HashMap<String, VecDeque<Instant>>>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    failures: HashMap<String, VecDeque<Instant>>,
+    /// Last successful sign-in per account and address.
+    known: HashMap<String, Instant>,
 }
 
 impl LoginThrottle {
-    /// `Err(wait)` when the account or the address has too many recent
-    /// failures.
+    /// `Err(wait)` when this address may not try this account now.
     pub fn check(&self, account: &str, address: &str) -> Result<(), Duration> {
         self.check_at(account, address, Instant::now())
     }
@@ -35,74 +58,119 @@ impl LoginThrottle {
     /// Kept apart from sign-in failures: a CI job looping on a revoked
     /// token does not lock people out of signing in, nor the reverse.
     pub fn check_api_token(&self, address: &str) -> Result<(), Duration> {
-        self.check_keys(&[(api_token_key(address), PER_ADDRESS)], Instant::now())
+        let mut state = self.lock();
+        let wait = state.wait(&api_token_key(address), PER_ADDRESS, Instant::now());
+        refused_for(wait)
     }
 
     /// A wrong API token, counted against the address only: it locks no
     /// account.
     pub fn record_api_token_failure(&self, address: &str) {
-        self.record_at(&[api_token_key(address)], Instant::now());
+        self.lock()
+            .record(&[api_token_key(address)], Instant::now());
     }
 
-    /// A successful login clears the account's failures (not the address').
-    pub fn record_success(&self, account: &str) {
-        self.lock().remove(&account_key(account));
+    /// Clears the failures of this address on the account, and vouches for
+    /// it should the account come under attack. Failures from other
+    /// addresses stay: signing in does not reopen the account to them.
+    pub fn record_success(&self, account: &str, address: &str) {
+        self.record_success_at(account, address, Instant::now());
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, VecDeque<Instant>>> {
-        self.failures.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn check_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
-        self.check_keys(
-            &[
-                (account_key(account), PER_ACCOUNT),
-                (address_key(address), PER_ADDRESS),
-            ],
-            now,
-        )
-    }
-
-    fn check_keys(&self, keys: &[(String, usize)], now: Instant) -> Result<(), Duration> {
-        let mut map = self.lock();
-        let mut wait = Duration::ZERO;
-        for (key, limit) in keys {
-            let limit = *limit;
-            if let Some(times) = map.get_mut(key) {
-                prune(times, now);
-                if times.len() >= limit {
-                    let oldest = times[times.len() - limit];
-                    wait = wait.max(WINDOW.saturating_sub(now - oldest));
-                }
-            }
+        let mut state = self.lock();
+        let pair = pair_key(account, address);
+        let mut wait = state
+            .wait(&address_key(address), PER_ADDRESS, now)
+            .max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
+        let known = state
+            .known
+            .get(&pair)
+            .is_some_and(|at| now.duration_since(*at) < KNOWN_ADDRESS_TTL);
+        if !known {
+            let account = account_key(account);
+            let hard = state.wait(&account, PER_ACCOUNT_MAX, now);
+            let soft = state
+                .wait(&account, PER_ACCOUNT, now)
+                .min(state.wait(&pair, 1, now));
+            wait = wait.max(hard).max(soft);
         }
-        if wait.is_zero() {
-            Ok(())
-        } else {
-            Err(wait.max(Duration::from_secs(1)))
-        }
+        refused_for(wait)
     }
 
     fn record_failure_at(&self, account: &str, address: &str, now: Instant) {
-        self.record_at(&[account_key(account), address_key(address)], now);
+        self.lock().record(
+            &[
+                account_key(account),
+                pair_key(account, address),
+                address_key(address),
+            ],
+            now,
+        );
     }
 
-    fn record_at(&self, keys: &[String], now: Instant) {
-        let mut map = self.lock();
-        if map.len() >= MAX_KEYS {
-            map.retain(|_, times| {
+    fn record_success_at(&self, account: &str, address: &str, now: Instant) {
+        let mut state = self.lock();
+        let pair = pair_key(account, address);
+        state.failures.remove(&pair);
+        if state.known.len() >= MAX_KNOWN && !state.known.contains_key(&pair) {
+            state
+                .known
+                .retain(|_, at| now.duration_since(*at) < KNOWN_ADDRESS_TTL);
+            if state.known.len() >= MAX_KNOWN
+                && let Some(oldest) = state
+                    .known
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(k, _)| k.clone())
+            {
+                state.known.remove(&oldest);
+            }
+        }
+        state.known.insert(pair, now);
+    }
+}
+
+impl State {
+    /// How long until `key` drops below `limit` failures; zero if it is.
+    fn wait(&mut self, key: &str, limit: usize, now: Instant) -> Duration {
+        let Some(times) = self.failures.get_mut(key) else {
+            return Duration::ZERO;
+        };
+        prune(times, now);
+        if times.len() < limit {
+            return Duration::ZERO;
+        }
+        WINDOW.saturating_sub(now - times[times.len() - limit])
+    }
+
+    fn record(&mut self, keys: &[String], now: Instant) {
+        if self.failures.len() >= MAX_KEYS {
+            self.failures.retain(|_, times| {
                 prune(times, now);
                 !times.is_empty()
             });
-            if map.len() >= MAX_KEYS {
-                map.clear();
+            if self.failures.len() >= MAX_KEYS {
+                self.failures.clear();
             }
         }
         for key in keys {
-            let times = map.entry(key.clone()).or_default();
+            let times = self.failures.entry(key.clone()).or_default();
             prune(times, now);
             times.push_back(now);
         }
+    }
+}
+
+fn refused_for(wait: Duration) -> Result<(), Duration> {
+    if wait.is_zero() {
+        Ok(())
+    } else {
+        Err(wait.max(Duration::from_secs(1)))
     }
 }
 
@@ -112,8 +180,17 @@ fn prune(times: &mut VecDeque<Instant>, now: Instant) {
     }
 }
 
+fn normalize(account: &str) -> String {
+    account.trim().to_lowercase()
+}
+
 fn account_key(account: &str) -> String {
-    format!("account:{}", account.trim().to_lowercase())
+    format!("account:{}", normalize(account))
+}
+
+/// The address has no space: the first one ends it.
+fn pair_key(account: &str, address: &str) -> String {
+    format!("account-address:{address} {}", normalize(account))
 }
 
 fn api_token_key(address: &str) -> String {
@@ -128,22 +205,78 @@ fn address_key(address: &str) -> String {
 mod tests {
     use super::*;
 
+    fn fail_from_many(t: &LoginThrottle, account: &str, count: usize, now: Instant) {
+        for i in 0..count {
+            let address = format!("198.51.{}.{}", i / 250, i % 250);
+            assert!(t.check_at(account, &address, now).is_ok(), "attempt {i}");
+            t.record_failure_at(account, &address, now);
+        }
+    }
+
     #[test]
-    fn accounts_lock_after_repeated_failures_until_the_window_passes() {
+    fn an_address_is_locked_out_of_an_account_until_the_window_passes() {
         let t = LoginThrottle::default();
         let start = Instant::now();
-        for i in 0..PER_ACCOUNT {
+        for i in 0..PER_ACCOUNT_ADDRESS {
             assert!(
                 t.check_at("admin", "10.0.0.1", start).is_ok(),
                 "attempt {i}"
             );
             t.record_failure_at("admin", "10.0.0.1", start);
         }
-        let wait = t.check_at("ADMIN ", "10.0.0.2", start).unwrap_err();
+        let wait = t.check_at("ADMIN ", "10.0.0.1", start).unwrap_err();
         assert_eq!(wait, WINDOW);
         // Another account from the same address is still allowed.
         assert!(t.check_at("alice", "10.0.0.1", start).is_ok());
         assert!(t.check_at("admin", "10.0.0.1", start + WINDOW).is_ok());
+    }
+
+    #[test]
+    fn failures_elsewhere_leave_a_fresh_address_one_try() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            t.record_failure_at("admin", "10.0.0.1", now);
+        }
+        assert!(t.check_at("admin", "10.0.0.2", now).is_ok());
+        t.record_failure_at("admin", "10.0.0.2", now);
+        // The account is past PER_ACCOUNT: one failure is enough.
+        assert!(t.check_at("admin", "10.0.0.2", now).is_err());
+        assert!(t.check_at("admin", "10.0.0.3", now).is_ok());
+    }
+
+    #[test]
+    fn past_the_account_maximum_only_known_addresses_may_try() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        t.record_success_at("admin", "10.0.0.1", now);
+        fail_from_many(&t, "admin", PER_ACCOUNT_MAX, now);
+        assert_eq!(t.check_at("admin", "10.0.0.2", now), Err(WINDOW));
+        assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
+        assert!(t.check_at("admin", "10.0.0.2", now + WINDOW).is_ok());
+        // Other accounts are unaffected.
+        assert!(t.check_at("alice", "10.0.0.2", now).is_ok());
+    }
+
+    #[test]
+    fn a_known_address_is_vouched_for_a_while_only() {
+        let t = LoginThrottle::default();
+        let start = Instant::now();
+        t.record_success_at("admin", "10.0.0.1", start);
+        let later = start + KNOWN_ADDRESS_TTL;
+        fail_from_many(&t, "admin", PER_ACCOUNT_MAX, later);
+        assert!(t.check_at("admin", "10.0.0.1", later).is_err());
+    }
+
+    #[test]
+    fn a_known_address_still_has_its_own_limits() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        t.record_success_at("admin", "10.0.0.1", now);
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            t.record_failure_at("admin", "10.0.0.1", now);
+        }
+        assert!(t.check_at("admin", "10.0.0.1", now).is_err());
     }
 
     #[test]
@@ -158,14 +291,16 @@ mod tests {
     }
 
     #[test]
-    fn success_clears_the_account() {
+    fn success_clears_the_address_but_not_the_others() {
         let t = LoginThrottle::default();
         let now = Instant::now();
-        for _ in 0..PER_ACCOUNT {
+        for _ in 0..PER_ACCOUNT_ADDRESS {
             t.record_failure_at("admin", "10.0.0.1", now);
+            t.record_failure_at("admin", "10.0.0.2", now);
         }
-        t.record_success("admin");
-        assert!(t.check_at("admin", "10.0.0.9", now).is_ok());
+        t.record_success_at("admin", "10.0.0.1", now);
+        assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
+        assert!(t.check_at("admin", "10.0.0.2", now).is_err());
     }
 
     #[test]

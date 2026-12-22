@@ -14,6 +14,14 @@ fn login(username: &str, password: &str) -> actix_http::Request {
         .to_request()
 }
 
+fn login_from(username: &str, password: &str, address: &str) -> actix_http::Request {
+    test::TestRequest::post()
+        .uri("/api/v1/auth/login")
+        .peer_addr(format!("{address}:40000").parse().unwrap())
+        .set_json(json!({ "username": username, "password": password }))
+        .to_request()
+}
+
 /// The session cookie set by a login response.
 fn session_cookie(resp: &actix_web::dev::ServiceResponse) -> actix_web::cookie::Cookie<'static> {
     resp.response()
@@ -166,7 +174,7 @@ async fn repeated_failures_lock_the_account_for_a_while() {
     let repo = common::repo().await;
     common::create_user(&repo, "alice", Role::User).await;
     let app = common::app(repo).await;
-    for _ in 0..shelf_http::throttle::PER_ACCOUNT {
+    for _ in 0..shelf_http::throttle::PER_ACCOUNT_ADDRESS {
         let resp = test::call_service(&app, login("alice", "wrong password")).await;
         assert_eq!(resp.status(), 401);
     }
@@ -182,6 +190,46 @@ async fn repeated_failures_lock_the_account_for_a_while() {
         .parse()
         .unwrap();
     assert!(retry > 0 && retry <= 15 * 60, "{retry}");
+}
+
+#[actix_web::test]
+async fn failures_from_other_addresses_do_not_lock_the_owner_out() {
+    use shelf_http::throttle::{PER_ACCOUNT_ADDRESS, PER_ACCOUNT_MAX};
+    let repo = common::repo().await;
+    common::create_user(&repo, "admin", Role::Admin).await;
+    let app = common::app(repo).await;
+    let status = async |req| test::call_service(&app, req).await.status();
+
+    for _ in 0..PER_ACCOUNT_ADDRESS {
+        assert_eq!(
+            status(login_from("admin", "wrong", "198.51.100.1")).await,
+            401
+        );
+    }
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "198.51.100.1")).await,
+        429
+    );
+    // The owner, elsewhere, signs in with the right password.
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "203.0.113.1")).await,
+        200
+    );
+
+    for i in PER_ACCOUNT_ADDRESS..PER_ACCOUNT_MAX {
+        let address = format!("198.51.{}.{}", 101 + i / 250, i % 250);
+        assert_eq!(status(login_from("admin", "wrong", &address)).await, 401);
+    }
+    // Past the maximum, a new address is refused even the right password...
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "203.0.113.2")).await,
+        429
+    );
+    // ...but not the address the owner signed in from.
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "203.0.113.1")).await,
+        200
+    );
 }
 
 #[actix_web::test]

@@ -142,8 +142,8 @@ fn last_forwarded_for(headers: &actix_web::http::header::HeaderMap) -> Option<st
         .or_else(|| last.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()))
 }
 
-/// `POST /api/v1/auth/login`: throttled per account and per client address
-/// (`429` with `Retry-After` past the limit).
+/// `POST /api/v1/auth/login`: throttled per client address, and per account
+/// and address (`429` with `Retry-After` past the limit, see `throttle`).
 pub async fn login(
     req: HttpRequest,
     repo: web::Data<SeaOrmRepository>,
@@ -178,7 +178,7 @@ pub async fn login(
             throttle.record_failure(&username, &address);
             return Err(ApiError::unauthorized(BAD_CREDENTIALS));
         };
-        throttle.record_success(&username);
+        throttle.record_success(&username, &address);
         let (token, expires_at) = settings.issue_for(&user)?;
         return Ok(HttpResponse::Ok()
             .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
@@ -214,7 +214,7 @@ pub async fn login(
             return Err(ApiError::unauthorized(BAD_CREDENTIALS));
         }
     };
-    throttle.record_success(&username);
+    throttle.record_success(&username, &address);
     let (token, expires_at) = settings.issue_for(&user)?;
     Ok(HttpResponse::Ok()
         .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
