@@ -25,6 +25,7 @@ pub mod signing;
 pub mod task_hub;
 pub mod throttle;
 pub mod tokens;
+pub mod visibility;
 pub mod web_ui;
 pub mod worker;
 

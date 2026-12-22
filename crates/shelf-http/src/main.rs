@@ -271,6 +271,14 @@ async fn main() -> std::io::Result<()> {
     );
     let publisher_data = web::Data::from(publisher.clone());
 
+    // Before anything is published: sources from before private sources
+    // existed must not keep publishing private repositories.
+    match shelf_http::visibility::check_existing_sources(&repo, &forges).await {
+        Ok(0) => {}
+        Ok(n) => log::warn!("{n} existing source(s) made private, see the warnings above"),
+        Err(e) => return Err(fatal(e)),
+    }
+
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
     let index = IndexTrigger::default();

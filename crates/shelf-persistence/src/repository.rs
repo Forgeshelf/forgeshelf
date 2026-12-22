@@ -359,6 +359,32 @@ impl SeaOrmRepository {
         }
         Ok(())
     }
+
+    /// Sources whose forge was never asked whether they are private.
+    pub async fn sources_with_unchecked_visibility(&self) -> Result<Vec<Source>> {
+        source::Entity::find()
+            .filter(source::Column::VisibilityChecked.eq(false))
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(source_from_row)
+            .collect()
+    }
+
+    /// Records the answer once: `private` makes the source private, and
+    /// nothing ever makes it public. Already checked: left alone.
+    pub async fn record_visibility_check(&self, id: Uuid, private: bool) -> Result<()> {
+        let mut update = source::Entity::update_many()
+            .col_expr(source::Column::VisibilityChecked, Expr::value(true))
+            .filter(source::Column::Id.eq(id))
+            .filter(source::Column::VisibilityChecked.eq(false));
+        if private {
+            update = update.col_expr(source::Column::Private, Expr::value(true));
+        }
+        update.exec(&self.conn).await.map_err(map_db_err)?;
+        Ok(())
+    }
 }
 
 fn source_from_row(row: source::Model) -> Result<Source> {
@@ -454,6 +480,7 @@ impl SourceRepository for SeaOrmRepository {
             etag: Set(None),
             last_polled_at: Set(None),
             last_error: Set(None),
+            visibility_checked: Set(true),
             created_at: Set(now),
             ..Default::default()
         };
