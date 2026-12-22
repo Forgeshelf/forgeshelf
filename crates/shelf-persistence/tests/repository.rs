@@ -1387,7 +1387,19 @@ mod cache_entries {
         assert_eq!(entry.hit_count, 2);
         assert_eq!(entry.last_access_at.timestamp(), t1.timestamp());
 
-        repo.delete_cache_entry(&sha).await.unwrap();
+        // Only the entry still pointing at that blob.
+        assert!(
+            !repo
+                .delete_cache_entry(&sha, "packages/aa/y")
+                .await
+                .unwrap()
+        );
+        assert!(repo.find_cache_entry(&sha).await.unwrap().is_some());
+        assert!(
+            repo.delete_cache_entry(&sha, "packages/aa/x")
+                .await
+                .unwrap()
+        );
         assert!(repo.find_cache_entry(&sha).await.unwrap().is_none());
     }
 

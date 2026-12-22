@@ -552,6 +552,63 @@ async fn ranges_conditional_requests_and_validators() {
     assert_eq!(forge.downloads(), 1);
 }
 
+/// Another origin's download of the same bytes, however slow, never
+/// keeps a cached file from being evicted.
+#[actix_web::test]
+async fn a_download_in_flight_does_not_hold_back_eviction() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), Duration::from_secs(3600));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let stuck = {
+        let cache = cache.clone();
+        tokio::spawn(async move {
+            let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+            cache.serve(&other, &theirs).await.map(|_| ())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    wait_for_entry(&repo, &digest).await;
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        cache.downloads_in_flight(),
+        1,
+        "the other one, still opening"
+    );
+    let tight = shelf_core::cache::CachePolicy {
+        max_bytes: Some(10_000),
+        max_idle: None,
+    };
+    assert_eq!(cache.evict(&tight, Utc::now()).await.unwrap(), (1, 25_000));
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    stuck.abort();
+}
+
 #[actix_web::test]
 async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let digest = sha(&package());

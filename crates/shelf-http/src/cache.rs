@@ -210,8 +210,8 @@ impl PackageCache {
         }
     }
 
-    /// Evicts what `policy` rejects, least recently used first; files being
-    /// downloaded are left alone. Returns the files and bytes removed.
+    /// Evicts what `policy` rejects, least recently used first. Returns the
+    /// files and bytes removed.
     pub async fn evict(
         &self,
         policy: &shelf_core::cache::CachePolicy,
@@ -220,18 +220,16 @@ impl PackageCache {
         let entries = self.index.list_cache_entries().await?;
         let (mut files, mut bytes) = (0, 0);
         for entry in policy.select(&entries, now) {
-            if self
-                .inflight
-                .lock()
-                .expect("inflight lock")
-                .keys()
-                .any(|(sha, _)| *sha == entry.sha256)
+            // The index first: a request that misses the entry downloads
+            // again rather than reading a blob being deleted. An entry
+            // replaced meanwhile is left alone.
+            if !self
+                .index
+                .delete_cache_entry(&entry.sha256, &entry.storage_key)
+                .await?
             {
                 continue;
             }
-            // The index first: a request that misses the entry downloads
-            // again rather than reading a blob being deleted.
-            self.index.delete_cache_entry(&entry.sha256).await?;
             self.store.delete(&entry.storage_key).await?;
             files += 1;
             bytes += entry.size;
@@ -358,7 +356,9 @@ impl PackageCache {
                 "cached {} is missing or truncated: downloading again",
                 entry.sha256
             );
-            self.index.delete_cache_entry(&entry.sha256).await?;
+            self.index
+                .delete_cache_entry(&entry.sha256, &entry.storage_key)
+                .await?;
             return Ok(None);
         }
         self.index

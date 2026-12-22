@@ -372,7 +372,9 @@ pub trait CacheRepository: Send + Sync {
     ) -> Result<CacheEntry>;
     /// A request served from the cache.
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
-    async fn delete_cache_entry(&self, sha256: &str) -> Result<()>;
+    /// Forgets the entry of `sha256` if it still points at `storage_key`
+    /// (it may have been replaced meanwhile); whether it did.
+    async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
 }
 
 #[async_trait]
