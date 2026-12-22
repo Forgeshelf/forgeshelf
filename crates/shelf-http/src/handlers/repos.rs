@@ -466,7 +466,10 @@ async fn icon(ctx: &RepoContext, shelf: &Shelf, name: &str) -> Result<HttpRespon
             .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
             .body(icon.bytes)),
         Ok(None) | Err(IconError::NotIndexed) => Err(not_found()),
-        Err(IconError::Format(e)) if e.is_transient() => Err(ApiError::BadGateway(e.to_string())),
+        Err(IconError::Busy) => Ok(busy()),
+        Err(IconError::Format(e @ shelf_formats::FormatError::Range(_))) => {
+            Err(ApiError::BadGateway(e.to_string()))
+        }
         Err(e) => Err(ApiError::Internal(e.to_string())),
     }
 }
