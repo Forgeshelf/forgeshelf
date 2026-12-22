@@ -488,15 +488,33 @@ async fn a_corrupt_download_leaves_no_blob() {
     assert!(blobs(&store).await.is_empty());
 }
 
+fn fs_store() -> (shelf_storage::BlobStore, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("forgeshelf-sweep-{}", uuid::Uuid::now_v7()));
+    let store =
+        shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Fs { root: root.clone() })
+            .unwrap();
+    (store, root)
+}
+
+async fn write(store: &shelf_storage::BlobStore, key: &str) {
+    let mut writer = store.writer(key).await.unwrap();
+    writer
+        .write(bytes::Bytes::from_static(b"partial"))
+        .await
+        .unwrap();
+    writer.finish().await.unwrap();
+}
+
 /// Blobs of downloads cut short by a restart: deleted by the janitor's
-/// sweep, unlike the cached file and a download in flight.
+/// sweep, unlike the cached file and the blob of a download in flight.
 #[actix_web::test]
 async fn unfinished_downloads_are_swept() {
+    const SLOW: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
     let digest = sha(&package());
     let repo = repo_with(&digest).await;
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
-    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let (store, root) = fs_store();
     let cache = Arc::new(shelf_http::cache::PackageCache::new(
         store.clone(),
         forge.clone(),
@@ -512,19 +530,62 @@ async fn unfinished_downloads_are_swept() {
         .await;
     let entry = wait_for_entry(&repo, &digest).await;
     let stray = format!("packages/{}/{digest}-cut-short", &digest[..2]);
-    let mut writer = store.writer(&stray).await.unwrap();
-    writer
-        .write(bytes::Bytes::from_static(b"partial"))
+    write(&store, &stray).await;
+    // Another origin's copy, slowly downloading.
+    forge.serve(SLOW, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(20));
+    repo.delete_cache_entry(&digest, &entry.storage_key)
         .await
         .unwrap();
-    writer.finish().await.unwrap();
+    let theirs = shelf_core::release::Asset {
+        download_url: SLOW.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let removed = cache
         .sweep(Utc::now() + chrono::Duration::seconds(5))
         .await
         .unwrap();
-    assert_eq!(removed, 1);
-    assert_eq!(blobs(&store).await, [entry.storage_key]);
+    let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(body.concat(), package());
+    let fresh = wait_for_entry(&repo, &digest).await;
+    let left = blobs(&store).await;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(removed, 2, "the stray and the uncommitted copy");
+    assert_eq!(
+        left,
+        [fresh.storage_key],
+        "the download in flight kept its blob"
+    );
+}
+
+/// A store that does not date its blobs: nothing is swept.
+#[actix_web::test]
+async fn undated_blobs_are_not_swept() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = shelf_http::cache::PackageCache::new(
+        store.clone(),
+        Arc::new(common::FileForge::default()),
+        Arc::new(repo.clone()),
+    );
+    let stray = format!("packages/{}/{digest}-cut-short", &digest[..2]);
+    write(&store, &stray).await;
+    let dated = store
+        .list("packages/")
+        .await
+        .unwrap()
+        .iter()
+        .any(|(_, modified)| modified.is_some());
+    let removed = cache
+        .sweep(Utc::now() + chrono::Duration::seconds(5))
+        .await
+        .unwrap();
+    assert_eq!(removed, u64::from(dated));
 }
 
 /// A blob written after the cut-off may be a download in flight in

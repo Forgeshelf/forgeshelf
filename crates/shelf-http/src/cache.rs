@@ -240,9 +240,9 @@ impl PackageCache {
     }
 
     /// Deletes the package blobs no cache entry names and no download in
-    /// flight writes, last written before `before`: those of downloads cut
-    /// short by a restart, which nothing else would ever remove. Returns
-    /// how many.
+    /// flight writes, last written before `before` (a blob whose date the
+    /// store does not tell is kept): those of downloads cut short by a
+    /// restart, which nothing else would ever remove. Returns how many.
     pub async fn sweep(&self, before: chrono::DateTime<Utc>) -> Result<u64, CacheError> {
         let blobs = self.store.list("packages/").await?;
         let indexed: std::collections::HashSet<String> = self
@@ -255,7 +255,7 @@ impl PackageCache {
         let before = std::time::SystemTime::from(before);
         let mut removed = 0;
         for (key, modified) in blobs {
-            if indexed.contains(&key) || modified.is_some_and(|m| m >= before) {
+            if indexed.contains(&key) || modified.is_none_or(|m| m >= before) {
                 continue;
             }
             let writing = self
@@ -268,19 +268,25 @@ impl PackageCache {
             if writing || self.committed(&key).await? {
                 continue;
             }
-            self.store.delete(&key).await?;
-            removed += 1;
+            match self.store.delete(&key).await {
+                Ok(()) => removed += 1,
+                Err(e) => log::warn!("removing the unfinished {key} failed: {e}"),
+            }
         }
         Ok(removed)
     }
 
+    /// Whether the cache entry of the blob `key` (`packages/xx/<sha>-…`)
+    /// names it.
     async fn committed(&self, key: &str) -> Result<bool, CacheError> {
+        let Some(sha) = key.rsplit('/').next().and_then(|name| name.get(..64)) else {
+            return Ok(false);
+        };
         Ok(self
             .index
-            .list_cache_entries()
+            .find_cache_entry(sha)
             .await?
-            .iter()
-            .any(|e| e.storage_key == key))
+            .is_some_and(|e| e.storage_key == key))
     }
 
     /// Whether the storage answers (readiness probe).

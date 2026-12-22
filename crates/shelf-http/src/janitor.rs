@@ -68,10 +68,19 @@ impl Janitor {
     /// publication: a blob an ongoing publication reuses must not go.
     pub async fn run(&self, now: DateTime<Utc>) -> Result<JanitorSummary, CacheError> {
         let (evicted_files, evicted_bytes) = self.cache.evict(&self.policy, now).await?;
-        let orphans = self
+        // A store that cannot list (an S3 policy without s3:ListBucket)
+        // must not stop the rest of the round.
+        let orphans = match self
             .cache
             .sweep(now - chrono::Duration::hours(ORPHAN_AGE_HOURS))
-            .await?;
+            .await
+        {
+            Ok(orphans) => orphans,
+            Err(e) => {
+                log::warn!("sweeping unfinished downloads skipped: {e}");
+                0
+            }
+        };
         let snapshots = self.snapshots.prune_snapshots(KEPT_SNAPSHOTS).await?;
         // After the snapshots: those just pruned no longer hold anything.
         let built = match &self.builder {
