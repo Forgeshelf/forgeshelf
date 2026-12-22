@@ -1,8 +1,9 @@
 name: "forgeshelf"
 
 # Forgeshelf with PostgreSQL: the database, the backend and the web front
-# (Caddy). Copy this file and .env.example next to each other, fill .env:
-#   docker compose -f compose.postgres.yml up -d
+# (Caddy). Copy this file and .env.example next to each other, fill .env
+# with COMPOSE_FILE="compose.postgres.yml", then, without -f:
+#   docker compose up -d
 # Required: POSTGRES_PASSWORD, JWT_SECRET, FORGESHELF_PUBLIC_URL. First run:
 # FORGESHELF_ADMIN_PASSWORD.
 

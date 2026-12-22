@@ -24,7 +24,7 @@ mkdir -p /srv/forgeshelf && cd /srv/forgeshelf
 curl -fsSLO https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/compose.sqlite.yml
 curl -fsSL https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/.env.example -o .env
 $EDITOR .env    # JWT_SECRET, FORGESHELF_PUBLIC_URL, FORGESHELF_ADMIN_PASSWORD
-docker compose -f compose.sqlite.yml up -d    # http://localhost:8081
+docker compose up -d    # COMPOSE_FILE in .env picks the file; http://localhost:8081
 ```
 
 Then sign in as `admin`, add a source such as `cli/cli`, and copy the install commands from the Repositories page.

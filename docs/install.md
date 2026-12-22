@@ -28,6 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/.
 ## 2. Fill in `.env`
 
 ```bash
+COMPOSE_FILE="compose.sqlite.yml"                      # or compose.postgres.yml
 FORGESHELF_VERSION="v0.1.0"                            # or latest
 FORGESHELF_PUBLIC_URL="https://packages.example.org"   # the address clients use
 JWT_SECRET="$(openssl rand -base64 48)"                # write the value, not the command
@@ -37,13 +38,13 @@ FORGESHELF_GITHUB_TOKEN="github_pat_…"                 # optional
 POSTGRES_PASSWORD="…"                                  # compose.postgres.yml only
 ```
 
-`FORGESHELF_PUBLIC_URL` matters for F-Droid: its clients download from the address the index announces. With `https://`, it also marks the session cookie `Secure`, which the server cannot tell from the plain HTTP the web container speaks. Every setting is described in [configuration.md](configuration.md).
+`COMPOSE_FILE` names the compose files every `docker compose` command loads, so the commands below need no `-f`: an explicit `-f` would ignore it, and any override added later. `FORGESHELF_PUBLIC_URL` matters for F-Droid: its clients download from the address the index announces. With `https://`, it also marks the session cookie `Secure`, which the server cannot tell from the plain HTTP the web container speaks. Every setting is described in [configuration.md](configuration.md).
 
 ## 3. Start
 
 ```bash
-docker compose -f compose.sqlite.yml up -d
-docker compose -f compose.sqlite.yml logs -f http   # "Forgeshelf … listening"
+docker compose up -d
+docker compose logs -f http   # "Forgeshelf … listening"
 ```
 
 The web interface answers in plain HTTP on `WEB_HTTP_PORT` (8081 by default), on the host's loopback only (`WEB_BIND`, `127.0.0.1` by default): your TLS proxy, on the same host, is the way in.
@@ -90,7 +91,7 @@ networks:
           ip_range: "172.30.0.0/25"
 ```
 
-Compose loads `compose.override.yml` by itself only without `-f`. With the commands above, name it too: `docker compose -f compose.sqlite.yml -f compose.override.yml up -d` (or `compose.postgres.yml`), every time; or set `COMPOSE_FILE="compose.sqlite.yml:compose.override.yml"` in `.env` and drop the `-f`. `docker compose ps` then shows no published port for `web`. `!reset` needs Docker Compose 2.24.4 or later; podman-compose does not support it: use a copy of the compose file without the `ports:` of `web` instead of an override.
+Add it to `COMPOSE_FILE` in `.env` (`compose.sqlite.yml:compose.override.yml`, or with `compose.postgres.yml`), so that every `docker compose` command, upgrades included, loads it. A command with an explicit `-f` loads neither `COMPOSE_FILE` nor the override, and publishes the port again. `docker compose ps` then shows no published port for `web`. `!reset` needs Docker Compose 2.24.4 or later; podman-compose does not support it: use a copy of the compose file without the `ports:` of `web` instead of an override.
 
 The fixed subnet lets the proxy's own compose file pin its address on that network outside the range Docker hands out (`ipv4_address: "172.30.0.200"`), so that no container of the stack can take it, and `WEB_TRUSTED_PROXIES` name it alone (`172.30.0.200/32`). Changing the subnet of an existing network takes `docker compose … down`, then `up`.
 
@@ -123,8 +124,8 @@ The signing keys matter most. Clients pin them: the apt and rpm OpenPGP key, and
 
 ```bash
 sed -i 's/^FORGESHELF_VERSION=.*/FORGESHELF_VERSION="v0.2.0"/' .env
-docker compose -f compose.sqlite.yml pull
-docker compose -f compose.sqlite.yml up -d
+docker compose pull
+docker compose up -d
 ```
 
 Database migrations run at startup. Back up first.
