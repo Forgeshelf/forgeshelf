@@ -317,6 +317,20 @@ impl shelf_forge::Forge for FileForge {
         })
     }
 
+    /// From the search results; unknown otherwise.
+    async fn is_private(
+        &self,
+        repo: &shelf_forge::RepoRef,
+    ) -> Result<Option<bool>, shelf_forge::ForgeError> {
+        Ok(self
+            .repos
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.owner == repo.owner && r.repo == repo.repo)
+            .map(|r| r.private))
+    }
+
     async fn search_repositories(
         &self,
         query: &str,

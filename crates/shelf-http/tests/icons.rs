@@ -34,6 +34,7 @@ async fn icons_need_an_indexed_apk_and_are_remembered_when_missing() {
                 owner: "o".into(),
                 repo: "app".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Apk],
                     architectures: vec![],
@@ -128,6 +129,7 @@ async fn apk_source(repo: &shelf_persistence::SeaOrmRepository) -> shelf_core::s
             owner: "o".into(),
             repo: "apps".into(),
             enabled: true,
+            private: false,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Apk],
                 architectures: vec![],

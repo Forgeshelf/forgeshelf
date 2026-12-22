@@ -263,6 +263,32 @@ async fn repositories_are_searched_and_filtered_by_owner() {
 }
 
 #[tokio::test]
+async fn private_and_internal_repositories_are_private() {
+    let server = MockServer::start().await;
+    for (repo, private, internal) in [
+        ("open", false, false),
+        ("secret", true, false),
+        ("staff", false, true),
+    ] {
+        Mock::given(path(format!("/api/v1/repos/acme/{repo}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"name": repo, "private": private, "internal": internal})),
+            )
+            .mount(&server)
+            .await;
+    }
+    let forge = Forgejo::new(&server.uri(), None).unwrap();
+    for (repo, expected) in [("open", false), ("secret", true), ("staff", true)] {
+        assert_eq!(
+            forge.is_private(&RepoRef::new("acme", repo)).await.unwrap(),
+            Some(expected),
+            "{repo}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn oversized_checksum_files_are_ignored_even_without_a_length() {
     let server = MockServer::start().await;
     Mock::given(path("/api/v1/repos/acme/tool/releases"))

@@ -47,6 +47,7 @@ async fn add_package(repo: &SeaOrmRepository) {
                 owner: "cli".into(),
                 repo: "cli".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

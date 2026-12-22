@@ -21,6 +21,7 @@ const source: Source = {
   owner: 'sharkdp',
   repo: 'bat',
   enabled: true,
+  private: false,
   formats: ['deb'],
   architectures: ['amd64'],
   includePattern: null,

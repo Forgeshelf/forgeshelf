@@ -89,6 +89,7 @@ mod sources {
             owner: "neovim".into(),
             repo: repo.into(),
             enabled: true,
+            private: false,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Deb, PackageFormat::Rpm],
                 architectures: vec!["amd64".into()],
@@ -119,12 +120,16 @@ mod sources {
             Some(created.clone())
         );
 
+        assert!(!created.private);
+
         let mut changed = input("neovim");
         changed.enabled = false;
+        changed.private = true;
         changed.rules.formats = vec![PackageFormat::Apk];
         changed.rules.keep_releases = None;
         let updated = repo.update_source(created.id, changed).await.unwrap();
         assert!(!updated.enabled);
+        assert!(updated.private);
         assert_eq!(updated.rules.formats, [PackageFormat::Apk]);
         assert_eq!(updated.rules.keep_releases, None);
         assert_eq!(updated.created_at, created.created_at);
@@ -189,6 +194,7 @@ mod polls {
             owner: "o".into(),
             repo: "r".into(),
             enabled: true,
+            private: false,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Deb],
                 architectures: vec![],
@@ -289,6 +295,7 @@ mod releases {
                 owner: "o".into(),
                 repo: "r".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],
@@ -480,6 +487,7 @@ mod package_index {
                     owner: "o".into(),
                     repo: name.into(),
                     enabled,
+                    private: false,
                     rules: SelectionRules {
                         formats: vec![PackageFormat::Deb, PackageFormat::Rpm, PackageFormat::Apk],
                         architectures: vec![],
@@ -986,6 +994,7 @@ mod shelves {
                         owner: "o".into(),
                         repo: name.into(),
                         enabled: true,
+                        private: false,
                         rules: SelectionRules {
                             formats,
                             architectures: vec![],
@@ -1733,6 +1742,7 @@ mod shelf_crud {
                     owner: "cli".into(),
                     repo: "cli".into(),
                     enabled: true,
+                    private: false,
                     rules: shelf_core::source::SelectionRules {
                         formats: vec![shelf_core::model::PackageFormat::Deb],
                         architectures: vec![],
@@ -2190,6 +2200,7 @@ mod recipes {
                 owner: "o".into(),
                 repo: "r".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

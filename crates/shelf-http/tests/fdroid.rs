@@ -97,6 +97,7 @@ async fn apks_are_served_flat_at_the_repository_root() {
                 owner: "o".into(),
                 repo: "app".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Apk],
                     architectures: vec![],

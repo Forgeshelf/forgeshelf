@@ -126,6 +126,7 @@ async fn repo_with(assets: Vec<AssetData>) -> SeaOrmRepository {
                 owner: "o".into(),
                 repo: "r".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

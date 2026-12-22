@@ -17,6 +17,7 @@ function source(over: Partial<Source>): Source {
     owner: 'sharkdp',
     repo: 'bat',
     enabled: true,
+    private: false,
     formats: ['deb'],
     architectures: [],
     includePattern: null,

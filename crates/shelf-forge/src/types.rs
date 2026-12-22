@@ -197,6 +197,12 @@ pub trait Forge: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Whether `repo` is private (not readable anonymously); `None` when
+    /// the forge cannot tell.
+    async fn is_private(&self, _repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        Ok(None)
+    }
+
     /// Repositories matching `query` (`name`, or `owner/name` to search one
     /// owner's repositories), at most `limit`. Forges without a search
     /// return nothing.

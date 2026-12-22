@@ -225,6 +225,9 @@ function rules(s: Source): { label: string; value: string }[] {
         {{ f }}
       </v-chip>
       <v-chip v-if="!source.enabled" size="small">{{ t('sources.disabled') }}</v-chip>
+      <v-chip v-if="source.private" size="small" prepend-icon="mdi-lock" data-test="source-private">
+        {{ t('sources.privateBadge') }}
+      </v-chip>
       <v-spacer />
       <template v-if="auth.canMaintainSource(source.id)">
       <v-btn variant="outlined" prepend-icon="mdi-sync" :disabled="!source.enabled" data-test="poll-source" @click="poll">

@@ -344,6 +344,7 @@ fn source_from_row(row: source::Model) -> Result<Source> {
         owner: row.owner,
         repo: row.repo,
         enabled: row.enabled,
+        private: row.private,
         rules: SelectionRules {
             formats: string_list(&row.formats)?
                 .iter()
@@ -375,6 +376,7 @@ fn apply_input(row: &mut source::ActiveModel, input: SourceInput) {
     row.owner = Set(input.owner);
     row.repo = Set(input.repo);
     row.enabled = Set(input.enabled);
+    row.private = Set(input.private);
     row.formats = Set(json!(formats));
     row.architectures = Set(json!(rules.architectures));
     row.include_pattern = Set(rules.include_pattern);

@@ -290,7 +290,12 @@ try {
   const preview = await api('GET', `/api/v1/forge/preview?owner=${USER}&repo=tool&forge=local`);
   console.log(JSON.stringify(preview.assets));
   check(preview.assets.some((a: any) => a.name === debName && a.verifiable && a.format === 'deb'), 'preview: .deb not verifiable');
-  const source = await api('POST', '/api/v1/sources', { forge: 'local', owner: USER, repo: 'tool', formats: ['deb', 'alpine', 'arch', 'appimage'] });
+  check(preview.private === true, `preview: repository not private (${preview.private})`);
+  const fields = { owner: USER, repo: 'tool', formats: ['deb', 'alpine', 'arch', 'appimage'] };
+  const source = await api('POST', '/api/v1/sources', { forge: 'local', ...fields });
+  check(source.private === true, 'source of a private repository not private');
+  // Published anonymously by the default shelves on purpose, from here on.
+  await api('PUT', `/api/v1/sources/${source.id}`, { ...fields, private: false });
 
   log('waiting for the package in the apt repository');
   let packages = '';

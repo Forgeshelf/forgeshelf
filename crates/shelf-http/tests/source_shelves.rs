@@ -30,20 +30,23 @@ fn rules(formats: Vec<PackageFormat>) -> SelectionRules {
 }
 
 async fn source(repo: &SeaOrmRepository) -> Uuid {
+    source_with(repo, false).await
+}
+
+fn input(private: bool) -> SourceInput {
+    SourceInput {
+        owner: "Cli".into(),
+        repo: "gh".into(),
+        enabled: true,
+        private,
+        rules: rules(vec![PackageFormat::Deb, PackageFormat::Rpm]),
+        poll_interval_secs: 3600,
+    }
+}
+
+async fn source_with(repo: &SeaOrmRepository, private: bool) -> Uuid {
     let github = repo.find_forge(ForgeKind::Github).await.unwrap();
-    let source = repo
-        .create_source(
-            github.id,
-            SourceInput {
-                owner: "Cli".into(),
-                repo: "gh".into(),
-                enabled: true,
-                rules: rules(vec![PackageFormat::Deb, PackageFormat::Rpm]),
-                poll_interval_secs: 3600,
-            },
-        )
-        .await
-        .unwrap();
+    let source = repo.create_source(github.id, input(private)).await.unwrap();
     let sha = "a".repeat(64);
     repo.sync_releases(
         source.id,
@@ -100,6 +103,72 @@ fn publisher(repo: &SeaOrmRepository, on: bool) -> shelf_sync::Publisher<SeaOrmR
 
 fn get(uri: &str) -> actix_http::Request {
     test::TestRequest::get().uri(uri).to_request()
+}
+
+#[actix_web::test]
+async fn a_private_source_is_only_in_the_shelves_that_list_it() {
+    let repo = common::repo().await;
+    let id = source_with(&repo, true).await;
+    let publisher = publisher(&repo, true);
+    let default_apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let managed = || async {
+        repo.list_shelves()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.source_id == Some(id))
+            .count()
+    };
+    let in_default = || async {
+        shelf_core::shelf::shelf_sources(&default_apt, &repo, &repo)
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.id == id)
+    };
+
+    publisher.publish_all(Utc::now()).await.unwrap();
+    assert_eq!(managed().await, 0, "no /gh/ shelf");
+    assert!(!in_default().await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(&app, get("/gh/cli/gh/apt/dists/stable/InRelease")).await;
+    assert_eq!(resp.status(), 404);
+
+    let shelf = repo
+        .create_shelf(
+            ShelfFormat::Apt,
+            "team",
+            shelf_core::shelf::ShelfInput {
+                name: "Team".into(),
+                visibility: Visibility::Private,
+                auto_include: false,
+                source_ids: vec![id],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        shelf_core::shelf::shelf_sources(&shelf, &repo, &repo)
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.id == id),
+        "a shelf listing it publishes it"
+    );
+
+    repo.update_source(id, input(false)).await.unwrap();
+    publisher.publish_all(Utc::now()).await.unwrap();
+    assert_eq!(managed().await, 2);
+    assert!(in_default().await);
+
+    repo.update_source(id, input(true)).await.unwrap();
+    publisher.publish_all(Utc::now()).await.unwrap();
+    assert_eq!(managed().await, 0, "made private, its /gh/ shelves go");
+    assert!(!in_default().await);
 }
 
 #[actix_web::test]
@@ -207,6 +276,7 @@ async fn each_source_gets_its_own_shelves_that_follow_it() {
         owner: source.owner.clone(),
         repo: source.repo.clone(),
         enabled: true,
+        private: false,
         rules: rules(vec![PackageFormat::Deb]),
         poll_interval_secs: 3600,
     };

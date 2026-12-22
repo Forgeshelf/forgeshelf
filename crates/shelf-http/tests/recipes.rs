@@ -32,6 +32,7 @@ async fn source_named(repo: &SeaOrmRepository, name: &str) -> Uuid {
             owner: "acme".into(),
             repo: name.into(),
             enabled: true,
+            private: false,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Deb],
                 architectures: vec![],
@@ -724,6 +725,7 @@ async fn keyless_checks_are_saved_and_attestations_need_github() {
                 owner: "acme".into(),
                 repo: "tool".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

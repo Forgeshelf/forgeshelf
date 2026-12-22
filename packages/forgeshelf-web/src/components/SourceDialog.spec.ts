@@ -133,6 +133,7 @@ describe('SourceDialog', () => {
       owner: 'neovim',
       repo: 'neovim',
       enabled: false,
+      private: false,
       formats: ['apk'],
       architectures: ['arm64'],
       includePattern: 'linux',
@@ -168,6 +169,7 @@ describe('SourceDialog', () => {
         owner: 'neovim',
         repo: 'neovim',
         enabled: true,
+        private: false,
         formats: ['deb'],
         architectures: [],
         includePattern: null,
@@ -185,9 +187,51 @@ describe('SourceDialog', () => {
     );
     const input = wrapper.get('[data-test="repository"] input').element as HTMLInputElement;
     expect(input.disabled).toBe(true);
+    expect((wrapper.get('[data-test="source-private-switch"] input').element as HTMLInputElement).disabled).toBe(true);
     expect(wrapper.text()).toContain('Only instance maintainers point a source at another repository.');
     await wrapper.get('form').trigger('submit');
     expect(submitted(wrapper)).toMatchObject({ owner: 'neovim', repo: 'neovim' });
+  });
+
+  it('makes the source of a private repository private unless told otherwise', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(client, 'searchRepositories').mockResolvedValue([
+      { owner: 'acme', repo: 'secret', description: null, stars: 0, private: true },
+    ]);
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v1',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [],
+      private: true,
+    });
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('acme/sec');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('[data-test="suggestion-acme-secret"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(preview).toHaveBeenCalled();
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ owner: 'acme', repo: 'secret', private: true });
+
+    // Turned off by hand, the forge does not turn it back on.
+    await wrapper.get('[data-test="source-private-switch"] input').setValue(false);
+    await wrapper.get('[data-test="repository"] input').setValue('acme/secret2');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0]).toMatchObject({ repo: 'secret2', private: false });
+  });
+
+  it('keeps the source of a public repository public', async () => {
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('acme/open');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ private: false });
   });
 
   it('lets a new source be typed even when existing ones are locked', () => {
@@ -236,6 +280,7 @@ describe('SourceDialog', () => {
           owner: 'a',
           repo: 'b',
           enabled: true,
+          private: false,
           formats: ['deb'],
           architectures: [],
           includePattern: null,

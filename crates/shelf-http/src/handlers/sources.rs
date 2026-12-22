@@ -41,6 +41,11 @@ pub struct SourceRequest {
     repo: String,
     #[serde(default = "default_true")]
     enabled: bool,
+    /// Kept out of the shelves gathering every source and of `/gh/`.
+    /// Omitted: whether the forge reports the repository private at
+    /// creation, unchanged on update.
+    #[serde(default)]
+    private: Option<bool>,
     formats: Vec<String>,
     #[serde(default)]
     architectures: Vec<String>,
@@ -67,6 +72,7 @@ impl SourceRequest {
             owner: self.owner,
             repo: self.repo,
             enabled: self.enabled,
+            private: false,
             rules: SelectionRules {
                 formats,
                 architectures: self.architectures,
@@ -90,6 +96,7 @@ pub struct SourceView {
     owner: String,
     repo: String,
     enabled: bool,
+    private: bool,
     formats: Vec<&'static str>,
     architectures: Vec<String>,
     include_pattern: Option<String>,
@@ -111,6 +118,7 @@ impl From<Source> for SourceView {
             owner: s.owner,
             repo: s.repo,
             enabled: s.enabled,
+            private: s.private,
             formats: s.rules.formats.iter().map(|f| f.as_str()).collect(),
             architectures: s.rules.architectures,
             include_pattern: s.rules.include_pattern,
@@ -132,6 +140,21 @@ fn scope(id: Uuid) -> [Object; 2] {
 
 fn not_found() -> ApiError {
     ApiError::not_found("source not found")
+}
+
+/// Whether the forge reports `owner/repo` private; private when it cannot
+/// be asked, so that a failure never publishes a private repository.
+async fn forge_says_private(forge: &dyn shelf_forge::Forge, owner: &str, repo: &str) -> bool {
+    match forge
+        .is_private(&shelf_forge::RepoRef::new(owner, repo))
+        .await
+    {
+        Ok(private) => private.unwrap_or(false),
+        Err(e) => {
+            log::warn!("visibility of {owner}/{repo}: {e}; the source is private");
+            true
+        }
+    }
 }
 
 /// `GET /api/v1/sources`
@@ -161,9 +184,14 @@ pub async fn create(
     auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
         .await?;
     let body = body.into_inner();
-    let forge_id = crate::handlers::forge::pick(&forges, body.forge.as_deref())?.id;
-    let input = body.into_input()?;
-    let source = repo.create_source(forge_id, input).await?;
+    let forge = crate::handlers::forge::pick(&forges, body.forge.as_deref())?;
+    let private = body.private;
+    let mut input = body.into_input()?;
+    input.private = match private {
+        Some(private) => private,
+        None => forge_says_private(forge.client.as_ref(), &input.owner, &input.repo).await,
+    };
+    let source = repo.create_source(forge.id, input).await?;
     log::info!(
         "source {}/{} created by {}",
         source.owner,
@@ -192,29 +220,49 @@ pub async fn get(
 }
 
 /// `PUT /api/v1/sources/{id}`: replace every editable field. Pointing the
-/// source at another repository takes what creating one takes, and the
-/// right to write its recipe when it has one.
+/// source at another repository, or changing whether it is private, takes
+/// what creating one takes, and the right to write its recipe when it has
+/// one for the former.
 pub async fn update(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     recipes: Option<web::Data<crate::handlers::recipes::RecipeAccess>>,
+    forges: web::Data<shelf_forge::ForgeSet>,
     id: web::Path<Uuid>,
     body: web::Json<SourceRequest>,
 ) -> Result<web::Json<SourceView>, ApiError> {
     let id = id.into_inner();
     auth.require(&rbac, &scope(id), GrantLevel::Maintain)
         .await?;
-    let input = body.into_inner().into_input()?;
+    let body = body.into_inner();
+    let private = body.private;
+    let mut input = body.into_input()?;
     let existing = repo.find_source(id).await?.ok_or_else(not_found)?;
-    if (existing.owner.as_str(), existing.repo.as_str())
-        != (input.owner.as_str(), input.repo.as_str())
-    {
+    let moved = (existing.owner.as_str(), existing.repo.as_str())
+        != (input.owner.as_str(), input.repo.as_str());
+    if moved {
         auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
             .await?;
         if repo.find_recipe(id).await?.is_some() {
             crate::handlers::recipes::require_writer(&auth, &rbac, recipes, id).await?;
         }
+    }
+    input.private = match private {
+        Some(private) => private,
+        None if moved => match forges.get(existing.forge_id) {
+            Some(forge) => {
+                forge_says_private(forge.client.as_ref(), &input.owner, &input.repo).await
+            }
+            None => true,
+        },
+        None => existing.private,
+    };
+    if input.private != existing.private {
+        auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
+            .await?;
+    }
+    if moved {
         log::info!(
             "source {id} moved from {}/{} to {}/{} by {}",
             existing.owner,

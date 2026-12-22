@@ -120,6 +120,10 @@ impl Forge for ForgeSet {
         self.default_forge().search_repositories(query, limit).await
     }
 
+    async fn is_private(&self, repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        self.default_forge().is_private(repo).await
+    }
+
     /// GitHub's, the default forge: the only one with attestations.
     async fn attestations(&self, repo: &RepoRef, sha256: &str) -> Result<Vec<Vec<u8>>, ForgeError> {
         self.default_forge().attestations(repo, sha256).await

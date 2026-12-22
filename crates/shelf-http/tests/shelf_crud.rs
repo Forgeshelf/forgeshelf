@@ -37,6 +37,7 @@ async fn source(repo: &SeaOrmRepository, name: &str, sha: char) -> Uuid {
                 owner: "o".into(),
                 repo: name.into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

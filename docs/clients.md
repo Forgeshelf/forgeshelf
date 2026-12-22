@@ -6,7 +6,7 @@ The examples use `https://packages.example.org`. Replace it with your server's a
 
 ## Channels, shelves and environments
 
-Each format has a **default shelf** that gathers every source publishing that format. It has two **channels**:
+Each format has a **default shelf** that gathers every public source publishing that format (private sources are only in the shelves that list them). It has two **channels**:
 
 - `stable`: releases;
 - `prerelease`: releases, plus the prereleases of the sources that accept them.
@@ -17,7 +17,7 @@ Each format has a **default shelf** that gathers every source publishing that fo
 | RPM | `/rpm/stable` | `/rpm/prerelease` | `/rpm/prod` |
 | F-Droid | `/fdroid/repo` | `/fdroid/prerelease/repo` | `/fdroid/prod/repo` |
 
-Each source also has **a repository of its own**, holding only its packages: `/gh/{owner}/{repo}/apt` (suites `stable`, `prerelease`), `/gh/{owner}/{repo}/rpm/stable`, `/gh/{owner}/{repo}/fdroid/repo`. Its address is on the source page.
+Each public source also has **a repository of its own**, holding only its packages: `/gh/{owner}/{repo}/apt` (suites `stable`, `prerelease`), `/gh/{owner}/{repo}/rpm/stable`, `/gh/{owner}/{repo}/fdroid/repo`. Its address is on the source page.
 
 An **environment** keeps serving the state it was promoted to until an administrator promotes it again, or rolls it back. Point production machines at an environment, and test machines at a channel.
 

@@ -95,6 +95,14 @@ struct ApiRepo {
 }
 
 #[derive(Deserialize)]
+struct ApiVisibility {
+    #[serde(default)]
+    private: bool,
+    #[serde(default)]
+    internal: bool,
+}
+
+#[derive(Deserialize)]
 struct ApiOwner {
     login: String,
 }
@@ -330,6 +338,15 @@ impl Forge for Forgejo {
     ) -> Result<Download, ForgeError> {
         let (client, guard) = self.client_for(&origin.repo, download_url);
         crate::anonymous::stream(client, guard, download_url).await
+    }
+
+    async fn is_private(&self, repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        let url = format!(
+            "{}/api/v1/repos/{}/{}",
+            self.base_url, repo.owner, repo.repo
+        );
+        let found: ApiVisibility = self.get_json(&url).await?;
+        Ok(Some(found.private || found.internal))
     }
 
     async fn search_repositories(

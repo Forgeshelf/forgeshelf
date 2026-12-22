@@ -10,6 +10,7 @@ pub struct Model {
     pub owner: String,
     pub repo: String,
     pub enabled: bool,
+    pub private: bool,
     #[sea_orm(column_type = "JsonBinary")]
     pub formats: Json,
     #[sea_orm(column_type = "JsonBinary")]

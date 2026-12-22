@@ -30,6 +30,7 @@ async fn repo_with_packages() -> SeaOrmRepository {
                 owner: "cli".into(),
                 repo: "cli".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb, PackageFormat::Rpm],
                     architectures: vec![],

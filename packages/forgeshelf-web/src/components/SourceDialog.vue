@@ -25,7 +25,7 @@ const props = defineProps<{
   catalog?: boolean;
   /** The entries offered; the bundled catalog by default. */
   entries?: CatalogEntry[];
-  /** Editing: the caller may not point the source at another repository. */
+  /** Editing: the caller may not change the repository of the source, nor whether it is private. */
   lockRepository?: boolean;
 }>();
 const open = defineModel<boolean>({ required: true });
@@ -84,6 +84,14 @@ const keepReleases = ref<number | null>(10);
 const includePrereleases = ref(false);
 const pollIntervalSecs = ref(3600);
 const enabled = ref(true);
+const isPrivate = ref(false);
+/** Set by hand: what the forge says no longer changes it. */
+const privateTouched = ref(false);
+/** A new source follows what the forge says of its repository. */
+function forgeSaysPrivate(value: boolean | null | undefined) {
+  if (props.source || privateTouched.value || value == null) return;
+  isPrivate.value = value;
+}
 
 // --- recipe catalog ---------------------------------------------------
 
@@ -138,6 +146,8 @@ function reset() {
   includePrereleases.value = s?.includePrereleases ?? false;
   pollIntervalSecs.value = s?.pollIntervalSecs ?? 3600;
   enabled.value = s?.enabled ?? true;
+  isPrivate.value = s?.private ?? false;
+  privateTouched.value = false;
   chosenId.value = null;
 }
 watch(open, (isOpen) => isOpen && reset(), { immediate: true });
@@ -210,6 +220,7 @@ function pick(found: RepoSearchResult) {
   picked.value = `${found.owner}/${found.repo}`;
   repository.value = picked.value;
   suggestions.value = [];
+  forgeSaysPrivate(found.private);
 }
 
 watch(
@@ -229,6 +240,7 @@ watch(
         if (previewFor !== key) return;
         preview.value = found;
         previewState.value = 'idle';
+        forgeSaysPrivate(found.private);
       } catch (e) {
         if (previewFor !== key) return;
         const status = (e as { status?: number }).status;
@@ -271,6 +283,7 @@ function submit() {
     ...(props.source || !forgeParam.value ? {} : { forge: forgeParam.value }),
     ...parsed.value,
     enabled: enabled.value,
+    private: isPrivate.value,
     formats: formats.value,
     architectures: architectures.value,
     includePattern: includePattern.value.trim() || null,
@@ -508,6 +521,17 @@ function submit() {
             hide-details
           />
           <v-switch v-model="enabled" :label="t('sources.enabled')" color="accent" inset hide-details />
+          <v-switch
+            v-model="isPrivate"
+            :label="t('sources.privateSource')"
+            :hint="t('sources.privateSourceHint')"
+            persistent-hint
+            :disabled="repositoryLocked"
+            color="accent"
+            inset
+            data-test="source-private-switch"
+            @update:model-value="privateTouched = true"
+          />
 
           <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mt-4" data-test="source-error">
             {{ error }}
