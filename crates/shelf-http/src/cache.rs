@@ -258,7 +258,7 @@ impl PackageCache {
         };
         Ok(Served {
             size: asset.size,
-            body: follow(inflight, range.clone()).await?,
+            body: follow(inflight, asset.size, range.clone()).await?,
             range,
             hit: false,
             cached_at: None,
@@ -386,10 +386,15 @@ type FollowState = (
 );
 
 /// A client's view of a download: the spool from its start, then as it
-/// grows. The last byte of the range waits for the download to be
-/// verified: a client never gets a complete body the digest does not vouch
-/// for, and a download that fails ends the body on an error.
-async fn follow(inflight: Arc<Inflight>, range: std::ops::Range<u64>) -> Result<Body, CacheError> {
+/// grows. A range reaching the end of the file waits for the download to
+/// be verified before its last byte: a client never gets a whole file the
+/// digest does not vouch for, and a download that fails ends the body on
+/// an error. A range before the end is complete once its own bytes arrived.
+async fn follow(
+    inflight: Arc<Inflight>,
+    size: u64,
+    range: std::ops::Range<u64>,
+) -> Result<Body, CacheError> {
     let file = tokio::fs::File::open(&inflight.path).await?;
     let progress = inflight.progress.clone();
     let end = range.end;
@@ -399,7 +404,7 @@ async fn follow(inflight: Arc<Inflight>, range: std::ops::Range<u64>) -> Result<
         loop {
             let current = progress.borrow_and_update().clone();
             let verified = matches!(current.done, Some(Ok(())));
-            let available = if verified {
+            let available = if verified || end < size {
                 current.written.min(end)
             } else {
                 current.written.min(end.saturating_sub(1))

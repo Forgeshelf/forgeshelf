@@ -267,9 +267,10 @@ async fn followers_of_a_corrupt_download_all_fail() {
 }
 
 /// A download the digest does not vouch for: everything but the last
-/// byte of the range, then an error, whole file or range alike.
+/// byte of a body reaching the end of the file, then an error; a range
+/// before the end does not wait for the whole file.
 #[actix_web::test]
-async fn an_unverified_download_never_completes_a_body() {
+async fn an_unverified_download_never_completes_a_file() {
     let forged = "f".repeat(64);
     let repo = repo_with(&forged).await;
     let forge = Arc::new(common::FileForge::default());
@@ -277,7 +278,7 @@ async fn an_unverified_download_never_completes_a_body() {
     let cache = common::test_cache(&repo, forge.clone());
     let asset = stored(&repo, &forged).await;
 
-    for range in [0..25_000, 0..24_999, 100..200] {
+    for range in [0..25_000, 24_000..25_000] {
         let served = cache
             .serve_range(&origin(), &asset, range.clone())
             .await
@@ -286,11 +287,20 @@ async fn an_unverified_download_never_completes_a_body() {
         let (last, bytes) = items.split_last().unwrap();
         assert!(last.is_err(), "{range:?} ends on an error");
         let received: usize = bytes.iter().map(|c| c.as_ref().unwrap().len()).sum();
-        assert!(
-            received < range.end as usize - range.start as usize,
+        assert_eq!(
+            received,
+            range.end as usize - range.start as usize - 1,
             "{range:?}"
         );
     }
+    // A probe of the first byte, on a slow download.
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let served = cache.serve_range(&origin(), &asset, 0..1).await.unwrap();
+    let probe = tokio::time::timeout(Duration::from_millis(500), served.body.collect::<Vec<_>>())
+        .await
+        .expect("not waiting for the whole file");
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe[0].as_ref().unwrap().as_ref(), &package()[..1]);
     assert!(repo.find_cache_entry(&forged).await.unwrap().is_none());
 }
 
