@@ -111,10 +111,19 @@ impl Inflight {
 
 impl Drop for Inflight {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_file(&self.path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("removing spool {} failed: {e}", self.path.display());
+        let path = std::mem::take(&mut self.path);
+        let remove = move || {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("removing spool {} failed: {e}", path.display());
+            }
+        };
+        // Dropped by a request or a download task: off the runtime's
+        // workers, a slow disk never holds them.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+            Err(_) => remove(),
         }
     }
 }
@@ -136,9 +145,16 @@ impl Drop for Forgetting {
     }
 }
 
+/// The map of downloads in flight; a panic while it was held leaves it
+/// usable (every change to it is a single insert or remove).
+fn lock(map: &InflightMap) -> std::sync::MutexGuard<'_, HashMap<InflightKey, Arc<Inflight>>> {
+    map.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Removes `key` from `map` if it still holds `inflight`.
 fn forget(map: &InflightMap, key: &InflightKey, inflight: &Arc<Inflight>) {
-    let mut map = map.lock().expect("inflight lock");
+    let mut map = lock(map);
     if map.get(key).is_some_and(|i| Arc::ptr_eq(i, inflight)) {
         map.remove(key);
     }
@@ -280,12 +296,7 @@ impl PackageCache {
             if indexed.contains(&key) || modified.is_none_or(|m| m >= before) {
                 continue;
             }
-            let writing = self
-                .inflight
-                .lock()
-                .expect("inflight lock")
-                .values()
-                .any(|i| i.blob == key);
+            let writing = lock(&self.inflight).values().any(|i| i.blob == key);
             // Committed since the listing, maybe: the index decides.
             if writing || self.committed(&key).await? {
                 continue;
@@ -329,7 +340,7 @@ impl PackageCache {
 
     /// Downloads in flight right now.
     pub fn downloads_in_flight(&self) -> usize {
-        self.inflight.lock().expect("inflight lock").len()
+        lock(&self.inflight).len()
     }
 
     /// The file of `asset`, published by `origin`: from the cache, or
@@ -385,12 +396,7 @@ impl PackageCache {
             return Ok(served);
         }
         let key = (asset.sha256.clone(), origin.clone());
-        let joined = self
-            .inflight
-            .lock()
-            .expect("inflight lock")
-            .get(&key)
-            .cloned();
+        let joined = lock(&self.inflight).get(&key).cloned();
         let inflight = match joined {
             Some(inflight) => {
                 self.counters.joined.fetch_add(1, Relaxed);
@@ -470,20 +476,30 @@ impl PackageCache {
         // A blob per download: a concurrent one never touches it.
         let blob = format!("{}-{}", package_key(&asset.sha256), uuid::Uuid::now_v7());
         let (progress_tx, progress) = watch::channel(Progress::default());
-        let (inflight, spool) = {
-            let mut map = self.inflight.lock().expect("inflight lock");
-            if let Some(existing) = map.get(&key) {
-                return Ok((existing.clone(), false));
+        // The spool exists before others can join: they open it at once.
+        let spool = tokio::fs::File::create(&path).await?;
+        let registered = {
+            let mut map = lock(&self.inflight);
+            match map.get(&key) {
+                Some(existing) => Err(existing.clone()),
+                None => {
+                    let inflight = Arc::new(Inflight {
+                        path: path.clone(),
+                        progress,
+                        blob: blob.clone(),
+                    });
+                    map.insert(key.clone(), inflight.clone());
+                    Ok(inflight)
+                }
             }
-            // The spool exists before others can join: they open it at once.
-            let spool = std::fs::File::create(&path)?;
-            let inflight = Arc::new(Inflight {
-                path: path.clone(),
-                progress,
-                blob: blob.clone(),
-            });
-            map.insert(key.clone(), inflight.clone());
-            (inflight, tokio::fs::File::from_std(spool))
+        };
+        let inflight = match registered {
+            Ok(inflight) => inflight,
+            Err(existing) => {
+                drop(spool);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Ok((existing, false));
+            }
         };
         let fill = Fill {
             store: self.store.clone(),
