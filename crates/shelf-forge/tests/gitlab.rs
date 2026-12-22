@@ -118,6 +118,7 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
     for elsewhere in [
         format!("http://localhost:{}/x.deb", other.address().port()),
         format!("https://localhost:{port}/x.deb"),
+        format!("http://localhost.:{port}/x.deb"),
     ] {
         assert!(!forge.serves(&elsewhere), "{elsewhere}");
     }
