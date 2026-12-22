@@ -374,29 +374,43 @@ impl Forge for Forgejo {
     }
 }
 
-/// `owner/repo` (lower case) of a web path of the instance.
-fn repository_of(path: &str) -> Option<String> {
-    let mut segments = path.trim_start_matches('/').split('/');
-    let (owner, repo) = (segments.next()?, segments.next()?);
-    (!owner.is_empty() && !repo.is_empty()).then(|| format!("{owner}/{repo}").to_ascii_lowercase())
+/// `owner/repo` (lower case) of a URL of the forge at `base` naming a
+/// file of a repository: a release attachment, or a file of its tree. Any
+/// other route of a repository names no file: the token never goes there.
+fn file_repository(base: &Url, url: &Url) -> Option<String> {
+    if url.scheme() != base.scheme()
+        || url.host_str() != base.host_str()
+        || url.port_or_known_default() != base.port_or_known_default()
+        || url.query().is_some_and(|q| !q.is_empty())
+    {
+        return None;
+    }
+    let path = url
+        .path()
+        .strip_prefix(base.path().trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    let mut segments = path.splitn(3, '/');
+    let (owner, repo, rest) = (segments.next()?, segments.next()?, segments.next()?);
+    let file = ["releases/download/", "raw/", "media/"]
+        .iter()
+        .any(|route| rest.starts_with(route));
+    (file && !owner.is_empty() && !repo.is_empty())
+        .then(|| format!("{owner}/{repo}").to_ascii_lowercase())
 }
 
 /// Whether `url` is a file of `repo` on the forge at `base`.
 fn owns(base: &Url, repo: &RepoRef, url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| {
-        url.scheme() == base.scheme()
-            && url.host_str() == base.host_str()
-            && url.port_or_known_default() == base.port_or_known_default()
-            && repository_of(url.path()).is_some_and(|r| r == repo.to_string().to_ascii_lowercase())
+        file_repository(base, &url).is_some_and(|r| r == repo.to_string().to_ascii_lowercase())
     })
 }
 
 /// Whether a request with the token may follow a redirect from `first` to
-/// `next`: to another host (reqwest drops the token), or within the
-/// repository it started in.
+/// `next`: to another host (reqwest drops the token), or to another file
+/// of the repository it started in.
 fn hop_allowed(base: &Url, first: &Url, next: &Url) -> bool {
     next.host_str() != base.host_str()
-        || repository_of(first.path()).is_some_and(|r| repository_of(next.path()) == Some(r))
+        || file_repository(base, first).is_some_and(|r| file_repository(base, next) == Some(r))
 }
 
 fn check_status(status: StatusCode) -> Result<(), ForgeError> {
@@ -421,17 +435,22 @@ mod tests {
     fn the_token_goes_to_the_source_s_own_repository_only() {
         let base = Url::parse("https://codeberg.example").unwrap();
         let repo = RepoRef::new("Acme", "Tool");
-        assert!(owns(
-            &base,
-            &repo,
-            "https://codeberg.example/acme/tool/releases/download/v1/x.deb"
-        ));
+        for own in [
+            "https://codeberg.example/acme/tool/releases/download/v1/x.deb",
+            "https://codeberg.example/acme/tool/raw/branch/main/x.deb",
+            "https://codeberg.example/acme/tool/media/tag/v1/x.deb",
+        ] {
+            assert!(owns(&base, &repo, own), "{own}");
+        }
         for foreign in [
             "https://codeberg.example/acme/private/releases/download/v1/x.deb",
             "https://codeberg.example/acme/tool/../private/releases/download/v1/x.deb",
             "https://codeberg.example/attachments/0b1e6d4e-0000-4000-8000-000000000000",
             "http://codeberg.example/acme/tool/releases/download/v1/x.deb",
             "https://other.example/acme/tool/releases/download/v1/x.deb",
+            "https://codeberg.example/acme/tool/settings",
+            "https://codeberg.example/acme/tool/releases/download/v1/x.deb?token=x",
+            "https://codeberg.example/api/v1/repos/acme/tool/releases",
         ] {
             assert!(!owns(&base, &repo, foreign), "{foreign}");
         }

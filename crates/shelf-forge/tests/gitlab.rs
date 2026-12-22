@@ -43,9 +43,10 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
         )
         .mount(&server)
         .await;
+    // Learnt again at each listing: a renamed project's path may be reused.
     Mock::given(path("/api/v4/projects/group%2Fsub%2Ftool"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 42})))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(path("/api/v4/projects/group%2Fsub%2Ftool/packages"))
@@ -145,6 +146,9 @@ async fn the_token_only_reads_the_source_s_own_project() {
         format!("{base}/g/p/-/x/api/v4/projects/99/packages/generic/secret/1/secret.deb");
     let own_link = format!("{base}/g/p/-/releases/v1/downloads/link.deb");
     let own_generic = format!("{base}/api/v4/projects/42/packages/generic/tool/1/tool.deb");
+    // A route of the project itself that is not a file.
+    let variables = format!("{base}/api/v4/projects/42/variables");
+    let moved = format!("{base}/g/p/-/releases/v1/downloads/public.deb");
     Mock::given(path("/api/v4/projects/g%2Fp"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 42})))
         .mount(&server)
@@ -154,6 +158,8 @@ async fn the_token_only_reads_the_source_s_own_project() {
             {"tag_name": "v1", "released_at": "2026-10-01T00:00:00Z", "assets": {"links": [
                 {"id": 1, "name": "secret.deb", "url": foreign, "direct_asset_url": null},
                 {"id": 2, "name": "smuggled.deb", "url": smuggled, "direct_asset_url": null},
+                {"id": 3, "name": "variables.deb", "url": variables, "direct_asset_url": null},
+                {"id": 4, "name": "moved.deb", "url": moved, "direct_asset_url": null},
             ]}},
         ])))
         .mount(&server)
@@ -167,6 +173,16 @@ async fn the_token_only_reads_the_source_s_own_project() {
         .await;
     Mock::given(path_regex("^/api/v4/projects/99/"))
         .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/42/variables"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("SECRET=x"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/42/variables"))
+        .respond_with(ResponseTemplate::new(401))
         .mount(&server)
         .await;
     // Public files of another project: anonymously.
@@ -205,7 +221,15 @@ async fn the_token_only_reads_the_source_s_own_project() {
     let Changed::Modified { value, .. } = list.releases else {
         panic!("modified")
     };
-    assert!(value[0].assets.is_empty(), "size unknown anonymously");
+    // Sized anonymously, from where its redirect leaves the project; the
+    // others not at all.
+    let names: Vec<_> = value[0]
+        .assets
+        .iter()
+        .map(|a| (a.name.as_str(), a.size))
+        .collect();
+    assert_eq!(names, [("moved.deb", 6)]);
+    assert!(gitlab.download(&origin, &variables).await.is_err());
     assert!(gitlab.download(&origin, &foreign).await.is_err());
     assert!(gitlab.download(&origin, &own_link).await.is_err());
     // A redirect out of the project goes on without the token.

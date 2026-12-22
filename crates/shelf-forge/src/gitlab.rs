@@ -166,11 +166,15 @@ impl Projects {
         path.starts_with('/').then_some(path)
     }
 
+    /// The project whose file `url` is, on this instance.
+    fn file_of(&self, url: &Url) -> Option<ProjectRef> {
+        file_route(self.relative(url)?, url.query())
+    }
+
     /// Whether `url` is a file of `repo`'s project on this instance.
     fn owns(&self, repo: &RepoRef, url: &str) -> bool {
         Url::parse(url).is_ok_and(|url| {
-            self.relative(&url)
-                .and_then(project_of)
+            self.file_of(&url)
                 .is_some_and(|p| self.same(&p, &ProjectRef::Path(repo_path(repo))))
         })
     }
@@ -182,13 +186,17 @@ impl Projects {
         if next.host_str() != self.base.host_str() {
             return true;
         }
-        match (
-            self.relative(first).and_then(project_of),
-            self.relative(next).and_then(project_of),
-        ) {
+        match (self.file_of(first), self.file_of(next)) {
             (Some(a), Some(b)) => self.same(&a, &b),
             _ => false,
         }
+    }
+
+    fn forget(&self, repo: &RepoRef) {
+        self.ids
+            .lock()
+            .expect("project ids lock")
+            .remove(&repo_path(repo));
     }
 
     async fn learn(&self, repo: &RepoRef) {
@@ -232,12 +240,18 @@ impl Projects {
     }
 }
 
-/// The project a path below the instance's root names: API paths by path
-/// or id, web paths before their `/-/` (or `/uploads/`), upload paths by
-/// id.
-fn project_of(path: &str) -> Option<ProjectRef> {
+/// The project whose file a path below the instance's root (and its
+/// query) names, for the routes release files take: generic packages,
+/// release permalinks, uploads, raw files, job artifacts and package file
+/// downloads. Any other route of a project (its settings, variables…)
+/// names no file: the token never goes there.
+fn file_route(path: &str, query: Option<&str>) -> Option<ProjectRef> {
+    let no_query = query.is_none_or(str::is_empty);
     if let Some(rest) = path.strip_prefix("/api/v4/projects/") {
-        let raw = rest.split('/').next().filter(|s| !s.is_empty())?;
+        let (raw, rest) = rest.split_once('/')?;
+        if raw.is_empty() || !rest.starts_with("packages/generic/") || !no_query {
+            return None;
+        }
         let decoded = percent_decode(raw);
         return Some(match decoded.parse() {
             Ok(id) => ProjectRef::Id(id),
@@ -245,17 +259,31 @@ fn project_of(path: &str) -> Option<ProjectRef> {
         });
     }
     if let Some(rest) = path.strip_prefix("/-/project/") {
-        return rest.split('/').next()?.parse().ok().map(ProjectRef::Id);
+        let (id, rest) = rest.split_once('/')?;
+        return (rest.starts_with("uploads/") && no_query)
+            .then(|| id.parse().ok().map(ProjectRef::Id))
+            .flatten();
     }
-    let (project, _) = path
-        .split_once("/-/")
-        .or_else(|| path.split_once("/uploads/"))?;
+    let (project, allowed) = match path.split_once("/-/") {
+        Some((project, rest)) => {
+            let allowed = if rest.starts_with("jobs/artifacts/") {
+                query.is_none_or(|q| q.is_empty() || q.split('&').all(|p| p.starts_with("job=")))
+            } else {
+                no_query
+                    && ((rest.starts_with("releases/") && rest.contains("/downloads/"))
+                        || rest.starts_with("raw/")
+                        || (rest.starts_with("package_files/") && rest.ends_with("/download")))
+            };
+            (project, allowed)
+        }
+        None => (path.split_once("/uploads/")?.0, no_query),
+    };
     let project = percent_decode(project.trim_start_matches('/')).to_ascii_lowercase();
-    project.contains('/').then_some(ProjectRef::Path(project))
+    (allowed && project.contains('/')).then_some(ProjectRef::Path(project))
 }
 
 /// The generic package file an API path below the instance's root names;
-/// its project is `project_of`'s.
+/// its project is `file_route`'s.
 fn generic_of(path: &str) -> Option<GenericFile> {
     let rest = path.strip_prefix("/api/v4/projects/")?;
     let (_, rest) = rest.split_once('/')?;
@@ -479,8 +507,11 @@ impl GitLab {
         })
     }
 
-    fn client_for(&self, repo: &RepoRef, url: &str) -> (&Client, &Guard) {
-        self.clients.for_url(self.projects.owns(repo, url), url)
+    /// The client, guard and URL to read `url` of `repo` with.
+    async fn resolve(&self, repo: &RepoRef, url: &str) -> (&Client, &Guard, String) {
+        let (own, url) = resolve(&self.projects, &self.clients, repo, url).await;
+        let (client, guard) = self.clients.for_url(own, &url);
+        (client, guard, url)
     }
 
     fn api_url(&self, path: &str) -> String {
@@ -574,10 +605,10 @@ impl GitLab {
     }
 
     async fn head_size(&self, repo: &RepoRef, url: &str) -> Option<u64> {
-        let (client, guard) = self.client_for(repo, url);
-        guard.check(url).ok()?;
+        let (client, guard, url) = self.resolve(repo, url).await;
+        guard.check(&url).ok()?;
         let resp = client
-            .head(url)
+            .head(&url)
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -603,8 +634,10 @@ impl GitLab {
         if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(&key) {
             return Some(parsed.clone());
         }
-        let (client, guard) = self.client_for(repo, url);
-        let text = checksums::read_capped(client, guard, url).await.ok()?;
+        let (client, guard, resolved) = self.resolve(repo, url).await;
+        let text = checksums::read_capped(client, guard, &resolved)
+            .await
+            .ok()?;
         let parsed = checksums::parse(name, &text);
         self.checksum_files
             .lock()
@@ -631,6 +664,8 @@ impl Forge for GitLab {
         max_releases: usize,
     ) -> Result<ReleaseList, ForgeError> {
         let project = project_id(repo);
+        // A project renamed, and its path taken again, has another id.
+        self.projects.forget(repo);
         self.projects.learn(repo).await;
         let now = Utc::now();
         let mut api_releases = Vec::new();
@@ -885,23 +920,30 @@ mod tests {
     }
 
     #[test]
-    fn urls_name_their_project() {
+    fn file_urls_name_their_project() {
         let path = |p: &str| Some(ProjectRef::Path(p.into()));
+        let route = |p: &str| file_route(p, None);
         assert_eq!(
-            project_of("/Group/Sub/Tool/-/releases/v1/downloads/x.deb"),
+            route("/Group/Sub/Tool/-/releases/v1/downloads/x.deb"),
             path("group/sub/tool")
         );
-        assert_eq!(project_of("/g/p/uploads/abc/x.deb"), path("g/p"));
+        assert_eq!(route("/g/p/uploads/abc/x.deb"), path("g/p"));
+        assert_eq!(route("/g/p/-/raw/main/dist/x.deb"), path("g/p"));
+        assert_eq!(route("/g/p/-/package_files/7/download"), path("g/p"));
         assert_eq!(
-            project_of("/api/v4/projects/g%2Fp/packages/generic/t/1/x.deb"),
+            file_route("/g/p/-/jobs/artifacts/main/raw/x.deb", Some("job=build")),
             path("g/p")
         );
         assert_eq!(
-            project_of("/api/v4/projects/42/packages/generic/t/1/x.deb"),
+            route("/api/v4/projects/g%2Fp/packages/generic/t/1/x.deb"),
+            path("g/p")
+        );
+        assert_eq!(
+            route("/api/v4/projects/42/packages/generic/t/1/x.deb"),
             Some(ProjectRef::Id(42))
         );
         assert_eq!(
-            project_of("/-/project/42/uploads/abc/x.deb"),
+            route("/-/project/42/uploads/abc/x.deb"),
             Some(ProjectRef::Id(42))
         );
         for none in [
@@ -909,8 +951,27 @@ mod tests {
             "/p/-/raw/x",
             "/api/v4/projects/",
             "/g/p/raw/main/x",
+            "/api/v4/projects/42/variables",
+            "/api/v4/projects/42/repository/files/x/raw",
+            "/g/p/-/settings/ci_cd",
+            "/g/p/-/releases/v1",
+            "/g/p/-/variables",
+            "/-/project/42/settings",
         ] {
-            assert_eq!(project_of(none), None, "{none}");
+            assert_eq!(route(none), None, "{none}");
+        }
+        for query in [
+            ("/g/p/-/raw/main/x.deb", "private_token=x"),
+            (
+                "/api/v4/projects/42/packages/generic/t/1/x.deb",
+                "select=package_file",
+            ),
+            (
+                "/g/p/-/jobs/artifacts/main/raw/x.deb",
+                "job=build&private_token=x",
+            ),
+        ] {
+            assert_eq!(file_route(query.0, Some(query.1)), None, "{query:?}");
         }
     }
 
@@ -934,6 +995,9 @@ mod tests {
             "http://gitlab.example/g/p/-/releases/v1/downloads/x.deb",
             "https://gitlab.example:8443/g/p/-/releases/v1/downloads/x.deb",
             "https://github.com/g/p/-/releases/v1/downloads/x.deb",
+            "https://gitlab.example/api/v4/projects/42/variables",
+            "https://gitlab.example/api/v4/projects/g%2Fp/variables",
+            "https://gitlab.example/g/p/-/settings/repository",
         ] {
             assert!(!projects.owns(&repo, foreign), "{foreign}");
         }
@@ -957,13 +1021,15 @@ mod tests {
             generic("https://gitlab.example/api/v4/projects/42/packages/generic/t/1/x.deb"),
             Some("x.deb".into())
         );
-        for smuggled in [
-            "https://gitlab.example/g/p/-/x/api/v4/projects/43/packages/generic/a/1/f.deb",
-            "https://gitlab.example/g/p/uploads/x/api/v4/projects/43/packages/generic/a/1/f.deb",
-        ] {
-            assert!(projects.owns(&repo, smuggled), "{smuggled}");
-            assert!(generic(smuggled).is_none(), "{smuggled}");
-        }
+        let smuggled =
+            "https://gitlab.example/g/p/-/x/api/v4/projects/43/packages/generic/a/1/f.deb";
+        assert!(!projects.owns(&repo, smuggled));
+        assert!(generic(smuggled).is_none());
+        // An upload of the project itself, whatever its file path.
+        let upload =
+            "https://gitlab.example/g/p/uploads/x/api/v4/projects/43/packages/generic/a/1/f.deb";
+        assert!(projects.owns(&repo, upload));
+        assert!(generic(upload).is_none());
     }
 
     #[test]
@@ -1004,6 +1070,7 @@ mod tests {
             "https://gitlab.example/api/v4/projects/43/packages/generic/t/1/x.deb",
             "https://gitlab.example/other/private/-/raw/main/secret.deb",
             "https://gitlab.example/users/sign_in",
+            "https://gitlab.example/api/v4/projects/42/variables",
         ] {
             assert!(!projects.hop_allowed(&first, &url(refused)), "{refused}");
         }
