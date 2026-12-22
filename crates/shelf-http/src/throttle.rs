@@ -156,8 +156,9 @@ impl LoginThrottle {
         name: &str,
         address: &str,
     ) -> Result<(), Duration> {
+        self.check_at(Who::Directory(subject), address, Instant::now())?;
         self.lock().alias(subject, name, self.max_known_accounts);
-        self.check_at(Who::Directory(subject), address, Instant::now())
+        Ok(())
     }
 
     pub fn release_directory(&self, subject: &str, address: &str) {
@@ -310,9 +311,7 @@ impl State {
             self.aliases.remove(&any);
         }
         let names = self.aliases.entry(subject.to_owned()).or_default();
-        if names.contains(&name) {
-            return;
-        }
+        names.retain(|n| *n != name);
         if names.len() >= MAX_ALIASES_PER_ENTRY {
             names.remove(0);
         }
@@ -811,6 +810,54 @@ mod tests {
         assert!(t.check("carol@example.org", "10.0.0.1").is_err());
         t.unlock("carol", Some("s-1"));
         assert!(t.check("carol@example.org", "10.0.0.1").is_ok());
+    }
+
+    #[test]
+    fn a_directory_entry_keeps_the_names_typed_last() {
+        let t = LoginThrottle::default();
+        assert!(
+            t.check_directory("s-1", "carol@example.org", "10.0.0.1")
+                .is_ok()
+        );
+        for i in 0..MAX_ALIASES_PER_ENTRY - 1 {
+            let address = format!("10.0.1.{i}");
+            assert!(t.check_directory("s-1", &format!("v{i}"), &address).is_ok());
+        }
+        // Typed again, the email goes last: the next name pushes v0 out.
+        assert!(
+            t.check_directory("s-1", "carol@example.org", "10.0.2.1")
+                .is_ok()
+        );
+        assert!(t.check_directory("s-1", "v-new", "10.0.2.2").is_ok());
+        let state = t.lock();
+        let names = &state.aliases["s-1"];
+        assert_eq!(names.len(), MAX_ALIASES_PER_ENTRY);
+        assert!(names.contains(&"carol@example.org".to_owned()));
+        assert!(!names.contains(&"v0".to_owned()));
+    }
+
+    #[test]
+    fn a_name_refused_at_the_directory_entry_is_not_remembered() {
+        let t = LoginThrottle::default();
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            assert!(t.check_directory("s-1", "carol", "10.0.0.1").is_ok());
+        }
+        assert!(t.check_directory("s-1", "mallory", "10.0.0.1").is_err());
+        assert_eq!(t.lock().aliases["s-1"], vec!["carol".to_owned()]);
+    }
+
+    #[test]
+    fn unlocking_without_a_directory_entry_leaves_its_names() {
+        let t = LoginThrottle::default();
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            assert!(t.check("carol@example.org", "10.0.0.1").is_ok());
+            assert!(
+                t.check_directory("s-1", "carol@example.org", "10.0.0.1")
+                    .is_ok()
+            );
+        }
+        t.unlock("carol", None);
+        assert!(t.check("carol@example.org", "10.0.0.1").is_err());
     }
 
     #[test]
