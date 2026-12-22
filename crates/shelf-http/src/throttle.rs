@@ -27,14 +27,24 @@ pub const PER_ACCOUNT_MAX: usize = 50;
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How long a successful sign-in vouches for its address on that account.
 pub const KNOWN_ADDRESS_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
-/// Keys tracked at most: old ones are pruned first, then the map is cleared
-/// rather than growing without bound under a flood of random user names.
+/// Keys tracked at most. Past it, expired ones go first, then those with the
+/// fewest failures: a flood of new keys cannot wipe out the counters that
+/// matter, such as an attacked account's.
 const MAX_KEYS: usize = 100_000;
 const MAX_KNOWN: usize = 10_000;
 
-#[derive(Default)]
 pub struct LoginThrottle {
     state: Mutex<State>,
+    max_keys: usize,
+}
+
+impl Default for LoginThrottle {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            max_keys: MAX_KEYS,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -67,7 +77,7 @@ impl LoginThrottle {
     /// account.
     pub fn record_api_token_failure(&self, address: &str) {
         self.lock()
-            .record(&[api_token_key(address)], Instant::now());
+            .record(&[api_token_key(address)], Instant::now(), self.max_keys);
     }
 
     /// Clears the failures of this address on the account, and vouches for
@@ -110,6 +120,7 @@ impl LoginThrottle {
                 address_key(address),
             ],
             now,
+            self.max_keys,
         );
     }
 
@@ -148,20 +159,43 @@ impl State {
         WINDOW.saturating_sub(now - times[times.len() - limit])
     }
 
-    fn record(&mut self, keys: &[String], now: Instant) {
-        if self.failures.len() >= MAX_KEYS {
+    fn record(&mut self, keys: &[String], now: Instant, max_keys: usize) {
+        if self.failures.len() + keys.len() > max_keys {
             self.failures.retain(|_, times| {
                 prune(times, now);
                 !times.is_empty()
             });
-            if self.failures.len() >= MAX_KEYS {
-                self.failures.clear();
-            }
+            // Down to 90%, not to the limit: the sort is not paid on every
+            // failure.
+            let excess = (self.failures.len() + keys.len()).saturating_sub(max_keys * 9 / 10);
+            self.evict(excess, keys);
         }
         for key in keys {
             let times = self.failures.entry(key.clone()).or_default();
             prune(times, now);
             times.push_back(now);
+        }
+    }
+
+    /// Drops the `count` least telling keys but `keep`: fewest failures,
+    /// then the stalest.
+    fn evict(&mut self, count: usize, keep: &[String]) {
+        if count == 0 {
+            return;
+        }
+        let mut ranked: Vec<(usize, Option<Instant>, &String)> = self
+            .failures
+            .iter()
+            .filter(|(key, _)| !keep.contains(key))
+            .map(|(key, times)| (times.len(), times.back().copied(), key))
+            .collect();
+        if count < ranked.len() {
+            ranked.select_nth_unstable(count);
+            ranked.truncate(count);
+        }
+        let doomed: Vec<String> = ranked.into_iter().map(|(_, _, k)| k.clone()).collect();
+        for key in doomed {
+            self.failures.remove(&key);
         }
     }
 }
@@ -301,6 +335,31 @@ mod tests {
         t.record_success_at("admin", "10.0.0.1", now);
         assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
         assert!(t.check_at("admin", "10.0.0.2", now).is_err());
+    }
+
+    #[test]
+    fn a_flood_of_new_keys_evicts_them_before_an_attacked_account() {
+        let t = LoginThrottle {
+            max_keys: 30,
+            ..LoginThrottle::default()
+        };
+        let now = Instant::now();
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            t.record_failure_at("admin", "10.0.0.1", now);
+        }
+        for i in 0..1_000 {
+            t.record_failure_at(
+                &format!("user{i}"),
+                &format!("10.1.{}.{}", i / 250, i % 250),
+                now,
+            );
+            assert!(t.lock().failures.len() <= 30);
+        }
+        assert_eq!(t.check_at("admin", "10.0.0.1", now), Err(WINDOW));
+        assert_eq!(
+            t.lock().failures.get("account:admin").map(VecDeque::len),
+            Some(PER_ACCOUNT_ADDRESS)
+        );
     }
 
     #[test]
