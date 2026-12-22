@@ -496,6 +496,22 @@ fn fs_store() -> (shelf_storage::BlobStore, std::path::PathBuf) {
     (store, root)
 }
 
+/// Whether file modes are enforced here: not for root (CAP_DAC_OVERRIDE),
+/// where the tests refusing writes through them have nothing to test.
+fn modes_enforced() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("forgeshelf-modes-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = std::fs::File::create(dir.join("probe")).is_err();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    if !refused {
+        eprintln!("skipped: file modes are not enforced for this user (root?)");
+    }
+    refused
+}
+
 async fn write(store: &shelf_storage::BlobStore, key: &str) {
     let mut writer = store.writer(key).await.unwrap();
     writer
@@ -669,7 +685,10 @@ async fn a_download_whose_task_panics_is_forgotten() {
     forge.broken.lock().unwrap().insert(URL.into());
     let cache = common::test_cache(&repo, forge.clone());
     let asset = stored(&repo, &digest).await;
-    assert!(cache.serve(&origin(), &asset).await.is_err());
+    assert!(matches!(
+        cache.serve(&origin(), &asset).await.err(),
+        Some(shelf_http::cache::CacheError::Internal(_))
+    ));
     assert_eq!(cache.downloads_in_flight(), 0);
 
     forge.broken.lock().unwrap().clear();
@@ -684,6 +703,9 @@ async fn a_download_whose_task_panics_is_forgotten() {
 #[actix_web::test]
 async fn a_store_refusing_writes_still_serves_the_file() {
     use std::os::unix::fs::PermissionsExt;
+    if !modes_enforced() {
+        return;
+    }
     let digest = sha(&package());
     let repo = repo_with(&digest).await;
     let forge = Arc::new(common::FileForge::default());
@@ -880,6 +902,9 @@ async fn a_download_in_flight_does_not_hold_back_eviction() {
 #[actix_web::test]
 async fn the_janitor_goes_on_when_the_store_refuses() {
     use std::os::unix::fs::PermissionsExt;
+    if !modes_enforced() {
+        return;
+    }
     let digest = sha(&package());
     let repo = repo_with(&digest).await;
     let forge = Arc::new(common::FileForge::default());
@@ -920,8 +945,8 @@ async fn the_janitor_goes_on_when_the_store_refuses() {
     let _ = std::fs::remove_dir_all(&root);
     let summary = summary.unwrap();
     // A blob the store kept still takes its room: not counted.
-    assert_eq!(summary.evicted_files, u64::from(!left));
-    assert_eq!(summary.orphans, 0);
+    assert!(left, "the store refused the delete");
+    assert_eq!((summary.evicted_files, summary.orphans), (0, 0));
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
 
