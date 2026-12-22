@@ -2,7 +2,7 @@
 //! the signed URL without it.
 
 use futures_util::TryStreamExt;
-use shelf_forge::{Forge, ForgeError, GitHub};
+use shelf_forge::{Forge, ForgeError, GitHub, SourceOrigin};
 use wiremock::matchers::{header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -66,6 +66,10 @@ async fn private_repo() -> MockServer {
     server
 }
 
+fn origin() -> SourceOrigin {
+    SourceOrigin::new(Default::default(), "O", "r")
+}
+
 fn url(server: &MockServer) -> String {
     format!("{}/o/r/releases/download/v1/tool%2B1.deb", server.uri())
 }
@@ -74,7 +78,7 @@ fn url(server: &MockServer) -> String {
 async fn private_assets_download_through_the_api_without_leaking_the_token() {
     let server = private_repo().await;
     let forge = GitHub::new(&server.uri(), Some("s3cret".into())).unwrap();
-    let download = forge.download(&url(&server)).await.unwrap();
+    let download = forge.download(&origin(), &url(&server)).await.unwrap();
     let chunks: Vec<_> = download.body.try_collect().await.unwrap();
     assert_eq!(chunks.concat(), file());
 
@@ -94,7 +98,7 @@ async fn private_assets_download_through_the_api_without_leaking_the_token() {
 async fn private_package_headers_are_read_through_the_signed_url() {
     let server = private_repo().await;
     let forge = GitHub::new(&server.uri(), Some("s3cret".into())).unwrap();
-    let reader = forge.range_reader(&url(&server));
+    let reader = forge.range_reader(&origin(), &url(&server));
     assert_eq!(reader.read_at(0, 100).await.unwrap(), file()[..100]);
     // The signed URL is reused: no second trip through the API.
     reader.read_at(0, 100).await.unwrap();
@@ -113,7 +117,7 @@ async fn without_a_token_a_private_asset_is_not_found() {
     let server = private_repo().await;
     let forge = GitHub::new(&server.uri(), None).unwrap();
     assert!(matches!(
-        forge.download(&url(&server)).await.err(),
+        forge.download(&origin(), &url(&server)).await.err(),
         Some(ForgeError::NotFound)
     ));
     let requests = server.received_requests().await.unwrap();
@@ -130,7 +134,35 @@ async fn an_asset_missing_from_the_release_is_not_found() {
         .mount(&server)
         .await;
     assert!(matches!(
-        forge.download(&missing).await.err(),
+        forge.download(&origin(), &missing).await.err(),
         Some(ForgeError::NotFound)
     ));
+}
+
+/// Another repository's release URL, in a source's release: read
+/// anonymously, never through the API with the token.
+#[tokio::test]
+async fn the_token_never_reads_another_repository_s_assets() {
+    let server = private_repo().await;
+    let forge = GitHub::new(&server.uri(), Some("s3cret".into())).unwrap();
+    let other = SourceOrigin::new(Default::default(), "attacker", "r");
+    assert!(matches!(
+        forge.download(&other, &url(&server)).await.err(),
+        Some(ForgeError::NotFound)
+    ));
+    assert!(
+        forge
+            .range_reader(&other, &url(&server))
+            .read_at(0, 100)
+            .await
+            .is_err()
+    );
+    let api_calls = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().starts_with("/repos/"))
+        .count();
+    assert_eq!(api_calls, 0, "no API call for another repository");
 }

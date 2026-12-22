@@ -193,7 +193,7 @@ Cache: `GET /api/v1/cache` reports what the binary cache holds: number of files,
 
 ## Private source repositories
 
-**Private repositories** need `FORGESHELF_GITHUB_TOKEN` (read access to their contents): their assets are fetched through the GitHub API with the token, then from the short-lived signed URL GitHub redirects to, without the token; clients are never redirected, neither to the forge nor to a signed URL, since the cache proxies the bytes.
+**Private repositories** need `FORGESHELF_GITHUB_TOKEN` (read access to their contents): their assets are fetched through the GitHub API with the token, then from the short-lived signed URL GitHub redirects to, without the token; clients are never redirected, neither to the forge nor to a signed URL, since the cache proxies the bytes. The token only fetches assets of the source's own repository: a release of another forge or repository linking to a private GitHub asset gets nothing.
 
 ## Environments
 

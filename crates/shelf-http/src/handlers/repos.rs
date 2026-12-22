@@ -12,11 +12,14 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
+use shelf_core::release::Asset;
 use shelf_core::repository::{
     EnvironmentRepository, ReleaseRepository, ShelfRepository, SigningKeyRepository,
     SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::Shelf;
+use shelf_core::source::Source;
+use shelf_forge::SourceOrigin;
 use shelf_persistence::SeaOrmRepository;
 
 use crate::cache::{CacheError, PackageCache};
@@ -450,15 +453,13 @@ async fn serve(
 /// its first request.
 async fn icon(ctx: &RepoContext, shelf: &Shelf, name: &str) -> Result<HttpResponse, ApiError> {
     let sha = name.strip_suffix(".png").ok_or_else(not_found)?;
-    if !is_sha256(sha) || !in_shelf(ctx, shelf, sha).await? {
+    if !is_sha256(sha) {
         return Err(not_found());
     }
-    let asset = ctx
-        .repo
-        .find_asset_by_sha256(PackageFormat::Apk, sha)
+    let (asset, source) = shelf_asset(ctx, shelf, PackageFormat::Apk, sha)
         .await?
         .ok_or_else(not_found)?;
-    match ctx.icons.icon(&asset).await {
+    match ctx.icons.icon(&SourceOrigin::from(&source), &asset).await {
         Ok(Some(icon)) => Ok(HttpResponse::Ok()
             .content_type(icon.content_type)
             .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
@@ -504,15 +505,24 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Whether a source the shelf aggregates published the file `sha`: a
-/// shelf's readers never reach files of other shelves by their hash.
-async fn in_shelf(ctx: &RepoContext, shelf: &Shelf, sha: &str) -> Result<bool, ApiError> {
-    let owners = ctx.repo.asset_source_ids(sha).await?;
-    if owners.is_empty() {
-        return Ok(false);
-    }
+/// The file `sha` as a source the shelf aggregates publishes it, with that
+/// source: a shelf's readers never reach files of other shelves by their
+/// hash, and the file is fetched as that source's, never as another's.
+async fn shelf_asset(
+    ctx: &RepoContext,
+    shelf: &Shelf,
+    format: PackageFormat,
+    sha: &str,
+) -> Result<Option<(Asset, Source)>, ApiError> {
     let sources = shelf_core::shelf::shelf_sources(shelf, &**ctx.repo, &**ctx.repo).await?;
-    Ok(sources.iter().any(|s| owners.contains(&s.id)))
+    let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
+    let Some((asset, source_id)) = ctx.repo.find_asset_by_sha256(format, sha, &ids).await? else {
+        return Ok(None);
+    };
+    Ok(sources
+        .into_iter()
+        .find(|s| s.id == source_id)
+        .map(|source| (asset, source)))
 }
 
 /// `pool/<xx>/<sha256>/<file name>`: the package file, from the binary
@@ -532,14 +542,10 @@ async fn pool(
         return Err(not_found());
     }
     // Authorized for this shelf: serve only the files of its sources.
-    if !in_shelf(ctx, shelf, sha).await? {
-        return Err(not_found());
-    }
-    let asset = ctx
-        .repo
-        .find_asset_by_sha256(format.package_format(), sha)
+    let (asset, source) = shelf_asset(ctx, shelf, format.package_format(), sha)
         .await?
         .ok_or_else(not_found)?;
+    let origin = SourceOrigin::from(&source);
     let etag = format!("\"{sha}\"");
     let cached_at = ctx.cache.cached_at(&asset).await.map_err(cache_error)?;
     let headers = |resp: &mut actix_web::HttpResponseBuilder| {
@@ -575,7 +581,7 @@ async fn pool(
     }
     let served = ctx
         .cache
-        .serve_range(&asset, range.clone().unwrap_or(0..asset.size))
+        .serve_range(&origin, &asset, range.clone().unwrap_or(0..asset.size))
         .await
         .map_err(cache_error)?;
     let mut resp = match range {

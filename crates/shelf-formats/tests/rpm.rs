@@ -331,7 +331,10 @@ async fn live_github_package() {
     use shelf_forge::{Forge, GitHub};
     let url = "https://github.com/cli/cli/releases/download/v2.63.0/gh_2.63.0_linux_amd64.rpm";
     let forge = GitHub::new("https://api.github.com", None).unwrap();
-    let mut reader = LadderReader::new(forge.range_reader(url));
+    let mut reader = LadderReader::new(forge.range_reader(
+        &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+        url,
+    ));
     let h = read_header(&mut reader).await.unwrap();
     assert_eq!(
         (h.name.as_str(), h.version.as_str(), h.arch.as_str()),

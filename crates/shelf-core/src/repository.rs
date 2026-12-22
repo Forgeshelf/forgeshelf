@@ -150,12 +150,14 @@ pub trait ReleaseRepository: Send + Sync {
     /// packages appear only for the current revision of the source's
     /// recipe.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
-    /// A stored package asset with these bytes, whichever release holds it.
+    /// A stored package asset with these bytes published by one of
+    /// `sources`, with the id of its source: the oldest when several are.
     async fn find_asset_by_sha256(
         &self,
         format: crate::model::PackageFormat,
         sha256: &str,
-    ) -> Result<Option<crate::release::Asset>>;
+        sources: &[Uuid],
+    ) -> Result<Option<(crate::release::Asset, Uuid)>>;
     /// Name and source of the assets with these hashes (the newest asset
     /// when several share one).
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;

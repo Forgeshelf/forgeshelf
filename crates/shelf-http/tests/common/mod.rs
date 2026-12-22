@@ -303,7 +303,11 @@ impl shelf_forge::Forge for FileForge {
             .collect())
     }
 
-    fn range_reader(&self, url: &str) -> Box<dyn shelf_core::range::RangeReader> {
+    fn range_reader(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        url: &str,
+    ) -> Box<dyn shelf_core::range::RangeReader> {
         Box::new(
             self.files
                 .lock()
@@ -314,7 +318,11 @@ impl shelf_forge::Forge for FileForge {
         )
     }
 
-    async fn download(&self, url: &str) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        url: &str,
+    ) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {
         self.downloads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let bytes = self

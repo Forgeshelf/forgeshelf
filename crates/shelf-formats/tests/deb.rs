@@ -255,7 +255,10 @@ async fn live_github_packages() {
             "2.63.0",
         ),
     ] {
-        let mut reader = LadderReader::new(forge.range_reader(url));
+        let mut reader = LadderReader::new(forge.range_reader(
+            &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+            url,
+        ));
         let control = read_control(&mut reader)
             .await
             .unwrap_or_else(|e| panic!("{url}: {e}"));

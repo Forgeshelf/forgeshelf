@@ -13,7 +13,7 @@ use crate::origin::Origin;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
-    RepoRef, RepoSummary,
+    RepoRef, RepoSummary, SourceOrigin,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -208,17 +208,23 @@ impl Forge for GitHub {
         })
     }
 
-    /// The token is never sent to the download URL. A private asset (404
-    /// anonymously) goes through the API with the token, then its signed
-    /// URL without it.
-    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        match self.stream(download_url).await {
-            Err(ForgeError::NotFound) if self.private.is_some() => {
-                let private = self.private.as_ref().expect("checked above");
+    /// The token is never sent to the download URL. A private asset of
+    /// `origin` (404 anonymously) goes through the API with the token, then
+    /// its signed URL without it.
+    async fn download(
+        &self,
+        origin: &SourceOrigin,
+        download_url: &str,
+    ) -> Result<Download, ForgeError> {
+        match (
+            self.stream(download_url).await,
+            self.private_for(origin, download_url),
+        ) {
+            (Err(ForgeError::NotFound), Some(private)) => {
                 let signed = private.signed_url(download_url).await?;
                 self.stream(&signed).await
             }
-            other => other,
+            (other, _) => other,
         }
     }
 
@@ -297,9 +303,9 @@ impl Forge for GitHub {
         Ok(bundles)
     }
 
-    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
+    fn range_reader(&self, origin: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader> {
         let reader = HttpRangeReader::new(self.client.clone(), self.guard.clone(), download_url);
-        Box::new(match &self.private {
+        Box::new(match self.private_for(origin, download_url) {
             Some(private) => reader.with_fallback(std::sync::Arc::new(PrivateRange {
                 private: private.clone(),
                 download_url: download_url.to_owned(),
@@ -310,6 +316,21 @@ impl Forge for GitHub {
 }
 
 impl GitHub {
+    /// The private route, for a release asset of `origin`'s own
+    /// repository only: the token never fetches another repository's.
+    fn private_for(
+        &self,
+        origin: &SourceOrigin,
+        download_url: &str,
+    ) -> Option<&std::sync::Arc<crate::private::PrivateAssets>> {
+        let own = self.serves(download_url)
+            && crate::private::repository_of(download_url).is_some_and(|(owner, repo)| {
+                owner.eq_ignore_ascii_case(&origin.repo.owner)
+                    && repo.eq_ignore_ascii_case(&origin.repo.repo)
+            });
+        self.private.as_ref().filter(|_| own)
+    }
+
     /// An attestation bundle from its `bundle_url` (a signed storage URL:
     /// no token), a snappy raw block, at most `MAX_ATTESTATION_BYTES`
     /// either way.

@@ -122,26 +122,29 @@ impl PackageMetaRepository for SeaOrmRepository {
         if formats.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let sources: Vec<_> = source::Entity::find()
+        let sources: HashMap<_, _> = source::Entity::find()
             .filter(source::Column::Enabled.eq(true))
             .all(self.connection())
             .await
             .map_err(map_db_err)?
             .into_iter()
-            .map(|s| s.id)
+            .map(|s| (s.id, s))
             .collect();
-        let mut releases = Vec::new();
-        for chunk in sources.chunks(CHUNK) {
-            releases.extend(
+        let source_ids: Vec<_> = sources.keys().copied().collect();
+        // Release → its source.
+        let mut owners = HashMap::new();
+        for chunk in source_ids.chunks(CHUNK) {
+            owners.extend(
                 release::Entity::find()
                     .filter(release::Column::SourceId.is_in(chunk.iter().copied()))
                     .all(self.connection())
                     .await
                     .map_err(map_db_err)?
                     .into_iter()
-                    .map(|r| r.id),
+                    .map(|r| (r.id, r.source_id)),
             );
         }
+        let releases: Vec<_> = owners.keys().copied().collect();
         let mut assets = Vec::new();
         for chunk in releases.chunks(CHUNK) {
             assets.extend(
@@ -165,6 +168,9 @@ impl PackageMetaRepository for SeaOrmRepository {
             let (Some(format), Some(sha256)) = (a.format.as_deref(), a.sha256) else {
                 continue;
             };
+            let Some(source) = owners.get(&a.release_id).and_then(|id| sources.get(id)) else {
+                continue;
+            };
             let format: PackageFormat = parse_enum(format)?;
             let Some(key) = versions.key(format, &sha256) else {
                 continue;
@@ -182,6 +188,9 @@ impl PackageMetaRepository for SeaOrmRepository {
                     key,
                     download_url: a.download_url,
                     size: u64::try_from(a.size).unwrap_or(0),
+                    forge_id: source.forge_id,
+                    owner: source.owner.clone(),
+                    repo: source.repo.clone(),
                 });
                 if jobs.len() as u64 >= limit {
                     break;

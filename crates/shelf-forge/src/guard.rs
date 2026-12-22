@@ -103,6 +103,15 @@ impl Guard {
 
     /// A client builder resolving and redirecting through this guard.
     pub fn client(&self) -> ClientBuilder {
+        self.client_following(|_, _| true)
+    }
+
+    /// Like `client`, following a redirect only when `allowed(first URL
+    /// of the request, next URL)` holds as well.
+    pub(crate) fn client_following(
+        &self,
+        allowed: impl Fn(&Url, &Url) -> bool + Send + Sync + 'static,
+    ) -> ClientBuilder {
         let guard = self.clone();
         reqwest::Client::builder()
             .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
@@ -114,6 +123,12 @@ impl Guard {
                     attempt.error("too many redirects")
                 } else if let Some(reason) = guard.refusal(attempt.url()) {
                     attempt.error(format!("redirect to {reason}"))
+                } else if !attempt
+                    .previous()
+                    .first()
+                    .is_none_or(|first| allowed(first, attempt.url()))
+                {
+                    attempt.error("redirect refused")
                 } else {
                     attempt.follow()
                 }

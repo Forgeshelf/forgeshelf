@@ -4,22 +4,24 @@
 //! package registry when a link points at it; otherwise the size comes
 //! from a `HEAD` request and the SHA-256 from the checksum files of the
 //! release. The token goes as `Authorization: Bearer`, which never
-//! follows a redirect to another host; ranged reads never send it to the
-//! URL such a redirect landed on either. GitLab has no prerelease flag: a
-//! tag with a semver pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks
-//! one. Upcoming releases (dated in the future) are left out, like drafts.
+//! follows a redirect to another host, and only to the files of the
+//! source's own project: release links are free text, and may name any
+//! project of the instance. Ranged reads never send it to the URL a
+//! redirect landed on elsewhere. GitLab has no prerelease flag: a tag with
+//! a semver pre-release part (`v2.0.0-rc.1`, `1.0-beta`) marks one.
+//! Upcoming releases (dated in the future) are left out, like drafts.
 //! Projects in subgroups have an owner such as `group/subgroup`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, ClientBuilder, StatusCode, Url};
 use serde::Deserialize;
 use shelf_core::model::ForgeKind;
-use shelf_core::range::RangeReader;
+use shelf_core::range::{RangeError, RangeReader};
 
 use crate::checksums;
 use crate::guard::Guard;
@@ -27,7 +29,7 @@ use crate::origin::Origin;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
-    RepoRef, RepoSummary,
+    RepoRef, RepoSummary, SourceOrigin,
 };
 
 const PAGE: usize = 50;
@@ -35,6 +37,7 @@ const MAX_RELEASES: usize = 1000;
 
 pub struct GitLab {
     api: Client,
+    /// With the token: files of a source's own project only.
     downloads: Client,
     anonymous: Client,
     base_url: String,
@@ -44,10 +47,38 @@ pub struct GitLab {
     guard: Guard,
     /// Keeps anonymous downloads off internal addresses, the forge's too.
     anonymous_guard: Guard,
-    /// Size and SHA-256 of release files, by URL: looked up once.
-    files: Mutex<HashMap<String, (u64, Option<String>)>>,
-    /// Parsed checksum files, by URL.
-    checksum_files: Mutex<HashMap<String, HashMap<String, String>>>,
+    projects: Projects,
+    /// Size and SHA-256 of release files, by project and URL: looked up once.
+    files: Mutex<HashMap<(String, String), FileInfo>>,
+    /// Parsed checksum files, by project and URL.
+    checksum_files: Mutex<HashMap<(String, String), HashMap<String, String>>>,
+}
+
+/// Size and SHA-256 of a release file.
+type FileInfo = (u64, Option<String>);
+
+/// A project of the instance, as a URL names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProjectRef {
+    /// `group/sub/name`, lower case: GitLab paths ignore case.
+    Path(String),
+    Id(u64),
+}
+
+#[derive(Deserialize)]
+struct ApiProjectId {
+    id: u64,
+}
+
+/// Which project a URL belongs to: the token only goes to the files of
+/// the source's own project, and only follows redirects that stay in it.
+#[derive(Clone)]
+struct Projects {
+    base: Url,
+    api: Client,
+    /// Numeric ids learnt from the API, by path: release links often name
+    /// their project by id.
+    ids: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +144,155 @@ struct GenericFile {
     file: String,
 }
 
+impl Projects {
+    fn id(&self, project: &ProjectRef) -> Option<u64> {
+        match project {
+            ProjectRef::Id(id) => Some(*id),
+            ProjectRef::Path(path) => self
+                .ids
+                .lock()
+                .expect("project ids lock")
+                .get(path)
+                .copied(),
+        }
+    }
+
+    fn same(&self, a: &ProjectRef, b: &ProjectRef) -> bool {
+        a == b || self.id(a).is_some_and(|id| self.id(b) == Some(id))
+    }
+
+    /// Whether `url` is a file of `repo`'s project on this instance.
+    fn owns(&self, repo: &RepoRef, url: &str) -> bool {
+        Url::parse(url).is_ok_and(|url| {
+            url.scheme() == self.base.scheme()
+                && url.host_str() == self.base.host_str()
+                && url.port_or_known_default() == self.base.port_or_known_default()
+                && project_of(url.path())
+                    .is_some_and(|p| self.same(&p, &ProjectRef::Path(repo_path(repo))))
+        })
+    }
+
+    /// Whether a request with the token may follow a redirect from `first`
+    /// to `next`: to another host (reqwest drops the token), or within the
+    /// project it started in.
+    fn hop_allowed(&self, first: &Url, next: &Url) -> bool {
+        if next.host_str() != self.base.host_str() {
+            return true;
+        }
+        match (project_of(first.path()), project_of(next.path())) {
+            (Some(a), Some(b)) => self.same(&a, &b),
+            _ => false,
+        }
+    }
+
+    /// Learns the numeric id of `repo`'s project, once.
+    async fn learn(&self, repo: &RepoRef) {
+        let path = repo_path(repo);
+        if self
+            .ids
+            .lock()
+            .expect("project ids lock")
+            .contains_key(&path)
+        {
+            return;
+        }
+        let url = format!(
+            "{}/api/v4/projects/{}",
+            self.base.as_str().trim_end_matches('/'),
+            project_id(repo)
+        );
+        let found = async {
+            let resp = self
+                .api
+                .get(&url)
+                .header(ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
+            check_status(resp.status(), resp.headers())?;
+            resp.json::<ApiProjectId>()
+                .await
+                .map_err(|e| ForgeError::Decode(e.without_url().to_string()))
+        }
+        .await;
+        match found {
+            Ok(project) => {
+                self.ids
+                    .lock()
+                    .expect("project ids lock")
+                    .insert(path, project.id);
+            }
+            Err(e) => log::debug!("{repo}: project id unknown: {e}"),
+        }
+    }
+}
+
+/// The project a path of the instance names: API paths by path or id,
+/// web paths before their `/-/` (or `/uploads/`), upload paths by id.
+fn project_of(path: &str) -> Option<ProjectRef> {
+    if let Some(rest) = path.strip_prefix("/api/v4/projects/") {
+        let raw = rest.split('/').next().filter(|s| !s.is_empty())?;
+        let decoded = percent_decode(raw);
+        return Some(match decoded.parse() {
+            Ok(id) => ProjectRef::Id(id),
+            Err(_) => ProjectRef::Path(decoded.to_ascii_lowercase()),
+        });
+    }
+    if let Some(rest) = path.strip_prefix("/-/project/") {
+        return rest.split('/').next()?.parse().ok().map(ProjectRef::Id);
+    }
+    let (project, _) = path
+        .split_once("/-/")
+        .or_else(|| path.split_once("/uploads/"))?;
+    let project = percent_decode(project.trim_start_matches('/')).to_ascii_lowercase();
+    project.contains('/').then_some(ProjectRef::Path(project))
+}
+
+fn repo_path(repo: &RepoRef) -> String {
+    format!("{}/{}", repo.owner, repo.repo).to_ascii_lowercase()
+}
+
+/// Ranged reads of a release file, once the project's id is known: only
+/// then is it clear whether the token goes with them.
+struct ProjectRange {
+    projects: Projects,
+    repo: RepoRef,
+    url: String,
+    downloads: Client,
+    anonymous: Client,
+    guard: Guard,
+    anonymous_guard: Guard,
+    origin: Origin,
+    reader: tokio::sync::OnceCell<HttpRangeReader>,
+}
+
+#[async_trait]
+impl RangeReader for ProjectRange {
+    async fn read_at(&self, offset: u64, len: u64) -> Result<Vec<u8>, RangeError> {
+        let reader = self
+            .reader
+            .get_or_init(|| async {
+                self.projects.learn(&self.repo).await;
+                let reader = HttpRangeReader::new(
+                    self.anonymous.clone(),
+                    self.anonymous_guard.clone(),
+                    self.url.clone(),
+                );
+                if self.projects.owns(&self.repo, &self.url) {
+                    reader.with_credentials(
+                        self.downloads.clone(),
+                        self.guard.clone(),
+                        self.origin.clone(),
+                    )
+                } else {
+                    reader
+                }
+            })
+            .await;
+        reader.read_at(offset, len).await
+    }
+}
+
 impl GitLab {
     /// `base_url`: the web root (`https://gitlab.com`); the API is at
     /// `{base_url}/api/v4`.
@@ -140,9 +320,8 @@ impl GitLab {
             headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         let anonymous_guard = guard.without_forge();
-        let build = |guard: &Guard, headers: HeaderMap, overall: bool| {
-            let builder = guard
-                .client()
+        let build = |builder: ClientBuilder, headers: HeaderMap, overall: bool| {
+            let builder = builder
                 .default_headers(headers)
                 .connect_timeout(std::time::Duration::from_secs(10));
             let builder = if overall {
@@ -154,21 +333,33 @@ impl GitLab {
                 .build()
                 .map_err(|e| ForgeError::Network(e.to_string()))
         };
+        let api = build(guard.client(), headers.clone(), true)?;
+        let projects = Projects {
+            base: Url::parse(&base_url).map_err(|e| ForgeError::Decode(e.to_string()))?,
+            api: api.clone(),
+            ids: Arc::default(),
+        };
+        let hops = projects.clone();
         Ok(Self {
-            api: build(&guard, headers.clone(), true)?,
-            downloads: build(&guard, headers, false)?,
-            anonymous: build(&anonymous_guard, HeaderMap::new(), false)?,
+            api,
+            downloads: build(
+                guard.client_following(move |first, next| hops.hop_allowed(first, next)),
+                headers,
+                false,
+            )?,
+            anonymous: build(anonymous_guard.client(), HeaderMap::new(), false)?,
             base_url,
             origin,
             guard: guard.clone(),
             anonymous_guard,
+            projects,
             files: Mutex::default(),
             checksum_files: Mutex::default(),
         })
     }
 
-    fn client_for(&self, url: &str) -> (&Client, &Guard) {
-        if self.serves(url) {
+    fn client_for(&self, repo: &RepoRef, url: &str) -> (&Client, &Guard) {
+        if self.projects.owns(repo, url) {
             (&self.downloads, &self.guard)
         } else {
             (&self.anonymous, &self.anonymous_guard)
@@ -217,24 +408,29 @@ impl GitLab {
         })
     }
 
-    /// Size and SHA-256 of the file behind `url`, once per URL.
-    async fn file_info(&self, url: &str) -> Option<(u64, Option<String>)> {
-        if let Some(known) = self.files.lock().expect("files lock").get(url) {
+    /// Size and SHA-256 of the file behind `url`, once per project and
+    /// URL. The package registry is asked about `repo`'s own files only.
+    async fn file_info(&self, repo: &RepoRef, url: &str) -> Option<(u64, Option<String>)> {
+        let key = (repo_path(repo), url.to_owned());
+        if let Some(known) = self.files.lock().expect("files lock").get(&key) {
             return Some(known.clone());
         }
-        let info = match self.generic_file(url) {
+        let info = match self
+            .generic_file(url)
+            .filter(|_| self.projects.owns(repo, url))
+        {
             Some(generic) => self.package_file(&generic).await,
             None => None,
         };
         let info = match info {
             Some(info) => Some(info),
-            None => self.head_size(url).await.map(|size| (size, None)),
+            None => self.head_size(repo, url).await.map(|size| (size, None)),
         };
         if let Some(info) = &info {
             self.files
                 .lock()
                 .expect("files lock")
-                .insert(url.to_owned(), info.clone());
+                .insert(key, info.clone());
         }
         info
     }
@@ -267,8 +463,8 @@ impl GitLab {
         None
     }
 
-    async fn head_size(&self, url: &str) -> Option<u64> {
-        let (client, guard) = self.client_for(url);
+    async fn head_size(&self, repo: &RepoRef, url: &str) -> Option<u64> {
+        let (client, guard) = self.client_for(repo, url);
         guard.check(url).ok()?;
         let resp = client
             .head(url)
@@ -287,17 +483,23 @@ impl GitLab {
             .ok()
     }
 
-    async fn checksum_file(&self, name: &str, url: &str) -> Option<HashMap<String, String>> {
-        if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(url) {
+    async fn checksum_file(
+        &self,
+        repo: &RepoRef,
+        name: &str,
+        url: &str,
+    ) -> Option<HashMap<String, String>> {
+        let key = (repo_path(repo), url.to_owned());
+        if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(&key) {
             return Some(parsed.clone());
         }
-        let (client, guard) = self.client_for(url);
+        let (client, guard) = self.client_for(repo, url);
         let text = checksums::read_capped(client, guard, url).await.ok()?;
         let parsed = checksums::parse(name, &text);
         self.checksum_files
             .lock()
             .expect("checksum lock")
-            .insert(url.to_owned(), parsed.clone());
+            .insert(key, parsed.clone());
         Some(parsed)
     }
 }
@@ -319,6 +521,7 @@ impl Forge for GitLab {
         max_releases: usize,
     ) -> Result<ReleaseList, ForgeError> {
         let project = project_id(repo);
+        self.projects.learn(repo).await;
         let now = Utc::now();
         let mut api_releases = Vec::new();
         let mut stable = 0;
@@ -367,14 +570,14 @@ impl Forge for GitLab {
                     .clone()
                     .unwrap_or_else(|| link.url.clone());
                 if checksums::is_checksum_file(&link.name) {
-                    if let Some(parsed) = self.checksum_file(&link.name, &url).await {
+                    if let Some(parsed) = self.checksum_file(repo, &link.name, &url).await {
                         files.push(parsed);
                     }
                     continue;
                 }
                 // The package registry knows the file behind `url`, not
                 // behind the release's permalink.
-                let Some((size, sha256)) = self.file_info(&link.url).await else {
+                let Some((size, sha256)) = self.file_info(repo, &link.url).await else {
                     log::warn!("{repo}: size of {} unknown, left out", link.name);
                     continue;
                 };
@@ -407,23 +610,27 @@ impl Forge for GitLab {
         })
     }
 
-    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        Box::new(
-            HttpRangeReader::new(
-                self.anonymous.clone(),
-                self.anonymous_guard.clone(),
-                download_url,
-            )
-            .with_credentials(
-                self.downloads.clone(),
-                self.guard.clone(),
-                self.origin.clone(),
-            ),
-        )
+    fn range_reader(&self, origin: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader> {
+        Box::new(ProjectRange {
+            projects: self.projects.clone(),
+            repo: origin.repo.clone(),
+            url: download_url.to_owned(),
+            downloads: self.downloads.clone(),
+            anonymous: self.anonymous.clone(),
+            guard: self.guard.clone(),
+            anonymous_guard: self.anonymous_guard.clone(),
+            origin: self.origin.clone(),
+            reader: tokio::sync::OnceCell::new(),
+        })
     }
 
-    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        let (client, guard) = self.client_for(download_url);
+    async fn download(
+        &self,
+        origin: &SourceOrigin,
+        download_url: &str,
+    ) -> Result<Download, ForgeError> {
+        self.projects.learn(&origin.repo).await;
+        let (client, guard) = self.client_for(&origin.repo, download_url);
         crate::anonymous::stream(client, guard, download_url).await
     }
 
@@ -557,6 +764,98 @@ mod tests {
         }
         for no in ["v2.0.0", "1.4.1", "release-2026.11", "v10"] {
             assert!(!is_prerelease_tag(no), "{no}");
+        }
+    }
+
+    fn scope(base: &str, ids: &[(&str, u64)]) -> Projects {
+        Projects {
+            base: Url::parse(base).unwrap(),
+            api: Client::new(),
+            ids: Arc::new(Mutex::new(
+                ids.iter().map(|(p, id)| ((*p).to_owned(), *id)).collect(),
+            )),
+        }
+    }
+
+    #[test]
+    fn urls_name_their_project() {
+        let path = |p: &str| Some(ProjectRef::Path(p.into()));
+        assert_eq!(
+            project_of("/Group/Sub/Tool/-/releases/v1/downloads/x.deb"),
+            path("group/sub/tool")
+        );
+        assert_eq!(project_of("/g/p/uploads/abc/x.deb"), path("g/p"));
+        assert_eq!(
+            project_of("/api/v4/projects/g%2Fp/packages/generic/t/1/x.deb"),
+            path("g/p")
+        );
+        assert_eq!(
+            project_of("/api/v4/projects/42/packages/generic/t/1/x.deb"),
+            Some(ProjectRef::Id(42))
+        );
+        assert_eq!(
+            project_of("/-/project/42/uploads/abc/x.deb"),
+            Some(ProjectRef::Id(42))
+        );
+        for none in [
+            "/x.deb",
+            "/p/-/raw/x",
+            "/api/v4/projects/",
+            "/g/p/raw/main/x",
+        ] {
+            assert_eq!(project_of(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_token_goes_to_the_source_s_own_project_only() {
+        let projects = scope("https://gitlab.example", &[("g/p", 42)]);
+        let repo = RepoRef::new("G", "P");
+        for own in [
+            "https://gitlab.example/g/p/-/releases/v1/downloads/x.deb",
+            "https://gitlab.example/api/v4/projects/42/packages/generic/t/1/x.deb",
+            "https://gitlab.example/api/v4/projects/g%2Fp/packages/generic/t/1/x.deb",
+            "https://gitlab.example:443/-/project/42/uploads/abc/x.deb",
+        ] {
+            assert!(projects.owns(&repo, own), "{own}");
+        }
+        for foreign in [
+            "https://gitlab.example/g/other/-/releases/v1/downloads/x.deb",
+            "https://gitlab.example/api/v4/projects/43/packages/generic/t/1/x.deb",
+            "https://gitlab.example/g/p/../other/-/raw/main/x.deb",
+            "https://gitlab.example/api/v4/projects/g%2Fp%2F..%2Fother/packages/generic/t/1/x",
+            "http://gitlab.example/g/p/-/releases/v1/downloads/x.deb",
+            "https://gitlab.example:8443/g/p/-/releases/v1/downloads/x.deb",
+            "https://github.com/g/p/-/releases/v1/downloads/x.deb",
+        ] {
+            assert!(!projects.owns(&repo, foreign), "{foreign}");
+        }
+        // An id not learnt yet is nobody's.
+        let unknown = scope("https://gitlab.example", &[]);
+        assert!(!unknown.owns(
+            &repo,
+            "https://gitlab.example/api/v4/projects/42/packages/generic/t/1/x.deb"
+        ));
+    }
+
+    #[test]
+    fn redirects_with_the_token_stay_in_the_project() {
+        let projects = scope("https://gitlab.example", &[("g/p", 42)]);
+        let url = |s: &str| Url::parse(s).unwrap();
+        let first = url("https://gitlab.example/g/p/-/releases/v1/downloads/x.deb");
+        for allowed in [
+            "https://gitlab.example/api/v4/projects/42/packages/generic/t/1/x.deb",
+            "https://gitlab.example/g/p/-/package_files/7/download",
+            "https://storage.example/bucket/x.deb",
+        ] {
+            assert!(projects.hop_allowed(&first, &url(allowed)), "{allowed}");
+        }
+        for refused in [
+            "https://gitlab.example/api/v4/projects/43/packages/generic/t/1/x.deb",
+            "https://gitlab.example/other/private/-/raw/main/secret.deb",
+            "https://gitlab.example/users/sign_in",
+        ] {
+            assert!(!projects.hop_allowed(&first, &url(refused)), "{refused}");
         }
     }
 

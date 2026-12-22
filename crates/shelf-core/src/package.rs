@@ -47,12 +47,16 @@ impl ParserVersions {
     }
 }
 
-/// A header to parse: one per distinct key, whichever asset carries it.
+/// A header to parse: one per distinct key, whichever asset carries it,
+/// read through the forge and repository of that asset's source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexJob {
     pub key: MetaKey,
     pub download_url: String,
     pub size: u64,
+    pub forge_id: uuid::Uuid,
+    pub owner: String,
+    pub repo: String,
 }
 
 /// Name, version and architecture, as the package declares them.

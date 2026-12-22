@@ -79,6 +79,25 @@ async fn repo_with(sha256: &str) -> SeaOrmRepository {
     repo
 }
 
+async fn stored(repo: &SeaOrmRepository, sha256: &str) -> shelf_core::release::Asset {
+    let sources: Vec<_> = repo
+        .list_sources()
+        .await
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    repo.find_asset_by_sha256(PackageFormat::Deb, sha256, &sources)
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+fn origin() -> shelf_forge::SourceOrigin {
+    shelf_forge::SourceOrigin::new(Default::default(), "o", "r")
+}
+
 fn pool(sha256: &str) -> String {
     format!("/apt/pool/{}/{sha256}/tool_1_amd64.deb", &sha256[..2])
 }
@@ -181,13 +200,9 @@ async fn the_cache_fills_even_when_the_client_leaves() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let cache = common::test_cache(&repo, forge);
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &digest).await;
 
-    let mut served = cache.serve(&asset).await.unwrap();
+    let mut served = cache.serve(&origin(), &asset).await.unwrap();
     let _ = served.body.next().await;
     drop(served); // the client hangs up after one chunk
     assert_eq!(wait_for_entry(&repo, &digest).await.size, 25_000);
@@ -201,11 +216,7 @@ async fn concurrent_requests_share_one_download() {
     forge.serve(URL, package());
     *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &digest).await;
 
     // Ten clients, some arriving while the download is under way.
     let mut clients = Vec::new();
@@ -213,7 +224,7 @@ async fn concurrent_requests_share_one_download() {
         let (cache, asset) = (cache.clone(), asset.clone());
         clients.push(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(i * 7)).await;
-            let served = cache.serve(&asset).await.unwrap();
+            let served = cache.serve(&origin(), &asset).await.unwrap();
             let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
             body.concat()
         }));
@@ -236,17 +247,13 @@ async fn followers_of_a_corrupt_download_all_fail() {
     forge.serve(URL, corrupt);
     *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(3));
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &digest).await;
 
     let mut clients = Vec::new();
     for _ in 0..3 {
         let (cache, asset) = (cache.clone(), asset.clone());
         clients.push(tokio::spawn(async move {
-            let served = cache.serve(&asset).await.unwrap();
+            let served = cache.serve(&origin(), &asset).await.unwrap();
             let items: Vec<_> = served.body.collect().await;
             items.iter().any(Result::is_err)
         }));
@@ -267,14 +274,13 @@ async fn an_unverified_download_never_completes_a_body() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let cache = common::test_cache(&repo, forge.clone());
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &forged)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &forged).await;
 
     for range in [0..25_000, 0..24_999, 100..200] {
-        let served = cache.serve_range(&asset, range.clone()).await.unwrap();
+        let served = cache
+            .serve_range(&origin(), &asset, range.clone())
+            .await
+            .unwrap();
         let items: Vec<_> = served.body.collect().await;
         let (last, bytes) = items.split_last().unwrap();
         assert!(last.is_err(), "{range:?} ends on an error");
@@ -405,12 +411,14 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
+    let asset = stored(&repo, &digest).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
         .await
         .unwrap()
-        .unwrap();
-    let _: Vec<_> = cache.serve(&asset).await.unwrap().body.collect().await;
+        .body
+        .collect()
+        .await;
     wait_for_entry(&repo, &digest).await;
 
     // Within limits: kept.
@@ -440,7 +448,7 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let summary = janitor.run(Utc::now()).await.unwrap();
     assert_eq!((summary.evicted_files, summary.evicted_bytes), (1, 25_000));
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
-    let served = cache.serve(&asset).await.unwrap();
+    let served = cache.serve(&origin(), &asset).await.unwrap();
     assert!(!served.hit);
     let _: Vec<_> = served.body.collect().await;
     assert_eq!(forge.downloads(), 2);

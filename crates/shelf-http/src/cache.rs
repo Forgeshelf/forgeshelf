@@ -23,7 +23,7 @@ use futures_util::{StreamExt, TryStreamExt};
 use sha2::{Digest, Sha256};
 use shelf_core::release::Asset;
 use shelf_core::repository::CacheRepository;
-use shelf_forge::{Forge, ForgeError};
+use shelf_forge::{Forge, ForgeError, SourceOrigin};
 use shelf_storage::{BlobStore, package_key};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
@@ -187,10 +187,10 @@ impl PackageCache {
         self.inflight.lock().expect("inflight lock").len()
     }
 
-    /// The file of `asset`: from the cache, or downloaded once (joining the
-    /// download in flight if there is one).
-    pub async fn serve(&self, asset: &Asset) -> Result<Served, CacheError> {
-        self.serve_range(asset, 0..asset.size).await
+    /// The file of `asset`, published by `origin`: from the cache, or
+    /// downloaded once (joining the download in flight if there is one).
+    pub async fn serve(&self, origin: &SourceOrigin, asset: &Asset) -> Result<Served, CacheError> {
+        self.serve_range(origin, asset, 0..asset.size).await
     }
 
     /// Delete a stored file outside the cache index (a built package).
@@ -214,6 +214,7 @@ impl PackageCache {
     /// whole file into the cache; the range is cut from it as it arrives.
     pub async fn serve_range(
         &self,
+        origin: &SourceOrigin,
         asset: &Asset,
         range: std::ops::Range<u64>,
     ) -> Result<Served, CacheError> {
@@ -250,7 +251,7 @@ impl PackageCache {
                 inflight
             }
             None => {
-                let inflight = self.start(asset).await?;
+                let inflight = self.start(origin, asset).await?;
                 self.counters.downloads.fetch_add(1, Relaxed);
                 inflight
             }
@@ -301,7 +302,11 @@ impl PackageCache {
 
     /// Starts the download of `asset`, or joins the one another request
     /// started meanwhile.
-    async fn start(&self, asset: &Asset) -> Result<Arc<Inflight>, CacheError> {
+    async fn start(
+        &self,
+        origin: &SourceOrigin,
+        asset: &Asset,
+    ) -> Result<Arc<Inflight>, CacheError> {
         tokio::fs::create_dir_all(&self.spool_dir).await?;
         // One spool per download: a failed download's followers, removing
         // theirs when they leave, never touch the next download's.
@@ -325,7 +330,7 @@ impl PackageCache {
         };
 
         let opened = async {
-            let download = self.forge.download(&asset.download_url).await?;
+            let download = self.forge.download(origin, &asset.download_url).await?;
             if let Some(length) = download.content_length
                 && length != asset.size
             {

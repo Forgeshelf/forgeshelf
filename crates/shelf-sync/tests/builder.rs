@@ -68,7 +68,11 @@ impl Forge for FileForge {
     ) -> Result<ReleaseList, ForgeError> {
         unimplemented!("the builder never lists releases")
     }
-    async fn download(&self, url: &str) -> Result<Download, ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        url: &str,
+    ) -> Result<Download, ForgeError> {
         self.downloads.lock().unwrap().push(url.to_owned());
         let bytes = self
             .files
@@ -85,7 +89,7 @@ impl Forge for FileForge {
             )),
         })
     }
-    fn range_reader(&self, _: &str) -> Box<dyn RangeReader> {
+    fn range_reader(&self, _: &shelf_forge::SourceOrigin, _: &str) -> Box<dyn RangeReader> {
         unimplemented!("the builder never reads ranges")
     }
     async fn attestations(&self, repo: &RepoRef, sha256: &str) -> Result<Vec<Vec<u8>>, ForgeError> {

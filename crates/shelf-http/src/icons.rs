@@ -6,7 +6,7 @@ use std::sync::Arc;
 use shelf_core::model::PackageFormat;
 use shelf_core::release::Asset;
 use shelf_core::repository::PackageMetaRepository;
-use shelf_forge::Forge;
+use shelf_forge::{Forge, SourceOrigin};
 use shelf_storage::BlobStore;
 
 /// An icon to send.
@@ -52,8 +52,13 @@ impl IconCache {
         Self { store, forge, meta }
     }
 
-    /// The icon of an APK asset; None when it has none (or no bitmap one).
-    pub async fn icon(&self, asset: &Asset) -> Result<Option<IconFile>, IconError> {
+    /// The icon of an APK asset of `origin`; None when it has none (or no
+    /// bitmap one).
+    pub async fn icon(
+        &self,
+        origin: &SourceOrigin,
+        asset: &Asset,
+    ) -> Result<Option<IconFile>, IconError> {
         if asset.format != PackageFormat::Apk {
             return Ok(None);
         }
@@ -75,7 +80,7 @@ impl IconCache {
             .and_then(|v| u32::try_from(v).ok());
         let icon = match icon_resource {
             Some(id) => {
-                let reader = self.forge.range_reader(&asset.download_url);
+                let reader = self.forge.range_reader(origin, &asset.download_url);
                 shelf_formats::apk::read_icon(&*reader, asset.size, id).await?
             }
             None => None,

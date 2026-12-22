@@ -3,7 +3,7 @@
 use actix_web::{HttpResponse, http::header, web};
 use shelf_core::access::Object;
 use shelf_core::model::{GrantLevel, PackageFormat};
-use shelf_core::repository::ReleaseRepository;
+use shelf_core::repository::{ReleaseRepository, SourceRepository};
 use shelf_persistence::SeaOrmRepository;
 
 use crate::auth::AuthUser;
@@ -24,11 +24,17 @@ pub async fn get(
     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ApiError::not_found("no such package"));
     }
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Apk, &sha256.to_ascii_lowercase())
+    let sources = repo.list_sources().await?;
+    let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
+    let (asset, source) = repo
+        .find_asset_by_sha256(PackageFormat::Apk, &sha256.to_ascii_lowercase(), &ids)
         .await?
+        .and_then(|(asset, id)| Some((asset, sources.into_iter().find(|s| s.id == id)?)))
         .ok_or_else(|| ApiError::not_found("no such Android package"))?;
-    match icons.icon(&asset).await {
+    match icons
+        .icon(&shelf_forge::SourceOrigin::from(&source), &asset)
+        .await
+    {
         Ok(Some(icon)) => Ok(HttpResponse::Ok()
             .content_type(icon.content_type)
             // Content-addressed: the icon of these bytes never changes.

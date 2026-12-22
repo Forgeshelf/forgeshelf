@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use futures_util::stream::BoxStream;
 use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
+use uuid::Uuid;
 
 /// `owner/repo` on a forge.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -24,6 +25,32 @@ impl RepoRef {
 impl std::fmt::Display for RepoRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.owner, self.repo)
+    }
+}
+
+/// The source an asset belongs to: its forge and repository. Credentials
+/// only ever go with the files of that repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceOrigin {
+    pub forge_id: Uuid,
+    pub repo: RepoRef,
+}
+
+impl SourceOrigin {
+    pub fn new(forge_id: Uuid, owner: impl Into<String>, repo: impl Into<String>) -> Self {
+        Self {
+            forge_id,
+            repo: RepoRef::new(owner, repo),
+        }
+    }
+}
+
+impl From<&shelf_core::source::Source> for SourceOrigin {
+    fn from(source: &shelf_core::source::Source) -> Self {
+        Self {
+            forge_id: source.forge_id,
+            repo: RepoRef::new(&source.owner, &source.repo),
+        }
     }
 }
 
@@ -140,14 +167,20 @@ pub trait Forge: Send + Sync {
         max_releases: usize,
     ) -> Result<ReleaseList, ForgeError>;
 
-    /// Ranged reads of an asset, from its `download_url`: package headers
-    /// are parsed without downloading the package. Private assets are read
-    /// through the forge's authenticated route, never with a token in a URL.
-    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader>;
+    /// Ranged reads of an asset of `origin`, from its `download_url`:
+    /// package headers are parsed without downloading the package. Private
+    /// assets are read through the forge's authenticated route, never with
+    /// a token in a URL, and only when `download_url` is a file of
+    /// `origin`'s own repository: any other URL is read anonymously.
+    fn range_reader(&self, origin: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader>;
 
     /// Downloads a whole asset, as a stream: the binary cache fills itself
-    /// while serving the first client. Private assets as for `range_reader`.
-    async fn download(&self, download_url: &str) -> Result<Download, ForgeError>;
+    /// while serving the first client. Credentials as for `range_reader`.
+    async fn download(
+        &self,
+        origin: &SourceOrigin,
+        download_url: &str,
+    ) -> Result<Download, ForgeError>;
 
     /// The Sigstore bundles (JSON) of the build provenance attestations
     /// `repo` holds for the file whose SHA-256 is `sha256`, made by its

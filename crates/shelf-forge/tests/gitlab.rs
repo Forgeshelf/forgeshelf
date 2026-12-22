@@ -1,8 +1,8 @@
 //! GitLab client against a simulated instance.
 
 use serde_json::json;
-use shelf_forge::{Changed, Forge, GitLab, RepoRef};
-use wiremock::matchers::{header, method, path, query_param};
+use shelf_forge::{Changed, Forge, GitLab, RepoRef, SourceOrigin};
+use wiremock::matchers::{header, method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const PKG_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -41,6 +41,11 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
                     {"tag_name": "v1.0.0", "released_at": "2026-10-01T00:00:00Z", "assets": {"links": []}},
                 ])),
         )
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/group%2Fsub%2Ftool"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 42})))
+        .expect(1)
         .mount(&server)
         .await;
     Mock::given(path("/api/v4/projects/42/packages"))
@@ -122,6 +127,73 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
     ] {
         assert!(!forge.serves(&elsewhere), "{elsewhere}");
     }
+}
+
+/// Release links are free text: one naming another project of the
+/// instance is read anonymously, and the package registry of that project
+/// is never asked with the token.
+#[tokio::test]
+async fn the_token_only_reads_the_source_s_own_project() {
+    use futures_util::StreamExt;
+    let server = MockServer::start().await;
+    let base = server.uri().replace("127.0.0.1", "localhost");
+    let foreign = format!("{base}/api/v4/projects/99/packages/generic/secret/1/secret.deb");
+    let own_link = format!("{base}/g/p/-/releases/v1/downloads/link.deb");
+    let own_generic = format!("{base}/api/v4/projects/42/packages/generic/tool/1/tool.deb");
+    Mock::given(path("/api/v4/projects/g%2Fp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 42})))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/g%2Fp/releases"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"tag_name": "v1", "released_at": "2026-10-01T00:00:00Z", "assets": {"links": [
+                {"id": 1, "name": "secret.deb", "url": foreign, "direct_asset_url": null},
+            ]}},
+        ])))
+        .mount(&server)
+        .await;
+    // Another project's private files: only with the token.
+    Mock::given(path_regex("^/api/v4/projects/99/"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(path_regex("^/api/v4/projects/99/"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    // The source's own link redirecting into that project.
+    Mock::given(path("/g/p/-/releases/v1/downloads/link.deb"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", foreign.as_str()))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v4/projects/42/packages/generic/tool/1/tool.deb"))
+        .and(header("authorization", "Bearer glpat"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"own".to_vec()))
+        .mount(&server)
+        .await;
+    let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
+    let repo = RepoRef::new("g", "p");
+    let origin = SourceOrigin::new(Default::default(), "g", "p");
+
+    let list = gitlab.list_releases(&repo, None, 1).await.unwrap();
+    let Changed::Modified { value, .. } = list.releases else {
+        panic!("modified")
+    };
+    assert!(value[0].assets.is_empty(), "size unknown anonymously");
+    assert!(gitlab.download(&origin, &foreign).await.is_err());
+    assert!(gitlab.download(&origin, &own_link).await.is_err());
+    assert!(
+        gitlab
+            .range_reader(&origin, &foreign)
+            .read_at(0, 10)
+            .await
+            .is_err()
+    );
+    // The project's own files, by id, still go with the token.
+    let own = gitlab.download(&origin, &own_generic).await.unwrap();
+    assert_eq!(own.body.map(|c| c.unwrap().to_vec()).concat().await, b"own");
 }
 
 #[tokio::test]
@@ -217,7 +289,10 @@ async fn the_token_never_follows_a_redirect_to_another_host() {
         .await;
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
     let download = gitlab
-        .download(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"))
+        .download(
+            &SourceOrigin::new(Default::default(), "g", "p"),
+            &format!("{base}/g/p/-/releases/v1/downloads/x.deb"),
+        )
         .await
         .unwrap();
     let bytes = download.body.map(|c| c.unwrap().to_vec()).concat().await;
@@ -262,7 +337,10 @@ async fn ranged_reads_never_send_the_token_to_where_a_redirect_landed() {
         .mount(&elsewhere)
         .await;
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
-    let reader = gitlab.range_reader(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"));
+    let reader = gitlab.range_reader(
+        &SourceOrigin::new(Default::default(), "g", "p"),
+        &format!("{base}/g/p/-/releases/v1/downloads/x.deb"),
+    );
     for (offset, len) in [(0, 16), (16, 32), (100, 50)] {
         assert_eq!(
             reader.read_at(offset, len).await.unwrap(),
@@ -286,20 +364,24 @@ async fn ranged_reads_keep_the_token_on_the_forge_s_own_origin() {
     let data: Vec<u8> = (0..=255).collect();
     Mock::given(path("/g/p/-/releases/v1/downloads/x.deb"))
         .respond_with(
-            ResponseTemplate::new(302).insert_header("location", format!("{base}/storage/x.deb")),
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{base}/g/p/-/package_files/7/download")),
         )
         .expect(1)
         .mount(&forge)
         .await;
     let served = data.clone();
-    Mock::given(path("/storage/x.deb"))
+    Mock::given(path("/g/p/-/package_files/7/download"))
         .and(header("authorization", "Bearer glpat"))
         .respond_with(move |req: &Request| partial(&served, req))
         .expect(2)
         .mount(&forge)
         .await;
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
-    let reader = gitlab.range_reader(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"));
+    let reader = gitlab.range_reader(
+        &SourceOrigin::new(Default::default(), "g", "p"),
+        &format!("{base}/g/p/-/releases/v1/downloads/x.deb"),
+    );
     assert_eq!(reader.read_at(0, 8).await.unwrap(), data[..8]);
     assert_eq!(reader.read_at(8, 8).await.unwrap(), data[8..16]);
 }
@@ -339,7 +421,10 @@ async fn an_expired_redirect_target_is_resolved_again_without_the_token() {
         .mount(&elsewhere)
         .await;
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
-    let reader = gitlab.range_reader(&format!("{base}/g/p/-/releases/v1/downloads/x.deb"));
+    let reader = gitlab.range_reader(
+        &SourceOrigin::new(Default::default(), "g", "p"),
+        &format!("{base}/g/p/-/releases/v1/downloads/x.deb"),
+    );
     assert_eq!(reader.read_at(0, 8).await.unwrap(), data[..8]);
     assert_eq!(reader.read_at(8, 8).await.unwrap(), data[8..16]);
     let requests = elsewhere.received_requests().await.unwrap();
@@ -364,12 +449,13 @@ async fn the_forge_s_internal_host_stays_refused_on_other_ports() {
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
     let elsewhere = format!("http://localhost:{}/secret", service.address().port());
     // Refused by the resolver of the anonymous guard, not by the forge's.
-    let Err(err) = gitlab.download(&elsewhere).await else {
+    let origin = SourceOrigin::new(Default::default(), "g", "p");
+    let Err(err) = gitlab.download(&origin, &elsewhere).await else {
         panic!("downloaded from the forge's internal host")
     };
     assert!(!err.to_string().contains("off its own address"), "{err}");
     let err = gitlab
-        .range_reader(&elsewhere)
+        .range_reader(&origin, &elsewhere)
         .read_at(0, 4)
         .await
         .unwrap_err();

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use shelf_core::package::{IndexJob, ParserVersions};
 use shelf_core::repository::{PackageMetaRepository, PersistenceError};
-use shelf_forge::Forge;
+use shelf_forge::{Forge, RepoRef, SourceOrigin};
 use tokio::task::JoinSet;
 
 /// Headers parsed at the same time.
@@ -110,9 +110,13 @@ async fn index_one(
     forge: Arc<dyn Forge>,
     job: IndexJob,
 ) -> bool {
+    let origin = SourceOrigin {
+        forge_id: job.forge_id,
+        repo: RepoRef::new(&job.owner, &job.repo),
+    };
     let (outcome, requests) = shelf_formats::parse_package(
         job.key.format,
-        forge.range_reader(&job.download_url),
+        forge.range_reader(&origin, &job.download_url),
         job.size,
     )
     .await;

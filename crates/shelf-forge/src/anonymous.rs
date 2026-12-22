@@ -7,7 +7,7 @@ use shelf_core::range::RangeReader;
 
 use crate::guard::Guard;
 use crate::range::HttpRangeReader;
-use crate::types::{Download, Forge, ForgeError, ReleaseList, RepoRef};
+use crate::types::{Download, Forge, ForgeError, ReleaseList, RepoRef, SourceOrigin};
 
 pub struct Anonymous {
     client: Client,
@@ -44,7 +44,7 @@ impl Forge for Anonymous {
         Err(ForgeError::NotFound)
     }
 
-    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
+    fn range_reader(&self, _: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader> {
         Box::new(HttpRangeReader::new(
             self.client.clone(),
             self.guard.clone(),
@@ -52,7 +52,7 @@ impl Forge for Anonymous {
         ))
     }
 
-    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
+    async fn download(&self, _: &SourceOrigin, download_url: &str) -> Result<Download, ForgeError> {
         stream(&self.client, &self.guard, download_url).await
     }
 }

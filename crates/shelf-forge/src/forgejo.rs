@@ -2,9 +2,10 @@
 //!
 //! Neither publishes a digest of release attachments: SHA-256 come from
 //! the checksum files of the release (`checksums`). The token, when set,
-//! goes only to the forge's own origin: reqwest drops it on a redirect to
-//! another host (object storage), and ranged reads never send it to the
-//! URL such a redirect landed on.
+//! goes only to the files of the source's own repository on the forge's
+//! own origin (release links may point anywhere): reqwest drops it on a
+//! redirect to another host (object storage), and ranged reads never send
+//! it to the URL such a redirect landed on.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -12,7 +13,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, ClientBuilder, StatusCode, Url};
 use serde::Deserialize;
 use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
@@ -23,7 +24,7 @@ use crate::origin::Origin;
 use crate::range::HttpRangeReader;
 use crate::types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, ReleaseList, RepoRef,
-    RepoSummary,
+    RepoSummary, SourceOrigin,
 };
 
 const PAGE: usize = 50;
@@ -32,7 +33,8 @@ const MAX_RELEASES: usize = 1000;
 pub struct Forgejo {
     /// API calls: with the token, when set.
     api: Client,
-    /// Downloads from the forge's origin: with the token, no overall timeout.
+    /// Files of a source's own repository: with the token, no overall
+    /// timeout.
     downloads: Client,
     /// Downloads from any other host: never with the token.
     anonymous: Client,
@@ -40,6 +42,7 @@ pub struct Forgejo {
     base_url: String,
     /// Scheme, host and port the token may go to.
     origin: Origin,
+    base: Url,
     /// Keeps downloads off internal addresses but the forge's.
     guard: Guard,
     /// Keeps anonymous downloads off internal addresses, the forge's too.
@@ -118,9 +121,9 @@ impl Forgejo {
             headers.insert(AUTHORIZATION, value);
         }
         let anonymous_guard = guard.without_forge();
-        let build = |guard: &Guard, headers: HeaderMap, overall: bool| {
-            let builder = guard
-                .client()
+        let base = Url::parse(&base_url).map_err(|e| ForgeError::Decode(e.to_string()))?;
+        let build = |builder: ClientBuilder, headers: HeaderMap, overall: bool| {
+            let builder = builder
                 .default_headers(headers)
                 .connect_timeout(std::time::Duration::from_secs(10));
             let builder = if overall {
@@ -132,20 +135,26 @@ impl Forgejo {
                 .build()
                 .map_err(|e| ForgeError::Network(e.to_string()))
         };
+        let hops = base.clone();
         Ok(Self {
-            api: build(&guard, headers.clone(), true)?,
-            downloads: build(&guard, headers, false)?,
-            anonymous: build(&anonymous_guard, HeaderMap::new(), false)?,
+            api: build(guard.client(), headers.clone(), true)?,
+            downloads: build(
+                guard.client_following(move |first, next| hop_allowed(&hops, first, next)),
+                headers,
+                false,
+            )?,
+            anonymous: build(anonymous_guard.client(), HeaderMap::new(), false)?,
             base_url,
             origin,
+            base,
             guard: guard.clone(),
             anonymous_guard,
             checksum_files: Mutex::default(),
         })
     }
 
-    fn client_for(&self, url: &str) -> (&Client, &Guard) {
-        if self.serves(url) {
+    fn client_for(&self, repo: &RepoRef, url: &str) -> (&Client, &Guard) {
+        if owns(&self.base, repo, url) {
             (&self.downloads, &self.guard)
         } else {
             (&self.anonymous, &self.anonymous_guard)
@@ -167,14 +176,18 @@ impl Forgejo {
     }
 
     /// The checksum files of `release`, parsed (each read once).
-    async fn checksum_files(&self, release: &ApiRelease) -> Vec<HashMap<String, String>> {
+    async fn checksum_files(
+        &self,
+        repo: &RepoRef,
+        release: &ApiRelease,
+    ) -> Vec<HashMap<String, String>> {
         let mut out = Vec::new();
         for asset in release
             .assets
             .iter()
             .filter(|a| checksums::is_checksum_file(&a.name))
         {
-            let key = asset.id.to_string();
+            let key = format!("{repo}/{}", asset.id);
             if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(&key) {
                 out.push(parsed.clone());
                 continue;
@@ -182,7 +195,7 @@ impl Forgejo {
             if asset.size > checksums::MAX_SIZE {
                 continue;
             }
-            match self.read_small(&asset.browser_download_url).await {
+            match self.read_small(repo, &asset.browser_download_url).await {
                 Ok(text) => {
                     let parsed = checksums::parse(&asset.name, &text);
                     self.checksum_files
@@ -197,8 +210,8 @@ impl Forgejo {
         out
     }
 
-    async fn read_small(&self, url: &str) -> Result<String, ForgeError> {
-        let (client, guard) = self.client_for(url);
+    async fn read_small(&self, repo: &RepoRef, url: &str) -> Result<String, ForgeError> {
+        let (client, guard) = self.client_for(repo, url);
         checksums::read_capped(client, guard, url).await
     }
 }
@@ -247,7 +260,7 @@ impl Forge for Forgejo {
         api_releases.truncate(MAX_RELEASES);
         let mut releases = Vec::with_capacity(api_releases.len());
         for release in api_releases {
-            let files = self.checksum_files(&release).await;
+            let files = self.checksum_files(repo, &release).await;
             let mut assets: Vec<ForgeAsset> = release
                 .assets
                 .into_iter()
@@ -280,23 +293,29 @@ impl Forge for Forgejo {
         })
     }
 
-    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        Box::new(
-            HttpRangeReader::new(
-                self.anonymous.clone(),
-                self.anonymous_guard.clone(),
-                download_url,
-            )
-            .with_credentials(
+    fn range_reader(&self, origin: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader> {
+        let reader = HttpRangeReader::new(
+            self.anonymous.clone(),
+            self.anonymous_guard.clone(),
+            download_url,
+        );
+        Box::new(if owns(&self.base, &origin.repo, download_url) {
+            reader.with_credentials(
                 self.downloads.clone(),
                 self.guard.clone(),
                 self.origin.clone(),
-            ),
-        )
+            )
+        } else {
+            reader
+        })
     }
 
-    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        let (client, guard) = self.client_for(download_url);
+    async fn download(
+        &self,
+        origin: &SourceOrigin,
+        download_url: &str,
+    ) -> Result<Download, ForgeError> {
+        let (client, guard) = self.client_for(&origin.repo, download_url);
         crate::anonymous::stream(client, guard, download_url).await
     }
 
@@ -342,6 +361,31 @@ impl Forge for Forgejo {
     }
 }
 
+/// `owner/repo` (lower case) of a web path of the instance.
+fn repository_of(path: &str) -> Option<String> {
+    let mut segments = path.trim_start_matches('/').split('/');
+    let (owner, repo) = (segments.next()?, segments.next()?);
+    (!owner.is_empty() && !repo.is_empty()).then(|| format!("{owner}/{repo}").to_ascii_lowercase())
+}
+
+/// Whether `url` is a file of `repo` on the forge at `base`.
+fn owns(base: &Url, repo: &RepoRef, url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        url.scheme() == base.scheme()
+            && url.host_str() == base.host_str()
+            && url.port_or_known_default() == base.port_or_known_default()
+            && repository_of(url.path()).is_some_and(|r| r == repo.to_string().to_ascii_lowercase())
+    })
+}
+
+/// Whether a request with the token may follow a redirect from `first` to
+/// `next`: to another host (reqwest drops the token), or within the
+/// repository it started in.
+fn hop_allowed(base: &Url, first: &Url, next: &Url) -> bool {
+    next.host_str() != base.host_str()
+        || repository_of(first.path()).is_some_and(|r| repository_of(next.path()) == Some(r))
+}
+
 fn check_status(status: StatusCode) -> Result<(), ForgeError> {
     match status {
         s if s.is_success() => Ok(()),
@@ -353,5 +397,47 @@ fn check_status(status: StatusCode) -> Result<(), ForgeError> {
         other => Err(ForgeError::Status {
             status: other.as_u16(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_goes_to_the_source_s_own_repository_only() {
+        let base = Url::parse("https://codeberg.example").unwrap();
+        let repo = RepoRef::new("Acme", "Tool");
+        assert!(owns(
+            &base,
+            &repo,
+            "https://codeberg.example/acme/tool/releases/download/v1/x.deb"
+        ));
+        for foreign in [
+            "https://codeberg.example/acme/private/releases/download/v1/x.deb",
+            "https://codeberg.example/acme/tool/../private/releases/download/v1/x.deb",
+            "https://codeberg.example/attachments/0b1e6d4e-0000-4000-8000-000000000000",
+            "http://codeberg.example/acme/tool/releases/download/v1/x.deb",
+            "https://other.example/acme/tool/releases/download/v1/x.deb",
+        ] {
+            assert!(!owns(&base, &repo, foreign), "{foreign}");
+        }
+        let url = |s: &str| Url::parse(s).unwrap();
+        let first = url("https://codeberg.example/acme/tool/releases/download/v1/x.deb");
+        assert!(hop_allowed(
+            &base,
+            &first,
+            &url("https://s3.example/b/x.deb")
+        ));
+        assert!(hop_allowed(
+            &base,
+            &first,
+            &url("https://codeberg.example/acme/tool/releases/download/v1/y.deb")
+        ));
+        assert!(!hop_allowed(
+            &base,
+            &first,
+            &url("https://codeberg.example/acme/private/releases/download/v1/x.deb")
+        ));
     }
 }

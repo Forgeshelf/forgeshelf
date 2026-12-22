@@ -85,10 +85,14 @@ impl Forge for FileForge {
     ) -> Result<ReleaseList, ForgeError> {
         unimplemented!("the indexer never lists releases")
     }
-    async fn download(&self, _url: &str) -> Result<shelf_forge::Download, ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        _url: &str,
+    ) -> Result<shelf_forge::Download, ForgeError> {
         unimplemented!("not downloaded in these tests")
     }
-    fn range_reader(&self, url: &str) -> Box<dyn RangeReader> {
+    fn range_reader(&self, _: &shelf_forge::SourceOrigin, url: &str) -> Box<dyn RangeReader> {
         Box::new(Served {
             url: url.to_owned(),
             bytes: self.files.get(url).cloned(),

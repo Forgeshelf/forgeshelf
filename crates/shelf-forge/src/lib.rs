@@ -1,7 +1,7 @@
 //! Forge clients: release listing and ranged reads of release assets.
 //!
-//! GitHub, Forgejo, Gitea and GitLab; `ForgeSet` routes downloads to the forge
-//! serving each URL.
+//! GitHub, Forgejo, Gitea and GitLab; `ForgeSet` sends the downloads of an
+//! asset to the forge of its source.
 
 mod anonymous;
 pub mod checksums;
@@ -24,5 +24,5 @@ pub use range::HttpRangeReader;
 pub use set::{ForgeEntry, ForgeSet};
 pub use types::{
     Changed, Download, Forge, ForgeAsset, ForgeError, ForgeRelease, RateLimit, ReleaseList,
-    RepoRef, RepoSummary,
+    RepoRef, RepoSummary, SourceOrigin,
 };
