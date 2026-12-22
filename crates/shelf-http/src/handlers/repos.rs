@@ -30,6 +30,7 @@ use crate::signing::InstanceKey;
 
 /// Clients retry after this when a channel is not published yet.
 const RETRY_AFTER_SECS: u32 = 60;
+const BUSY_RETRY_AFTER_SECS: u32 = 30;
 /// Mutable entry points (`InRelease`, `repomd.xml`…): short client cache.
 const MUTABLE_MAX_AGE: u32 = 60;
 
@@ -470,6 +471,13 @@ async fn icon(ctx: &RepoContext, shelf: &Shelf, name: &str) -> Result<HttpRespon
     }
 }
 
+fn busy() -> HttpResponse {
+    HttpResponse::ServiceUnavailable()
+        .insert_header((header::RETRY_AFTER, BUSY_RETRY_AFTER_SECS.to_string()))
+        .content_type("text/plain; charset=utf-8")
+        .body("too many downloads in progress, retry shortly\n")
+}
+
 fn not_ready() -> HttpResponse {
     HttpResponse::ServiceUnavailable()
         .insert_header((header::RETRY_AFTER, RETRY_AFTER_SECS.to_string()))
@@ -579,11 +587,25 @@ async fn pool(
         headers(&mut resp);
         return Ok(resp.no_chunking(asset.size).finish());
     }
-    let served = ctx
+    let client = req
+        .app_data::<web::Data<crate::auth::AuthSettings>>()
+        .map(|s| crate::handlers::auth::client_address(req, s.trust_proxy));
+    let served = match ctx
         .cache
-        .serve_range(&origin, &asset, range.clone().unwrap_or(0..asset.size))
+        .serve_range_for(
+            &origin,
+            &asset,
+            range.clone().unwrap_or(0..asset.size),
+            client.as_deref(),
+        )
         .await
-        .map_err(cache_error)?;
+    {
+        Err(e @ (CacheError::Busy | CacheError::NoSpace { .. })) => {
+            log::warn!("refusing a download: {e}");
+            return Ok(busy());
+        }
+        other => other.map_err(cache_error)?,
+    };
     let mut resp = match range {
         Some(r) => {
             let mut resp = HttpResponse::PartialContent();
@@ -609,7 +631,9 @@ fn cache_error(e: CacheError) -> ApiError {
         CacheError::Forge(e) => {
             ApiError::BadGateway(format!("the forge could not provide the file: {e}"))
         }
-        e @ (CacheError::Size { .. } | CacheError::Open(_)) => ApiError::BadGateway(e.to_string()),
+        e @ (CacheError::Size { .. } | CacheError::Open(_) | CacheError::Timeout) => {
+            ApiError::BadGateway(e.to_string())
+        }
         other => ApiError::Internal(other.to_string()),
     }
 }

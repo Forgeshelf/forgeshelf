@@ -104,6 +104,8 @@ pgp = "0.23.0"
 sha2 = "0.11.3"
 sha1 = "0.11.0"
 hmac = "0.13.0"
+# Free space of the download spool (statvfs), without unsafe code.
+rustix = { version = "1.1.4", features = ["fs"] }
 ldap3 = { version = "0.12.1", default-features = false, features = [
   "tls-rustls-aws-lc-rs",
 ] }

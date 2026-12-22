@@ -30,6 +30,7 @@ reqwest.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 rand.workspace = true
+rustix.workspace = true
 sha2.workspace = true
 actix-cors.workspace = true
 actix-files.workspace = true

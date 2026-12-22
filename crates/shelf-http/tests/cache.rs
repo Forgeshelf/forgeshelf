@@ -1174,3 +1174,578 @@ async fn a_shelf_serves_only_the_files_of_its_own_sources() {
     assert_eq!(resp.status(), 200);
     assert_eq!(test::read_body(resp).await.to_vec(), package());
 }
+
+fn spool_root() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("forgeshelf-test-{}", uuid::Uuid::now_v7().simple()))
+}
+
+fn spool_files(root: &std::path::Path) -> usize {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .filter(|f| f.file_name().to_string_lossy().ends_with(".part"))
+        .count()
+}
+
+#[actix_web::test]
+async fn downloads_past_the_limit_or_the_free_space_are_refused() {
+    use shelf_http::cache::{CacheError, SpoolConfig};
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let root = spool_root();
+    let cache = common::test_cache(&repo, forge.clone()).with_spool(SpoolConfig {
+        dir: root.clone(),
+        max_downloads: 1,
+        store_dir: None,
+        min_free: 0,
+        slot_wait: Duration::ZERO,
+        ..Default::default()
+    });
+    let asset = stored(&repo, &digest).await;
+    let mut other = asset.clone();
+    other.sha256 = "b".repeat(64);
+
+    let first = cache.serve(&origin(), &asset).await.unwrap();
+    assert!(matches!(
+        cache.serve(&origin(), &other).await,
+        Err(CacheError::Busy)
+    ));
+    // Joining the download in flight takes no slot.
+    let joined = cache.serve(&origin(), &asset).await.unwrap();
+    for served in [first, joined] {
+        let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+        assert_eq!(body.concat(), package());
+    }
+    wait_for_entry(&repo, &digest).await;
+
+    let mut huge = other.clone();
+    huge.size = u64::MAX / 2;
+    // The finished download gives its slot back.
+    let mut outcome = cache.serve(&origin(), &huge).await;
+    for _ in 0..100 {
+        if !matches!(outcome, Err(CacheError::Busy)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        outcome = cache.serve(&origin(), &huge).await;
+    }
+    assert!(matches!(outcome, Err(CacheError::NoSpace { .. })));
+    assert_eq!(
+        forge.downloads(),
+        1,
+        "refused downloads never reach the forge"
+    );
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn a_full_download_queue_answers_service_unavailable() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            max_downloads: 1,
+            store_dir: None,
+            min_free: 0,
+            slot_wait: Duration::ZERO,
+            ..Default::default()
+        });
+    let mut other = stored(&repo, &digest).await;
+    other.sha256 = "c".repeat(64);
+    let _busy = cache.serve(&origin(), &other).await;
+    let app = common::app_with(repo.clone(), None, cache).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.headers().get("retry-after").unwrap(), "30");
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn spools_left_by_dead_processes_are_removed() {
+    let root = spool_root();
+    let dir = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("x.part"), b"partial").unwrap();
+        path
+    };
+    let crashed = dir("forgeshelf-spool-crashed");
+    std::fs::write(crashed.join("lock"), b"").unwrap();
+    let legacy = dir("forgeshelf-spool-1234-legacy");
+    let live = dir("forgeshelf-spool-live");
+    let lock = std::fs::File::create(live.join("lock")).unwrap();
+    lock.lock().unwrap();
+    let unrelated = dir("something-else");
+    let staged = dir(".forgeshelf-spool-staged");
+    std::fs::write(staged.join("lock"), b"").unwrap();
+    let starting = dir(".forgeshelf-spool-starting");
+    std::fs::write(starting.join("lock.new"), b"").unwrap();
+    let crashed_starting = dir(".forgeshelf-spool-crashed-starting");
+    std::fs::write(crashed_starting.join("lock.new"), b"").unwrap();
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+    std::fs::File::open(&crashed_starting)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+
+    assert_eq!(shelf_http::cache::remove_stale_spools(&root), 4);
+    assert!(!crashed.exists() && !legacy.exists() && !staged.exists());
+    assert!(!crashed_starting.exists());
+    assert!(live.exists() && unrelated.exists() && starting.exists());
+    drop(lock);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[actix_web::test]
+async fn slow_clients_finish_from_the_store_and_free_the_spool() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    // Slow enough for the client's first read to get part of the file.
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            max_downloads: 4,
+            store_dir: None,
+            min_free: 0,
+            slot_wait: Duration::ZERO,
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let mut body = served.body;
+    let mut got = body.next().await.unwrap().unwrap().to_vec();
+    wait_for_entry(&repo, &digest).await;
+    while cache.downloads_in_flight() > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(spool_files(&root), 1, "held by the slow client");
+    got.extend(body.next().await.unwrap().unwrap());
+    assert_eq!(spool_files(&root), 0, "the rest comes from the store");
+    while let Some(chunk) = body.next().await {
+        got.extend(chunk.unwrap());
+    }
+    assert_eq!(got, package());
+
+    let mut other = asset.clone();
+    other.sha256 = "d".repeat(64);
+    let strict =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            max_downloads: 4,
+            store_dir: None,
+            min_free: u64::MAX / 4,
+            ..Default::default()
+        });
+    assert!(matches!(
+        strict.serve(&origin(), &other).await,
+        Err(shelf_http::cache::CacheError::NoSpace { .. })
+    ));
+    drop((cache, strict));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn requests_wait_a_little_for_a_slot_and_clients_share_them() {
+    use shelf_http::cache::{CacheError, SpoolConfig};
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let root = spool_root();
+    let config = |max_downloads, max_per_client| SpoolConfig {
+        dir: root.clone(),
+        max_downloads,
+        store_dir: None,
+        min_free: 0,
+        max_per_client,
+        slot_wait: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let asset = stored(&repo, &digest).await;
+    let other = |c: char| {
+        let mut a = asset.clone();
+        a.sha256 = c.to_string().repeat(64);
+        a
+    };
+
+    // One slot: the second download waits for the first to end.
+    let cache = common::test_cache(&repo, forge.clone()).with_spool(config(1, 4));
+    let _first = cache.serve(&origin(), &asset).await.unwrap();
+    assert!(cache.serve(&origin(), &other('e')).await.is_ok());
+
+    // One download per client: the client's next one waits for it,
+    // another client starts at once.
+    let cache = common::test_cache(&repo, forge.clone()).with_spool(config(4, 1));
+    let range = 0..asset.size;
+    let _a = cache
+        .serve_range_for(&origin(), &other('f'), range.clone(), Some("192.0.2.1"))
+        .await
+        .unwrap();
+    assert!(
+        cache
+            .serve_range_for(&origin(), &other('8'), range.clone(), Some("192.0.2.2"))
+            .await
+            .is_ok()
+    );
+    assert!(
+        cache
+            .serve_range_for(&origin(), &other('7'), range.clone(), Some("192.0.2.1"))
+            .await
+            .is_ok()
+    );
+
+    // Past the wait: refused.
+    let cache = common::test_cache(&repo, forge.clone()).with_spool(SpoolConfig {
+        slot_wait: Duration::ZERO,
+        ..config(4, 1)
+    });
+    let _a = cache
+        .serve_range_for(&origin(), &other('9'), range.clone(), Some("192.0.2.1"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        cache
+            .serve_range_for(&origin(), &other('6'), range, Some("192.0.2.1"))
+            .await,
+        Err(CacheError::Busy)
+    ));
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn the_spool_is_prepared_up_front_and_locked() {
+    let root = spool_root();
+    let forge = Arc::new(common::FileForge::default());
+    let repo = common::repo().await;
+    let cache = common::test_cache(&repo, forge).with_spool(shelf_http::cache::SpoolConfig {
+        dir: root.clone(),
+        ..Default::default()
+    });
+    let dir = cache.prepare_spool().unwrap();
+    assert!(dir.join("lock").exists() && !dir.join("lock.new").exists());
+    assert_eq!(shelf_http::cache::remove_stale_spools(&root), 0, "held");
+    drop(cache);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // A file where the directory should be: refused at once.
+    std::fs::write(&root, b"").unwrap();
+    let repo = common::repo().await;
+    let cache = common::test_cache(&repo, Arc::new(common::FileForge::default())).with_spool(
+        shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            ..Default::default()
+        },
+    );
+    assert!(cache.prepare_spool().is_err());
+    drop(cache);
+    let _ = std::fs::remove_file(root);
+}
+
+#[actix_web::test]
+async fn the_per_client_limit_answers_service_unavailable_to_that_client_only() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            max_downloads: 4,
+            min_free: 0,
+            max_per_client: 1,
+            slot_wait: Duration::ZERO,
+            ..Default::default()
+        });
+    let mut other = stored(&repo, &digest).await;
+    other.sha256 = "c".repeat(64);
+    let _running = cache
+        .serve_range_for(&origin(), &other, 0..other.size, Some("192.0.2.1"))
+        .await
+        .unwrap();
+    let app = common::app_with(repo.clone(), None, cache).await;
+    let from = |peer: &str| {
+        test::TestRequest::get()
+            .uri(&pool(&digest))
+            .peer_addr(peer.parse().unwrap())
+            .to_request()
+    };
+    let resp = test::call_service(&app, from("192.0.2.1:40000")).await;
+    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.headers().get("retry-after").unwrap(), "30");
+    let resp = test::call_service(&app, from("192.0.2.2:40000")).await;
+    assert_eq!(resp.status(), 200);
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn clients_are_counted_by_ipv4_address_or_ipv6_network() {
+    use shelf_http::cache::client_key;
+    assert_eq!(client_key("192.0.2.1"), "192.0.2.1");
+    assert_eq!(client_key("::ffff:192.0.2.1"), "192.0.2.1");
+    assert_eq!(client_key("192.0.2.1:4000"), "192.0.2.1");
+    assert_eq!(client_key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+    assert_eq!(
+        client_key("2001:db8:1:2:ffff::9"),
+        client_key("[2001:db8:1:2::7]:443")
+    );
+    assert_ne!(client_key("2001:db8:1:2::1"), client_key("2001:db8:1:3::1"));
+    assert_eq!(client_key("unknown"), "unknown");
+}
+
+#[actix_web::test]
+async fn one_ipv6_network_shares_its_download_slots() {
+    use shelf_http::cache::CacheError;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            min_free: 0,
+            max_per_client: 1,
+            slot_wait: Duration::ZERO,
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let other = |c: char| {
+        let mut a = asset.clone();
+        a.sha256 = c.to_string().repeat(64);
+        a
+    };
+    let range = 0..asset.size;
+    let _running = cache
+        .serve_range_for(
+            &origin(),
+            &other('a'),
+            range.clone(),
+            Some("2001:db8:1:2::1"),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        cache
+            .serve_range_for(
+                &origin(),
+                &other('b'),
+                range.clone(),
+                Some("2001:db8:1:2::2")
+            )
+            .await,
+        Err(CacheError::Busy)
+    ));
+    let _v4 = cache
+        .serve_range_for(&origin(), &other('c'), range.clone(), Some("192.0.2.1"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        cache
+            .serve_range_for(&origin(), &other('d'), range, Some("::ffff:192.0.2.1"))
+            .await,
+        Err(CacheError::Busy)
+    ));
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn a_download_trickling_bytes_is_abandoned() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            min_free: 0,
+            min_bytes: 10_000,
+            window: Duration::from_millis(300),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<_> = served.body.collect().await;
+    let error = body.last().unwrap().as_ref().unwrap_err();
+    assert!(error.to_string().contains("too slow"), "{error}");
+    while cache.downloads_in_flight() > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn a_slow_client_goes_on_from_the_spool_when_the_cached_file_is_gone() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    // Slow enough for the client's first read to get part of the file.
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache =
+        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()))
+            .with_spool(shelf_http::cache::SpoolConfig {
+                min_free: 0,
+                ..Default::default()
+            });
+    let asset = stored(&repo, &digest).await;
+    let mut body = cache.serve(&origin(), &asset).await.unwrap().body;
+    let mut got = body.next().await.unwrap().unwrap().to_vec();
+    let entry = wait_for_entry(&repo, &digest).await;
+    while cache.downloads_in_flight() > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The janitor evicts the file meanwhile.
+    store.delete(&entry.storage_key).await.unwrap();
+    while let Some(chunk) = body.next().await {
+        got.extend(chunk.unwrap());
+    }
+    assert_eq!(got, package());
+}
+
+#[actix_web::test]
+async fn a_download_past_its_deadline_is_abandoned() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            min_free: 0,
+            min_bytes: 1,
+            window: Duration::from_secs(10),
+            max_time: Duration::from_millis(300),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<_> = served.body.collect().await;
+    let error = body.last().unwrap().as_ref().unwrap_err();
+    assert!(error.to_string().contains("too long"), "{error}");
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn a_request_dropped_while_waiting_for_its_slot_leaves_no_client_behind() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    // The first download lasts long enough for the second request to
+    // wait behind it.
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(50));
+    let root = spool_root();
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()).with_spool(
+        shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            min_free: 0,
+            max_per_client: 1,
+            slot_wait: Duration::from_secs(30),
+            ..Default::default()
+        },
+    ));
+    let asset = stored(&repo, &digest).await;
+    let other = |c: char| {
+        let mut a = asset.clone();
+        a.sha256 = c.to_string().repeat(64);
+        a
+    };
+    let range = 0..asset.size;
+    let running = cache
+        .serve_range_for(&origin(), &other('a'), range.clone(), Some("192.0.2.1"))
+        .await
+        .unwrap();
+    let waiting = {
+        let (cache, asset, range) = (cache.clone(), other('b'), range.clone());
+        tokio::spawn(async move {
+            let _ = cache
+                .serve_range_for(&origin(), &asset, range, Some("192.0.2.1"))
+                .await;
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Pending, without a download of its own: it waits for the slot.
+    assert!(!waiting.is_finished());
+    assert_eq!(forge.downloads(), 1, "waiting behind the first download");
+    assert_eq!(cache.download_clients(), 1);
+    // The second client gives up while it waits.
+    waiting.abort();
+    let _ = waiting.await;
+    drop(running);
+    let done = tokio::time::timeout(Duration::from_secs(30), async {
+        while cache.downloads_in_flight() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(done.is_ok(), "the first download ends");
+    assert_eq!(forge.downloads(), 1, "the second never downloaded");
+    assert_eq!(cache.download_clients(), 0, "no client left behind");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[actix_web::test]
+async fn a_forge_slow_to_start_the_download_runs_out_of_time() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Duration::from_secs(30));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            min_free: 0,
+            max_time: Duration::from_millis(200),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        cache.serve(&origin(), &asset).await,
+        Err(shelf_http::cache::CacheError::Timeout)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(cache.downloads_in_flight(), 0);
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}
