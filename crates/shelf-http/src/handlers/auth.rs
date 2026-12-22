@@ -119,6 +119,9 @@ pub(crate) fn session_cookie(
 }
 
 const BAD_CREDENTIALS: &str = "invalid username or password";
+/// Longer names match no account, and are not worth keeping in the
+/// throttle's memory.
+const MAX_USERNAME_BYTES: usize = 256;
 
 /// The client address: the peer, or with `FORGESHELF_TRUSTED_PROXY` the
 /// right-most `X-Forwarded-For` entry, the one the proxy in front added.
@@ -166,6 +169,9 @@ pub async fn login(
     body: web::Json<LoginRequest>,
 ) -> Result<HttpResponse, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
+    if username.len() > MAX_USERNAME_BYTES {
+        return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+    }
     let address = client_address(&req, settings.trust_proxy);
     // Counts as a failure until it succeeds: concurrent attempts cannot all
     // slip under the limit while their passwords are being checked.

@@ -275,6 +275,26 @@ async fn an_https_public_url_makes_the_session_cookie_secure_over_plain_http() {
 }
 
 #[actix_web::test]
+async fn overlong_user_names_are_refused_without_being_counted() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+    let long = "a".repeat(257);
+    for _ in 0..=shelf_http::throttle::PER_ADDRESS {
+        let resp = test::call_service(&app, login(&long, "wrong")).await;
+        assert_eq!(resp.status(), 401);
+        let body: Value = test::read_body_json(resp).await;
+        assert_eq!(body["error"], "invalid username or password");
+    }
+    assert_eq!(
+        test::call_service(&app, login("alice", common::PASSWORD))
+            .await
+            .status(),
+        200
+    );
+}
+
+#[actix_web::test]
 async fn me_lists_the_permissions_of_the_user() {
     use shelf_core::access::{Object, Subject};
     use shelf_core::model::GrantLevel;
