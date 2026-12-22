@@ -363,7 +363,16 @@ async fn the_forge_s_internal_host_stays_refused_on_other_ports() {
     let base = forge.uri().replace("127.0.0.1", "localhost");
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
     let elsewhere = format!("http://localhost:{}/secret", service.address().port());
-    assert!(gitlab.download(&elsewhere).await.is_err());
-    assert!(gitlab.range_reader(&elsewhere).read_at(0, 4).await.is_err());
+    // Refused by the resolver of the anonymous guard, not by the forge's.
+    let Err(err) = gitlab.download(&elsewhere).await else {
+        panic!("downloaded from the forge's internal host")
+    };
+    assert!(!err.to_string().contains("off its own address"), "{err}");
+    let err = gitlab
+        .range_reader(&elsewhere)
+        .read_at(0, 4)
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().contains("off its own address"), "{err}");
     assert!(service.received_requests().await.unwrap().is_empty());
 }
