@@ -205,6 +205,47 @@ mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
 
+    #[tokio::test]
+    async fn the_forge_s_host_and_port_on_another_scheme_get_no_credentials() {
+        use reqwest::header::{AUTHORIZATION, HeaderMap};
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/x"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 0-3/4")
+                    .set_body_bytes(b"data".to_vec()),
+            )
+            .mount(&server)
+            .await;
+        let guard = Guard::strict().exempting("127.0.0.1");
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer glpat"));
+        let with_token = guard.client().default_headers(headers).build().unwrap();
+        let port = server.address().port();
+        let forge = Origin::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+        // An https forge whose download landed on http, same host and port.
+        let reader = HttpRangeReader::new(
+            guard.client().build().unwrap(),
+            guard.clone(),
+            format!("https://127.0.0.1:{port}/download"),
+        )
+        .with_credentials(with_token, guard, forge);
+        reader.set_resolved(Some(format!("http://127.0.0.1:{port}/x")));
+        for _ in 0..2 {
+            assert_eq!(reader.read_at(0, 4).await.unwrap(), b"data");
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|r| !r.headers.contains_key("authorization"))
+        );
+    }
+
     #[test]
     fn content_range_start_is_parsed() {
         let header = HeaderValue::from_static("bytes 100-199/5000");
