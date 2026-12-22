@@ -60,10 +60,17 @@ impl Default for LoginThrottle {
 
 #[derive(Default)]
 struct State {
-    failures: HashMap<String, VecDeque<Instant>>,
+    failures: HashMap<String, Counter>,
     /// Per account key, the addresses that signed in to it and when, oldest
     /// first.
     known: HashMap<String, Vec<(String, Instant)>>,
+}
+
+/// The failures counted on one key, and the limit it is first checked
+/// against, which eviction weighs them by.
+struct Counter {
+    limit: usize,
+    times: VecDeque<Instant>,
 }
 
 /// Whom failures count against: the name typed at sign-in, or the
@@ -100,12 +107,13 @@ impl Who<'_> {
 
     /// What one attempt counts against. The address itself only for the
     /// name: a directory check follows the name's, already counted.
-    fn attempt_keys(self, address: &str) -> Vec<String> {
-        let mut keys = vec![self.key()];
-        for net in networks(address) {
-            keys.push(self.pair(&net));
+    fn attempt_keys(self, address: &str) -> Vec<(String, usize)> {
+        let mut keys = vec![(self.key(), PER_ACCOUNT)];
+        for (i, net) in networks(address).iter().enumerate() {
+            keys.push((self.pair(net), PER_ACCOUNT_ADDRESS));
             if let Who::Name(_) = self {
-                keys.push(address_key(&net));
+                let limit = if i == 0 { PER_ADDRESS } else { PER_NETWORK };
+                keys.push((address_key(net), limit));
             }
         }
         keys
@@ -183,8 +191,11 @@ impl LoginThrottle {
     /// A wrong API token, counted against the address only: it locks no
     /// account.
     pub fn record_api_token_failure(&self, address: &str) {
-        self.lock()
-            .record(&[api_token_key(address)], Instant::now(), self.max_keys);
+        self.lock().record(
+            &[(api_token_key(address), PER_ADDRESS)],
+            Instant::now(),
+            self.max_keys,
+        );
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -200,7 +211,7 @@ impl LoginThrottle {
 
     fn release_who(&self, who: Who<'_>, address: &str) {
         let mut state = self.lock();
-        for key in who.attempt_keys(address) {
+        for (key, _) in who.attempt_keys(address) {
             state.unrecord(&key);
         }
     }
@@ -259,11 +270,11 @@ impl LoginThrottle {
 
     fn succeed(&self, who: Who<'_>, address: &str, now: Instant) {
         let mut state = self.lock();
-        let mut keys = who.attempt_keys(address);
         let exact = who.pair(address);
-        keys.retain(|k| *k != exact);
-        for key in keys {
-            state.unrecord(&key);
+        for (key, _) in who.attempt_keys(address) {
+            if key != exact {
+                state.unrecord(&key);
+            }
         }
         state.failures.remove(&exact);
         state.vouch(who.key(), address, now, self.max_known_accounts);
@@ -304,9 +315,9 @@ impl State {
     }
 
     fn unrecord(&mut self, key: &str) {
-        if let Some(times) = self.failures.get_mut(key) {
-            times.pop_back();
-            if times.is_empty() {
+        if let Some(counter) = self.failures.get_mut(key) {
+            counter.times.pop_back();
+            if counter.times.is_empty() {
                 self.failures.remove(key);
             }
         }
@@ -314,7 +325,7 @@ impl State {
 
     /// How long until `key` drops below `limit` failures; zero if it is.
     fn wait(&mut self, key: &str, limit: usize, now: Instant) -> Duration {
-        let Some(times) = self.failures.get_mut(key) else {
+        let Some(Counter { times, .. }) = self.failures.get_mut(key) else {
             return Duration::ZERO;
         };
         prune(times, now);
@@ -324,37 +335,40 @@ impl State {
         WINDOW.saturating_sub(now - times[times.len() - limit])
     }
 
-    fn record(&mut self, keys: &[String], now: Instant, max_keys: usize) {
+    fn record(&mut self, keys: &[(String, usize)], now: Instant, max_keys: usize) {
         if self.failures.len() + keys.len() > max_keys {
-            self.failures.retain(|_, times| {
-                prune(times, now);
-                !times.is_empty()
+            self.failures.retain(|_, counter| {
+                prune(&mut counter.times, now);
+                !counter.times.is_empty()
             });
             // Down to 90%, not to the limit: the sort is not paid on every
             // failure.
             let excess = (self.failures.len() + keys.len()).saturating_sub(max_keys * 9 / 10);
             self.evict(excess, keys);
         }
-        for key in keys {
-            let times = self.failures.entry(key.clone()).or_default();
-            prune(times, now);
-            times.push_back(now);
+        for (key, limit) in keys {
+            let counter = self.failures.entry(key.clone()).or_insert_with(|| Counter {
+                limit: *limit,
+                times: VecDeque::new(),
+            });
+            prune(&mut counter.times, now);
+            counter.times.push_back(now);
         }
     }
 
     /// Drops the `count` least telling keys but `keep`: furthest from their
     /// limit, then the stalest.
-    fn evict(&mut self, count: usize, keep: &[String]) {
+    fn evict(&mut self, count: usize, keep: &[(String, usize)]) {
         if count == 0 {
             return;
         }
         let mut ranked: Vec<(usize, Option<Instant>, &String)> = self
             .failures
             .iter()
-            .filter(|(key, _)| !keep.contains(key))
-            .map(|(key, times)| {
-                let weight = times.len() * 1000 / limit_of(key);
-                (weight, times.back().copied(), key)
+            .filter(|(key, _)| !keep.iter().any(|(k, _)| k == *key))
+            .map(|(key, counter)| {
+                let weight = counter.times.len() * 1000 / counter.limit;
+                (weight, counter.times.back().copied(), key)
             })
             .collect();
         if count < ranked.len() {
@@ -399,19 +413,6 @@ fn networks(address: &str) -> Vec<String> {
         networks.push(format!("{prefix}/48"));
     }
     networks
-}
-
-/// The limit a key is first checked against.
-fn limit_of(key: &str) -> usize {
-    if key.contains("-address:") {
-        PER_ACCOUNT_ADDRESS
-    } else if key.starts_with("account:") || key.starts_with("directory:") {
-        PER_ACCOUNT
-    } else if key.ends_with("/48") {
-        PER_NETWORK
-    } else {
-        PER_ADDRESS
-    }
 }
 
 fn api_token_key(address: &str) -> String {
@@ -630,7 +631,10 @@ mod tests {
         }
         assert_eq!(t.peek_at("admin", "10.0.0.1", now), Err(WINDOW));
         assert_eq!(
-            t.lock().failures.get("account:admin").map(VecDeque::len),
+            t.lock()
+                .failures
+                .get("account:admin")
+                .map(|c| c.times.len()),
             Some(PER_ACCOUNT_ADDRESS)
         );
     }
@@ -648,7 +652,10 @@ mod tests {
         assert!(t.check_at(Who::Name("admin"), "10.0.0.1", now).is_ok());
         t.record_success_at("admin", "10.0.0.1", now);
         assert_eq!(
-            t.lock().failures.get("account:admin").map(VecDeque::len),
+            t.lock()
+                .failures
+                .get("account:admin")
+                .map(|c| c.times.len()),
             Some(PER_ACCOUNT_ADDRESS - 1)
         );
         assert!(t.peek_at("admin", "10.0.0.1", now).is_ok());
@@ -694,7 +701,7 @@ mod tests {
         let now = Instant::now();
         assert!(t.check_at(Who::Name("alice"), "10.0.0.1", now).is_ok());
         assert!(t.check_at(Who::Directory("s-1"), "10.0.0.1", now).is_ok());
-        assert_eq!(t.lock().failures["address:10.0.0.1"].len(), 1);
+        assert_eq!(t.lock().failures["address:10.0.0.1"].times.len(), 1);
         t.succeed(Who::Directory("s-1"), "10.0.0.1", now);
         t.succeed(Who::Name("alice"), "10.0.0.1", now);
         assert!(t.lock().failures.is_empty());
@@ -721,7 +728,7 @@ mod tests {
                 .contains_key("account-address:10.0.0.1 admin x")
         );
         assert_eq!(
-            state.failures["address:10.0.0.1"].len(),
+            state.failures["address:10.0.0.1"].times.len(),
             2 * PER_ACCOUNT_ADDRESS
         );
     }
@@ -738,12 +745,18 @@ mod tests {
         }
         for i in 0..100 {
             for _ in 0..4 {
-                t.lock()
-                    .record(&[api_token_key(&format!("10.1.0.{i}"))], now, 30);
+                t.lock().record(
+                    &[(api_token_key(&format!("10.1.0.{i}")), PER_ADDRESS)],
+                    now,
+                    30,
+                );
             }
         }
         assert_eq!(
-            t.lock().failures.get("account:admin").map(VecDeque::len),
+            t.lock()
+                .failures
+                .get("account:admin")
+                .map(|c| c.times.len()),
             Some(3)
         );
     }
