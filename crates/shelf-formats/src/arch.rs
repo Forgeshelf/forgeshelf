@@ -191,19 +191,45 @@ pub fn parse_pkginfo(text: &str) -> Result<ArchPackage, FormatError> {
             _ => {}
         }
     }
-    for (field, value) in [
-        ("pkgname", &p.name),
-        ("pkgver", &p.version),
-        ("arch", &p.arch),
-    ] {
+    // They make up paths in the database and in the repository: one odd
+    // value must not break the repository for every source.
+    let checks: [(&'static str, &String, FieldCheck); 3] = [
+        ("pkgname", &p.name, valid_name),
+        ("pkgver", &p.version, valid_version),
+        ("arch", &p.arch, valid_arch),
+    ];
+    for (field, value, valid) in checks {
         if value.is_empty() {
             return Err(FormatError::MissingField(field));
+        }
+        if !valid(value) {
+            return Err(FormatError::invalid(format!("invalid {field} {value:?}")));
         }
     }
     if p.base.is_empty() {
         p.base = p.name.clone();
     }
     Ok(p)
+}
+
+type FieldCheck = fn(&str) -> bool;
+
+/// pacman: letters, digits and `@ . _ + -`, not starting with `-` or `.`.
+fn valid_name(v: &str) -> bool {
+    !v.starts_with(['-', '.'])
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '+' | '-'))
+}
+
+/// `[epoch:]pkgver-pkgrel`.
+fn valid_version(v: &str) -> bool {
+    v.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '~' | ':' | '-'))
+}
+
+fn valid_arch(v: &str) -> bool {
+    v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[derive(Debug, Clone)]
@@ -264,7 +290,13 @@ fn desc(e: &DbEntry) -> String {
     out
 }
 
-fn tar_entry(builder: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8], dir: bool, mtime: u64) {
+fn tar_entry(
+    builder: &mut tar::Builder<Vec<u8>>,
+    name: &str,
+    data: &[u8],
+    dir: bool,
+    mtime: u64,
+) -> Result<(), FormatError> {
     let mut header = tar::Header::new_ustar();
     header.set_size(data.len() as u64);
     header.set_mode(if dir { 0o755 } else { 0o644 });
@@ -276,14 +308,14 @@ fn tar_entry(builder: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8], dir: 
     });
     builder
         .append_data(&mut header, name, data)
-        .expect("writing to memory");
+        .map_err(|e| FormatError::invalid(format!("database entry {name:?}: {e}")))
 }
 
 /// For each architecture: `<arch>/forgeshelf.db` (and the same bytes as
 /// `forgeshelf.db.tar.gz`); the caller adds `<arch>/forgeshelf.db.sig`.
 /// `any` packages are listed under every architecture; `x86_64` and
 /// `aarch64` always have a database.
-pub fn build_db(entries: &[DbEntry], mtime: u64) -> Vec<File> {
+pub fn build_db(entries: &[DbEntry], mtime: u64) -> Result<Vec<File>, FormatError> {
     let mut by_arch: BTreeMap<String, Vec<&DbEntry>> = BTreeMap::new();
     for arch in ["x86_64", "aarch64"] {
         by_arch.entry(arch.into()).or_default();
@@ -303,14 +335,14 @@ pub fn build_db(entries: &[DbEntry], mtime: u64) -> Vec<File> {
         let mut tar = tar::Builder::new(Vec::new());
         for e in &list {
             let dir = format!("{}-{}", e.package.name, e.package.version);
-            tar_entry(&mut tar, &format!("{dir}/"), &[], true, mtime);
+            tar_entry(&mut tar, &format!("{dir}/"), &[], true, mtime)?;
             tar_entry(
                 &mut tar,
                 &format!("{dir}/desc"),
                 desc(e).as_bytes(),
                 false,
                 mtime,
-            );
+            )?;
         }
         let mut gz = GzEncoder::new(Vec::new(), Compression::best());
         gz.write_all(&tar.into_inner().expect("writing to memory"))
@@ -325,7 +357,7 @@ pub fn build_db(entries: &[DbEntry], mtime: u64) -> Vec<File> {
             bytes: db,
         });
     }
-    files
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -336,10 +368,10 @@ mod tests {
 
     fn package_tar() -> Vec<u8> {
         let mut b = tar::Builder::new(Vec::new());
-        tar_entry(&mut b, ".BUILDINFO", b"format = 2\n", false, 0);
-        tar_entry(&mut b, ".PKGINFO", PKGINFO.as_bytes(), false, 0);
-        tar_entry(&mut b, ".MTREE", b"mtree", false, 0);
-        tar_entry(&mut b, "usr/bin/hello", &vec![7u8; 100_000], false, 0);
+        tar_entry(&mut b, ".BUILDINFO", b"format = 2\n", false, 0).unwrap();
+        tar_entry(&mut b, ".PKGINFO", PKGINFO.as_bytes(), false, 0).unwrap();
+        tar_entry(&mut b, ".MTREE", b"mtree", false, 0).unwrap();
+        tar_entry(&mut b, "usr/bin/hello", &vec![7u8; 100_000], false, 0).unwrap();
         b.into_inner().unwrap()
     }
 
@@ -359,8 +391,8 @@ mod tests {
             "cut before .PKGINFO ends"
         );
         let mut payload_first = tar::Builder::new(Vec::new());
-        tar_entry(&mut payload_first, "usr/bin/hello", b"x", false, 0);
-        tar_entry(&mut payload_first, ".PKGINFO", PKGINFO.as_bytes(), false, 0);
+        tar_entry(&mut payload_first, "usr/bin/hello", b"x", false, 0).unwrap();
+        tar_entry(&mut payload_first, ".PKGINFO", PKGINFO.as_bytes(), false, 0).unwrap();
         assert!(pkginfo_in(&payload_first.into_inner().unwrap()).is_err());
     }
 
@@ -421,7 +453,7 @@ mod tests {
                 sha256: "b".repeat(64),
             },
         ];
-        let files = build_db(&entries, 0);
+        let files = build_db(&entries, 0).unwrap();
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -457,5 +489,49 @@ mod tests {
                 && hello.contains(&format!("%SHA256SUM%\n{}\n", "a".repeat(64)))
         );
         assert!(descs.contains_key("docs-2.12-1/desc"), "any under x86_64");
+    }
+
+    #[test]
+    fn names_versions_and_architectures_are_checked() {
+        for (key, bad) in [
+            ("pkgname", "../escape"),
+            ("pkgname", "/etc/hello"),
+            ("pkgname", "a/b"),
+            ("pkgname", ".hidden"),
+            ("pkgver", "1/../../x"),
+            ("pkgver", "-1"),
+            ("arch", "../x86_64"),
+            ("arch", "x86 64"),
+        ] {
+            let text = PKGINFO
+                .lines()
+                .map(|l| {
+                    if l.starts_with(&format!("{key} = ")) {
+                        format!("{key} = {bad}")
+                    } else {
+                        l.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let err = parse_pkginfo(&text).unwrap_err();
+            assert!(err.to_string().contains(key), "{key} = {bad}: {err}");
+        }
+        let p =
+            parse_pkginfo(&PKGINFO.replace("pkgname = hello", "pkgname = lib32-gtk+_2@x")).unwrap();
+        assert_eq!(p.name, "lib32-gtk+_2@x");
+    }
+
+    #[test]
+    fn database_entries_that_cannot_be_written_are_errors() {
+        let mut p = parse_pkginfo(PKGINFO).unwrap();
+        p.name = "../x".into();
+        let entry = DbEntry {
+            package: p,
+            file_name: "x.pkg.tar.zst".into(),
+            size: 1,
+            sha256: "a".repeat(64),
+        };
+        assert!(build_db(&[entry], 0).is_err());
     }
 }

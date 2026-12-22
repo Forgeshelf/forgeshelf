@@ -186,19 +186,44 @@ fn parse_pkginfo(text: &str) -> Result<AlpinePackage, FormatError> {
             _ => {}
         }
     }
-    if p.name.is_empty() {
-        return Err(FormatError::MissingField("pkgname"));
-    }
-    if p.version.is_empty() {
-        return Err(FormatError::MissingField("pkgver"));
-    }
-    if p.arch.is_empty() {
-        return Err(FormatError::MissingField("arch"));
+    // They make up the file names apk asks for and the index paths.
+    let checks: [(&'static str, &String, FieldCheck); 3] = [
+        ("pkgname", &p.name, valid_name),
+        ("pkgver", &p.version, valid_version),
+        ("arch", &p.arch, valid_arch),
+    ];
+    for (field, value, valid) in checks {
+        if value.is_empty() {
+            return Err(FormatError::MissingField(field));
+        }
+        if !valid(value) {
+            return Err(FormatError::invalid(format!("invalid {field} {value:?}")));
+        }
     }
     if p.origin.is_empty() {
         p.origin = p.name.clone();
     }
     Ok(p)
+}
+
+type FieldCheck = fn(&str) -> bool;
+
+/// Letters, digits and `_ + - . @`, not starting with `-` or `.`.
+fn valid_name(v: &str) -> bool {
+    !v.starts_with(['-', '.'])
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '.' | '@'))
+}
+
+/// `1.2.3_rc1-r0`.
+fn valid_version(v: &str) -> bool {
+    v.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '~' | '-'))
+}
+
+fn valid_arch(v: &str) -> bool {
+    v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Signs an index stream: RSA PKCS#1 v1.5 over SHA-256.
@@ -450,5 +475,30 @@ mod tests {
         assert!(text.contains("D:so:libc.musl-x86_64.so.1 busybox\n"));
         let map: BTreeMap<String, String> = serde_json::from_slice(&files[1].bytes).unwrap();
         assert_eq!(map["hello-2.12-r0.apk"], "a".repeat(64));
+    }
+
+    #[test]
+    fn names_versions_and_architectures_are_checked() {
+        let base = "pkgname = hello\npkgver = 2.12-r0\narch = x86_64\n";
+        for (key, bad) in [
+            ("pkgname", "a/b"),
+            ("pkgname", "../hello"),
+            ("pkgname", ".hello"),
+            ("pkgver", "2.12/../r0"),
+            ("arch", "../x86_64"),
+        ] {
+            let text = base.replace(
+                &base
+                    .lines()
+                    .find(|l| l.starts_with(key))
+                    .unwrap()
+                    .to_owned(),
+                &format!("{key} = {bad}"),
+            );
+            let err = parse_pkginfo(&text).unwrap_err();
+            assert!(err.to_string().contains(key), "{key} = {bad}: {err}");
+        }
+        let ok = base.replace("hello", "libstdc++");
+        assert_eq!(parse_pkginfo(&ok).unwrap().name, "libstdc++");
     }
 }
