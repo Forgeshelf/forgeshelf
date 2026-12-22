@@ -16,6 +16,12 @@ use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, ldap_esca
 
 use crate::oidc::ProviderIdentity;
 
+/// A directory entry found for a name, before its password is checked.
+pub struct Candidate {
+    pub identity: ProviderIdentity,
+    dn: String,
+}
+
 pub const PROVIDER: &str = "ldap";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -153,35 +159,39 @@ impl LdapAuth {
         })
     }
 
-    /// Checks `username` and `password` against the directory. None: no
-    /// such user, or the wrong password.
-    pub async fn authenticate(
-        &self,
-        username: &str,
-        password: &str,
-    ) -> Result<Option<ProviderIdentity>, LdapError> {
-        if username.is_empty() || password.is_empty() {
-            return Ok(None);
-        }
+    /// The entry `username` designates, found with the service account.
+    pub async fn find_user(&self, username: &str) -> Result<Option<Candidate>, LdapError> {
         let mut ldap = self.service().await?;
         let filter = user_filter(&self.config.user_filter, username);
-        let Some(entry) = self.find(&mut ldap, &filter).await? else {
-            let _ = ldap.unbind().await;
+        let entry = self.find(&mut ldap, &filter).await;
+        let _ = ldap.unbind().await;
+        let Some(entry) = entry? else {
             return Ok(None);
         };
-        let _ = ldap.unbind().await;
-        // A connection of its own for the user's bind.
+        Ok(Some(Candidate {
+            identity: self.identity(&entry)?,
+            dn: entry.dn,
+        }))
+    }
+
+    /// Binds as `candidate` with `password`, on a connection of its own.
+    /// None: the wrong password.
+    pub async fn bind(
+        &self,
+        candidate: Candidate,
+        password: &str,
+    ) -> Result<Option<ProviderIdentity>, LdapError> {
+        if password.is_empty() {
+            return Ok(None);
+        }
         let mut user = self.connect().await?;
         let bound = user
-            .simple_bind(&entry.dn, password)
+            .simple_bind(&candidate.dn, password)
             .await?
             .success()
             .is_ok();
         let _ = user.unbind().await;
-        if !bound {
-            return Ok(None);
-        }
-        self.identity(&entry).map(Some)
+        Ok(bound.then_some(candidate.identity))
     }
 
     /// The entry whose subject attribute is `subject`, for the daily check.

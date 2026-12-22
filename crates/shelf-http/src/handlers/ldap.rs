@@ -15,26 +15,46 @@ use crate::handlers::oidc::{Policy, account, apply_rules};
 use crate::handlers::tokens::reload;
 use crate::ldap::{CheckReport, LdapAuth, PROVIDER};
 use crate::rbac::Rbac;
+use crate::throttle::LoginThrottle;
 
 /// Signs `username` in through the directory. None: unknown, wrong
 /// password, not in the required group, or no account may be created.
+/// The entry found is throttled too, whatever name reached it.
 pub async fn sign_in(
     ldap: &LdapAuth,
     repo: &SeaOrmRepository,
     rbac: &Rbac,
+    throttle: &LoginThrottle,
+    address: &str,
     username: &str,
     password: &str,
 ) -> Result<Option<User>, ApiError> {
-    let identity = match ldap.authenticate(username, password).await {
+    let unavailable = |e: crate::ldap::LdapError| {
+        log::error!("{e}");
+        ApiError::Unavailable("the directory cannot be reached".into())
+    };
+    if username.is_empty() || password.is_empty() {
+        return Ok(None);
+    }
+    let Some(candidate) = ldap.find_user(username).await.map_err(unavailable)? else {
+        return Ok(None);
+    };
+    let subject = candidate.identity.subject.clone();
+    if let Err(wait) = throttle.check_directory(&subject, address) {
+        return Err(ApiError::TooManyRequests(
+            "too many failed sign-in attempts, retry later".into(),
+            wait.as_secs(),
+        ));
+    }
+    let identity = match ldap.bind(candidate, password).await {
         Ok(Some(identity)) => identity,
         Ok(None) => return Ok(None),
         Err(e) => {
-            log::error!("{e}");
-            return Err(ApiError::Unavailable(
-                "the directory cannot be reached".into(),
-            ));
+            throttle.release_directory(&subject, address);
+            return Err(unavailable(e));
         }
     };
+    throttle.record_directory_success(&subject, address);
     let config = ldap.config();
     let policy = Policy {
         provider: PROVIDER,

@@ -66,21 +66,79 @@ struct State {
     known: HashMap<String, Vec<(String, Instant)>>,
 }
 
+/// Whom failures count against: the name typed at sign-in, or the
+/// directory entry it designates, whichever name reached it.
+#[derive(Clone, Copy)]
+enum Who<'a> {
+    Name(&'a str),
+    Directory(&'a str),
+}
+
+impl Who<'_> {
+    fn key(self) -> String {
+        match self {
+            Who::Name(name) => format!("account:{}", normalize(name)),
+            Who::Directory(subject) => format!("directory:{subject}"),
+        }
+    }
+
+    /// The network has no space: the first one ends it.
+    fn pair(self, network: &str) -> String {
+        match self {
+            Who::Name(name) => format!("account-address:{network} {}", normalize(name)),
+            Who::Directory(subject) => format!("directory-address:{network} {subject}"),
+        }
+    }
+
+    /// What one attempt counts against. The address itself only for the
+    /// name: a directory check follows the name's, already counted.
+    fn attempt_keys(self, address: &str) -> Vec<String> {
+        let mut keys = vec![self.key()];
+        for net in networks(address) {
+            keys.push(self.pair(&net));
+            if let Who::Name(_) = self {
+                keys.push(address_key(&net));
+            }
+        }
+        keys
+    }
+}
+
 impl LoginThrottle {
     /// `Err(wait)` when this address may not try this account now.
     /// Otherwise the attempt counts as a failure until `record_success` or
     /// `release`.
     pub fn check(&self, account: &str, address: &str) -> Result<(), Duration> {
-        self.check_at(account, address, Instant::now())
+        self.check_at(Who::Name(account), address, Instant::now())
     }
 
     /// Takes back an attempt that ended neither in success nor in wrong
     /// credentials (an unreachable directory, a database error).
     pub fn release(&self, account: &str, address: &str) {
-        let mut state = self.lock();
-        for key in attempt_keys(account, address) {
-            state.unrecord(&key);
-        }
+        self.release_who(Who::Name(account), address);
+    }
+
+    /// Takes back the attempt, clears the failures of this address on the
+    /// account, and vouches for it should the account come under attack.
+    /// Failures from other addresses stay: signing in does not reopen the
+    /// account to them.
+    pub fn record_success(&self, account: &str, address: &str) {
+        self.succeed(Who::Name(account), address, Instant::now());
+    }
+
+    /// `check` for the directory entry with this subject, once the typed
+    /// name has passed its own: names that reach the same entry (`uid`,
+    /// `mail`…) share its limits.
+    pub fn check_directory(&self, subject: &str, address: &str) -> Result<(), Duration> {
+        self.check_at(Who::Directory(subject), address, Instant::now())
+    }
+
+    pub fn release_directory(&self, subject: &str, address: &str) {
+        self.release_who(Who::Directory(subject), address);
+    }
+
+    pub fn record_directory_success(&self, subject: &str, address: &str) {
+        self.succeed(Who::Directory(subject), address, Instant::now());
     }
 
     /// `Err(wait)` when the address sent too many wrong API tokens lately.
@@ -99,42 +157,42 @@ impl LoginThrottle {
             .record(&[api_token_key(address)], Instant::now(), self.max_keys);
     }
 
-    /// Takes back the attempt, clears the failures of this address on the
-    /// account, and vouches for it should the account come under attack.
-    /// Failures from other addresses stay: signing in does not reopen the
-    /// account to them.
-    pub fn record_success(&self, account: &str, address: &str) {
-        self.record_success_at(account, address, Instant::now());
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn check_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
+    fn check_at(&self, who: Who<'_>, address: &str, now: Instant) -> Result<(), Duration> {
         let mut state = self.lock();
-        Self::allowed(&mut state, account, address, now)?;
-        state.record(&attempt_keys(account, address), now, self.max_keys);
+        Self::allowed(&mut state, who, address, now)?;
+        state.record(&who.attempt_keys(address), now, self.max_keys);
         Ok(())
+    }
+
+    fn release_who(&self, who: Who<'_>, address: &str) {
+        let mut state = self.lock();
+        for key in who.attempt_keys(address) {
+            state.unrecord(&key);
+        }
     }
 
     fn allowed(
         state: &mut State,
-        account: &str,
+        who: Who<'_>,
         address: &str,
         now: Instant,
     ) -> Result<(), Duration> {
         let mut wait = Duration::ZERO;
         let mut failed_here = Duration::ZERO;
         for (i, net) in networks(address).iter().enumerate() {
-            let limit = if i == 0 { PER_ADDRESS } else { PER_NETWORK };
-            let pair = pair_key(account, net);
-            wait = wait
-                .max(state.wait(&address_key(net), limit, now))
-                .max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
+            let pair = who.pair(net);
+            wait = wait.max(state.wait(&pair, PER_ACCOUNT_ADDRESS, now));
+            if let Who::Name(_) = who {
+                let limit = if i == 0 { PER_ADDRESS } else { PER_NETWORK };
+                wait = wait.max(state.wait(&address_key(net), limit, now));
+            }
             failed_here = failed_here.max(state.wait(&pair, 1, now));
         }
-        let account = account_key(account);
+        let account = who.key();
         if !state.is_known(&account, address, now) {
             let hard = state.wait(&account, PER_ACCOUNT_MAX, now);
             let soft = state.wait(&account, PER_ACCOUNT, now).min(failed_here);
@@ -145,27 +203,33 @@ impl LoginThrottle {
 
     #[cfg(test)]
     fn peek_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
-        Self::allowed(&mut self.lock(), account, address, now)
+        Self::allowed(&mut self.lock(), Who::Name(account), address, now)
     }
 
     #[cfg(test)]
     fn record_failure_at(&self, account: &str, address: &str, now: Instant) {
-        self.lock()
-            .record(&attempt_keys(account, address), now, self.max_keys);
+        self.lock().record(
+            &Who::Name(account).attempt_keys(address),
+            now,
+            self.max_keys,
+        );
     }
 
+    #[cfg(test)]
     fn record_success_at(&self, account: &str, address: &str, now: Instant) {
+        self.succeed(Who::Name(account), address, now);
+    }
+
+    fn succeed(&self, who: Who<'_>, address: &str, now: Instant) {
         let mut state = self.lock();
-        let nets = networks(address);
-        state.unrecord(&account_key(account));
-        for net in &nets[1..] {
-            state.unrecord(&pair_key(account, net));
+        let mut keys = who.attempt_keys(address);
+        let exact = who.pair(address);
+        keys.retain(|k| *k != exact);
+        for key in keys {
+            state.unrecord(&key);
         }
-        for net in &nets {
-            state.unrecord(&address_key(net));
-        }
-        state.failures.remove(&pair_key(account, address));
-        state.vouch(account_key(account), address, now, self.max_known_accounts);
+        state.failures.remove(&exact);
+        state.vouch(who.key(), address, now, self.max_known_accounts);
     }
 }
 
@@ -283,15 +347,6 @@ fn normalize(account: &str) -> String {
     account.trim().to_lowercase()
 }
 
-fn account_key(account: &str) -> String {
-    format!("account:{}", normalize(account))
-}
-
-/// The address has no space: the first one ends it.
-fn pair_key(account: &str, address: &str) -> String {
-    format!("account-address:{address} {}", normalize(account))
-}
-
 /// The address, and for an IPv6 /64 the /48 around it, which whoever holds
 /// the /64 often holds too.
 fn networks(address: &str) -> Vec<String> {
@@ -304,16 +359,6 @@ fn networks(address: &str) -> Vec<String> {
         networks.push(format!("{prefix}/48"));
     }
     networks
-}
-
-/// What one sign-in attempt counts against.
-fn attempt_keys(account: &str, address: &str) -> Vec<String> {
-    let mut keys = vec![account_key(account)];
-    for net in networks(address) {
-        keys.push(pair_key(account, &net));
-        keys.push(address_key(&net));
-    }
-    keys
 }
 
 fn api_token_key(address: &str) -> String {
@@ -459,7 +504,10 @@ mod tests {
     fn success_takes_back_the_attempt_on_every_network() {
         let t = LoginThrottle::default();
         let now = Instant::now();
-        assert!(t.check_at("admin", "2001:db8:1:1::/64", now).is_ok());
+        assert!(
+            t.check_at(Who::Name("admin"), "2001:db8:1:1::/64", now)
+                .is_ok()
+        );
         t.record_success_at("admin", "2001:db8:1:1::/64", now);
         assert!(t.lock().failures.is_empty());
     }
@@ -518,12 +566,12 @@ mod tests {
         let t = LoginThrottle::default();
         let now = Instant::now();
         for _ in 0..PER_ACCOUNT_ADDRESS {
-            assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
+            assert!(t.check_at(Who::Name("admin"), "10.0.0.1", now).is_ok());
         }
         // Concurrent attempts: none is decided yet, the limit holds.
-        assert!(t.check_at("admin", "10.0.0.1", now).is_err());
+        assert!(t.check_at(Who::Name("admin"), "10.0.0.1", now).is_err());
         t.release("admin", "10.0.0.1");
-        assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
+        assert!(t.check_at(Who::Name("admin"), "10.0.0.1", now).is_ok());
         t.record_success_at("admin", "10.0.0.1", now);
         assert_eq!(
             t.lock().failures.get("account:admin").map(VecDeque::len),
@@ -542,6 +590,40 @@ mod tests {
             refused_for(Duration::from_millis(1)),
             Err(Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn names_that_reach_one_directory_entry_share_its_limits() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        for i in 0..PER_ACCOUNT_MAX {
+            let address = format!("198.51.100.{i}");
+            assert!(
+                t.check_at(Who::Name(&format!("alice{i}")), &address, now)
+                    .is_ok()
+            );
+            assert!(t.check_at(Who::Directory("s-1"), &address, now).is_ok());
+        }
+        assert!(
+            t.check_at(Who::Name("alice-new"), "203.0.113.1", now)
+                .is_ok()
+        );
+        assert_eq!(
+            t.check_at(Who::Directory("s-1"), "203.0.113.1", now),
+            Err(WINDOW)
+        );
+    }
+
+    #[test]
+    fn a_directory_check_does_not_count_the_address_twice() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        assert!(t.check_at(Who::Name("alice"), "10.0.0.1", now).is_ok());
+        assert!(t.check_at(Who::Directory("s-1"), "10.0.0.1", now).is_ok());
+        assert_eq!(t.lock().failures["address:10.0.0.1"].len(), 1);
+        t.succeed(Who::Directory("s-1"), "10.0.0.1", now);
+        t.succeed(Who::Name("alice"), "10.0.0.1", now);
+        assert!(t.lock().failures.is_empty());
     }
 
     #[test]

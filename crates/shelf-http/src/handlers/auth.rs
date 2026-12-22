@@ -184,8 +184,9 @@ pub async fn login(
     let signed_in = match authenticate(
         &repo,
         &settings,
-        &rbac,
-        ldap.as_ref().map(|l| l.get_ref()),
+        ldap.as_ref().map(|l| (l.get_ref(), rbac.get_ref())),
+        &throttle,
+        &address,
         &username,
         password,
     )
@@ -215,8 +216,9 @@ pub async fn login(
 async fn authenticate(
     repo: &SeaOrmRepository,
     settings: &AuthSettings,
-    rbac: &crate::rbac::Rbac,
-    ldap: Option<&crate::ldap::LdapAuth>,
+    ldap: Option<(&crate::ldap::LdapAuth, &crate::rbac::Rbac)>,
+    throttle: &LoginThrottle,
+    address: &str,
     username: &str,
     password: String,
 ) -> Result<Option<User>, ApiError> {
@@ -224,15 +226,23 @@ async fn authenticate(
 
     // Unknown here, or an account of the directory: the directory decides.
     // Local accounts keep precedence over a namesake in the directory.
-    if let Some(ldap) = ldap
+    if let Some((ldap, rbac)) = ldap
         && user.as_ref().is_none_or(|u| {
             u.external
                 .as_ref()
                 .is_some_and(|e| e.provider == crate::ldap::PROVIDER)
         })
     {
-        let signed_in =
-            crate::handlers::ldap::sign_in(ldap, repo, rbac, username.trim(), &password).await?;
+        let signed_in = crate::handlers::ldap::sign_in(
+            ldap,
+            repo,
+            rbac,
+            throttle,
+            address,
+            username.trim(),
+            &password,
+        )
+        .await?;
         return Ok(signed_in.filter(|u| !u.is_disabled()));
     }
 
