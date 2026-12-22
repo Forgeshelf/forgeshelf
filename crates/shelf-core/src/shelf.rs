@@ -310,7 +310,7 @@ pub async fn shelf_content(
                 format,
                 parser_version: version,
                 sha256: s.asset.sha256.clone(),
-                scope: s.asset.meta_scope(source.id),
+                scope: source.id,
             })
             .collect();
         let states = meta.index_states(&keys).await?;

@@ -1,12 +1,13 @@
 //! Digests read from a release's checksum files are only claimed by its
 //! publisher: `assets.sha256_claimed` tells them from the digests a forge
-//! computes, and the headers parsed for a claimed digest are kept apart per
-//! source (`package_meta.scope`, the source id; empty for a forge's digest).
+//! computes. Which stored digests were claimed is unknown but for GitHub
+//! (always its own) and built packages (computed here): the others count
+//! as claimed until their next synchronization.
 //!
-//! Which stored digests were claimed is unknown but for GitHub (always its
-//! own) and built packages (computed here): the others count as claimed
-//! until their next synchronization. Parsed headers may already mix
-//! sources: they are dropped and parsed again.
+//! A digest says nothing about what another source's URL serves now:
+//! parsed headers are kept per source (`package_meta.scope`, the source
+//! id). The stored ones may already mix sources: they are dropped and
+//! parsed again.
 
 use sea_orm::ConnectionTrait;
 use sea_orm_migration::prelude::*;
@@ -23,7 +24,7 @@ fn package_meta(scoped: bool) -> TableCreateStatement {
         .col(integer("parser_version"))
         .col(string("sha256"));
     if scoped {
-        table.col(string("scope").default(""));
+        table.col(string("scope"));
     }
     table
         .col(string("status"))

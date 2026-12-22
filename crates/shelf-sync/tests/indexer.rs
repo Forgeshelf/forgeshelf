@@ -182,10 +182,11 @@ async fn pending_packages_are_parsed_and_failures_recorded() {
     );
 
     let versions = shelf_formats::parser_versions();
+    let source = &repo.list_sources().await.unwrap()[0];
     let keys: Vec<_> = ['a', 'b', 'c']
         .map(|c| {
             versions
-                .key(PackageFormat::Deb, &c.to_string().repeat(64))
+                .key(PackageFormat::Deb, &c.to_string().repeat(64), source.id)
                 .unwrap()
         })
         .into();

@@ -310,7 +310,7 @@ async fn kept_releases_are_built_once_stored_and_indexed() {
             format: PackageFormat::Deb,
             parser_version: shelf_formats::DEB_PARSER_VERSION,
             sha256: built.sha256.clone(),
-            scope: None,
+            scope: f.source,
         }])
         .await
         .unwrap();
@@ -619,7 +619,7 @@ async fn rpm_and_debian_packages_come_from_one_download() {
             format: PackageFormat::Rpm,
             parser_version: shelf_formats::RPM_PARSER_VERSION,
             sha256: rpm.sha256.clone(),
-            scope: None,
+            scope: f.source,
         }])
         .await
         .unwrap();

@@ -96,7 +96,7 @@ fn row_key(key: &MetaKey) -> RowKey {
         key.format.as_str().to_owned(),
         version_i32(key.parser_version),
         key.sha256.clone(),
-        key.scope.map(|s| s.to_string()).unwrap_or_default(),
+        key.scope.to_string(),
     )
 }
 
@@ -142,7 +142,6 @@ impl PackageMetaRepository for SeaOrmRepository {
             .map(|s| (s.id, s))
             .collect();
         let source_ids: Vec<_> = sources.keys().copied().collect();
-        // Release → its source.
         let mut owners = HashMap::new();
         for chunk in source_ids.chunks(CHUNK) {
             owners.extend(
@@ -183,10 +182,7 @@ impl PackageMetaRepository for SeaOrmRepository {
                 continue;
             };
             let format: PackageFormat = parse_enum(format)?;
-            let Some(key) = versions.key(format, &sha256).map(|key| MetaKey {
-                scope: a.sha256_claimed.then_some(source.id),
-                ..key
-            }) else {
+            let Some(key) = versions.key(format, &sha256, source.id) else {
                 continue;
             };
             if !seen.insert(key.clone()) {

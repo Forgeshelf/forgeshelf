@@ -83,7 +83,7 @@ async fn icons_need_an_indexed_apk_and_are_remembered_when_missing() {
 
     // Indexed, without an icon resource: no icon, and remembered.
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Apk, SHA)
+        .key(PackageFormat::Apk, SHA, source.id)
         .unwrap();
     repo.store_package_meta(
         &key,

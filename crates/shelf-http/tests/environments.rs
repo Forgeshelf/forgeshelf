@@ -88,7 +88,7 @@ async fn add_package(repo: &SeaOrmRepository) {
     )
     .unwrap();
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Deb, &sha)
+        .key(PackageFormat::Deb, &sha, source.id)
         .unwrap();
     repo.store_package_meta(
         &key,

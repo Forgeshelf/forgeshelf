@@ -40,12 +40,9 @@ const NO_ICON: u8 = 0;
 const PNG: u8 = 1;
 const WEBP: u8 = 2;
 
-/// A claimed digest's icon is its source's alone.
-fn key(sha256: &str, scope: Option<uuid::Uuid>) -> String {
-    match scope {
-        Some(scope) => format!("icons/{}/{sha256}-{scope}", &sha256[..2]),
-        None => format!("icons/{}/{sha256}", &sha256[..2]),
-    }
+/// Each source's own: its file was read, not the digest's.
+fn key(sha256: &str, source: uuid::Uuid) -> String {
+    format!("icons/{}/{sha256}-{source}", &sha256[..2])
 }
 
 impl IconCache {
@@ -67,8 +64,7 @@ impl IconCache {
         if asset.format != PackageFormat::Apk {
             return Ok(None);
         }
-        let scope = asset.meta_scope(source.id);
-        let key = key(&asset.sha256, scope);
+        let key = key(&asset.sha256, source.id);
         if self.store.size(&key).await?.is_some() {
             return Ok(decode(self.store.read_all(&key).await?));
         }

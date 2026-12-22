@@ -355,7 +355,7 @@ async fn stored_releases_are_listed_newest_first() {
     let versions = shelf_formats::parser_versions();
     let key = |n: i64| {
         versions
-            .key(PackageFormat::Deb, &n.to_string().repeat(64))
+            .key(PackageFormat::Deb, &n.to_string().repeat(64), id)
             .unwrap()
     };
     repo.store_package_meta(

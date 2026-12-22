@@ -77,7 +77,11 @@ async fn repo_with_packages() -> SeaOrmRepository {
     };
     repo.store_package_meta(
         &versions
-            .key(PackageFormat::Deb, &DEB_SHA.to_string().repeat(64))
+            .key(
+                PackageFormat::Deb,
+                &DEB_SHA.to_string().repeat(64),
+                source.id,
+            )
             .unwrap(),
         ParsedMeta {
             summary: summary.clone(),
@@ -98,7 +102,11 @@ async fn repo_with_packages() -> SeaOrmRepository {
     });
     repo.store_package_meta(
         &versions
-            .key(PackageFormat::Rpm, &RPM_SHA.to_string().repeat(64))
+            .key(
+                PackageFormat::Rpm,
+                &RPM_SHA.to_string().repeat(64),
+                source.id,
+            )
             .unwrap(),
         ParsedMeta {
             summary: PackageSummary {

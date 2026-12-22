@@ -541,7 +541,7 @@ async fn other_sources_are_named_only_to_their_readers() {
             format: PackageFormat::Deb,
             parser_version: 1,
             sha256: sha,
-            scope: None,
+            scope: other,
         },
         ParsedMeta {
             summary: PackageSummary {

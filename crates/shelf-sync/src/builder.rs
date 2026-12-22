@@ -1260,7 +1260,7 @@ impl Builder {
                         format,
                         parser_version,
                         sha256: sha256.clone(),
-                        scope: None,
+                        scope: job.source.id,
                     },
                     meta,
                 )

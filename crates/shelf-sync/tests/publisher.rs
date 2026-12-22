@@ -67,13 +67,13 @@ fn release(tag: &str, sha: char) -> ReleaseData {
     }
 }
 
-async fn index(repo: &SeaOrmRepository, sha: char, version: &str) {
+async fn index(repo: &SeaOrmRepository, src: Uuid, sha: char, version: &str) {
     let control = DebControl::parse(&format!(
         "Package: gh\nVersion: {version}\nArchitecture: amd64\nDescription: GitHub CLI\n"
     ))
     .unwrap();
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Deb, &sha.to_string().repeat(64))
+        .key(PackageFormat::Deb, &sha.to_string().repeat(64), src)
         .unwrap();
     repo.store_package_meta(
         &key,
@@ -127,7 +127,7 @@ async fn channels_are_published_once_complete_and_only_when_changed() {
             .is_none()
     );
 
-    index(&repo, 'a', "1.0").await;
+    index(&repo, src, 'a', "1.0").await;
     assert_eq!(
         publisher
             .publish(&apt, Channel::Stable, Utc::now())
@@ -185,7 +185,7 @@ async fn channels_are_published_once_complete_and_only_when_changed() {
             .id,
         first.id
     );
-    index(&repo, 'b', "2.0").await;
+    index(&repo, src, 'b', "2.0").await;
     assert_eq!(
         publisher
             .publish(&apt, Channel::Stable, Utc::now())
@@ -289,7 +289,7 @@ async fn a_failing_channel_does_not_stop_the_others() {
         .unwrap();
     // An indexed header the publisher cannot read.
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Deb, &"a".repeat(64))
+        .key(PackageFormat::Deb, &"a".repeat(64), src)
         .unwrap();
     repo.store_package_meta(
         &key,
@@ -394,7 +394,7 @@ async fn android_packages_make_an_fdroid_index() {
             icon_size: Some(1234),
         };
         let key = shelf_formats::parser_versions()
-            .key(PackageFormat::Apk, &sha.to_string().repeat(64))
+            .key(PackageFormat::Apk, &sha.to_string().repeat(64), src)
             .unwrap();
         repo.store_package_meta(
             &key,

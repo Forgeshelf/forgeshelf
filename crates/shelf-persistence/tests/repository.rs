@@ -520,7 +520,7 @@ mod package_index {
     #[tokio::test]
     async fn pending_jobs_skip_disabled_sources_unparsed_formats_and_duplicates() {
         let repo = repo().await;
-        source_with(
+        let a = source_with(
             &repo,
             "a",
             true,
@@ -531,8 +531,8 @@ mod package_index {
             ],
         )
         .await;
-        // Same bytes as a-deb in another source: one job only.
-        source_with(
+        // Same bytes as a-deb in another source: its own job.
+        let b = source_with(
             &repo,
             "b",
             true,
@@ -553,13 +553,15 @@ mod package_index {
             .unwrap();
         let mut keys: Vec<String> = jobs.iter().map(|j| j.key.to_string()).collect();
         keys.sort();
-        assert_eq!(
-            keys,
-            [
-                format!("deb/v1/{}", "a".repeat(64)),
-                format!("rpm/v1/{}", "b".repeat(64))
-            ]
-        );
+        assert_eq!(keys, {
+            let mut expected = [
+                format!("deb/v1/{}@{a}", "a".repeat(64)),
+                format!("deb/v1/{}@{b}", "a".repeat(64)),
+                format!("rpm/v1/{}@{a}", "b".repeat(64)),
+            ];
+            expected.sort();
+            expected
+        });
         assert_eq!(
             repo.pending_index_jobs(&versions(), Utc::now(), 1)
                 .await
@@ -569,10 +571,10 @@ mod package_index {
         );
     }
 
-    /// A digest a checksum file claims stands for its own source's file
-    /// only: another source claiming it gets its own header, never the
-    /// one parsed from the other's URL, and its copy is never picked over
-    /// a digest the forge computed.
+    /// A digest stands for its own source's file only: another source
+    /// with it gets its own header, never the one parsed from the other's
+    /// URL, and a claimed copy is never picked over a digest the forge
+    /// computed.
     #[tokio::test]
     async fn claimed_digests_never_mix_sources() {
         let repo = repo().await;
@@ -589,10 +591,10 @@ mod package_index {
             .unwrap();
         let mut scopes: Vec<_> = jobs.iter().map(|j| j.key.scope).collect();
         scopes.sort();
-        let mut expected = vec![Some(victim), Some(attacker)];
+        let mut expected = vec![victim, attacker];
         expected.sort();
         assert_eq!(scopes, expected, "one header per source");
-        let attacker_job = jobs.iter().find(|j| j.key.scope == Some(attacker)).unwrap();
+        let attacker_job = jobs.iter().find(|j| j.key.scope == attacker).unwrap();
         assert_eq!(attacker_job.repo, "attacker");
         assert!(attacker_job.download_url.ends_with("/attacker-deb"));
         repo.store_package_meta(&attacker_job.key, parsed("evil"))
@@ -600,7 +602,7 @@ mod package_index {
             .unwrap();
         let victim_key = jobs
             .iter()
-            .find(|j| j.key.scope == Some(victim))
+            .find(|j| j.key.scope == victim)
             .unwrap()
             .key
             .clone();
@@ -813,7 +815,9 @@ mod package_index {
             IndexState::Indexed(_)
         ));
         assert_eq!(
-            repo.index_states(&[versions().key(PackageFormat::Rpm, "x").unwrap()])
+            repo.index_states(&[versions()
+                .key(PackageFormat::Rpm, "x", Uuid::nil())
+                .unwrap()])
                 .await
                 .unwrap(),
             [IndexState::Pending]
@@ -973,7 +977,7 @@ mod shelves {
             };
             let releases = vec![release("v2-rc", true, 1), release("v1", false, 5)];
             for r in &releases {
-                shas.push(r.assets[0].sha256.clone());
+                shas.push((r.assets[0].sha256.clone(), source.id));
             }
             repo.sync_releases(source.id, releases).await.unwrap();
         }
@@ -997,8 +1001,8 @@ mod shelves {
         let stable = content(Channel::Stable).await;
         assert_eq!((stable.packages.len(), stable.pending), (0, 1));
 
-        for sha in &shas[..2] {
-            let key = versions.key(PackageFormat::Deb, sha).unwrap();
+        for (sha, source) in &shas[..2] {
+            let key = versions.key(PackageFormat::Deb, sha, *source).unwrap();
             let meta = ParsedMeta {
                 summary: PackageSummary {
                     name: "both".into(),

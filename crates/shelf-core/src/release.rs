@@ -85,14 +85,6 @@ pub struct Asset {
     pub format: PackageFormat,
 }
 
-impl Asset {
-    /// The scope of the header parsed for this asset of `source_id`: a
-    /// claimed digest only stands for its own source's file.
-    pub fn meta_scope(&self, source_id: Uuid) -> Option<Uuid> {
-        self.sha256_claimed.then_some(source_id)
-    }
-}
-
 /// Where a package file comes from: its name and source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetOrigin {

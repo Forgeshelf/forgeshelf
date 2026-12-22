@@ -82,7 +82,7 @@ async fn shelves_list_their_sources_and_channel_contents() {
     .await
     .unwrap();
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Deb, &"a".repeat(64))
+        .key(PackageFormat::Deb, &"a".repeat(64), source.id)
         .unwrap();
     repo.store_package_meta(
         &key,
