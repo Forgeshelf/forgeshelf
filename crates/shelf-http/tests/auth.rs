@@ -530,13 +530,16 @@ async fn local_accounts_go_first_and_an_unreachable_directory_says_so() {
             .status(),
         401
     );
-    // Unknown here: the directory decides, and it is down.
-    assert_eq!(
-        test::call_service(&app, login("bob", "secret"))
-            .await
-            .status(),
-        503
-    );
+    // Unknown here: the directory decides, and it is down. That is no
+    // failed attempt: retrying is never throttled for it.
+    for _ in 0..=shelf_http::throttle::PER_ACCOUNT_ADDRESS {
+        assert_eq!(
+            test::call_service(&app, login("bob", "secret"))
+                .await
+                .status(),
+            503
+        );
+    }
     // An empty password never reaches it.
     assert_eq!(
         test::call_service(&app, login("bob", "")).await.status(),

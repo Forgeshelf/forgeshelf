@@ -56,12 +56,23 @@ struct State {
 
 impl LoginThrottle {
     /// `Err(wait)` when this address may not try this account now.
+    /// Otherwise the attempt counts as a failure until `record_success` or
+    /// `release`.
     pub fn check(&self, account: &str, address: &str) -> Result<(), Duration> {
         self.check_at(account, address, Instant::now())
     }
 
-    pub fn record_failure(&self, account: &str, address: &str) {
-        self.record_failure_at(account, address, Instant::now());
+    /// Takes back an attempt that ended neither in success nor in wrong
+    /// credentials (an unreachable directory, a database error).
+    pub fn release(&self, account: &str, address: &str) {
+        let mut state = self.lock();
+        for key in [
+            account_key(account),
+            pair_key(account, address),
+            address_key(address),
+        ] {
+            state.unrecord(&key);
+        }
     }
 
     /// `Err(wait)` when the address sent too many wrong API tokens lately.
@@ -80,7 +91,8 @@ impl LoginThrottle {
             .record(&[api_token_key(address)], Instant::now(), self.max_keys);
     }
 
-    /// Clears the failures of this address on the account, and vouches for
+    /// Takes back the attempt, clears the failures of this address on the
+    /// account, and vouches for
     /// it should the account come under attack. Failures from other
     /// addresses stay: signing in does not reopen the account to them.
     pub fn record_success(&self, account: &str, address: &str) {
@@ -93,6 +105,25 @@ impl LoginThrottle {
 
     fn check_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
         let mut state = self.lock();
+        Self::allowed(&mut state, account, address, now)?;
+        state.record(
+            &[
+                account_key(account),
+                pair_key(account, address),
+                address_key(address),
+            ],
+            now,
+            self.max_keys,
+        );
+        Ok(())
+    }
+
+    fn allowed(
+        state: &mut State,
+        account: &str,
+        address: &str,
+        now: Instant,
+    ) -> Result<(), Duration> {
         let pair = pair_key(account, address);
         let mut wait = state
             .wait(&address_key(address), PER_ADDRESS, now)
@@ -112,6 +143,12 @@ impl LoginThrottle {
         refused_for(wait)
     }
 
+    #[cfg(test)]
+    fn peek_at(&self, account: &str, address: &str, now: Instant) -> Result<(), Duration> {
+        Self::allowed(&mut self.lock(), account, address, now)
+    }
+
+    #[cfg(test)]
     fn record_failure_at(&self, account: &str, address: &str, now: Instant) {
         self.lock().record(
             &[
@@ -127,6 +164,8 @@ impl LoginThrottle {
     fn record_success_at(&self, account: &str, address: &str, now: Instant) {
         let mut state = self.lock();
         let pair = pair_key(account, address);
+        state.unrecord(&account_key(account));
+        state.unrecord(&address_key(address));
         state.failures.remove(&pair);
         if state.known.len() >= MAX_KNOWN && !state.known.contains_key(&pair) {
             state
@@ -147,6 +186,15 @@ impl LoginThrottle {
 }
 
 impl State {
+    fn unrecord(&mut self, key: &str) {
+        if let Some(times) = self.failures.get_mut(key) {
+            times.pop_back();
+            if times.is_empty() {
+                self.failures.remove(key);
+            }
+        }
+    }
+
     /// How long until `key` drops below `limit` failures; zero if it is.
     fn wait(&mut self, key: &str, limit: usize, now: Instant) -> Duration {
         let Some(times) = self.failures.get_mut(key) else {
@@ -204,7 +252,8 @@ fn refused_for(wait: Duration) -> Result<(), Duration> {
     if wait.is_zero() {
         Ok(())
     } else {
-        Err(wait.max(Duration::from_secs(1)))
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        Err(Duration::from_secs(secs.max(1)))
     }
 }
 
@@ -242,7 +291,7 @@ mod tests {
     fn fail_from_many(t: &LoginThrottle, account: &str, count: usize, now: Instant) {
         for i in 0..count {
             let address = format!("198.51.{}.{}", i / 250, i % 250);
-            assert!(t.check_at(account, &address, now).is_ok(), "attempt {i}");
+            assert!(t.peek_at(account, &address, now).is_ok(), "attempt {i}");
             t.record_failure_at(account, &address, now);
         }
     }
@@ -252,17 +301,14 @@ mod tests {
         let t = LoginThrottle::default();
         let start = Instant::now();
         for i in 0..PER_ACCOUNT_ADDRESS {
-            assert!(
-                t.check_at("admin", "10.0.0.1", start).is_ok(),
-                "attempt {i}"
-            );
+            assert!(t.peek_at("admin", "10.0.0.1", start).is_ok(), "attempt {i}");
             t.record_failure_at("admin", "10.0.0.1", start);
         }
-        let wait = t.check_at("ADMIN ", "10.0.0.1", start).unwrap_err();
+        let wait = t.peek_at("ADMIN ", "10.0.0.1", start).unwrap_err();
         assert_eq!(wait, WINDOW);
         // Another account from the same address is still allowed.
-        assert!(t.check_at("alice", "10.0.0.1", start).is_ok());
-        assert!(t.check_at("admin", "10.0.0.1", start + WINDOW).is_ok());
+        assert!(t.peek_at("alice", "10.0.0.1", start).is_ok());
+        assert!(t.peek_at("admin", "10.0.0.1", start + WINDOW).is_ok());
     }
 
     #[test]
@@ -272,11 +318,11 @@ mod tests {
         for _ in 0..PER_ACCOUNT_ADDRESS {
             t.record_failure_at("admin", "10.0.0.1", now);
         }
-        assert!(t.check_at("admin", "10.0.0.2", now).is_ok());
+        assert!(t.peek_at("admin", "10.0.0.2", now).is_ok());
         t.record_failure_at("admin", "10.0.0.2", now);
         // The account is past PER_ACCOUNT: one failure is enough.
-        assert!(t.check_at("admin", "10.0.0.2", now).is_err());
-        assert!(t.check_at("admin", "10.0.0.3", now).is_ok());
+        assert!(t.peek_at("admin", "10.0.0.2", now).is_err());
+        assert!(t.peek_at("admin", "10.0.0.3", now).is_ok());
     }
 
     #[test]
@@ -285,11 +331,11 @@ mod tests {
         let now = Instant::now();
         t.record_success_at("admin", "10.0.0.1", now);
         fail_from_many(&t, "admin", PER_ACCOUNT_MAX, now);
-        assert_eq!(t.check_at("admin", "10.0.0.2", now), Err(WINDOW));
-        assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
-        assert!(t.check_at("admin", "10.0.0.2", now + WINDOW).is_ok());
+        assert_eq!(t.peek_at("admin", "10.0.0.2", now), Err(WINDOW));
+        assert!(t.peek_at("admin", "10.0.0.1", now).is_ok());
+        assert!(t.peek_at("admin", "10.0.0.2", now + WINDOW).is_ok());
         // Other accounts are unaffected.
-        assert!(t.check_at("alice", "10.0.0.2", now).is_ok());
+        assert!(t.peek_at("alice", "10.0.0.2", now).is_ok());
     }
 
     #[test]
@@ -299,7 +345,7 @@ mod tests {
         t.record_success_at("admin", "10.0.0.1", start);
         let later = start + KNOWN_ADDRESS_TTL;
         fail_from_many(&t, "admin", PER_ACCOUNT_MAX, later);
-        assert!(t.check_at("admin", "10.0.0.1", later).is_err());
+        assert!(t.peek_at("admin", "10.0.0.1", later).is_err());
     }
 
     #[test]
@@ -310,7 +356,7 @@ mod tests {
         for _ in 0..PER_ACCOUNT_ADDRESS {
             t.record_failure_at("admin", "10.0.0.1", now);
         }
-        assert!(t.check_at("admin", "10.0.0.1", now).is_err());
+        assert!(t.peek_at("admin", "10.0.0.1", now).is_err());
     }
 
     #[test]
@@ -320,8 +366,8 @@ mod tests {
         for i in 0..PER_ADDRESS {
             t.record_failure_at(&format!("user{i}"), "10.0.0.1", now);
         }
-        assert!(t.check_at("someone", "10.0.0.1", now).is_err());
-        assert!(t.check_at("someone", "10.0.0.2", now).is_ok());
+        assert!(t.peek_at("someone", "10.0.0.1", now).is_err());
+        assert!(t.peek_at("someone", "10.0.0.2", now).is_ok());
     }
 
     #[test]
@@ -333,8 +379,8 @@ mod tests {
             t.record_failure_at("admin", "10.0.0.2", now);
         }
         t.record_success_at("admin", "10.0.0.1", now);
-        assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
-        assert!(t.check_at("admin", "10.0.0.2", now).is_err());
+        assert!(t.peek_at("admin", "10.0.0.1", now).is_ok());
+        assert!(t.peek_at("admin", "10.0.0.2", now).is_err());
     }
 
     #[test]
@@ -355,10 +401,41 @@ mod tests {
             );
             assert!(t.lock().failures.len() <= 30);
         }
-        assert_eq!(t.check_at("admin", "10.0.0.1", now), Err(WINDOW));
+        assert_eq!(t.peek_at("admin", "10.0.0.1", now), Err(WINDOW));
         assert_eq!(
             t.lock().failures.get("account:admin").map(VecDeque::len),
             Some(PER_ACCOUNT_ADDRESS)
+        );
+    }
+
+    #[test]
+    fn an_attempt_counts_until_it_succeeds_or_is_released() {
+        let t = LoginThrottle::default();
+        let now = Instant::now();
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
+        }
+        // Concurrent attempts: none is decided yet, the limit holds.
+        assert!(t.check_at("admin", "10.0.0.1", now).is_err());
+        t.release("admin", "10.0.0.1");
+        assert!(t.check_at("admin", "10.0.0.1", now).is_ok());
+        t.record_success_at("admin", "10.0.0.1", now);
+        assert_eq!(
+            t.lock().failures.get("account:admin").map(VecDeque::len),
+            Some(PER_ACCOUNT_ADDRESS - 1)
+        );
+        assert!(t.peek_at("admin", "10.0.0.1", now).is_ok());
+    }
+
+    #[test]
+    fn retry_after_is_rounded_up() {
+        assert_eq!(
+            refused_for(Duration::from_millis(1500)),
+            Err(Duration::from_secs(2))
+        );
+        assert_eq!(
+            refused_for(Duration::from_millis(1)),
+            Err(Duration::from_secs(1))
         );
     }
 
@@ -372,12 +449,12 @@ mod tests {
         assert!(t.check_api_token("10.0.0.1").is_err());
         assert!(t.check_api_token("10.0.0.2").is_ok());
         // Neither accounts nor sign-in from that address are locked.
-        assert!(t.check("admin", "10.0.0.1").is_ok());
+        assert!(t.peek_at("admin", "10.0.0.1", Instant::now()).is_ok());
         // And sign-in failures do not block tokens from their address.
         for i in 0..PER_ADDRESS {
-            t.record_failure(&format!("user{i}"), "10.0.0.3");
+            t.record_failure_at(&format!("user{i}"), "10.0.0.3", Instant::now());
         }
-        assert!(t.check("someone", "10.0.0.3").is_err());
+        assert!(t.peek_at("someone", "10.0.0.3", Instant::now()).is_err());
         assert!(t.check_api_token("10.0.0.3").is_ok());
     }
 }

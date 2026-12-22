@@ -161,17 +161,58 @@ pub async fn login(
 ) -> Result<HttpResponse, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
     let address = client_address(&req, settings.trust_proxy);
+    // Counts as a failure until it succeeds: concurrent attempts cannot all
+    // slip under the limit while their passwords are being checked.
     if let Err(wait) = throttle.check(&username, &address) {
         return Err(ApiError::TooManyRequests(
             "too many failed sign-in attempts, retry later".into(),
             wait.as_secs(),
         ));
     }
+    let signed_in = match authenticate(
+        &repo,
+        &settings,
+        &rbac,
+        ldap.as_ref().map(|l| l.get_ref()),
+        &username,
+        password,
+    )
+    .await
+    {
+        Ok(signed_in) => signed_in,
+        Err(e) => {
+            throttle.release(&username, &address);
+            return Err(e);
+        }
+    };
+    let Some(user) = signed_in else {
+        return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+    };
+    throttle.record_success(&username, &address);
+    let (token, expires_at) = settings.issue_for(&user)?;
+    Ok(HttpResponse::Ok()
+        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
+        .json(LoginResponse {
+            expires_at,
+            user: user_view(&repo, &settings, &user).await?,
+        }))
+}
+
+/// The account `username` and `password` open, `None` for wrong
+/// credentials.
+async fn authenticate(
+    repo: &SeaOrmRepository,
+    settings: &AuthSettings,
+    rbac: &crate::rbac::Rbac,
+    ldap: Option<&crate::ldap::LdapAuth>,
+    username: &str,
+    password: String,
+) -> Result<Option<User>, ApiError> {
     let user = repo.find_user_by_username(username.trim()).await?;
 
     // Unknown here, or an account of the directory: the directory decides.
     // Local accounts keep precedence over a namesake in the directory.
-    if let Some(ldap) = &ldap
+    if let Some(ldap) = ldap
         && user.as_ref().is_none_or(|u| {
             u.external
                 .as_ref()
@@ -179,19 +220,8 @@ pub async fn login(
         })
     {
         let signed_in =
-            crate::handlers::ldap::sign_in(ldap, &repo, &rbac, username.trim(), &password).await?;
-        let Some(user) = signed_in.filter(|u| !u.is_disabled()) else {
-            throttle.record_failure(&username, &address);
-            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
-        };
-        throttle.record_success(&username, &address);
-        let (token, expires_at) = settings.issue_for(&user)?;
-        return Ok(HttpResponse::Ok()
-            .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
-            .json(LoginResponse {
-                expires_at,
-                user: user_view(&repo, &settings, &user).await?,
-            }));
+            crate::handlers::ldap::sign_in(ldap, repo, rbac, username.trim(), &password).await?;
+        return Ok(signed_in.filter(|u| !u.is_disabled()));
     }
 
     // Hash on blocking threads: argon2 takes tens of milliseconds by design.
@@ -205,29 +235,13 @@ pub async fn login(
         .await
         .map_err(|e| ApiError::Internal(format!("password check: {e}")))?;
 
-    let user = match user {
-        // FORGESHELF_LOCAL_LOGIN=admins: the same answer as a wrong password.
-        Some(user)
-            if valid
-                && user.has_password()
-                && !user.is_disabled()
-                && (user.is_admin() || !settings.local_login_admins_only) =>
-        {
-            user
-        }
-        _ => {
-            throttle.record_failure(&username, &address);
-            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
-        }
-    };
-    throttle.record_success(&username, &address);
-    let (token, expires_at) = settings.issue_for(&user)?;
-    Ok(HttpResponse::Ok()
-        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
-        .json(LoginResponse {
-            expires_at,
-            user: user_view(&repo, &settings, &user).await?,
-        }))
+    // FORGESHELF_LOCAL_LOGIN=admins: the same answer as a wrong password.
+    Ok(user.filter(|user| {
+        valid
+            && user.has_password()
+            && !user.is_disabled()
+            && (user.is_admin() || !settings.local_login_admins_only)
+    }))
 }
 
 /// `POST /api/v1/auth/logout`: 204, the session cookie is cleared.
