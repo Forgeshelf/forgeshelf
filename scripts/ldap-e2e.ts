@@ -182,12 +182,18 @@ try {
     check(attempt.status === 401, `carol wrong password ${i}: ${attempt.status}`);
   }
   check((await signIn('carol@example.org', CAROL_PASSWORD)).status === 429, 'the email is not throttled by its own failures');
-  // The uid has no failures of its own: only the entry can refuse it.
-  check((await signIn('carol', CAROL_PASSWORD)).status === 429, 'entry not throttled under the uid');
+  // The uid has no failures of its own: only the entry can refuse it. Its
+  // refusals cost the address, not the uid, which an unlock must find
+  // free again.
+  for (let i = 0; i < 6; i++) {
+    const attempt = await signIn('carol', i === 0 ? CAROL_PASSWORD : 'wrong password');
+    check(attempt.status === 429, `entry not throttled under the uid (${i}): ${attempt.status}`);
+  }
   const users: any[] = await api(root.cookie, 'GET', '/api/v1/users');
   const carolId = users.find((u) => u.username === 'carol').id;
   await api(root.cookie, 'POST', `/api/v1/users/${carolId}/unlock`);
   check((await signIn('carol@example.org', CAROL_PASSWORD)).status === 200, 'email still locked after unlock');
+  check((await signIn('carol', CAROL_PASSWORD)).status === 200, 'uid still locked after unlock');
 
   log('bob leaves the directory: the check disables him');
   await lldap('mutation { deleteUser(userId: "bob") { ok } }');
