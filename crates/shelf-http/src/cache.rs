@@ -63,8 +63,13 @@ pub enum CacheError {
     Build(String),
     #[error("the forge announces {announced} bytes, {expected} expected")]
     Size { announced: u64, expected: u64 },
+    /// The forge's answer, for a download another request started.
     #[error("download: {0}")]
     Open(String),
+    /// Ours (the store, the spool), for a download another request
+    /// started: never shown to clients.
+    #[error("download: {0}")]
+    Internal(String),
 }
 
 /// How far a download got.
@@ -130,7 +135,8 @@ fn forget(map: &InflightMap, key: &InflightKey, inflight: &Arc<Inflight>) {
 enum OpenFailure {
     NotFound,
     Size { announced: u64, expected: u64 },
-    Other(String),
+    Forge(String),
+    Internal(String),
 }
 
 impl From<CacheError> for OpenFailure {
@@ -144,7 +150,8 @@ impl From<CacheError> for OpenFailure {
                 announced,
                 expected,
             },
-            other => Self::Other(other.to_string()),
+            CacheError::Forge(e) => Self::Forge(e.to_string()),
+            other => Self::Internal(other.to_string()),
         }
     }
 }
@@ -160,7 +167,8 @@ impl From<OpenFailure> for CacheError {
                 announced,
                 expected,
             },
-            OpenFailure::Other(reason) => Self::Open(reason),
+            OpenFailure::Forge(reason) => Self::Open(reason),
+            OpenFailure::Internal(reason) => Self::Internal(reason),
         }
     }
 }

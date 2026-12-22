@@ -617,6 +617,47 @@ async fn young_blobs_are_not_swept() {
     assert_eq!(old.unwrap(), 1);
 }
 
+/// A download that cannot start fails every request waiting for it, with
+/// the forge's reason.
+#[actix_web::test]
+async fn every_request_waiting_on_a_failed_download_fails() {
+    for (served, size) in [(None, 25_000), (Some(package()[..20_000].to_vec()), 25_000)] {
+        let digest = sha(&package());
+        let repo = repo_with(&digest).await;
+        let forge = Arc::new(common::FileForge::default());
+        if let Some(bytes) = served {
+            forge.serve(URL, bytes);
+        }
+        forge
+            .open_delay
+            .lock()
+            .unwrap()
+            .insert(URL.into(), Duration::from_millis(100));
+        let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+        let asset = stored(&repo, &digest).await;
+        assert_eq!(asset.size, size);
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let (cache, asset) = (cache.clone(), asset.clone());
+                tokio::spawn(async move { cache.serve(&origin(), &asset).await.err() })
+            })
+            .collect();
+        for waiter in waiters {
+            let err = waiter.await.unwrap().expect("an error");
+            assert!(
+                matches!(
+                    err,
+                    shelf_http::cache::CacheError::Forge(shelf_forge::ForgeError::NotFound)
+                        | shelf_http::cache::CacheError::Size { .. }
+                ),
+                "{err}"
+            );
+        }
+        assert_eq!(forge.downloads(), 1);
+        assert_eq!(cache.downloads_in_flight(), 0);
+    }
+}
+
 #[actix_web::test]
 async fn a_download_of_another_size_is_refused_before_any_byte() {
     let digest = sha(&package());
