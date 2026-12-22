@@ -41,7 +41,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_GITHUB_LOGIN_REQUIRED_GROUP` | *(unset)* | Only members of this organization (`acme`) or team (`acme/ops`) may sign in |
 | `FORGESHELF_GITHUB_LOGIN_URL`, `_API_URL` | `https://github.com`, `https://api.github.com` | For GitHub Enterprise Server |
 | `FORGESHELF_LDAP_URL`, `_BIND_DN`, `_BIND_PASSWORD`, `_USER_BASE` | *(unset)* | Sign-in against an LDAP directory, all four or none: `ldaps://host:636`, or `ldap://host:389` with StartTLS; a service account that searches users under the base. Directory accounts use the password form; a local account with the same name goes first |
-| `FORGESHELF_LDAP_USER_FILTER` | `(&(objectClass=person)(uid={username}))` | How users are found; `{username}` is escaped |
+| `FORGESHELF_LDAP_USER_FILTER` | `(&(objectClass=person)(uid={username}))` | How users are found; `{username}` is escaped. Match only attributes users cannot change themselves (`uid`, `sAMAccountName`, not a self-service `mail` or `cn`): a name matching another entry would count its failures there |
 | `FORGESHELF_LDAP_SUBJECT_ATTRIBUTE`, `_USERNAME_ATTRIBUTE`, `_NAME_ATTRIBUTE`, `_EMAIL_ATTRIBUTE`, `_GROUP_ATTRIBUTE` | `entryUUID`, `uid`, `cn`, `mail`, `memberOf` | Attributes read; the subject must never change (`objectGUID` with Active Directory; binary values are kept in hexadecimal) |
 | `FORGESHELF_LDAP_NAME` | `LDAP` | Name of the directory on the sign-in page |
 | `FORGESHELF_LDAP_AUTO_CREATE`, `_REQUIRED_GROUP` | off, *(unset)* | Create an account at first sign-in; only members of this group (its `cn` or full DN). A daily check disables accounts gone from the directory or out of the group |
