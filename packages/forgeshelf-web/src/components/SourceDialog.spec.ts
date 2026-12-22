@@ -15,9 +15,9 @@ const InlineDialog = defineComponent({
   setup: (_, { slots }) => () => h('div', slots.default?.()),
 });
 
-function mountDialog(source: Source | null = null, catalog = false) {
+function mountDialog(source: Source | null = null, catalog = false, lockRepository = false) {
   return mount(SourceDialog, {
-    props: { modelValue: true, source, error: null, saving: false, catalog },
+    props: { modelValue: true, source, error: null, saving: false, catalog, lockRepository },
     global: { plugins: [createVuetify(), i18n], stubs: { VDialog: InlineDialog } },
   });
 }
@@ -158,6 +158,42 @@ describe('SourceDialog', () => {
       pollIntervalSecs: 1800,
       enabled: false,
     });
+  });
+
+  it('keeps the repository of a source the caller may not point elsewhere', async () => {
+    const wrapper = mountDialog(
+      {
+        id: 's1',
+        forgeId: 'f',
+        owner: 'neovim',
+        repo: 'neovim',
+        enabled: true,
+        formats: ['deb'],
+        architectures: [],
+        includePattern: null,
+        excludePattern: null,
+        keepReleases: 10,
+        includePrereleases: false,
+        pollIntervalSecs: 3600,
+        lastPolledAt: null,
+        lastError: null,
+        createdAt: '',
+        updatedAt: '',
+      },
+      false,
+      true
+    );
+    const input = wrapper.get('[data-test="repository"] input').element as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(wrapper.text()).toContain('Only instance maintainers point a source at another repository.');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ owner: 'neovim', repo: 'neovim' });
+  });
+
+  it('lets a new source be typed even when existing ones are locked', () => {
+    const wrapper = mountDialog(null, false, true);
+    const input = wrapper.get('[data-test="repository"] input').element as HTMLInputElement;
+    expect(input.disabled).toBe(false);
   });
 
   it('picks the forge of a pasted URL and refuses a host no forge serves', async () => {

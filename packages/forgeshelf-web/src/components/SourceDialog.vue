@@ -25,6 +25,8 @@ const props = defineProps<{
   catalog?: boolean;
   /** The entries offered; the bundled catalog by default. */
   entries?: CatalogEntry[];
+  /** Editing: the caller may not point the source at another repository. */
+  lockRepository?: boolean;
 }>();
 const open = defineModel<boolean>({ required: true });
 /** The source to create or save, and the catalog recipe to set on it once created. */
@@ -139,6 +141,8 @@ function reset() {
   chosenId.value = null;
 }
 watch(open, (isOpen) => isOpen && reset(), { immediate: true });
+
+const repositoryLocked = computed(() => !!props.source && !!props.lockRepository);
 
 const parsedInput = computed(() => parseRepository(repository.value));
 /** A pasted URL picks its forge; a host no forge serves is refused. */
@@ -314,8 +318,9 @@ function submit() {
           <v-text-field
             v-model="repository"
             :label="t('sources.repository', { host: forgeHostName })"
-            :hint="t('sources.repositoryHint', { host: forgeHostName })"
+            :hint="repositoryLocked ? t('sources.repositoryLocked') : t('sources.repositoryHint', { host: forgeHostName })"
             persistent-hint
+            :disabled="repositoryLocked"
             placeholder="owner/repo"
             :prepend-inner-icon="forgeIcon(currentForge?.kind)"
             variant="outlined"

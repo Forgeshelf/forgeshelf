@@ -70,6 +70,7 @@
     "repository": "Repository on {host}",
     "repositoryHint": "owner/repo, or https://{host}/owner/repo",
     "repositoryInvalid": "Expected owner/repo or https://{host}/owner/repo",
+    "repositoryLocked": "Only instance maintainers point a source at another repository.",
     "formats": "Package formats",
     "architectures": "Architectures",
     "architecturesHint": "Empty: every architecture",

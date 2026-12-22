@@ -191,11 +191,14 @@ pub async fn get(
     Ok(web::Json(source.into()))
 }
 
-/// `PUT /api/v1/sources/{id}`: replace every editable field.
+/// `PUT /api/v1/sources/{id}`: replace every editable field. Pointing the
+/// source at another repository takes what creating one takes, and the
+/// right to write its recipe when it has one.
 pub async fn update(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    recipes: Option<web::Data<crate::handlers::recipes::RecipeAccess>>,
     id: web::Path<Uuid>,
     body: web::Json<SourceRequest>,
 ) -> Result<web::Json<SourceView>, ApiError> {
@@ -203,6 +206,24 @@ pub async fn update(
     auth.require(&rbac, &scope(id), GrantLevel::Maintain)
         .await?;
     let input = body.into_inner().into_input()?;
+    let existing = repo.find_source(id).await?.ok_or_else(not_found)?;
+    if (existing.owner.as_str(), existing.repo.as_str())
+        != (input.owner.as_str(), input.repo.as_str())
+    {
+        auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
+            .await?;
+        if repo.find_recipe(id).await?.is_some() {
+            crate::handlers::recipes::require_writer(&auth, &rbac, recipes, id).await?;
+        }
+        log::info!(
+            "source {id} moved from {}/{} to {}/{} by {}",
+            existing.owner,
+            existing.repo,
+            input.owner,
+            input.repo,
+            auth.actor()
+        );
+    }
     let source = repo.update_source(id, input).await.map_err(|e| match e {
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),

@@ -70,6 +70,7 @@
     "repository": "Dépôt sur {host}",
     "repositoryHint": "owner/repo, ou https://{host}/owner/repo",
     "repositoryInvalid": "Attendu : owner/repo ou https://{host}/owner/repo",
+    "repositoryLocked": "Seuls les mainteneurs de l'instance changent le dépôt d'une source.",
     "formats": "Formats de paquets",
     "architectures": "Architectures",
     "architecturesHint": "Vide : toutes les architectures",

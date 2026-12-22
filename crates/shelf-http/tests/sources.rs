@@ -227,6 +227,85 @@ async fn permissions_follow_grants() {
 }
 
 #[actix_web::test]
+async fn only_those_who_may_create_a_source_point_it_elsewhere() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let source_maintainer = common::create_user(&repo, "scoped", Role::User).await;
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    grant(&repo, maintainer.id, Object::Instance, GrantLevel::Maintain).await;
+    let admin_token = common::token(&admin);
+    let resp = test::call_service(
+        &common::app(repo.clone()).await,
+        req(
+            Method::POST,
+            "/api/v1/sources",
+            Some(&admin_token),
+            Some(neovim()),
+        ),
+    )
+    .await;
+    let id: Uuid = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    grant(
+        &repo,
+        source_maintainer.id,
+        Object::Source(id),
+        GrantLevel::Maintain,
+    )
+    .await;
+    let app = common::app(repo).await;
+    let uri = format!("/api/v1/sources/{id}");
+    let put = |user: &shelf_core::user::User, body: Value| {
+        let token = common::token(user);
+        let app = &app;
+        let uri = uri.clone();
+        async move {
+            test::call_service(app, req(Method::PUT, &uri, Some(&token), Some(body)))
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    let elsewhere = |owner: &str| {
+        let mut body = neovim();
+        body["owner"] = json!(owner);
+        body
+    };
+
+    let mut rules = neovim();
+    rules["keepReleases"] = json!(2);
+    assert_eq!(put(&source_maintainer, rules).await, 200);
+    assert_eq!(put(&source_maintainer, elsewhere("acme")).await, 403);
+    assert_eq!(put(&maintainer, elsewhere("acme")).await, 200);
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("{uri}/recipe"))
+            .insert_header(("authorization", format!("Bearer {admin_token}")))
+            .set_json(json!({
+                "packageName": "tool",
+                "description": "A tool",
+                "license": "MIT",
+                "assets": [{ "pattern": "linux_amd64\\.tar\\.gz$", "architecture": "amd64" }],
+            }))
+            .to_request(),
+    )
+    .await;
+    assert!(resp.status().is_success(), "{}", resp.status());
+    // FORGESHELF_RECIPES=admins: the recipe would package another binary.
+    assert_eq!(put(&maintainer, elsewhere("other")).await, 403);
+    assert_eq!(put(&admin, elsewhere("other")).await, 200);
+
+    let source = test::call_service(&app, req(Method::GET, &uri, Some(&admin_token), None)).await;
+    let source: Value = test::read_body_json(source).await;
+    assert_eq!(source["owner"], "other");
+}
+
+#[actix_web::test]
 async fn polls_are_queued_on_creation_and_on_demand() {
     let repo = common::repo().await;
     let admin = common::create_user(&repo, "admin", Role::Admin).await;

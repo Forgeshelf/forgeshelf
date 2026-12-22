@@ -441,7 +441,14 @@ function rules(s: Source): { label: string; value: string }[] {
       </v-expansion-panel>
     </v-expansion-panels>
 
-    <SourceDialog v-model="dialog" :source="source" :error="saveError" :saving="saving" @submit="save" />
+    <SourceDialog
+      v-model="dialog"
+      :source="source"
+      :error="saveError"
+      :saving="saving"
+      :lock-repository="!auth.canMaintainInstance"
+      @submit="save"
+    />
   </template>
 
   <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="4000" data-test="snackbar">

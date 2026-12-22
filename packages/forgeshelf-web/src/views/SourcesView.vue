@@ -280,6 +280,7 @@ const headers = [
     :error="saveError"
     :saving="saving"
     :catalog="auth.canWriteRecipes"
+    :lock-repository="!auth.canMaintainInstance"
     @submit="save"
   />
   <ConfirmDialog
