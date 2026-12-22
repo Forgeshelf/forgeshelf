@@ -7,7 +7,7 @@
 //! internal addresses are refused, at every redirect too. The forge's own
 //! address (scheme, host and port) is exempt, for forges on the local
 //! network. Name resolution cannot tell ports apart, so clients guarded for
-//! the forge refuse its host on another port or scheme outright; requests
+//! the forge refuse its host name off its address outright; requests
 //! elsewhere go through `without_forge`, whose resolver judges that host on
 //! the addresses it resolves to.
 
@@ -87,7 +87,7 @@ impl Guard {
             Ok(ip) => is_internal(ip).then_some("an internal address"),
             Err(_) => self
                 .resolves_internal(host)
-                .then_some("the forge's host on another port or scheme"),
+                .then_some("the forge's host off its own address"),
         }
     }
 
@@ -251,7 +251,7 @@ mod tests {
         assert!(elsewhere.check("http://git.lan/x").is_ok());
         assert!(elsewhere.check("http://10.0.0.1/x").is_err());
         let err = forge.check("https://git.lan:6379/x").unwrap_err();
-        assert!(err.to_string().contains("another port"), "{err}");
+        assert!(err.to_string().contains("off its own address"), "{err}");
         let any_port = Guard::strict().exempting("git.lan");
         assert!(any_port.check("http://git.lan:6379/x").is_ok());
     }
