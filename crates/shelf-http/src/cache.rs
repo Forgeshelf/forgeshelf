@@ -777,7 +777,8 @@ impl Fill {
             (Ok(()), None) => (Ok(()), None),
             (Err(reason), writer) => {
                 log::warn!("not caching {}: {reason}", self.sha256);
-                (Err(reason), Some(writer))
+                // A writer already discarded mid-file is not discarded again.
+                (Err(reason), writer.map(Some))
             }
         };
         // Later requests go to the cache (or start a new download).
