@@ -77,6 +77,20 @@ struct Progress {
 struct Inflight {
     path: PathBuf,
     progress: watch::Receiver<Progress>,
+    /// Whose file is downloaded: until verified, its bytes are only that
+    /// source's.
+    origin: SourceOrigin,
+}
+
+impl Inflight {
+    async fn finished(&self) {
+        let mut progress = self.progress.clone();
+        while progress.borrow_and_update().done.is_none() {
+            if progress.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 impl Drop for Inflight {
@@ -235,26 +249,33 @@ impl PackageCache {
                 cached_at: None,
             });
         }
-        if let Some(served) = self.cached(asset, range.clone()).await? {
-            self.counters.hits.fetch_add(1, Relaxed);
-            return Ok(served);
-        }
-        let joined = self
-            .inflight
-            .lock()
-            .expect("inflight lock")
-            .get(&asset.sha256)
-            .cloned();
-        let inflight = match joined {
-            Some(inflight) => {
-                self.counters.joined.fetch_add(1, Relaxed);
-                inflight
+        let inflight = loop {
+            if let Some(served) = self.cached(asset, range.clone()).await? {
+                self.counters.hits.fetch_add(1, Relaxed);
+                return Ok(served);
             }
-            None => {
-                let inflight = self.start(origin, asset).await?;
+            let joined = self
+                .inflight
+                .lock()
+                .expect("inflight lock")
+                .get(&asset.sha256)
+                .cloned();
+            let (inflight, started) = match joined {
+                Some(inflight) => (inflight, false),
+                None => self.start(origin, asset).await?,
+            };
+            // Another source's download: its bytes are only served once
+            // verified, from the cache.
+            if inflight.origin != *origin {
+                inflight.finished().await;
+                continue;
+            }
+            if started {
                 self.counters.downloads.fetch_add(1, Relaxed);
-                inflight
+            } else {
+                self.counters.joined.fetch_add(1, Relaxed);
             }
+            break inflight;
         };
         Ok(Served {
             size: asset.size,
@@ -301,12 +322,12 @@ impl PackageCache {
     }
 
     /// Starts the download of `asset`, or joins the one another request
-    /// started meanwhile.
+    /// started meanwhile (then not started: false).
     async fn start(
         &self,
         origin: &SourceOrigin,
         asset: &Asset,
-    ) -> Result<Arc<Inflight>, CacheError> {
+    ) -> Result<(Arc<Inflight>, bool), CacheError> {
         tokio::fs::create_dir_all(&self.spool_dir).await?;
         // One spool per download: a failed download's followers, removing
         // theirs when they leave, never touch the next download's.
@@ -317,13 +338,14 @@ impl PackageCache {
         let (inflight, spool) = {
             let mut map = self.inflight.lock().expect("inflight lock");
             if let Some(existing) = map.get(&asset.sha256) {
-                return Ok(existing.clone());
+                return Ok((existing.clone(), false));
             }
             // The spool exists before others can join: they open it at once.
             let spool = std::fs::File::create(&path)?;
             let inflight = Arc::new(Inflight {
                 path: path.clone(),
                 progress,
+                origin: origin.clone(),
             });
             map.insert(asset.sha256.clone(), inflight.clone());
             (inflight, tokio::fs::File::from_std(spool))
@@ -366,7 +388,7 @@ impl PackageCache {
         };
         // The task holds the download open until it is over, clients or not.
         tokio::spawn(fill.run(download.body, writer, spool, progress_tx, inflight.clone()));
-        Ok(inflight)
+        Ok((inflight, true))
     }
 }
 

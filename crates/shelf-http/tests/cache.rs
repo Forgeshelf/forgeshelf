@@ -304,6 +304,48 @@ async fn an_unverified_download_never_completes_a_file() {
     assert!(repo.find_cache_entry(&forged).await.unwrap().is_none());
 }
 
+/// Another source claiming the same digest: a range never joins its
+/// download in flight, whose bytes are not verified yet.
+#[actix_web::test]
+async fn a_range_never_follows_another_source_s_download() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged);
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(10));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let attacker = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+
+    let slow = {
+        let cache = cache.clone();
+        tokio::spawn(async move {
+            let served = cache.serve(&attacker, &theirs).await.unwrap();
+            served.body.collect::<Vec<_>>().await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(cache.downloads_in_flight(), 1);
+    let served = cache.serve_range(&origin(), &asset, 0..100).await.unwrap();
+    let bytes: Vec<u8> = served
+        .body
+        .map(|c| c.unwrap().to_vec())
+        .collect::<Vec<_>>()
+        .await
+        .concat();
+    assert_eq!(bytes, package()[..100]);
+    assert!(slow.await.unwrap().iter().any(Result::is_err));
+    assert_eq!(forge.downloads(), 2, "a download of its own");
+}
+
 #[actix_web::test]
 async fn a_download_of_another_size_is_refused_before_any_byte() {
     let digest = sha(&package());
