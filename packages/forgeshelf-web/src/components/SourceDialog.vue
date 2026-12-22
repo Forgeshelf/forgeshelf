@@ -84,14 +84,9 @@ const keepReleases = ref<number | null>(10);
 const includePrereleases = ref(false);
 const pollIntervalSecs = ref(3600);
 const enabled = ref(true);
-const isPrivate = ref(false);
+const isPrivate = ref(true);
 /** Set by hand: what the forge says no longer changes it. */
 const privateTouched = ref(false);
-/** A new source follows what the forge says of its repository. */
-function forgeSaysPrivate(value: boolean | null | undefined) {
-  if (props.source || privateTouched.value || value == null) return;
-  isPrivate.value = value;
-}
 
 // --- recipe catalog ---------------------------------------------------
 
@@ -146,7 +141,7 @@ function reset() {
   includePrereleases.value = s?.includePrereleases ?? false;
   pollIntervalSecs.value = s?.pollIntervalSecs ?? 3600;
   enabled.value = s?.enabled ?? true;
-  isPrivate.value = s?.private ?? false;
+  isPrivate.value = s?.private ?? true;
   privateTouched.value = false;
   chosenId.value = null;
 }
@@ -220,7 +215,6 @@ function pick(found: RepoSearchResult) {
   picked.value = `${found.owner}/${found.repo}`;
   repository.value = picked.value;
   suggestions.value = [];
-  forgeSaysPrivate(found.private);
 }
 
 watch(
@@ -232,6 +226,8 @@ watch(
     previewFor = key;
     preview.value = null;
     previewState.value = 'idle';
+    // A new source stays private until the forge reports its repository public.
+    if (!props.source && !privateTouched.value) isPrivate.value = true;
     if (!target) return;
     previewTimer = setTimeout(async () => {
       previewState.value = 'loading';
@@ -240,7 +236,7 @@ watch(
         if (previewFor !== key) return;
         preview.value = found;
         previewState.value = 'idle';
-        forgeSaysPrivate(found.private);
+        if (!props.source && !privateTouched.value && found.private != null) isPrivate.value = found.private;
       } catch (e) {
         if (previewFor !== key) return;
         const status = (e as { status?: number }).status;
@@ -283,7 +279,8 @@ function submit() {
     ...(props.source || !forgeParam.value ? {} : { forge: forgeParam.value }),
     ...parsed.value,
     enabled: enabled.value,
-    private: isPrivate.value,
+    // Left out on edit, the server keeps it, or asks the forge again for another repository.
+    ...(props.source && !privateTouched.value ? {} : { private: isPrivate.value }),
     formats: formats.value,
     architectures: architectures.value,
     includePattern: includePattern.value.trim() || null,

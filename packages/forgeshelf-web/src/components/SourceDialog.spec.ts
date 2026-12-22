@@ -227,11 +227,65 @@ describe('SourceDialog', () => {
     expect(events[1][0]).toMatchObject({ repo: 'secret2', private: false });
   });
 
-  it('keeps the source of a public repository public', async () => {
+  it('makes public only the source of a repository the forge reports public', async () => {
+    vi.useFakeTimers();
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v1',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [],
+      private: false,
+    });
     const wrapper = mountDialog();
     await wrapper.get('[data-test="repository"] input').setValue('acme/open');
     await wrapper.get('form').trigger('submit');
-    expect(submitted(wrapper)).toMatchObject({ private: false });
+    expect(submitted(wrapper)).toMatchObject({ private: true });
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0]).toMatchObject({ private: false });
+
+    // No answer for another repository: private again.
+    preview.mockRejectedValue(new HttpError(404, 'no release'));
+    await wrapper.get('[data-test="repository"] input').setValue('acme/new');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    expect((wrapper.emitted('submit') as unknown as [SourceInput][])[2][0]).toMatchObject({ private: true });
+  });
+
+  it('leaves privacy to the server when editing, unless switched by hand', async () => {
+    const source: Source = {
+      id: 's1',
+      forgeId: 'f',
+      owner: 'acme',
+      repo: 'tool',
+      enabled: true,
+      private: false,
+      formats: ['deb'],
+      architectures: [],
+      includePattern: null,
+      excludePattern: null,
+      keepReleases: 10,
+      includePrereleases: false,
+      pollIntervalSecs: 3600,
+      lastPolledAt: null,
+      lastError: null,
+      createdAt: '',
+      updatedAt: '',
+    };
+    const wrapper = mountDialog(source);
+    await wrapper.get('[data-test="repository"] input').setValue('acme/other');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).not.toHaveProperty('private');
+
+    await wrapper.get('[data-test="source-private-switch"] input').setValue(true);
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0]).toMatchObject({ private: true });
   });
 
   it('lets a new source be typed even when existing ones are locked', () => {

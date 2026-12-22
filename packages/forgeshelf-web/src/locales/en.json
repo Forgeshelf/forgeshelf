@@ -105,7 +105,7 @@
     "suggestions": "Matching repositories",
     "private": "Private repository",
     "privateSource": "Private source",
-    "privateSourceHint": "Published only by the repositories that list it: not by those gathering every source, nor at /gh/. On by default for a private forge repository.",
+    "privateSourceHint": "Published only by the repositories that list it: not by those gathering every source, nor at /gh/. On unless the forge reports the repository public.",
     "privateBadge": "Private",
     "previewLoading": "Looking at the latest release…",
     "previewNone": "No published release yet.",

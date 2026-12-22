@@ -849,7 +849,7 @@ impl Forge for GitLab {
                         repo: repo.to_owned(),
                         description: p.description.filter(|d| !d.trim().is_empty()),
                         stars: p.star_count,
-                        private: p.visibility.as_deref() == Some("private"),
+                        private: p.visibility.as_deref().is_some_and(|v| v != "public"),
                     })
             })
             .collect())

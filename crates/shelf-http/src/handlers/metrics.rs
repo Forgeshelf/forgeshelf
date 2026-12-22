@@ -34,6 +34,7 @@ fn bearer_matches(req: &HttpRequest, token: &str) -> bool {
     else {
         return false;
     };
+    // Digests: the comparison time says nothing about the token.
     Sha256::digest(given.trim().as_bytes()) == Sha256::digest(token.as_bytes())
 }
 

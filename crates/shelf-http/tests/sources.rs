@@ -311,15 +311,21 @@ async fn private_repositories_make_private_sources_unless_told_otherwise() {
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
     let token = common::token(&admin);
     let forge = std::sync::Arc::new(common::FileForge::default());
-    *forge.repos.lock().unwrap() = ["secret", "hidden"]
-        .map(|name| shelf_forge::RepoSummary {
-            owner: "acme".into(),
-            repo: name.into(),
-            description: None,
-            stars: 0,
-            private: true,
-        })
-        .to_vec();
+    *forge.repos.lock().unwrap() = [
+        ("secret", true),
+        ("hidden", true),
+        ("open", false),
+        ("tool", false),
+        ("open2", false),
+    ]
+    .map(|(name, private)| shelf_forge::RepoSummary {
+        owner: "acme".into(),
+        repo: name.into(),
+        description: None,
+        stars: 0,
+        private,
+    })
+    .to_vec();
     let cache = common::test_cache(&repo, forge.clone());
     let app = common::app_full(repo, None, cache, forge).await;
     let create = |owner: &str, repo: &str, private: Option<bool>| {
@@ -341,10 +347,11 @@ async fn private_repositories_make_private_sources_unless_told_otherwise() {
     };
 
     assert_eq!(create("acme", "secret", None).await["private"], true);
+    assert_eq!(create("acme", "open", None).await["private"], false);
     assert_eq!(
-        create("acme", "open", None).await["private"],
-        false,
-        "unknown"
+        create("acme", "unknown", None).await["private"],
+        true,
+        "the forge cannot tell"
     );
     assert_eq!(create("acme", "other", Some(true)).await["private"], true);
 
@@ -357,7 +364,7 @@ async fn private_repositories_make_private_sources_unless_told_otherwise() {
             Method::PUT,
             &uri,
             Some(&token),
-            Some(json!({"owner": "acme", "repo": "secret2", "formats": ["deb"]})),
+            Some(json!({"owner": "acme", "repo": "open2", "formats": ["deb"]})),
         ),
     )
     .await;

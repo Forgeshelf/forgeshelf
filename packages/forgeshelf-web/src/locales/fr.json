@@ -105,7 +105,7 @@
     "suggestions": "Dépôts correspondants",
     "private": "Dépôt privé",
     "privateSource": "Source privée",
-    "privateSourceHint": "Publiée seulement par les dépôts qui la listent : ni par ceux qui regroupent toutes les sources, ni sous /gh/. Activé d’office pour un dépôt privé.",
+    "privateSourceHint": "Publiée seulement par les dépôts qui la listent : ni par ceux qui regroupent toutes les sources, ni sous /gh/. Activé sauf si la forge indique un dépôt public.",
     "privateBadge": "Privée",
     "previewLoading": "Lecture de la dernière release…",
     "previewNone": "Aucune release publiée pour l’instant.",

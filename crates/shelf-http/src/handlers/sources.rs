@@ -42,8 +42,8 @@ pub struct SourceRequest {
     #[serde(default = "default_true")]
     enabled: bool,
     /// Kept out of the shelves gathering every source and of `/gh/`.
-    /// Omitted: whether the forge reports the repository private at
-    /// creation, unchanged on update.
+    /// Omitted: unless the forge reports the repository public, at
+    /// creation and when the repository changes; unchanged otherwise.
     #[serde(default)]
     private: Option<bool>,
     formats: Vec<String>,
@@ -143,13 +143,15 @@ fn not_found() -> ApiError {
 }
 
 /// Whether the forge reports `owner/repo` private; private when it cannot
-/// be asked, so that a failure never publishes a private repository.
+/// tell or be asked, so that a failure never publishes a private
+/// repository.
 async fn forge_says_private(forge: &dyn shelf_forge::Forge, owner: &str, repo: &str) -> bool {
     match forge
         .is_private(&shelf_forge::RepoRef::new(owner, repo))
         .await
     {
-        Ok(private) => private.unwrap_or(false),
+        Ok(Some(private)) => private,
+        Ok(None) => true,
         Err(e) => {
             log::warn!("visibility of {owner}/{repo}: {e}; the source is private");
             true

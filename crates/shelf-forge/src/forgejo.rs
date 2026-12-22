@@ -92,6 +92,8 @@ struct ApiRepo {
     stars_count: u64,
     #[serde(default)]
     private: bool,
+    #[serde(default)]
+    internal: bool,
 }
 
 #[derive(Deserialize)]
@@ -385,7 +387,7 @@ impl Forge for Forgejo {
                 repo: r.name,
                 description: r.description.filter(|d| !d.trim().is_empty()),
                 stars: r.stars_count,
-                private: r.private,
+                private: r.private || r.internal,
             })
             .collect())
     }

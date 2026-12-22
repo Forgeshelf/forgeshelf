@@ -250,7 +250,7 @@ async fn repositories_are_searched_and_filtered_by_owner() {
         .and(query_param("q", "tool"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true, "data": [
             {"name": "tool", "owner": {"login": "acme"}, "description": "A tool", "stars_count": 12, "private": false},
-            {"name": "tool", "owner": {"login": "other"}, "description": "", "stars_count": 1, "private": false},
+            {"name": "tool", "owner": {"login": "other"}, "description": "", "stars_count": 1, "private": false, "internal": true},
         ]})))
         .mount(&server)
         .await;
@@ -258,6 +258,10 @@ async fn repositories_are_searched_and_filtered_by_owner() {
     let all = forge.search_repositories("tool", 8).await.unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(all[1].description, None);
+    assert!(
+        !all[0].private && all[1].private,
+        "internal counts as private"
+    );
     let acme = forge.search_repositories("acme/tool", 8).await.unwrap();
     assert_eq!((acme.len(), acme[0].stars), (1, 12));
 }
