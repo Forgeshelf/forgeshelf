@@ -326,6 +326,65 @@ async fn an_administrator_unlocks_an_account_kept_out_by_others() {
 }
 
 #[actix_web::test]
+async fn unlocking_clears_the_directory_entry_and_needs_the_csrf_header() {
+    use actix_web::web;
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::ExternalIdentity;
+    use shelf_http::throttle::{LoginThrottle, PER_ACCOUNT_MAX};
+    let repo = common::repo().await;
+    common::create_user(&repo, "root", Role::Admin).await;
+    let carol = common::create_user(&repo, "carol", Role::User).await;
+    repo.link_external_identity(
+        carol.id,
+        Some(ExternalIdentity {
+            provider: "ldap".into(),
+            subject: "s-1".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let throttle = web::Data::new(LoginThrottle::default());
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(
+                shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap(),
+            ))
+            .app_data(throttle.clone())
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    for i in 0..PER_ACCOUNT_MAX {
+        assert!(
+            throttle
+                .check_directory("s-1", &format!("198.51.100.{i}"))
+                .is_ok()
+        );
+    }
+    assert!(throttle.check_directory("s-1", "203.0.113.1").is_err());
+
+    let cookie = session_cookie(&test::call_service(&app, login("root", common::PASSWORD)).await);
+    let unlock = |id: uuid::Uuid, csrf: bool| {
+        let mut req = test::TestRequest::post()
+            .uri(&format!("/api/v1/users/{id}/unlock"))
+            .cookie(cookie.clone());
+        if csrf {
+            req = req.insert_header(("X-Forgeshelf-Csrf", "1"));
+        }
+        req.to_request()
+    };
+    let status = async |req| test::call_service(&app, req).await.status();
+    assert_eq!(status(unlock(carol.id, false)).await, 403);
+    assert!(throttle.check_directory("s-1", "203.0.113.1").is_err());
+    assert_eq!(status(unlock(uuid::Uuid::now_v7(), true)).await, 404);
+    assert_eq!(status(unlock(carol.id, true)).await, 204);
+    assert!(throttle.check_directory("s-1", "203.0.113.1").is_ok());
+}
+
+#[actix_web::test]
 async fn me_lists_the_permissions_of_the_user() {
     use shelf_core::access::{Object, Subject};
     use shelf_core::model::GrantLevel;
