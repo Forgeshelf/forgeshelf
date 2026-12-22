@@ -89,7 +89,7 @@ networks:
         - subnet: "172.30.0.0/24"
 ```
 
-Compose loads `compose.override.yml` by itself only without `-f`. With the commands above, name it too: `docker compose -f compose.sqlite.yml -f compose.override.yml up -d` (or `compose.postgres.yml`), every time; or set `COMPOSE_FILE="compose.sqlite.yml:compose.override.yml"` in `.env` and drop the `-f`. `docker compose ps` then shows no published port for `web`.
+Compose loads `compose.override.yml` by itself only without `-f`. With the commands above, name it too: `docker compose -f compose.sqlite.yml -f compose.override.yml up -d` (or `compose.postgres.yml`), every time; or set `COMPOSE_FILE="compose.sqlite.yml:compose.override.yml"` in `.env` and drop the `-f`. `docker compose ps` then shows no published port for `web`. `!reset` needs Docker Compose 2.24.4 or later; podman-compose does not support it: use a copy of the compose file without the `ports:` of `web` instead of an override.
 
 The fixed subnet lets the proxy's own compose file pin its address on that network (`ipv4_address: "172.30.0.10"`), and `WEB_TRUSTED_PROXIES` name it alone (`172.30.0.10/32`).
 
