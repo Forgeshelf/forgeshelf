@@ -875,6 +875,53 @@ async fn a_download_in_flight_does_not_hold_back_eviction() {
     stuck.abort();
 }
 
+/// A store that can neither list nor delete (an S3 policy without those
+/// rights): the janitor's round still evicts from the index and goes on.
+#[actix_web::test]
+async fn the_janitor_goes_on_when_the_store_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let (store, root) = fs_store();
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store,
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let asset = stored(&repo, &digest).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    let entry = wait_for_entry(&repo, &digest).await;
+    let blob_dir = root.join(std::path::Path::new(&entry.storage_key).parent().unwrap());
+    for dir in [&blob_dir, &root] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        shelf_core::cache::CachePolicy {
+            max_bytes: Some(10_000),
+            max_idle: None,
+        },
+    );
+    let summary = janitor.run(Utc::now()).await;
+    for dir in [&root, &blob_dir] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let summary = summary.unwrap();
+    assert_eq!((summary.evicted_files, summary.orphans), (1, 0));
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
 #[actix_web::test]
 async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let digest = sha(&package());

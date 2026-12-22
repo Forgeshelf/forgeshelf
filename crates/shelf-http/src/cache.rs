@@ -271,7 +271,11 @@ impl PackageCache {
             {
                 continue;
             }
-            self.store.delete(&entry.storage_key).await?;
+            // No longer served: a blob the store refuses to delete is left
+            // to the sweep, and the round goes on.
+            if let Err(e) = self.store.delete(&entry.storage_key).await {
+                log::warn!("removing the evicted {} failed: {e}", entry.storage_key);
+            }
             files += 1;
             bytes += entry.size;
         }
