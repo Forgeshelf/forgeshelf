@@ -89,6 +89,8 @@ networks:
         - subnet: "172.30.0.0/24"
 ```
 
+Compose loads `compose.override.yml` by itself only without `-f`. With the commands above, name it too: `docker compose -f compose.sqlite.yml -f compose.override.yml up -d` (or `compose.postgres.yml`), every time; or set `COMPOSE_FILE="compose.sqlite.yml:compose.override.yml"` in `.env` and drop the `-f`. `docker compose ps` then shows no published port for `web`.
+
 The fixed subnet lets the proxy's own compose file pin its address on that network (`ipv4_address: "172.30.0.10"`), and `WEB_TRUSTED_PROXIES` name it alone (`172.30.0.10/32`).
 
 Behind a CDN or another proxy, restore the client address in your proxy first (nginx `real_ip_header` and `set_real_ip_from`, which set `$remote_addr`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).

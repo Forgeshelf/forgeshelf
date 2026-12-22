@@ -60,7 +60,7 @@ The compose files read these for the web container (Caddy), see [install.md](ins
 | Variable | Default | Description |
 |---|---|---|
 | `WEB_HTTP_PORT` | `8081` | Port of the web interface, in plain HTTP |
-| `WEB_BIND` | `127.0.0.1` | Host address the port is published on; the loopback for a TLS proxy on the same host. A proxy in another container cannot reach it: attach that container to the compose network and proxy to `web:$WEB_HTTP_PORT`, or set this to an address it reaches. On a host shared with untrusted users, publish no port at all (`ports: !reset []` in a `compose.override.yml`) and run the proxy on the compose network, see [install.md](install.md#4-put-tls-in-front) |
+| `WEB_BIND` | `127.0.0.1` | Host address the port is published on; the loopback for a TLS proxy on the same host. A proxy in another container cannot reach it: attach that container to the compose network and proxy to `web:$WEB_HTTP_PORT`, or set this to an address it reaches. On a host shared with untrusted users, publish no port at all (`ports: !reset []` in a `compose.override.yml`, named with `-f` or in `COMPOSE_FILE`) and run the proxy on the compose network, see [install.md](install.md#4-put-tls-in-front) |
 | `WEB_TRUSTED_PROXIES` | `private_ranges` | CIDR ranges, space-separated, whose `X-Forwarded-For` is believed: your TLS proxy. The client address is the right-most entry outside them |
 
 ## Secrets
