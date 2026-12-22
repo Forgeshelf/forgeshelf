@@ -166,17 +166,22 @@ impl LoginThrottle {
             Some(Who::Name(account)),
             directory_subject.map(Who::Directory),
         ];
-        for who in whos.into_iter().flatten() {
-            let key = who.key();
-            let (prefix, id) = who.pair_owner();
-            state.failures.retain(|k, _| {
-                *k != key
-                    && !k
-                        .strip_prefix(prefix)
+        let owners: Vec<_> = whos
+            .into_iter()
+            .flatten()
+            .map(|who| {
+                let (prefix, id) = who.pair_owner();
+                (who.key(), prefix, id)
+            })
+            .collect();
+        state.failures.retain(|k, _| {
+            !owners.iter().any(|(key, prefix, id)| {
+                k == key
+                    || k.strip_prefix(prefix)
                         .and_then(|rest| rest.split_once(' '))
                         .is_some_and(|(_, owner)| owner == id)
-            });
-        }
+            })
+        });
     }
 
     /// `Err(wait)` when the address sent too many wrong API tokens lately.
