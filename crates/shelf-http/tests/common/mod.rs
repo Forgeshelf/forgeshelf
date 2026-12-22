@@ -242,6 +242,8 @@ pub struct FileForge {
     pub downloads: std::sync::atomic::AtomicUsize,
     /// Pause between chunks: a slow download, for concurrent requests.
     pub chunk_delay: std::sync::Mutex<Option<std::time::Duration>>,
+    /// URLs whose download panics: a bug in a forge client.
+    pub broken: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Pause before the answer of each URL: a forge slow to answer.
     pub open_delay: std::sync::Mutex<std::collections::HashMap<String, std::time::Duration>>,
     /// Releases of every repository, newest first; None: not found.
@@ -327,6 +329,8 @@ impl shelf_forge::Forge for FileForge {
     ) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {
         self.downloads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let broken = self.broken.lock().unwrap().contains(url);
+        assert!(!broken, "forge bug");
         let pause = self.open_delay.lock().unwrap().get(url).copied();
         if let Some(pause) = pause {
             tokio::time::sleep(pause).await;

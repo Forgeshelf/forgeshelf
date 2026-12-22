@@ -122,6 +122,20 @@ impl Drop for Inflight {
 type InflightKey = (String, SourceOrigin);
 type InflightMap = Arc<Mutex<HashMap<InflightKey, Arc<Inflight>>>>;
 
+/// Forgets a download when its task ends, however it does (a panic
+/// included): later requests start another one.
+struct Forgetting {
+    map: InflightMap,
+    key: InflightKey,
+    inflight: Arc<Inflight>,
+}
+
+impl Drop for Forgetting {
+    fn drop(&mut self) {
+        forget(&self.map, &self.key, &self.inflight);
+    }
+}
+
 /// Removes `key` from `map` if it still holds `inflight`.
 fn forget(map: &InflightMap, key: &InflightKey, inflight: &Arc<Inflight>) {
     let mut map = map.lock().expect("inflight lock");
@@ -383,7 +397,7 @@ impl PackageCache {
                 inflight
             }
             None => {
-                let (inflight, started) = self.start(key, asset)?;
+                let (inflight, started) = self.start(key, asset).await?;
                 if started {
                     self.counters.downloads.fetch_add(1, Relaxed);
                 } else {
@@ -442,8 +456,12 @@ impl PackageCache {
     /// Starts the download of `asset` from `key`'s origin; true unless
     /// another request started it meanwhile. The download runs on its own:
     /// the requests following it come and go without affecting it.
-    fn start(&self, key: InflightKey, asset: &Asset) -> Result<(Arc<Inflight>, bool), CacheError> {
-        std::fs::create_dir_all(&self.spool_dir)?;
+    async fn start(
+        &self,
+        key: InflightKey,
+        asset: &Asset,
+    ) -> Result<(Arc<Inflight>, bool), CacheError> {
+        tokio::fs::create_dir_all(&self.spool_dir).await?;
         // One spool per download: a failed download's followers, removing
         // theirs when they leave, never touch the next download's.
         let path = self
@@ -479,7 +497,13 @@ impl PackageCache {
         let forge = self.forge.clone();
         let url = asset.download_url.clone();
         let held = inflight.clone();
+        let forgetting = Forgetting {
+            map: self.inflight.clone(),
+            key: fill.inflight_key.clone(),
+            inflight: inflight.clone(),
+        };
         tokio::spawn(async move {
+            let _forgetting = forgetting;
             let opened = async {
                 let download = forge.download(&fill.inflight_key.1, &url).await?;
                 if let Some(length) = download.content_length

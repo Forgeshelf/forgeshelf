@@ -658,6 +658,27 @@ async fn every_request_waiting_on_a_failed_download_fails() {
     }
 }
 
+/// A download whose task panics is forgotten: the next request starts
+/// another one instead of joining it.
+#[actix_web::test]
+async fn a_download_whose_task_panics_is_forgotten() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.broken.lock().unwrap().insert(URL.into());
+    let cache = common::test_cache(&repo, forge.clone());
+    let asset = stored(&repo, &digest).await;
+    assert!(cache.serve(&origin(), &asset).await.is_err());
+    assert_eq!(cache.downloads_in_flight(), 0);
+
+    forge.broken.lock().unwrap().clear();
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(body.concat(), package());
+    assert_eq!(forge.downloads(), 2);
+}
+
 #[actix_web::test]
 async fn a_download_of_another_size_is_refused_before_any_byte() {
     let digest = sha(&package());
