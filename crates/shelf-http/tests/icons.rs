@@ -60,6 +60,7 @@ async fn icons_need_an_indexed_apk_and_are_remembered_when_missing() {
                 name: "app.apk".into(),
                 size: 1000,
                 sha256: SHA.into(),
+                sha256_claimed: false,
                 download_url: "https://example.invalid/app.apk".into(),
                 content_type: None,
                 format: PackageFormat::Apk,

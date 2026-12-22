@@ -69,6 +69,7 @@ fn package_asset(asset: ForgeAsset, recipe: Option<&AssetMatcher>) -> Option<Ass
     };
     Some(AssetData {
         sha256,
+        sha256_claimed: asset.sha256_claimed,
         forge_asset_id: asset.id,
         name: asset.name,
         size: asset.size,
@@ -192,6 +193,7 @@ mod tests {
             name: name.into(),
             size: 1,
             sha256: sha256.map(str::to_owned),
+            sha256_claimed: false,
             download_url: format!("https://x/{name}"),
             content_type: None,
         }

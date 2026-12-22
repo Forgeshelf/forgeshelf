@@ -48,6 +48,7 @@ async fn repo_with_packages() -> SeaOrmRepository {
         name: name.into(),
         size: 1000,
         sha256: sha.to_string().repeat(64),
+        sha256_claimed: false,
         download_url: format!("https://github.com/cli/cli/releases/download/v1/{name}"),
         content_type: None,
         format,

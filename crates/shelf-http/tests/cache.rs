@@ -68,6 +68,7 @@ async fn repo_with(sha256: &str) -> SeaOrmRepository {
                 name: "tool_1_amd64.deb".into(),
                 size: package().len() as u64,
                 sha256: sha256.to_owned(),
+                sha256_claimed: false,
                 download_url: URL.into(),
                 content_type: None,
                 format: PackageFormat::Deb,

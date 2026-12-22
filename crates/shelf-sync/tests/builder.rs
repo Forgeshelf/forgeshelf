@@ -176,6 +176,7 @@ fn raw(forge: &mut FileForge, name: &str, bytes: Vec<u8>, digest: Option<String>
         name: name.into(),
         size: bytes.len() as u64,
         sha256: digest.unwrap_or_else(|| hex(&bytes)),
+        sha256_claimed: false,
         download_url: url.clone(),
         content_type: None,
         format: PackageFormat::Raw,
@@ -309,6 +310,7 @@ async fn kept_releases_are_built_once_stored_and_indexed() {
             format: PackageFormat::Deb,
             parser_version: shelf_formats::DEB_PARSER_VERSION,
             sha256: built.sha256.clone(),
+            scope: None,
         }])
         .await
         .unwrap();
@@ -617,6 +619,7 @@ async fn rpm_and_debian_packages_come_from_one_download() {
             format: PackageFormat::Rpm,
             parser_version: shelf_formats::RPM_PARSER_VERSION,
             sha256: rpm.sha256.clone(),
+            scope: None,
         }])
         .await
         .unwrap();

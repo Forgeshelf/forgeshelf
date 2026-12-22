@@ -50,6 +50,9 @@ pub struct AssetData {
     pub name: String,
     pub size: u64,
     pub sha256: String,
+    /// `sha256` comes from a checksum file of the release, not from the
+    /// forge (nor from Forgeshelf, for a built package).
+    pub sha256_claimed: bool,
     pub download_url: String,
     pub content_type: Option<String>,
     pub format: PackageFormat,
@@ -75,9 +78,19 @@ pub struct Asset {
     pub name: String,
     pub size: u64,
     pub sha256: String,
+    /// As for `AssetData`.
+    pub sha256_claimed: bool,
     pub download_url: String,
     pub content_type: Option<String>,
     pub format: PackageFormat,
+}
+
+impl Asset {
+    /// The scope of the header parsed for this asset of `source_id`: a
+    /// claimed digest only stands for its own source's file.
+    pub fn meta_scope(&self, source_id: Uuid) -> Option<Uuid> {
+        self.sha256_claimed.then_some(source_id)
+    }
 }
 
 /// Where a package file comes from: its name and source.

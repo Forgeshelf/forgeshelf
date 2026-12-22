@@ -74,6 +74,7 @@ async fn add_package(repo: &SeaOrmRepository) {
                 name: "gh_2_amd64.deb".into(),
                 size: 100,
                 sha256: sha.clone(),
+                sha256_claimed: false,
                 download_url: String::new(),
                 content_type: None,
                 format: PackageFormat::Deb,

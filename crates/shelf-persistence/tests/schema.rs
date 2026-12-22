@@ -136,6 +136,7 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
         name: Set("nvim-linux-x86_64.deb".into()),
         size: Set(12_345_678_901),
         sha256: Set(Some(sha.clone())),
+        sha256_claimed: Set(false),
         download_url: Set(
             "https://github.com/neovim/neovim/releases/download/v0.11.5/nvim.deb".into(),
         ),
@@ -151,6 +152,7 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
         format: Set(PackageFormat::Deb.as_str().into()),
         parser_version: Set(1),
         sha256: Set(sha.clone()),
+        scope: Set(String::new()),
         status: Set("indexed".into()),
         package_name: Set(Some("neovim".into())),
         package_version: Set(Some("0.11.5".into())),

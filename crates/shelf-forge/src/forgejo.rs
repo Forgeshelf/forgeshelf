@@ -269,6 +269,7 @@ impl Forge for Forgejo {
                     name: a.name,
                     size: a.size,
                     sha256: None,
+                    sha256_claimed: false,
                     download_url: a.browser_download_url,
                     content_type: None,
                 })

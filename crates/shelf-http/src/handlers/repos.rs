@@ -459,7 +459,7 @@ async fn icon(ctx: &RepoContext, shelf: &Shelf, name: &str) -> Result<HttpRespon
     let (asset, source) = shelf_asset(ctx, shelf, PackageFormat::Apk, sha)
         .await?
         .ok_or_else(not_found)?;
-    match ctx.icons.icon(&SourceOrigin::from(&source), &asset).await {
+    match ctx.icons.icon(&source, &asset).await {
         Ok(Some(icon)) => Ok(HttpResponse::Ok()
             .content_type(icon.content_type)
             .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))

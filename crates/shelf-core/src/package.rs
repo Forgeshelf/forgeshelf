@@ -2,7 +2,9 @@
 //!
 //! Headers are stored once per `{format}/v{parser_version}/{sha256}`: assets
 //! sharing the same bytes share the entry, and bumping a parser version
-//! makes every package of that format pending again.
+//! makes every package of that format pending again. A digest only claimed
+//! by a checksum file proves nothing about the bytes behind another
+//! source's URL: its header is kept per source (`scope`).
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -14,6 +16,8 @@ pub struct MetaKey {
     pub format: PackageFormat,
     pub parser_version: u32,
     pub sha256: String,
+    /// The source a claimed digest belongs to; None for a forge's digest.
+    pub scope: Option<uuid::Uuid>,
 }
 
 impl std::fmt::Display for MetaKey {
@@ -24,7 +28,11 @@ impl std::fmt::Display for MetaKey {
             self.format.as_str(),
             self.parser_version,
             self.sha256
-        )
+        )?;
+        match self.scope {
+            Some(scope) => write!(f, "@{scope}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -38,11 +46,25 @@ impl ParserVersions {
         self.0.iter().find(|(f, _)| *f == format).map(|(_, v)| *v)
     }
 
+    /// The key of a digest the forge computed.
     pub fn key(&self, format: PackageFormat, sha256: &str) -> Option<MetaKey> {
         Some(MetaKey {
             format,
             parser_version: self.get(format)?,
             sha256: sha256.to_owned(),
+            scope: None,
+        })
+    }
+
+    /// The key of `asset`, published by `source_id`.
+    pub fn asset_key(
+        &self,
+        asset: &crate::release::Asset,
+        source_id: uuid::Uuid,
+    ) -> Option<MetaKey> {
+        Some(MetaKey {
+            scope: asset.meta_scope(source_id),
+            ..self.key(asset.format, &asset.sha256)?
         })
     }
 }

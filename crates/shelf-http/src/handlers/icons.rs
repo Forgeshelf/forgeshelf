@@ -31,10 +31,7 @@ pub async fn get(
         .await?
         .and_then(|(asset, id)| Some((asset, sources.into_iter().find(|s| s.id == id)?)))
         .ok_or_else(|| ApiError::not_found("no such Android package"))?;
-    match icons
-        .icon(&shelf_forge::SourceOrigin::from(&source), &asset)
-        .await
-    {
+    match icons.icon(&source, &asset).await {
         Ok(Some(icon)) => Ok(HttpResponse::Ok()
             .content_type(icon.content_type)
             // Content-addressed: the icon of these bytes never changes.

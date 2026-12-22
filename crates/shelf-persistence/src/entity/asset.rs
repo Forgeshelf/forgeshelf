@@ -11,6 +11,8 @@ pub struct Model {
     pub name: String,
     pub size: i64,
     pub sha256: Option<String>,
+    /// The digest comes from a checksum file, not from the forge.
+    pub sha256_claimed: bool,
     #[sea_orm(column_type = "Text")]
     pub download_url: String,
     pub content_type: Option<String>,

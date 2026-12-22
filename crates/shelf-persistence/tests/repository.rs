@@ -263,6 +263,7 @@ mod releases {
             name: format!("tool-{id}_amd64.deb"),
             size: 5_000_000_000,
             sha256: sha.to_string().repeat(64),
+            sha256_claimed: false,
             download_url: format!("https://example.test/{id}.deb"),
             content_type: None,
             format: PackageFormat::Deb,
@@ -458,6 +459,7 @@ mod package_index {
             name: format!("{id}.{}", format.as_str()),
             size: 1000,
             sha256: sha.to_string().repeat(64),
+            sha256_claimed: false,
             download_url: format!("https://example.test/{id}"),
             content_type: None,
             format,
@@ -564,6 +566,82 @@ mod package_index {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    /// A digest a checksum file claims stands for its own source's file
+    /// only: another source claiming it gets its own header, never the
+    /// one parsed from the other's URL, and its copy is never picked over
+    /// a digest the forge computed.
+    #[tokio::test]
+    async fn claimed_digests_never_mix_sources() {
+        let repo = repo().await;
+        let claimed = |id: &str| AssetData {
+            sha256_claimed: true,
+            ..asset(id, 'a', PackageFormat::Deb)
+        };
+        let victim = source_with(&repo, "victim", true, vec![claimed("victim-deb")]).await;
+        let attacker = source_with(&repo, "attacker", true, vec![claimed("attacker-deb")]).await;
+
+        let jobs = repo
+            .pending_index_jobs(&versions(), Utc::now(), 10)
+            .await
+            .unwrap();
+        let mut scopes: Vec<_> = jobs.iter().map(|j| j.key.scope).collect();
+        scopes.sort();
+        let mut expected = vec![Some(victim), Some(attacker)];
+        expected.sort();
+        assert_eq!(scopes, expected, "one header per source");
+        let attacker_job = jobs.iter().find(|j| j.key.scope == Some(attacker)).unwrap();
+        assert_eq!(attacker_job.repo, "attacker");
+        assert!(attacker_job.download_url.ends_with("/attacker-deb"));
+        repo.store_package_meta(&attacker_job.key, parsed("evil"))
+            .await
+            .unwrap();
+        let victim_key = jobs
+            .iter()
+            .find(|j| j.key.scope == Some(victim))
+            .unwrap()
+            .key
+            .clone();
+        assert_eq!(
+            repo.index_states(std::slice::from_ref(&victim_key))
+                .await
+                .unwrap(),
+            [IndexState::Pending]
+        );
+        assert_eq!(repo.package_meta(&victim_key).await.unwrap(), None);
+
+        // Asked for by sha, the forge's digest comes first, however new.
+        let verified = source_with(
+            &repo,
+            "verified",
+            true,
+            vec![asset("verified-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let (picked, source) = repo
+            .find_asset_by_sha256(
+                PackageFormat::Deb,
+                &"a".repeat(64),
+                &[attacker, verified, victim],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((source, picked.sha256_claimed), (verified, false));
+        // Within a shelf's sources only, the oldest claimed copy.
+        let (_, source) = repo
+            .find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[attacker, victim])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(source, victim);
+        assert!(
+            repo.find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[])
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -886,6 +964,7 @@ mod shelves {
                         name: format!("{name}-{tag}.deb"),
                         size: 10,
                         sha256: sha,
+                        sha256_claimed: false,
                         download_url: String::new(),
                         content_type: None,
                         format: PackageFormat::Deb,
@@ -2001,6 +2080,7 @@ mod recipes {
             name: format!("tool_{id}_linux_amd64.tar.gz"),
             size: 10,
             sha256: raw_sha(id),
+            sha256_claimed: false,
             download_url: format!("https://example.test/{id}"),
             content_type: None,
             format: PackageFormat::Raw,
@@ -2015,6 +2095,7 @@ mod recipes {
             size: 20,
             download_url: format!("{BUILT_PREFIX}built/{}/{sha256}", &sha256[..2]),
             sha256,
+            sha256_claimed: false,
             content_type: None,
             format: PackageFormat::Deb,
         }

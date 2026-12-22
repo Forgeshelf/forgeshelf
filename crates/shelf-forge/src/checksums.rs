@@ -129,6 +129,7 @@ pub fn fill(assets: &mut [ForgeAsset], files: &[HashMap<String, String>]) {
         if let Some(first) = found.next() {
             if found.all(|other| other == first) {
                 asset.sha256 = Some(first.clone());
+                asset.sha256_claimed = true;
             } else {
                 log::warn!("conflicting checksums for {}: none used", asset.name);
             }
@@ -182,6 +183,7 @@ mod tests {
             name: name.into(),
             size: 1,
             sha256: sha.map(Into::into),
+            sha256_claimed: false,
             download_url: format!("https://x/{name}"),
             content_type: None,
         };
@@ -198,6 +200,8 @@ mod tests {
         let two = HashMap::from([("c.deb".to_owned(), B.to_owned())]);
         fill(&mut assets, &[one, two]);
         assert_eq!(assets[0].sha256.as_deref(), Some(A));
+        assert!(assets[0].sha256_claimed);
+        assert!(!assets[1].sha256_claimed, "the forge's own digest");
         assert_eq!(
             assets[1].sha256.as_deref(),
             Some(B),

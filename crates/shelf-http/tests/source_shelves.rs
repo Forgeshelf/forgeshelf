@@ -58,6 +58,7 @@ async fn source(repo: &SeaOrmRepository) -> Uuid {
                 name: "gh_1_amd64.deb".into(),
                 size: 10,
                 sha256: sha.clone(),
+                sha256_claimed: false,
                 download_url: String::new(),
                 content_type: None,
                 format: PackageFormat::Deb,

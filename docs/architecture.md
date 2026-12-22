@@ -9,7 +9,7 @@ This page explains how the pieces fit and why they were designed this way. [refe
 | Principle | Why |
 |---|---|
 | Package headers are read with **HTTP Range** requests (64 KiB first, larger prefixes only when a header needs them) | Repository metadata is generated **without downloading the package**: this is what makes lazy caching possible. |
-| **Parsed headers are stored** by asset SHA256, with a parser version per format | Each asset is parsed once; bumping a parser version re-parses only that format. |
+| **Parsed headers are stored** by asset SHA256, with a parser version per format | Each asset is parsed once; bumping a parser version re-parses only that format. A digest read from a checksum file is only claimed by the publisher: its header is stored per source. |
 | Checksums come from the **SHA256 digest the forge publishes** for each asset | Metadata carries trustworthy checksums without the file having been fetched. |
 | **Content-addressed metadata** (`by-hash`, `{sha}-primary.xml.gz`) | A client reading an older `InRelease` or `repomd.xml` never sees inconsistent files. |
 | **Complete snapshot or nothing**: 503 with `Retry-After` while a header is missing | A partial index is never published. |

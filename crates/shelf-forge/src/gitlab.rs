@@ -586,6 +586,7 @@ impl Forge for GitLab {
                     name: link.name,
                     size,
                     sha256,
+                    sha256_claimed: false,
                     download_url: url,
                     content_type: None,
                 });

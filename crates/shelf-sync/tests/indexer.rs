@@ -107,6 +107,7 @@ fn asset(name: &str, sha: char) -> AssetData {
         name: format!("{name}.deb"),
         size: 1000,
         sha256: sha.to_string().repeat(64),
+        sha256_claimed: false,
         download_url: format!("https://example.test/{name}.deb"),
         content_type: None,
         format: PackageFormat::Deb,

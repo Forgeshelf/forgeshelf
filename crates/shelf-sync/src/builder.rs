@@ -1260,6 +1260,7 @@ impl Builder {
                         format,
                         parser_version,
                         sha256: sha256.clone(),
+                        scope: None,
                     },
                     meta,
                 )
@@ -1272,6 +1273,7 @@ impl Builder {
                         name,
                         size,
                         sha256,
+                        sha256_claimed: false,
                         download_url: format!("{BUILT_PREFIX}{key}"),
                         content_type: Some(content_type.into()),
                         format,

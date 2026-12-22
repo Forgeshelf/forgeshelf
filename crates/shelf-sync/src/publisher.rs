@@ -296,10 +296,9 @@ impl<R: PublishRepository> Publisher<R> {
     ) -> Result<Vec<T>, PublishError> {
         let mut out = Vec::with_capacity(content.packages.len());
         for p in &content.packages {
-            let format = p.asset.format;
             let key = self
                 .versions
-                .key(format, &p.asset.sha256)
+                .asset_key(&p.asset, p.source_id)
                 .expect("selected packages have a parser");
             let json = self
                 .repo

@@ -625,6 +625,7 @@ pub(crate) fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::Active
         name: Set(data.name.clone()),
         size: Set(to_i64(data.size)),
         sha256: Set(Some(data.sha256.clone())),
+        sha256_claimed: Set(data.sha256_claimed),
         download_url: Set(data.download_url.clone()),
         content_type: Set(data.content_type.clone()),
         format: Set(Some(data.format.as_str().to_owned())),
@@ -636,6 +637,7 @@ fn asset_matches(row: &asset::Model, data: &AssetData) -> bool {
     row.name == data.name
         && row.size == to_i64(data.size)
         && row.sha256.as_deref() == Some(data.sha256.as_str())
+        && row.sha256_claimed == data.sha256_claimed
         && row.download_url == data.download_url
         && row.content_type == data.content_type
         && row.format.as_deref() == Some(data.format.as_str())
@@ -670,6 +672,7 @@ async fn sync_assets<C: sea_orm::ConnectionTrait>(
                 active.name = Set(data.name.clone());
                 active.size = Set(to_i64(data.size));
                 active.sha256 = Set(Some(data.sha256.clone()));
+                active.sha256_claimed = Set(data.sha256_claimed);
                 active.download_url = Set(data.download_url.clone());
                 active.content_type = Set(data.content_type.clone());
                 active.format = Set(Some(data.format.as_str().to_owned()));
@@ -710,6 +713,7 @@ pub(crate) fn asset_from_row(row: asset::Model) -> Result<Asset> {
         sha256: row
             .sha256
             .ok_or_else(|| PersistenceError::Mapping("asset without sha256".into()))?,
+        sha256_claimed: row.sha256_claimed,
         download_url: row.download_url,
         content_type: row.content_type,
         format: parse_enum(
@@ -852,9 +856,12 @@ impl ReleaseRepository for SeaOrmRepository {
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(Asset, Uuid)>> {
+        // A digest the forge computed first: a release claiming another
+        // source's digest is never fetched in its place.
         let rows = asset::Entity::find()
             .filter(asset::Column::Format.eq(format.as_str()))
             .filter(asset::Column::Sha256.eq(sha256))
+            .order_by_asc(asset::Column::Sha256Claimed)
             .order_by_asc(asset::Column::CreatedAt)
             .all(&self.conn)
             .await

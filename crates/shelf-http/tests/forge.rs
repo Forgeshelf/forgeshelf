@@ -16,6 +16,7 @@ fn asset(name: &str, sha256: bool) -> ForgeAsset {
         name: name.into(),
         size: 1000,
         sha256: sha256.then(|| "a".repeat(64)),
+        sha256_claimed: false,
         download_url: format!("https://example.invalid/{name}"),
         content_type: None,
     }

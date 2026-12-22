@@ -558,6 +558,7 @@ impl ApiAsset {
         ForgeAsset {
             id: self.id.to_string(),
             sha256: self.digest.as_deref().and_then(parse_sha256),
+            sha256_claimed: false,
             name: self.name,
             size: self.size,
             download_url: self.browser_download_url,

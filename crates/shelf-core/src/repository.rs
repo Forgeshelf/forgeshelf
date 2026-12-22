@@ -151,7 +151,8 @@ pub trait ReleaseRepository: Send + Sync {
     /// recipe.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
     /// A stored package asset with these bytes published by one of
-    /// `sources`, with the id of its source: the oldest when several are.
+    /// `sources`, with the id of its source: one whose digest the forge
+    /// computed first, then the oldest.
     async fn find_asset_by_sha256(
         &self,
         format: crate::model::PackageFormat,

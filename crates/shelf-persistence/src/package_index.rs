@@ -34,6 +34,7 @@ struct StateRow {
     format: String,
     parser_version: i32,
     sha256: String,
+    scope: String,
     status: String,
     package_name: Option<String>,
     package_version: Option<String>,
@@ -42,11 +43,13 @@ struct StateRow {
     retry_at: Option<DateTime<Utc>>,
 }
 
+type RowKey = (String, i32, String, String);
+
 /// Stored states for these SHA-256s, by key (`ix_package_meta_sha256`).
 async fn rows_for(
     repo: &SeaOrmRepository,
     shas: impl IntoIterator<Item = String>,
-) -> Result<HashMap<(String, i32, String), StateRow>> {
+) -> Result<HashMap<RowKey, StateRow>> {
     let shas: Vec<String> = shas
         .into_iter()
         .collect::<HashSet<_>>()
@@ -60,6 +63,7 @@ async fn rows_for(
                 package_meta::Column::Format,
                 package_meta::Column::ParserVersion,
                 package_meta::Column::Sha256,
+                package_meta::Column::Scope,
                 package_meta::Column::Status,
                 package_meta::Column::PackageName,
                 package_meta::Column::PackageVersion,
@@ -74,7 +78,12 @@ async fn rows_for(
             .map_err(map_db_err)?
         {
             rows.insert(
-                (row.format.clone(), row.parser_version, row.sha256.clone()),
+                (
+                    row.format.clone(),
+                    row.parser_version,
+                    row.sha256.clone(),
+                    row.scope.clone(),
+                ),
                 row,
             );
         }
@@ -82,11 +91,12 @@ async fn rows_for(
     Ok(rows)
 }
 
-fn row_key(key: &MetaKey) -> (String, i32, String) {
+fn row_key(key: &MetaKey) -> RowKey {
     (
         key.format.as_str().to_owned(),
         version_i32(key.parser_version),
         key.sha256.clone(),
+        key.scope.map(|s| s.to_string()).unwrap_or_default(),
     )
 }
 
@@ -95,6 +105,7 @@ fn upsert() -> OnConflict {
         package_meta::Column::Format,
         package_meta::Column::ParserVersion,
         package_meta::Column::Sha256,
+        package_meta::Column::Scope,
     ])
     .update_columns([
         package_meta::Column::Status,
@@ -172,7 +183,10 @@ impl PackageMetaRepository for SeaOrmRepository {
                 continue;
             };
             let format: PackageFormat = parse_enum(format)?;
-            let Some(key) = versions.key(format, &sha256) else {
+            let Some(key) = versions.key(format, &sha256).map(|key| MetaKey {
+                scope: a.sha256_claimed.then_some(source.id),
+                ..key
+            }) else {
                 continue;
             };
             if !seen.insert(key.clone()) {
@@ -203,10 +217,12 @@ impl PackageMetaRepository for SeaOrmRepository {
     async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()> {
         let data: serde_json::Value = serde_json::from_str(&meta.data)
             .map_err(|e| PersistenceError::Mapping(format!("package meta: {e}")))?;
+        let (format, parser_version, sha256, scope) = row_key(key);
         package_meta::Entity::insert(package_meta::ActiveModel {
-            format: Set(key.format.as_str().to_owned()),
-            parser_version: Set(version_i32(key.parser_version)),
-            sha256: Set(key.sha256.clone()),
+            format: Set(format),
+            parser_version: Set(parser_version),
+            sha256: Set(sha256),
+            scope: Set(scope),
             status: Set(INDEXED.to_owned()),
             package_name: Set(Some(meta.summary.name)),
             package_version: Set(Some(meta.summary.version)),
@@ -231,13 +247,14 @@ impl PackageMetaRepository for SeaOrmRepository {
         transient: bool,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let (format, version, sha) = row_key(key);
-        let previous = package_meta::Entity::find_by_id((format.clone(), version, sha.clone()))
-            .one(self.connection())
-            .await
-            .map_err(map_db_err)?
-            .filter(|row| row.status == FAILED)
-            .map_or(0, |row| row.attempts);
+        let (format, version, sha, scope) = row_key(key);
+        let previous =
+            package_meta::Entity::find_by_id((format.clone(), version, sha.clone(), scope.clone()))
+                .one(self.connection())
+                .await
+                .map_err(map_db_err)?
+                .filter(|row| row.status == FAILED)
+                .map_or(0, |row| row.attempts);
         let attempts = previous.saturating_add(1);
         let attempts_u32 = u32::try_from(attempts).unwrap_or(u32::MAX);
         let retry_at = (transient && attempts_u32 < MAX_INDEX_ATTEMPTS)
@@ -246,6 +263,7 @@ impl PackageMetaRepository for SeaOrmRepository {
             format: Set(format),
             parser_version: Set(version),
             sha256: Set(sha),
+            scope: Set(scope),
             status: Set(FAILED.to_owned()),
             package_name: Set(None),
             package_version: Set(None),

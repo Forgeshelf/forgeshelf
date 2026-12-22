@@ -75,6 +75,9 @@ pub struct ForgeAsset {
     pub size: u64,
     /// Lowercase hex SHA-256 when the forge publishes it.
     pub sha256: Option<String>,
+    /// The SHA-256 comes from a checksum file of the release, not from
+    /// the forge: only its publisher vouches for it.
+    pub sha256_claimed: bool,
     /// Public download URL (may redirect to a CDN).
     pub download_url: String,
     pub content_type: Option<String>,

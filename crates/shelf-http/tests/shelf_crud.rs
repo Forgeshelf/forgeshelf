@@ -64,6 +64,7 @@ async fn source(repo: &SeaOrmRepository, name: &str, sha: char) -> Uuid {
                 name: format!("{name}_1_amd64.deb"),
                 size: 10,
                 sha256: sha.clone(),
+                sha256_claimed: false,
                 download_url: String::new(),
                 content_type: None,
                 format: PackageFormat::Deb,

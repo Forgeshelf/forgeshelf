@@ -53,6 +53,7 @@ async fn shelves_list_their_sources_and_channel_contents() {
         name: format!("gh_{id}_amd64.deb"),
         size: 10,
         sha256: sha.to_string().repeat(64),
+        sha256_claimed: false,
         download_url: String::new(),
         content_type: None,
         format: PackageFormat::Deb,
