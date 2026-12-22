@@ -53,6 +53,16 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
+## Web container
+
+The compose files read these for the web container (Caddy), see [install.md](install.md#4-put-tls-in-front):
+
+| Variable | Default | Description |
+|---|---|---|
+| `WEB_HTTP_PORT` | `8081` | Port of the web interface, in plain HTTP |
+| `WEB_BIND` | `127.0.0.1` | Host address the port is published on; the loopback for a TLS proxy on the same host |
+| `WEB_TRUSTED_PROXIES` | `private_ranges` | CIDR ranges, space-separated, whose `X-Forwarded-For` is believed: your TLS proxy. The client address is the right-most entry outside them |
+
 ## Secrets
 
 `JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_FORGE_*_TOKEN`, `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
