@@ -120,3 +120,16 @@ fn decode(stored: Vec<u8>) -> Option<IconFile> {
         bytes: bytes.to_vec(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::key;
+
+    #[test]
+    fn sources_never_share_an_icon() {
+        let sha = "ab".repeat(32);
+        let (a, b) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        assert_ne!(key(&sha, a), key(&sha, b));
+        assert!(key(&sha, a).starts_with("icons/ab/"));
+    }
+}

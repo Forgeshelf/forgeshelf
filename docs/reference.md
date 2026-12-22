@@ -130,13 +130,13 @@ To contribute one:
 
 ## Package headers
 
-After each poll, the **headers of new packages are indexed**: read by HTTP `Range` requests through the GitHub download redirect (usually a single request of 64 KiB, never the whole package), parsed in Rust (`.deb` control file, `.rpm` header) and stored once per `{format}/v{parser version}/{sha256}`. A file that is not a valid package is not retried; a network error is retried with a growing delay (up to 6 hours). Each package of `GET /api/v1/sources/{id}/releases` carries its `index` state: `pending`, `indexed` (name, version, architecture), `failed` (error, next retry) or `unsupported` (a package format without a parser).
+After each poll, the **headers of new packages are indexed**: read by HTTP `Range` requests through the GitHub download redirect (usually a single request of 64 KiB, never the whole package), parsed in Rust (`.deb` control file, `.rpm` header) and stored once per `{format}/v{parser version}/{sha256}` and source: each source's packages are read from its own files, whatever other source has the same digest. A file that is not a valid package is not retried; a network error is retried with a growing delay (up to 6 hours). Each package of `GET /api/v1/sources/{id}/releases` carries its `index` state: `pending`, `indexed` (name, version, architecture), `failed` (error, next retry) or `unsupported` (a package format without a parser).
 
 ### Android packages
 
 Android packages (`.apk`) are read from their end: the ZIP central directory, the APK Signing Block (the SHA-256 of the signer certificate, as F-Droid shows it) and the binary `AndroidManifest.xml` (application id, version code and name, SDK levels, permissions), plus the ABIs of the native libraries. That takes a few requests of a few kilobytes, whatever the size of the APK.
 
-The **launcher icon** is hashed when the APK is indexed (the F-Droid index lists its SHA-256 and size), and extracted again on its first request: the highest density PNG or WebP that `resources.arsc` lists for the manifest's icon, since adaptive XML icons cannot be shown as they are. It is then kept in the binary cache storage, and so is the fact that an APK has no bitmap icon. `GET /api/v1/assets/{sha256}/icon` serves it, with `read` on the instance; the source page shows it next to each indexed APK.
+The **launcher icon** is hashed when the APK is indexed (the F-Droid index lists its SHA-256 and size), and extracted again on its first request: the highest density PNG or WebP that `resources.arsc` lists for the manifest's icon, since adaptive XML icons cannot be shown as they are. It is then kept in the binary cache storage, per source, and so is the fact that an APK has no bitmap icon. `GET /api/v1/assets/{sha256}/icon` serves it, with `read` on the instance; the source page shows it next to each indexed APK.
 
 ## Signing
 

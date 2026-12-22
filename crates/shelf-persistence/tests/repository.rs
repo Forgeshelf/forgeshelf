@@ -647,6 +647,54 @@ mod package_index {
         );
     }
 
+    /// The recipe warning names the sources whose own files carry the
+    /// name, not those merely claiming the same digest.
+    #[tokio::test]
+    async fn a_name_is_published_by_the_source_whose_header_has_it() {
+        use shelf_core::repository::RecipeRepository;
+        let repo = repo().await;
+        let mine = source_with(&repo, "mine", true, vec![]).await;
+        let victim = source_with(
+            &repo,
+            "victim",
+            true,
+            vec![asset("v", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let claimer = source_with(
+            &repo,
+            "claimer",
+            true,
+            vec![asset("c", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = |source| {
+            versions()
+                .key(PackageFormat::Deb, &"a".repeat(64), source)
+                .unwrap()
+        };
+        repo.store_package_meta(&key(victim), parsed("tool"))
+            .await
+            .unwrap();
+        repo.store_package_meta(&key(claimer), parsed("other"))
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.sources_publishing("tool", mine).await.unwrap(),
+            [(victim, "o/victim".to_owned())]
+        );
+        assert_eq!(
+            repo.sources_publishing("other", mine).await.unwrap(),
+            [(claimer, "o/claimer".to_owned())]
+        );
+        assert!(
+            repo.sources_publishing("tool", victim)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn stored_headers_are_no_longer_pending_until_the_parser_changes() {
         let repo = repo().await;
