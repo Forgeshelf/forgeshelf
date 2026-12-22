@@ -96,7 +96,7 @@ The fixed subnet lets the proxy's own compose file pin its address on that netwo
 
 Behind a CDN or another proxy, restore the client address in your proxy first (nginx `real_ip_header` and `set_real_ip_from`, which set `$remote_addr`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).
 
-When clients themselves come from private addresses (an internal deployment), narrow `WEB_TRUSTED_PROXIES` to your proxy's address as the web container sees it: otherwise the web container takes those client addresses for proxies too, skips them, and all such clients share your proxy's throttling bucket. A proxy on the host shows up as the Docker network gateway; a proxy on the compose network under its own address.
+When clients themselves come from private addresses (an internal deployment), narrow `WEB_TRUSTED_PROXIES` to your proxy's address as the web container sees it: otherwise the web container takes those client addresses for proxies too, skips them, and all such clients share your proxy's throttling bucket. A proxy on the host shows up as the Docker network gateway; that is safe only while the port is published on the loopback (`WEB_BIND=127.0.0.1`): published on a LAN address, LAN clients arrive from the gateway too and could forge `X-Forwarded-For`. A proxy on the compose network shows up under its own address.
 
 ## 5. First steps
 
