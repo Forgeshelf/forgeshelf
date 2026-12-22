@@ -43,11 +43,14 @@ const MAX_KNOWN_PER_ACCOUNT: usize = 8;
 const MAX_KNOWN_ACCOUNTS: usize = 50_000;
 /// Names remembered per directory entry, for an unlock to clear them too.
 const MAX_ALIASES_PER_ENTRY: usize = 8;
+/// Directory entries with remembered names; the least recently used goes.
+const MAX_ALIAS_ENTRIES: usize = 10_000;
 
 pub struct LoginThrottle {
     state: Mutex<State>,
     max_keys: usize,
     max_known_accounts: usize,
+    max_alias_entries: usize,
 }
 
 impl Default for LoginThrottle {
@@ -56,6 +59,7 @@ impl Default for LoginThrottle {
             state: Mutex::default(),
             max_keys: MAX_KEYS,
             max_known_accounts: MAX_KNOWN_ACCOUNTS,
+            max_alias_entries: MAX_ALIAS_ENTRIES,
         }
     }
 }
@@ -67,8 +71,8 @@ struct State {
     /// first.
     known: HashMap<String, Vec<(String, Instant)>>,
     /// Per directory subject, the names lately typed to reach it, oldest
-    /// first.
-    aliases: HashMap<String, Vec<String>>,
+    /// first, and when one last was.
+    aliases: HashMap<String, (Instant, Vec<String>)>,
 }
 
 /// The failures counted on one key, and the limit it is first checked
@@ -156,8 +160,10 @@ impl LoginThrottle {
         name: &str,
         address: &str,
     ) -> Result<(), Duration> {
-        self.check_at(Who::Directory(subject), address, Instant::now())?;
-        self.lock().alias(subject, name, self.max_known_accounts);
+        let now = Instant::now();
+        self.check_at(Who::Directory(subject), address, now)?;
+        self.lock()
+            .alias(subject, name, now, self.max_alias_entries);
         Ok(())
     }
 
@@ -177,7 +183,7 @@ impl LoginThrottle {
         let mut state = self.lock();
         let aliases = directory_subject
             .and_then(|s| state.aliases.get(s))
-            .cloned()
+            .map(|(_, names)| names.clone())
             .unwrap_or_default();
         let mut whos = vec![Who::Name(account)];
         whos.extend(directory_subject.map(Who::Directory));
@@ -302,15 +308,23 @@ impl LoginThrottle {
 }
 
 impl State {
-    fn alias(&mut self, subject: &str, name: &str, max_entries: usize) {
+    fn alias(&mut self, subject: &str, name: &str, now: Instant, max_entries: usize) {
         let name = normalize(name);
         if !self.aliases.contains_key(subject)
             && self.aliases.len() >= max_entries
-            && let Some(any) = self.aliases.keys().next().cloned()
+            && let Some(stalest) = self
+                .aliases
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
         {
-            self.aliases.remove(&any);
+            self.aliases.remove(&stalest);
         }
-        let names = self.aliases.entry(subject.to_owned()).or_default();
+        let (used, names) = self
+            .aliases
+            .entry(subject.to_owned())
+            .or_insert_with(|| (now, Vec::new()));
+        *used = now;
         names.retain(|n| *n != name);
         if names.len() >= MAX_ALIASES_PER_ENTRY {
             names.remove(0);
@@ -830,7 +844,7 @@ mod tests {
         );
         assert!(t.check_directory("s-1", "v-new", "10.0.2.2").is_ok());
         let state = t.lock();
-        let names = &state.aliases["s-1"];
+        let names = &state.aliases["s-1"].1;
         assert_eq!(names.len(), MAX_ALIASES_PER_ENTRY);
         assert!(names.contains(&"carol@example.org".to_owned()));
         assert!(!names.contains(&"v0".to_owned()));
@@ -843,7 +857,7 @@ mod tests {
             assert!(t.check_directory("s-1", "carol", "10.0.0.1").is_ok());
         }
         assert!(t.check_directory("s-1", "mallory", "10.0.0.1").is_err());
-        assert_eq!(t.lock().aliases["s-1"], vec!["carol".to_owned()]);
+        assert_eq!(t.lock().aliases["s-1"].1, vec!["carol".to_owned()]);
     }
 
     #[test]
@@ -858,6 +872,23 @@ mod tests {
         }
         t.unlock("carol", None);
         assert!(t.check("carol@example.org", "10.0.0.1").is_err());
+    }
+
+    #[test]
+    fn directory_entries_with_names_are_bounded_least_recent_first() {
+        let t = LoginThrottle {
+            max_alias_entries: 2,
+            ..LoginThrottle::default()
+        };
+        let start = Instant::now();
+        let mut state = t.lock();
+        state.alias("s-1", "carol", start, 2);
+        state.alias("s-2", "dave", start + Duration::from_secs(1), 2);
+        state.alias("s-1", "carol", start + Duration::from_secs(2), 2);
+        state.alias("s-3", "erin", start + Duration::from_secs(3), 2);
+        assert_eq!(state.aliases.len(), 2);
+        assert!(state.aliases.contains_key("s-1"));
+        assert!(!state.aliases.contains_key("s-2"));
     }
 
     #[test]
