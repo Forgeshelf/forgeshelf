@@ -31,8 +31,8 @@ pub const PER_ACCOUNT_MAX: usize = 20;
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How long a successful sign-in vouches for its address on that account.
 pub const KNOWN_ADDRESS_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
-/// Keys tracked at most. Past it, expired ones go first, then those with the
-/// fewest failures: a flood of new keys cannot wipe out the counters that
+/// Keys tracked at most. Past it, expired ones go first, then those furthest
+/// from their limit: a flood of new keys cannot wipe out the counters that
 /// matter, such as an attacked account's.
 const MAX_KEYS: usize = 100_000;
 /// Addresses vouched for per account: one account signing in from many
@@ -330,8 +330,8 @@ impl State {
         }
     }
 
-    /// Drops the `count` least telling keys but `keep`: fewest failures,
-    /// then the stalest.
+    /// Drops the `count` least telling keys but `keep`: furthest from their
+    /// limit, then the stalest.
     fn evict(&mut self, count: usize, keep: &[String]) {
         if count == 0 {
             return;
@@ -340,7 +340,10 @@ impl State {
             .failures
             .iter()
             .filter(|(key, _)| !keep.contains(key))
-            .map(|(key, times)| (times.len(), times.back().copied(), key))
+            .map(|(key, times)| {
+                let weight = times.len() * 1000 / limit_of(key);
+                (weight, times.back().copied(), key)
+            })
             .collect();
         if count < ranked.len() {
             ranked.select_nth_unstable(count);
@@ -384,6 +387,19 @@ fn networks(address: &str) -> Vec<String> {
         networks.push(format!("{prefix}/48"));
     }
     networks
+}
+
+/// The limit a key is first checked against.
+fn limit_of(key: &str) -> usize {
+    if key.contains("-address:") {
+        PER_ACCOUNT_ADDRESS
+    } else if key.starts_with("account:") || key.starts_with("directory:") {
+        PER_ACCOUNT
+    } else if key.ends_with("/48") {
+        PER_NETWORK
+    } else {
+        PER_ADDRESS
+    }
 }
 
 fn api_token_key(address: &str) -> String {
@@ -674,6 +690,28 @@ mod tests {
         assert_eq!(
             state.failures["address:10.0.0.1"].len(),
             2 * PER_ACCOUNT_ADDRESS
+        );
+    }
+
+    #[test]
+    fn eviction_weighs_failures_by_their_limit() {
+        let t = LoginThrottle {
+            max_keys: 30,
+            ..LoginThrottle::default()
+        };
+        let now = Instant::now();
+        for i in 0..3 {
+            t.record_failure_at("admin", &format!("10.0.0.{i}"), now);
+        }
+        for i in 0..100 {
+            for _ in 0..4 {
+                t.lock()
+                    .record(&[api_token_key(&format!("10.1.0.{i}"))], now, 30);
+            }
+        }
+        assert_eq!(
+            t.lock().failures.get("account:admin").map(VecDeque::len),
+            Some(3)
         );
     }
 
