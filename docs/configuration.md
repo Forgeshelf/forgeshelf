@@ -18,7 +18,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
 | `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
-| `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from the right-most `X-Forwarded-For` entry, the one added by the proxy in front (login throttling); `Forwarded` and `X-Real-IP` are ignored. Only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
+| `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from the right-most `X-Forwarded-For` entry, the one set by the proxy in front, which should replace any value the client sent (login throttling); `Forwarded` and `X-Real-IP` are ignored. Only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
 | `FORGESHELF_STORAGE` | `fs` | Where package files are cached: `fs` (a directory) or `s3` (an S3-compatible bucket) |
 | `FORGESHELF_STORAGE_PATH` | `data/cache` | Cache directory with `fs` (`/app/data/cache` in the image) |
 | `FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` | *(prefix `forgeshelf`)* | Bucket with `s3`; the endpoint is for MinIO, Garage, SeaweedFS…. Add a lifecycle rule aborting incomplete multipart uploads (`AbortIncompleteMultipartUpload`, after a day): an upload cut short whose abort the store did not answer is otherwise kept, and billed, for ever |

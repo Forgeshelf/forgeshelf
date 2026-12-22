@@ -50,7 +50,7 @@ The web interface answers in plain HTTP on `WEB_HTTP_PORT` (8081 by default), on
 
 ## 4. Put TLS in front
 
-The reverse proxy forwards everything to the web container. With Caddy:
+The reverse proxy forwards everything to the web container. It must hand over the client address it sees in `X-Forwarded-For`, replacing any value the client sent, as Caddy does by default (without `trusted_proxies`); the web container drops `Forwarded` itself:
 
 ```caddyfile
 packages.example.org {
@@ -64,13 +64,13 @@ With nginx, keep the defaults that matter: `proxy_buffering` is turned off by th
 location / {
     proxy_pass http://127.0.0.1:8081;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 1h;
 }
 ```
 
-Sign-in attempts are throttled per client address, which must survive both proxies. Your proxy appends the client address to `X-Forwarded-For` (Caddy and the nginx example above do). The web container believes that header only from `WEB_TRUSTED_PROXIES` (CIDR ranges, space-separated; `private_ranges` by default, which covers a proxy on the host or in a container): it takes the right-most address that is not one of them, drops `Forwarded` and `X-Real-IP`, and passes the server that address alone, which the server trusts (`FORGESHELF_TRUSTED_PROXY=1` in the compose files). Keep the server reachable only through the web container, and the web container only through your proxy, which is why its port is published on the loopback. A client reaching the web container directly from a private address (the LAN, another container, or IPv6 or rootless port forwarding, which hide the real source) could otherwise choose the address it is throttled under; Docker's published ports bypass host firewalls such as ufw.
+Sign-in attempts are throttled per client address, which must survive both proxies. Your proxy replaces `X-Forwarded-For` with the client address (Caddy and the nginx example above do; nginx's `$proxy_add_x_forwarded_for` would append to what the client sent, and let a client on a private address put a forged address in front of its own). The web container believes that header only from `WEB_TRUSTED_PROXIES` (CIDR ranges, space-separated; `private_ranges` by default, which covers a proxy on the host or in a container): it takes the right-most address that is not one of them, drops `Forwarded` and `X-Real-IP`, and passes the server that address alone, which the server trusts (`FORGESHELF_TRUSTED_PROXY=1` in the compose files). Keep the server reachable only through the web container, and the web container only through your proxy, which is why its port is published on the loopback. A client reaching the web container directly from a private address (the LAN, another container, or IPv6 or rootless port forwarding, which hide the real source) could otherwise choose the address it is throttled under; Docker's published ports bypass host firewalls such as ufw.
 
 If your proxy runs on another host, set `WEB_BIND` to the address it connects to, and `WEB_TRUSTED_PROXIES` to the proxy's exact address (`192.0.2.10/32`), so that nobody else's `X-Forwarded-For` is believed.
 
@@ -78,9 +78,9 @@ If your proxy runs in a container of its own, it cannot reach the host's loopbac
 
 Connections to the published port from the host itself reach the web container from the Docker bridge gateway, a private address, whether Docker's userland proxy is on or off; a TLS proxy on the host arrives from that same address. On a host shared with users you do not trust, they could therefore choose the address they are throttled under, and no `WEB_TRUSTED_PROXIES` value tells them apart from your proxy. There, run the TLS proxy on the compose network and publish no port for the web container (or restrict the port to the proxy's user with an `iptables -m owner` rule).
 
-Your proxy must put the real client address last in `X-Forwarded-For`. Behind a CDN or another proxy, restore it there first (nginx `real_ip_header` and `set_real_ip_from`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).
+Behind a CDN or another proxy, restore the client address in your proxy first (nginx `real_ip_header` and `set_real_ip_from`, which set `$remote_addr`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).
 
-When clients themselves come from private addresses (an internal deployment), set `WEB_TRUSTED_PROXIES` to your proxy's exact address as the web container sees it; otherwise such a client could add a fake address to `X-Forwarded-For` and be throttled under it. Avoid the Docker network gateway (`172.18.0.1`): every client relayed by Docker's port forwarding shows up under it.
+When clients themselves come from private addresses (an internal deployment), narrow `WEB_TRUSTED_PROXIES` to your proxy's address as the web container sees it: otherwise the web container takes those client addresses for proxies too, skips them, and all such clients share your proxy's throttling bucket. A proxy on the host shows up as the Docker network gateway; a proxy on the compose network under its own address.
 
 ## 5. First steps
 
