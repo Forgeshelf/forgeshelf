@@ -36,6 +36,9 @@ pub struct Forgejo {
     /// Files of a source's own repository: with the token, no overall
     /// timeout.
     downloads: Client,
+    /// Other files of the forge's own origin: without the token, under its
+    /// guard, which lets its address through.
+    forge_anonymous: Client,
     /// Downloads from any other host: never with the token.
     anonymous: Client,
     /// Web root, e.g. `https://codeberg.org`.
@@ -143,6 +146,7 @@ impl Forgejo {
                 headers,
                 false,
             )?,
+            forge_anonymous: build(guard.client(), HeaderMap::new(), false)?,
             anonymous: build(anonymous_guard.client(), HeaderMap::new(), false)?,
             base_url,
             origin,
@@ -156,6 +160,8 @@ impl Forgejo {
     fn client_for(&self, repo: &RepoRef, url: &str) -> (&Client, &Guard) {
         if owns(&self.base, repo, url) {
             (&self.downloads, &self.guard)
+        } else if self.origin.contains(url) {
+            (&self.forge_anonymous, &self.guard)
         } else {
             (&self.anonymous, &self.anonymous_guard)
         }
@@ -295,20 +301,26 @@ impl Forge for Forgejo {
     }
 
     fn range_reader(&self, origin: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader> {
-        let reader = HttpRangeReader::new(
-            self.anonymous.clone(),
-            self.anonymous_guard.clone(),
+        if owns(&self.base, &origin.repo, download_url) {
+            return Box::new(
+                HttpRangeReader::new(
+                    self.anonymous.clone(),
+                    self.anonymous_guard.clone(),
+                    download_url,
+                )
+                .with_credentials(
+                    self.downloads.clone(),
+                    self.guard.clone(),
+                    self.origin.clone(),
+                ),
+            );
+        }
+        let (client, guard) = self.client_for(&origin.repo, download_url);
+        Box::new(HttpRangeReader::new(
+            client.clone(),
+            guard.clone(),
             download_url,
-        );
-        Box::new(if owns(&self.base, &origin.repo, download_url) {
-            reader.with_credentials(
-                self.downloads.clone(),
-                self.guard.clone(),
-                self.origin.clone(),
-            )
-        } else {
-            reader
-        })
+        ))
     }
 
     async fn download(

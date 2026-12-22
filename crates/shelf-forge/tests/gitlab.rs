@@ -48,19 +48,21 @@ async fn releases_take_sizes_and_hashes_from_packages_head_and_checksum_files() 
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(path("/api/v4/projects/42/packages"))
+    Mock::given(path("/api/v4/projects/group%2Fsub%2Ftool/packages"))
         .and(query_param("package_name", "tool"))
         .and(query_param("package_version", "2.0.0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 7}])))
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(path("/api/v4/projects/42/packages/7/package_files"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"file_name": "tool_2.0.0_amd64.deb", "size": 4321, "file_sha256": PKG_SHA},
-        ])))
-        .mount(&server)
-        .await;
+    Mock::given(path(
+        "/api/v4/projects/group%2Fsub%2Ftool/packages/7/package_files",
+    ))
+    .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+        {"file_name": "tool_2.0.0_amd64.deb", "size": 4321, "file_sha256": PKG_SHA},
+    ])))
+    .mount(&server)
+    .await;
     Mock::given(method("HEAD"))
         .and(path("/files/tool-2.0.0.x86_64.rpm"))
         .respond_with(move |req: &Request| {
@@ -138,6 +140,9 @@ async fn the_token_only_reads_the_source_s_own_project() {
     let server = MockServer::start().await;
     let base = server.uri().replace("127.0.0.1", "localhost");
     let foreign = format!("{base}/api/v4/projects/99/packages/generic/secret/1/secret.deb");
+    // A link of the source's own project hiding another project's API path.
+    let smuggled =
+        format!("{base}/g/p/-/x/api/v4/projects/99/packages/generic/secret/1/secret.deb");
     let own_link = format!("{base}/g/p/-/releases/v1/downloads/link.deb");
     let own_generic = format!("{base}/api/v4/projects/42/packages/generic/tool/1/tool.deb");
     Mock::given(path("/api/v4/projects/g%2Fp"))
@@ -148,6 +153,7 @@ async fn the_token_only_reads_the_source_s_own_project() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"tag_name": "v1", "released_at": "2026-10-01T00:00:00Z", "assets": {"links": [
                 {"id": 1, "name": "secret.deb", "url": foreign, "direct_asset_url": null},
+                {"id": 2, "name": "smuggled.deb", "url": smuggled, "direct_asset_url": null},
             ]}},
         ])))
         .mount(&server)
@@ -161,6 +167,24 @@ async fn the_token_only_reads_the_source_s_own_project() {
         .await;
     Mock::given(path_regex("^/api/v4/projects/99/"))
         .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    // Public files of another project: anonymously.
+    Mock::given(path("/other/public/-/raw/main/pub.deb"))
+        .respond_with(move |req: &Request| {
+            assert!(
+                !req.headers.contains_key("authorization"),
+                "token sent to another project"
+            );
+            ResponseTemplate::new(200).set_body_bytes(b"public".to_vec())
+        })
+        .mount(&server)
+        .await;
+    Mock::given(path("/g/p/-/releases/v1/downloads/public.deb"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "/other/public/-/raw/main/pub.deb"),
+        )
         .mount(&server)
         .await;
     // The source's own link redirecting into that project.
@@ -184,6 +208,18 @@ async fn the_token_only_reads_the_source_s_own_project() {
     assert!(value[0].assets.is_empty(), "size unknown anonymously");
     assert!(gitlab.download(&origin, &foreign).await.is_err());
     assert!(gitlab.download(&origin, &own_link).await.is_err());
+    // A redirect out of the project goes on without the token.
+    let public = gitlab
+        .download(
+            &origin,
+            &format!("{base}/g/p/-/releases/v1/downloads/public.deb"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        public.body.map(|c| c.unwrap().to_vec()).concat().await,
+        b"public"
+    );
     assert!(
         gitlab
             .range_reader(&origin, &foreign)
@@ -328,7 +364,8 @@ async fn ranged_reads_never_send_the_token_to_where_a_redirect_landed() {
             ResponseTemplate::new(302)
                 .insert_header("location", format!("{}/x.deb", elsewhere.uri())),
         )
-        .expect(1)
+        // Once more for the probe of where the link leads.
+        .expect(2)
         .mount(&forge)
         .await;
     let served = data.clone();
@@ -367,14 +404,15 @@ async fn ranged_reads_keep_the_token_on_the_forge_s_own_origin() {
             ResponseTemplate::new(302)
                 .insert_header("location", format!("{base}/g/p/-/package_files/7/download")),
         )
-        .expect(1)
+        // Once more each for the probe of where the link leads.
+        .expect(2)
         .mount(&forge)
         .await;
     let served = data.clone();
     Mock::given(path("/g/p/-/package_files/7/download"))
         .and(header("authorization", "Bearer glpat"))
         .respond_with(move |req: &Request| partial(&served, req))
-        .expect(2)
+        .expect(3)
         .mount(&forge)
         .await;
     let gitlab = GitLab::with_guard(&base, Some("glpat".into()), loopback(&base)).unwrap();
@@ -398,7 +436,8 @@ async fn an_expired_redirect_target_is_resolved_again_without_the_token() {
             ResponseTemplate::new(302)
                 .insert_header("location", format!("{}/x.deb", elsewhere.uri())),
         )
-        .expect(2)
+        // Once more for the probe of where the link leads.
+        .expect(3)
         .mount(&forge)
         .await;
     let served = data.clone();

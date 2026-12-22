@@ -37,16 +37,8 @@ const MAX_RELEASES: usize = 1000;
 
 pub struct GitLab {
     api: Client,
-    /// With the token: files of a source's own project only.
-    downloads: Client,
-    anonymous: Client,
+    clients: Clients,
     base_url: String,
-    /// Scheme, host and port the token may go to.
-    origin: Origin,
-    /// Keeps downloads off internal addresses but the forge's.
-    guard: Guard,
-    /// Keeps anonymous downloads off internal addresses, the forge's too.
-    anonymous_guard: Guard,
     projects: Projects,
     /// Size and SHA-256 of release files, by project and URL: looked up once.
     files: Mutex<HashMap<(String, String), FileInfo>>,
@@ -135,10 +127,8 @@ struct ApiProject {
     visibility: Option<String>,
 }
 
-/// `{project}/packages/generic/{name}/{version}/{file}` of a generic
-/// package URL on this instance.
+/// `{name}/{version}/{file}` of a generic package URL.
 struct GenericFile {
-    project: String,
     name: String,
     version: String,
     file: String,
@@ -161,14 +151,27 @@ impl Projects {
         a == b || self.id(a).is_some_and(|id| self.id(b) == Some(id))
     }
 
+    /// The path of `url` below the instance's root (which may live in a
+    /// subdirectory), when `url` is on the instance.
+    fn relative<'u>(&self, url: &'u Url) -> Option<&'u str> {
+        if url.scheme() != self.base.scheme()
+            || url.host_str() != self.base.host_str()
+            || url.port_or_known_default() != self.base.port_or_known_default()
+        {
+            return None;
+        }
+        let path = url
+            .path()
+            .strip_prefix(self.base.path().trim_end_matches('/'))?;
+        path.starts_with('/').then_some(path)
+    }
+
     /// Whether `url` is a file of `repo`'s project on this instance.
     fn owns(&self, repo: &RepoRef, url: &str) -> bool {
         Url::parse(url).is_ok_and(|url| {
-            url.scheme() == self.base.scheme()
-                && url.host_str() == self.base.host_str()
-                && url.port_or_known_default() == self.base.port_or_known_default()
-                && project_of(url.path())
-                    .is_some_and(|p| self.same(&p, &ProjectRef::Path(repo_path(repo))))
+            self.relative(&url)
+                .and_then(project_of)
+                .is_some_and(|p| self.same(&p, &ProjectRef::Path(repo_path(repo))))
         })
     }
 
@@ -179,13 +182,15 @@ impl Projects {
         if next.host_str() != self.base.host_str() {
             return true;
         }
-        match (project_of(first.path()), project_of(next.path())) {
+        match (
+            self.relative(first).and_then(project_of),
+            self.relative(next).and_then(project_of),
+        ) {
             (Some(a), Some(b)) => self.same(&a, &b),
             _ => false,
         }
     }
 
-    /// Learns the numeric id of `repo`'s project, once.
     async fn learn(&self, repo: &RepoRef) {
         let path = repo_path(repo);
         if self
@@ -227,8 +232,9 @@ impl Projects {
     }
 }
 
-/// The project a path of the instance names: API paths by path or id,
-/// web paths before their `/-/` (or `/uploads/`), upload paths by id.
+/// The project a path below the instance's root names: API paths by path
+/// or id, web paths before their `/-/` (or `/uploads/`), upload paths by
+/// id.
 fn project_of(path: &str) -> Option<ProjectRef> {
     if let Some(rest) = path.strip_prefix("/api/v4/projects/") {
         let raw = rest.split('/').next().filter(|s| !s.is_empty())?;
@@ -248,21 +254,86 @@ fn project_of(path: &str) -> Option<ProjectRef> {
     project.contains('/').then_some(ProjectRef::Path(project))
 }
 
+/// The generic package file an API path below the instance's root names;
+/// its project is `project_of`'s.
+fn generic_of(path: &str) -> Option<GenericFile> {
+    let rest = path.strip_prefix("/api/v4/projects/")?;
+    let (_, rest) = rest.split_once('/')?;
+    let mut parts = rest.strip_prefix("packages/generic/")?.splitn(3, '/');
+    Some(GenericFile {
+        name: parts.next().filter(|s| !s.is_empty())?.to_owned(),
+        version: parts.next().filter(|s| !s.is_empty())?.to_owned(),
+        file: parts.next().filter(|s| !s.is_empty())?.to_owned(),
+    })
+}
+
 fn repo_path(repo: &RepoRef) -> String {
     format!("{}/{}", repo.owner, repo.repo).to_ascii_lowercase()
 }
 
-/// Ranged reads of a release file, once the project's id is known: only
-/// then is it clear whether the token goes with them.
+/// The clients reading release files, with the token and without.
+#[derive(Clone)]
+struct Clients {
+    /// With the token: files of a source's own project only.
+    downloads: Client,
+    /// With the token, following no redirect: where a file leads.
+    probe: Client,
+    /// Without the token, on the instance's own origin (another project's
+    /// file): under the forge's guard, which lets its address through.
+    forge_anonymous: Client,
+    /// Without the token, anywhere else.
+    anonymous: Client,
+    /// Keeps downloads off internal addresses but the forge's.
+    guard: Guard,
+    /// Keeps anonymous downloads off internal addresses, the forge's too.
+    anonymous_guard: Guard,
+    /// Scheme, host and port the token may go to.
+    origin: Origin,
+}
+
+impl Clients {
+    /// A client without the token for `url`, and its guard.
+    fn anonymous_for(&self, url: &str) -> (&Client, &Guard) {
+        if self.origin.contains(url) {
+            (&self.forge_anonymous, &self.guard)
+        } else {
+            (&self.anonymous, &self.anonymous_guard)
+        }
+    }
+
+    fn for_url(&self, own: bool, url: &str) -> (&Client, &Guard) {
+        if own {
+            (&self.downloads, &self.guard)
+        } else {
+            self.anonymous_for(url)
+        }
+    }
+
+    /// Ranged reads of `url`, with the token when `own`: then on the
+    /// forge's origin only, never where a redirect landed elsewhere.
+    fn reader(&self, own: bool, url: String) -> HttpRangeReader {
+        if own {
+            HttpRangeReader::new(self.anonymous.clone(), self.anonymous_guard.clone(), url)
+                .with_credentials(
+                    self.downloads.clone(),
+                    self.guard.clone(),
+                    self.origin.clone(),
+                )
+        } else {
+            let (client, guard) = self.anonymous_for(&url);
+            HttpRangeReader::new(client.clone(), guard.clone(), url)
+        }
+    }
+}
+
+/// Ranged reads of a release file, once the project's id is known and the
+/// redirects followed: only then is it clear whether the token goes with
+/// them.
 struct ProjectRange {
     projects: Projects,
     repo: RepoRef,
     url: String,
-    downloads: Client,
-    anonymous: Client,
-    guard: Guard,
-    anonymous_guard: Guard,
-    origin: Origin,
+    clients: Clients,
     reader: tokio::sync::OnceCell<HttpRangeReader>,
 }
 
@@ -272,25 +343,66 @@ impl RangeReader for ProjectRange {
         let reader = self
             .reader
             .get_or_init(|| async {
-                self.projects.learn(&self.repo).await;
-                let reader = HttpRangeReader::new(
-                    self.anonymous.clone(),
-                    self.anonymous_guard.clone(),
-                    self.url.clone(),
-                );
-                if self.projects.owns(&self.repo, &self.url) {
-                    reader.with_credentials(
-                        self.downloads.clone(),
-                        self.guard.clone(),
-                        self.origin.clone(),
-                    )
-                } else {
-                    reader
-                }
+                let (own, url) =
+                    resolve(&self.projects, &self.clients, &self.repo, &self.url).await;
+                self.clients.reader(own, url)
             })
             .await;
         reader.read_at(offset, len).await
     }
+}
+
+/// Redirects a probe follows, at most.
+const MAX_PROBE_HOPS: usize = 10;
+
+/// Whether to read `url` of `repo` with the token, and from where: with it
+/// for the project's own files, whose redirects on the instance stay in
+/// the project; without it from where such a redirect leaves the project,
+/// and for any other URL. The redirects are followed on the instance only:
+/// another host never sees the token anyway.
+async fn resolve(
+    projects: &Projects,
+    clients: &Clients,
+    repo: &RepoRef,
+    url: &str,
+) -> (bool, String) {
+    projects.learn(repo).await;
+    if !projects.owns(repo, url) || clients.guard.check(url).is_err() {
+        return (false, url.to_owned());
+    }
+    let Ok(first) = Url::parse(url) else {
+        return (false, url.to_owned());
+    };
+    let mut current = first.clone();
+    for _ in 0..MAX_PROBE_HOPS {
+        let Ok(resp) = clients
+            .probe
+            .get(current.clone())
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+        else {
+            break;
+        };
+        let next = resp
+            .status()
+            .is_redirection()
+            .then(|| resp.headers().get(reqwest::header::LOCATION)?.to_str().ok())
+            .flatten()
+            .and_then(|location| current.join(location).ok());
+        let Some(next) = next else {
+            break;
+        };
+        if !clients.origin.contains(next.as_str()) {
+            break;
+        }
+        if !projects.hop_allowed(&first, &next) {
+            return (false, next.into());
+        }
+        current = next;
+    }
+    (true, url.to_owned())
 }
 
 impl GitLab {
@@ -334,6 +446,11 @@ impl GitLab {
                 .map_err(|e| ForgeError::Network(e.to_string()))
         };
         let api = build(guard.client(), headers.clone(), true)?;
+        let probe = build(
+            guard.client().redirect(reqwest::redirect::Policy::none()),
+            headers.clone(),
+            true,
+        )?;
         let projects = Projects {
             base: Url::parse(&base_url).map_err(|e| ForgeError::Decode(e.to_string()))?,
             api: api.clone(),
@@ -342,16 +459,20 @@ impl GitLab {
         let hops = projects.clone();
         Ok(Self {
             api,
-            downloads: build(
-                guard.client_following(move |first, next| hops.hop_allowed(first, next)),
-                headers,
-                false,
-            )?,
-            anonymous: build(anonymous_guard.client(), HeaderMap::new(), false)?,
+            clients: Clients {
+                downloads: build(
+                    guard.client_following(move |first, next| hops.hop_allowed(first, next)),
+                    headers,
+                    false,
+                )?,
+                probe,
+                forge_anonymous: build(guard.client(), HeaderMap::new(), false)?,
+                anonymous: build(anonymous_guard.client(), HeaderMap::new(), false)?,
+                guard: guard.clone(),
+                anonymous_guard,
+                origin,
+            },
             base_url,
-            origin,
-            guard: guard.clone(),
-            anonymous_guard,
             projects,
             files: Mutex::default(),
             checksum_files: Mutex::default(),
@@ -359,11 +480,7 @@ impl GitLab {
     }
 
     fn client_for(&self, repo: &RepoRef, url: &str) -> (&Client, &Guard) {
-        if self.projects.owns(repo, url) {
-            (&self.downloads, &self.guard)
-        } else {
-            (&self.anonymous, &self.anonymous_guard)
-        }
+        self.clients.for_url(self.projects.owns(repo, url), url)
     }
 
     fn api_url(&self, path: &str) -> String {
@@ -390,22 +507,13 @@ impl GitLab {
             .map_err(|e| ForgeError::Decode(e.without_url().to_string()))
     }
 
-    /// The generic package file a URL of this instance points at.
-    fn generic_file(&self, url: &str) -> Option<GenericFile> {
-        if !self.serves(url) {
+    /// The generic package file of `repo`'s own project `url` points at.
+    fn generic_file(&self, repo: &RepoRef, url: &str) -> Option<GenericFile> {
+        if !self.projects.owns(repo, url) {
             return None;
         }
         let parsed = Url::parse(url).ok()?;
-        let path = parsed.path();
-        let rest = path.split_once("/api/v4/projects/")?.1;
-        let (project, rest) = rest.split_once("/packages/generic/")?;
-        let mut parts = rest.splitn(3, '/');
-        Some(GenericFile {
-            project: project.to_owned(),
-            name: parts.next()?.to_owned(),
-            version: parts.next()?.to_owned(),
-            file: parts.next()?.to_owned(),
-        })
+        generic_of(self.projects.relative(&parsed)?)
     }
 
     /// Size and SHA-256 of the file behind `url`, once per project and
@@ -415,11 +523,8 @@ impl GitLab {
         if let Some(known) = self.files.lock().expect("files lock").get(&key) {
             return Some(known.clone());
         }
-        let info = match self
-            .generic_file(url)
-            .filter(|_| self.projects.owns(repo, url))
-        {
-            Some(generic) => self.package_file(&generic).await,
+        let info = match self.generic_file(repo, url) {
+            Some(generic) => self.package_file(repo, &generic).await,
             None => None,
         };
         let info = match info {
@@ -435,9 +540,14 @@ impl GitLab {
         info
     }
 
-    async fn package_file(&self, generic: &GenericFile) -> Option<(u64, Option<String>)> {
-        let mut url =
-            Url::parse(&self.api_url(&format!("/projects/{}/packages", generic.project))).ok()?;
+    /// Asks `repo`'s own package registry, never the project a URL names.
+    async fn package_file(
+        &self,
+        repo: &RepoRef,
+        generic: &GenericFile,
+    ) -> Option<(u64, Option<String>)> {
+        let project = project_id(repo);
+        let mut url = Url::parse(&self.api_url(&format!("/projects/{project}/packages"))).ok()?;
         url.query_pairs_mut()
             .append_pair("package_type", "generic")
             .append_pair("package_name", &generic.name)
@@ -446,8 +556,8 @@ impl GitLab {
         for package in packages {
             let files: Vec<ApiPackageFile> = self
                 .get_json(&self.api_url(&format!(
-                    "/projects/{}/packages/{}/package_files?per_page=100",
-                    generic.project, package.id
+                    "/projects/{project}/packages/{}/package_files?per_page=100",
+                    package.id
                 )))
                 .await
                 .ok()?;
@@ -511,7 +621,7 @@ impl Forge for GitLab {
     }
 
     fn serves(&self, url: &str) -> bool {
-        self.origin.contains(url)
+        self.clients.origin.contains(url)
     }
 
     async fn list_releases(
@@ -616,11 +726,7 @@ impl Forge for GitLab {
             projects: self.projects.clone(),
             repo: origin.repo.clone(),
             url: download_url.to_owned(),
-            downloads: self.downloads.clone(),
-            anonymous: self.anonymous.clone(),
-            guard: self.guard.clone(),
-            anonymous_guard: self.anonymous_guard.clone(),
-            origin: self.origin.clone(),
+            clients: self.clients.clone(),
             reader: tokio::sync::OnceCell::new(),
         })
     }
@@ -630,9 +736,9 @@ impl Forge for GitLab {
         origin: &SourceOrigin,
         download_url: &str,
     ) -> Result<Download, ForgeError> {
-        self.projects.learn(&origin.repo).await;
-        let (client, guard) = self.client_for(&origin.repo, download_url);
-        crate::anonymous::stream(client, guard, download_url).await
+        let (own, url) = resolve(&self.projects, &self.clients, &origin.repo, download_url).await;
+        let (client, guard) = self.clients.for_url(own, &url);
+        crate::anonymous::stream(client, guard, &url).await
     }
 
     async fn search_repositories(
@@ -840,6 +946,49 @@ mod tests {
     }
 
     #[test]
+    fn only_the_project_s_own_api_paths_name_generic_files() {
+        let projects = scope("https://gitlab.example", &[("g/p", 42)]);
+        let repo = RepoRef::new("g", "p");
+        let generic = |url: &str| {
+            let url = Url::parse(url).unwrap();
+            projects.relative(&url).and_then(generic_of).map(|g| g.file)
+        };
+        assert_eq!(
+            generic("https://gitlab.example/api/v4/projects/42/packages/generic/t/1/x.deb"),
+            Some("x.deb".into())
+        );
+        for smuggled in [
+            "https://gitlab.example/g/p/-/x/api/v4/projects/43/packages/generic/a/1/f.deb",
+            "https://gitlab.example/g/p/uploads/x/api/v4/projects/43/packages/generic/a/1/f.deb",
+        ] {
+            assert!(projects.owns(&repo, smuggled), "{smuggled}");
+            assert!(generic(smuggled).is_none(), "{smuggled}");
+        }
+    }
+
+    #[test]
+    fn an_instance_in_a_subdirectory_counts_from_its_root() {
+        let projects = scope("https://example.org/gitlab", &[("g/p", 42)]);
+        let repo = RepoRef::new("g", "p");
+        assert!(projects.owns(
+            &repo,
+            "https://example.org/gitlab/g/p/-/releases/v1/downloads/x.deb"
+        ));
+        assert!(projects.owns(
+            &repo,
+            "https://example.org/gitlab/api/v4/projects/42/packages/generic/t/1/x.deb"
+        ));
+        assert!(!projects.owns(
+            &repo,
+            "https://example.org/g/p/-/releases/v1/downloads/x.deb"
+        ));
+        assert!(!projects.owns(
+            &repo,
+            "https://example.org/gitlabx/g/p/-/releases/v1/downloads/x.deb"
+        ));
+    }
+
+    #[test]
     fn redirects_with_the_token_stay_in_the_project() {
         let projects = scope("https://gitlab.example", &[("g/p", 42)]);
         let url = |s: &str| Url::parse(s).unwrap();
@@ -867,5 +1016,7 @@ mod tests {
             "group%2Fsub%2Ftool"
         );
         assert_eq!(percent_decode("tool%201.0.deb"), "tool 1.0.deb");
+        assert_eq!(percent_decode("tool%41"), "toolA");
+        assert_eq!(percent_decode("tool%4"), "tool%4");
     }
 }

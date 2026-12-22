@@ -107,7 +107,8 @@ impl Guard {
     }
 
     /// Like `client`, following a redirect only when `allowed(first URL
-    /// of the request, next URL)` holds as well.
+    /// of the request, next URL)` holds as well: otherwise the redirect
+    /// itself is the response.
     pub(crate) fn client_following(
         &self,
         allowed: impl Fn(&Url, &Url) -> bool + Send + Sync + 'static,
@@ -128,7 +129,7 @@ impl Guard {
                     .first()
                     .is_none_or(|first| allowed(first, attempt.url()))
                 {
-                    attempt.error("redirect refused")
+                    attempt.stop()
                 } else {
                     attempt.follow()
                 }
