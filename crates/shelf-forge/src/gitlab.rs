@@ -237,14 +237,16 @@ impl Projects {
     }
 }
 
-/// Whether `query` only holds parameters named in `allowed`.
+/// Whether `query` only holds parameters named in `allowed`. Rack also
+/// splits parameters on `;`: a query holding one is refused.
 fn query_only(query: Option<&str>, allowed: &[&str]) -> bool {
     query.is_none_or(|q| {
         q.is_empty()
-            || q.split('&').all(|pair| {
-                let name = pair.split_once('=').map_or(pair, |(name, _)| name);
-                allowed.contains(&name)
-            })
+            || !q.contains(';')
+                && q.split('&').all(|pair| {
+                    let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+                    allowed.contains(&name)
+                })
     })
 }
 
@@ -1036,6 +1038,11 @@ mod tests {
                 "job=build&private_token=x",
             ),
             ("/g/p/-/raw/main/x.deb", "inline=false&ref=x"),
+            ("/g/p/-/raw/main/x.deb", "inline=false;private_token=x"),
+            (
+                "/g/p/-/jobs/artifacts/main/raw/x.deb",
+                "job=build;private_token=x",
+            ),
             (
                 "/api/v4/projects/42/repository/files/x/raw",
                 "ref=main&private_token=x",

@@ -382,6 +382,7 @@ fn file_repository(base: &Url, url: &Url) -> Option<String> {
     if url.scheme() != base.scheme()
         || url.host_str() != base.host_str()
         || url.port_or_known_default() != base.port_or_known_default()
+        || url.query().is_some_and(|q| q.contains(';'))
     {
         return None;
     }
@@ -458,6 +459,7 @@ mod tests {
             "https://codeberg.example/acme/tool/releases/download/v1/x.deb?token=x",
             "https://codeberg.example/api/v1/repos/acme/tool/releases",
             "https://codeberg.example/api/v1/repos/acme/tool/raw/x.deb?ref=v1&token=x",
+            "https://codeberg.example/api/v1/repos/acme/tool/raw/x.deb?ref=v1;token=x",
             "https://codeberg.example/acme/tool/raw/branch/main/x.deb?ref=v1",
             "https://codeberg.example/api/v1/repos/acme/tool/hooks",
         ] {
