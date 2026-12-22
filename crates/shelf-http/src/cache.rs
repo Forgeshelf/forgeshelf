@@ -260,6 +260,7 @@ impl PackageCache {
     ) -> Result<(u64, u64), CacheError> {
         let entries = self.index.list_cache_entries().await?;
         let (mut files, mut bytes) = (0, 0);
+        let mut refused = Vec::new();
         for entry in policy.select(&entries, now) {
             // The index first: a request that misses the entry downloads
             // again rather than reading a blob being deleted. An entry
@@ -271,13 +272,21 @@ impl PackageCache {
             {
                 continue;
             }
-            // No longer served: a blob the store refuses to delete is left
-            // to the sweep, and the round goes on.
-            if let Err(e) = self.store.delete(&entry.storage_key).await {
-                log::warn!("removing the evicted {} failed: {e}", entry.storage_key);
+            // No longer served: a blob the store refuses to delete still
+            // takes its room, left to the sweep, and the round goes on.
+            match self.store.delete(&entry.storage_key).await {
+                Ok(()) => {
+                    files += 1;
+                    bytes += entry.size;
+                }
+                Err(e) => refused.push(e.to_string()),
             }
-            files += 1;
-            bytes += entry.size;
+        }
+        if let Some(first) = refused.first() {
+            log::warn!(
+                "the store refused to delete {} evicted file(s): {first}",
+                refused.len()
+            );
         }
         Ok((files, bytes))
     }
@@ -297,6 +306,7 @@ impl PackageCache {
             .collect();
         let before = std::time::SystemTime::from(before);
         let mut removed = 0;
+        let mut refused = Vec::new();
         for (key, modified) in blobs {
             if indexed.contains(&key) || modified.is_none_or(|m| m >= before) {
                 continue;
@@ -308,8 +318,14 @@ impl PackageCache {
             }
             match self.store.delete(&key).await {
                 Ok(()) => removed += 1,
-                Err(e) => log::warn!("removing the unfinished {key} failed: {e}"),
+                Err(e) => refused.push(e.to_string()),
             }
+        }
+        if let Some(first) = refused.first() {
+            log::warn!(
+                "the store refused to delete {} unfinished download(s): {first}",
+                refused.len()
+            );
         }
         Ok(removed)
     }

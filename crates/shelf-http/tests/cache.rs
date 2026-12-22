@@ -916,9 +916,12 @@ async fn the_janitor_goes_on_when_the_store_refuses() {
     for dir in [&root, &blob_dir] {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let left = root.join(&entry.storage_key).exists();
     let _ = std::fs::remove_dir_all(&root);
     let summary = summary.unwrap();
-    assert_eq!((summary.evicted_files, summary.orphans), (1, 0));
+    // A blob the store kept still takes its room: not counted.
+    assert_eq!(summary.evicted_files, u64::from(!left));
+    assert_eq!(summary.orphans, 0);
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
 
