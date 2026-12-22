@@ -49,15 +49,35 @@ pub struct ShelfInput {
 pub struct SourceShelf {
     pub format: ShelfFormat,
     pub slug: String,
+    pub name: String,
     pub source_id: Uuid,
 }
 
-/// Slug of the shelf managed for `owner/repo`: `gh-<owner>-<repo>`,
-/// lowercase, other characters as dashes; long names are cut and keep a
-/// hash suffix, so two sources never share one.
-pub fn source_shelf_slug(owner: &str, repo: &str) -> String {
-    let raw = format!("gh-{owner}-{repo}").to_ascii_lowercase();
-    let mut slug: String = raw
+/// Prefix of the slugs of the shelves managed for a source, which
+/// administrators cannot use.
+pub const SOURCE_SHELF_PREFIX: &str = "gh-";
+
+/// Slug of the shelf managed for `owner/repo` on forge `forge_id`:
+/// `gh-<owner>-<repo>`, lowercase, other characters as dashes, cut to stay
+/// short, then a hash of the forge and the exact `owner/repo`: `foo.bar`
+/// and `foo-bar`, `Tool` and `tool`, or one repository on two forges never
+/// share one.
+pub fn source_shelf_slug(forge_id: Uuid, owner: &str, repo: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let readable: String = format!("{SOURCE_SHELF_PREFIX}{}", source_shelf_name(owner, repo))
+        .chars()
+        .take(31)
+        .collect();
+    let hash = Sha256::digest(format!("{forge_id}/{owner}/{repo}").as_bytes());
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{hex}", readable.trim_end_matches('-'))
+}
+
+/// Name of the shelf managed for `owner/repo`: `<owner>-<repo>`, lowercase,
+/// other characters as dashes.
+fn source_shelf_name(owner: &str, repo: &str) -> String {
+    format!("{owner}-{repo}")
+        .to_ascii_lowercase()
         .chars()
         .map(|c| {
             if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -66,15 +86,7 @@ pub fn source_shelf_slug(owner: &str, repo: &str) -> String {
                 '-'
             }
         })
-        .collect();
-    if slug.len() > 48 {
-        let hash = raw.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        slug.truncate(39);
-        slug.push_str(&format!("-{:08x}", hash as u32));
-    }
-    slug
+        .collect()
 }
 
 /// The shelves to manage: one per enabled source and package format it
@@ -86,7 +98,8 @@ pub fn source_shelves(sources: &[Source]) -> Vec<SourceShelf> {
             if source.rules.formats.contains(&format.package_format()) {
                 out.push(SourceShelf {
                     format,
-                    slug: source_shelf_slug(&source.owner, &source.repo),
+                    slug: source_shelf_slug(source.forge_id, &source.owner, &source.repo),
+                    name: source_shelf_name(&source.owner, &source.repo),
                     source_id: source.id,
                 });
             }
@@ -96,9 +109,11 @@ pub fn source_shelves(sources: &[Source]) -> Vec<SourceShelf> {
 }
 
 /// Whether `slug` can name a shelf: 1 to 32 lowercase letters, digits and
-/// dashes, starting with a letter.
+/// dashes, starting with a letter, outside the `gh-` prefix of the shelves
+/// managed for sources.
 pub fn valid_slug(slug: &str) -> bool {
     (1..=32).contains(&slug.len())
+        && !slug.starts_with(SOURCE_SHELF_PREFIX)
         && slug.starts_with(|c: char| c.is_ascii_lowercase())
         && slug
             .chars()
@@ -500,16 +515,33 @@ mod tests {
 
     #[test]
     fn source_shelf_slugs_are_safe_and_distinct() {
-        assert_eq!(source_shelf_slug("cli", "cli"), "gh-cli-cli");
-        assert_eq!(
-            source_shelf_slug("Sharkdp", "bat.rs_x"),
-            "gh-sharkdp-bat-rs-x"
+        let f = Uuid::nil();
+        assert_ne!(
+            source_shelf_slug(f, "cli", "cli"),
+            source_shelf_slug(Uuid::now_v7(), "cli", "cli"),
+            "one repository on two forges"
         );
+        let cli = source_shelf_slug(f, "cli", "cli");
+        assert!(cli.starts_with("gh-cli-cli-") && cli.len() == 27, "{cli}");
+        assert!(source_shelf_slug(f, "Sharkdp", "bat.rs_x").starts_with("gh-sharkdp-bat-rs-x-"));
+        for (a, b) in [
+            (("acme", "foo.bar"), ("acme", "foo-bar")),
+            (("acme", "foo_bar"), ("acme", "foo-bar")),
+            (("Acme", "Tool"), ("acme", "tool")),
+            (("a-b", "c"), ("a", "b-c")),
+        ] {
+            assert_ne!(
+                source_shelf_slug(f, a.0, a.1),
+                source_shelf_slug(f, b.0, b.1)
+            );
+        }
         let a = source_shelf_slug(
+            f,
             "organization-with-a-long-name",
             "project-with-a-long-name-a",
         );
         let b = source_shelf_slug(
+            f,
             "organization-with-a-long-name",
             "project-with-a-long-name-b",
         );
@@ -521,7 +553,15 @@ mod tests {
         for ok in ["team", "mobile-apps", "x2"] {
             assert!(valid_slug(ok), "{ok}");
         }
-        for bad in ["", "Team", "2x", "a_b", "a/b", &"x".repeat(33)] {
+        for bad in [
+            "",
+            "Team",
+            "2x",
+            "a_b",
+            "a/b",
+            "gh-cli-cli",
+            &"x".repeat(33),
+        ] {
             assert!(!valid_slug(bad), "{bad}");
         }
     }

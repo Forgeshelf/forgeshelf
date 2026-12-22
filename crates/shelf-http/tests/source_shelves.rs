@@ -105,6 +105,7 @@ fn get(uri: &str) -> actix_http::Request {
 #[actix_web::test]
 async fn each_source_gets_its_own_shelves_that_follow_it() {
     let repo = common::repo().await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap().id;
     // New source shelves take the visibility of the default one.
     let default_rpm = repo
         .find_shelf(ShelfFormat::Rpm, "default")
@@ -128,7 +129,9 @@ async fn each_source_gets_its_own_shelves_that_follow_it() {
         .filter(|s| s.source_id == Some(id))
         .collect();
     assert_eq!(managed.len(), 2, "apt and rpm, the formats it publishes");
-    assert!(managed.iter().all(|s| s.slug == "gh-cli-gh"));
+    let slug = shelf_core::shelf::source_shelf_slug(github, "Cli", "gh");
+    assert!(slug.starts_with("gh-cli-gh-"), "{slug}");
+    assert!(managed.iter().all(|s| s.slug == slug && s.name == "cli-gh"));
     assert_eq!(
         managed
             .iter()
@@ -246,4 +249,43 @@ async fn source_shelves_can_be_turned_off() {
         .await
         .unwrap();
     assert_eq!(fdroid_free(&repo.list_shelves().await.unwrap()), 0);
+}
+
+#[actix_web::test]
+async fn a_source_shelf_that_cannot_be_created_does_not_stop_the_others() {
+    let repo = common::repo().await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap().id;
+    let id = source(&repo).await;
+    // An existing shelf already holds the slug the apt one would get.
+    repo.create_shelf(
+        ShelfFormat::Apt,
+        &shelf_core::shelf::source_shelf_slug(github, "Cli", "gh"),
+        shelf_core::shelf::ShelfInput {
+            name: "taken".into(),
+            visibility: Visibility::Public,
+            auto_include: true,
+            source_ids: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let outcomes = publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let managed: Vec<_> = repo
+        .list_shelves()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.source_id == Some(id))
+        .collect();
+    assert_eq!(managed.len(), 1);
+    assert_eq!(managed[0].format, ShelfFormat::Rpm);
+    assert!(
+        outcomes
+            .iter()
+            .any(|(s, _, o)| s.slug == "default" && s.format == ShelfFormat::Apt && o.is_ok()),
+        "the other shelves are still published"
+    );
 }

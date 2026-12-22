@@ -155,14 +155,14 @@ A shelf can also **sign with a key of its own** instead of the instance's: OpenP
 
 Instance administrators create more shelves with `POST /api/v1/shelves`, and delete them with `DELETE /api/v1/shelves/{id}`; the Repositories page does both.
 
-- **At creation**: a format (`apt`, `rpm`, `fdroid`), a slug, a name, a visibility, and either every source of the format (`autoInclude`) or a list of chosen sources (`sourceIds`).
+- **At creation**: a format (`apt`, `rpm`, `fdroid`), a slug (not starting with `gh-`, kept for the repositories of the sources), a name, a visibility, and either every source of the format (`autoInclude`) or a list of chosen sources (`sourceIds`).
 - **Editing**: shelf administrators change the name, visibility and sources with `PUT /api/v1/shelves/{id}`. They add only sources they can read, and include every source of the format only with read on the instance. The format and the slug never change, since clients' addresses contain them.
 - **Serving**: a new shelf is published at once, under `/s/{slug}/{format}/…`.
 - **Deleting**: it removes the shelf's snapshots, environments and grants. The `default` shelves cannot be deleted, because they serve `/apt`, `/rpm` and `/fdroid`.
 
 Each enabled source also gets **a repository of its own**, for each format it publishes, at `/gh/{owner}/{repo}/apt`, `/gh/{owner}/{repo}/rpm/stable` and `/gh/{owner}/{repo}/fdroid/repo`:
 
-- **Lifecycle**: it is created at the next publication round, takes the visibility of the default shelf of its format, and goes with the source, with one of its formats, or when the source is disabled.
+- **Lifecycle**: it is created at the next publication round, takes the visibility of the default shelf of its format, and goes with the source, with one of its formats, or when the source is disabled. Its slug, `gh-<owner>-<repo>-<hash>` (shelves created by earlier versions keep their `gh-<owner>-<repo>`), also serves it under `/s/{slug}/`; one that cannot be created is logged and tried again at the next round, without holding up the other shelves.
 - **Editing**: only its visibility can change.
 - **Switch**: `FORGESHELF_SOURCE_SHELVES=0` turns these repositories off and deletes them.
 - **Where to find them**: the source page shows their addresses, and `GET /api/v1/shelves` marks them with `sourceId`.

@@ -169,7 +169,9 @@ impl<R: PublishRepository> Publisher<R> {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<ChannelOutcome>, PublishError> {
-        self.sync_source_shelves().await?;
+        if let Err(e) = self.sync_source_shelves().await {
+            log::error!("updating the shelves managed for sources failed: {e}");
+        }
         let mut outcomes = Vec::new();
         for shelf in self.repo.list_shelves().await? {
             for channel in Channel::ALL.iter().copied() {

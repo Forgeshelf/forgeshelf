@@ -266,7 +266,7 @@ pub async fn create(
     let slug = body.slug.as_deref().unwrap_or_default().trim().to_owned();
     if !valid_slug(&slug) {
         return Err(ApiError::bad_request(
-            "slug must be 1 to 32 lowercase letters, digits or dashes, starting with a letter",
+            "slug must be 1 to 32 lowercase letters, digits or dashes, starting with a letter and not with gh-",
         ));
     }
     let input = input(&repo, &body).await?;

@@ -153,9 +153,7 @@ async fn shelves_list_their_sources_and_channel_contents() {
         .unwrap();
     assert!(rpm["sources"].as_array().unwrap().is_empty());
     // cli also got a shelf of its own for deb packages.
-    assert!(
-        shelves
-            .iter()
-            .any(|s| s["slug"] == "gh-cli-cli" && s["format"] == "apt")
-    );
+    assert!(shelves.iter().any(|s| s["slug"]
+        == shelf_core::shelf::source_shelf_slug(github.id, "cli", "cli").as_str()
+        && s["format"] == "apt"));
 }
