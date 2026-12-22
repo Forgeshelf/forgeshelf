@@ -90,14 +90,12 @@ impl Who<'_> {
         }
     }
 
-    fn owns_pair(self, key: &str) -> bool {
-        let (prefix, id) = match self {
+    /// The prefix of this account's pair keys, and the id that ends them.
+    fn pair_owner(self) -> (&'static str, String) {
+        match self {
             Who::Name(name) => ("account-address:", normalize(name)),
             Who::Directory(subject) => ("directory-address:", subject.to_owned()),
-        };
-        key.strip_prefix(prefix)
-            .and_then(|rest| rest.split_once(' '))
-            .is_some_and(|(_, owner)| owner == id)
+        }
     }
 
     /// What one attempt counts against. The address itself only for the
@@ -162,7 +160,14 @@ impl LoginThrottle {
         ];
         for who in whos.into_iter().flatten() {
             let key = who.key();
-            state.failures.retain(|k, _| *k != key && !who.owns_pair(k));
+            let (prefix, id) = who.pair_owner();
+            state.failures.retain(|k, _| {
+                *k != key
+                    && !k
+                        .strip_prefix(prefix)
+                        .and_then(|rest| rest.split_once(' '))
+                        .is_some_and(|(_, owner)| owner == id)
+            });
         }
     }
 
