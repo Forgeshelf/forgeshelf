@@ -88,6 +88,10 @@ async fn main() -> std::io::Result<()> {
         .map_err(|e| fatal(format!("permission bootstrap failed: {e}")))?;
     let mut auth = AuthSettings::new(&config.jwt_secret, config.jwt_ttl_hours).map_err(fatal)?;
     auth.trust_proxy = config.trusted_proxy;
+    auth.public_https = config
+        .public_url
+        .as_deref()
+        .is_some_and(|url| url.starts_with("https://"));
     auth.local_login_admins_only = config.local_login_admins_only;
     auth.external_ttl = chrono::Duration::hours(config.external_session_hours);
     auth.external_token_max_days = config.external_token_max_days;

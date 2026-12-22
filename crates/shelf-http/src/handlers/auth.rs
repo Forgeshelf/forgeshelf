@@ -92,20 +92,26 @@ pub struct LoginResponse {
     user: UserView,
 }
 
+/// Cookies are `Secure` when the public URL is `https://`, or the request
+/// came over HTTPS: the proxies in front may well speak plain HTTP.
+pub(crate) fn secure_cookies(req: &HttpRequest) -> bool {
+    req.app_data::<web::Data<AuthSettings>>()
+        .is_some_and(|s| s.public_https)
+        || req.connection_info().scheme() == "https"
+}
+
 /// The session cookie: httpOnly, same-site only, scoped to the API, and
-/// `Secure` when the request came over HTTPS (directly or through the
-/// trusted proxy).
+/// `Secure` (`secure_cookies`).
 pub(crate) fn session_cookie(
     req: &HttpRequest,
     value: String,
     max_age: chrono::Duration,
 ) -> Cookie<'static> {
-    let secure = req.connection_info().scheme() == "https";
     Cookie::build(SESSION_COOKIE, value)
         .path("/api")
         .http_only(true)
         .same_site(SameSite::Strict)
-        .secure(secure)
+        .secure(secure_cookies(req))
         .max_age(actix_web::cookie::time::Duration::seconds(
             max_age.num_seconds(),
         ))

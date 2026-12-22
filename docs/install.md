@@ -37,7 +37,7 @@ FORGESHELF_GITHUB_TOKEN="github_pat_…"                 # optional
 POSTGRES_PASSWORD="…"                                  # compose.postgres.yml only
 ```
 
-`FORGESHELF_PUBLIC_URL` matters for F-Droid: its clients download from the address the index announces. Every setting is described in [configuration.md](configuration.md).
+`FORGESHELF_PUBLIC_URL` matters for F-Droid: its clients download from the address the index announces. With `https://`, it also marks the session cookie `Secure`, which the server cannot tell from the plain HTTP the web container speaks. Every setting is described in [configuration.md](configuration.md).
 
 ## 3. Start
 

@@ -54,7 +54,7 @@ async fn login_sets_an_http_only_session_cookie_that_opens_me() {
         Some(actix_web::cookie::SameSite::Strict)
     );
     assert_eq!(cookie.path(), Some("/api"));
-    // Plain HTTP here: not Secure (it is behind HTTPS).
+    // Plain HTTP and no https public URL: not Secure.
     assert_ne!(cookie.secure(), Some(true));
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["user"]["username"], "alice");
@@ -230,6 +230,48 @@ async fn failures_from_other_addresses_do_not_lock_the_owner_out() {
         status(login_from("admin", common::PASSWORD, "203.0.113.1")).await,
         200
     );
+}
+
+#[actix_web::test]
+async fn an_https_public_url_makes_the_session_cookie_secure_over_plain_http() {
+    use actix_web::web;
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::Admin).await;
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap();
+    settings.public_https = true;
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    // The proxy in front says plain HTTP.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/login")
+            .insert_header(("X-Forwarded-Proto", "http"))
+            .set_json(json!({ "username": "alice", "password": common::PASSWORD }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(session_cookie(&resp).secure(), Some(true));
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/logout")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(session_cookie(&resp).secure(), Some(true));
 }
 
 #[actix_web::test]

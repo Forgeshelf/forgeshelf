@@ -100,7 +100,7 @@ pub(crate) fn state_cookie(
         .http_only(true)
         // Lax: sent back on the provider's top-level redirect.
         .same_site(SameSite::Lax)
-        .secure(req.connection_info().scheme() == "https")
+        .secure(crate::handlers::auth::secure_cookies(req))
         .max_age(actix_web::cookie::time::Duration::seconds(max_age_secs))
         .finish()
 }
