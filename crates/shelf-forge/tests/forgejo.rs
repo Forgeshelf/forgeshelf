@@ -336,3 +336,44 @@ async fn ranged_reads_never_send_the_token_to_the_attachment_storage() {
             .all(|r| !r.headers.contains_key("authorization"))
     );
 }
+
+/// `/attachments/<uuid>` names no repository: read without the token,
+/// downloaded or by ranges.
+#[tokio::test]
+async fn attachments_by_uuid_are_read_anonymously() {
+    let forge_server = MockServer::start().await;
+    let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
+    Mock::given(path("/attachments/0b1e6d4e-0000-4000-8000-000000000000"))
+        .respond_with(|req: &Request| {
+            assert!(
+                !req.headers.contains_key("authorization"),
+                "token sent to an attachment"
+            );
+            match req.headers.get("range") {
+                Some(_) => ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 0-3/4")
+                    .set_body_bytes(b"data".to_vec()),
+                None => ResponseTemplate::new(200).set_body_bytes(b"data".to_vec()),
+            }
+        })
+        .mount(&forge_server)
+        .await;
+    let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
+    let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
+    let origin = SourceOrigin::new(Default::default(), "acme", "tool");
+    let url = format!("{forge_url}/attachments/0b1e6d4e-0000-4000-8000-000000000000");
+    let download = forge.download(&origin, &url).await.unwrap();
+    assert_eq!(
+        download.body.map(|c| c.unwrap().to_vec()).concat().await,
+        b"data"
+    );
+    assert_eq!(
+        forge
+            .range_reader(&origin, &url)
+            .read_at(0, 4)
+            .await
+            .unwrap(),
+        b"data"
+    );
+    assert_eq!(forge_server.received_requests().await.unwrap().len(), 2);
+}
