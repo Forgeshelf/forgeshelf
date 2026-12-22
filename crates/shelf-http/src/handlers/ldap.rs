@@ -54,14 +54,35 @@ pub async fn sign_in(
             return Err(unavailable(e));
         }
     };
-    throttle.record_directory_success(&subject, address);
+    // Only an account that may sign in clears the entry's failures and
+    // vouches for the address.
+    let accepted = accept(ldap, repo, rbac, &identity).await;
+    match &accepted {
+        Ok(Some(user)) if !user.is_disabled() => {
+            throttle.record_directory_success(&subject, address);
+        }
+        Ok(_) => {}
+        Err(_) => throttle.release_directory(&subject, address),
+    }
+    accepted
+}
+
+/// The account of a directory identity whose password was accepted, with
+/// its group rules applied. None: not in the required group, or no account
+/// may be created.
+async fn accept(
+    ldap: &LdapAuth,
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+    identity: &crate::oidc::ProviderIdentity,
+) -> Result<Option<User>, ApiError> {
     let config = ldap.config();
     let policy = Policy {
         provider: PROVIDER,
         auto_create: config.auto_create,
         required_group: config.required_group.as_deref(),
     };
-    let Some(user) = account(repo, &policy, &identity).await? else {
+    let Some(user) = account(repo, &policy, identity).await? else {
         return Ok(None);
     };
     apply_rules(repo, rbac, &user, &identity.groups)
