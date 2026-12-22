@@ -76,7 +76,20 @@ If your proxy runs on another host, set `WEB_BIND` to the address it connects to
 
 If your proxy runs in a container of its own, it cannot reach the host's loopback, nor `172.17.0.1` or `host.docker.internal` on `WEB_HTTP_PORT` any more: attach it to the compose network and proxy to `web:$WEB_HTTP_PORT` (8081 by default), or set `WEB_BIND` to an address it reaches. That network is named after the compose project, `forgeshelf_internal` by default (`docker network ls` shows it); declare it `external: true` in the proxy's compose file. Either way, set `WEB_TRUSTED_PROXIES` to that container's address rather than leaving all private ranges.
 
-Connections to the published port from the host itself reach the web container from the Docker bridge gateway, a private address, whether Docker's userland proxy is on or off; a TLS proxy on the host arrives from that same address. On a host shared with users you do not trust, they could therefore choose the address they are throttled under, and no `WEB_TRUSTED_PROXIES` value tells them apart from your proxy. There, run the TLS proxy on the compose network and publish no port for the web container (or restrict the port to the proxy's user with an `iptables -m owner` rule).
+Connections to the published port from the host itself reach the web container from the Docker bridge gateway, a private address, whether Docker's userland proxy is on or off; a TLS proxy on the host arrives from that same address. On a host shared with users you do not trust, they could therefore choose the address they are throttled under, and no `WEB_TRUSTED_PROXIES` value tells them apart from your proxy. There, run the TLS proxy on the compose network and publish no port for the web container, with a `compose.override.yml` next to the compose file:
+
+```yaml
+services:
+  web:
+    ports: !reset []
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: "172.30.0.0/24"
+```
+
+The fixed subnet lets the proxy's own compose file pin its address on that network (`ipv4_address: "172.30.0.10"`), and `WEB_TRUSTED_PROXIES` name it alone (`172.30.0.10/32`).
 
 Behind a CDN or another proxy, restore the client address in your proxy first (nginx `real_ip_header` and `set_real_ip_from`, which set `$remote_addr`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).
 
