@@ -15,7 +15,7 @@ use std::sync::Arc;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Url};
 
-use crate::origin::{Origin, normalize};
+use crate::origin::Origin;
 use crate::types::ForgeError;
 
 /// Redirects followed per request, as reqwest's default policy.
@@ -56,7 +56,7 @@ impl Guard {
     /// Whether the resolver may return internal addresses for `host`.
     fn resolves_internal(&self, host: &str) -> bool {
         let host = normalize(host);
-        self.hosts.contains(&host) || self.origins.iter().any(|o| o.host() == host)
+        self.hosts.contains(&host) || self.origins.iter().any(|o| normalize(o.host()) == host)
     }
 
     fn is_exempt(&self, url: &Url) -> bool {
@@ -108,6 +108,13 @@ impl Guard {
                 }
             }))
     }
+}
+
+fn normalize(host: &str) -> String {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
 }
 
 struct Resolver {
@@ -226,6 +233,7 @@ mod tests {
         assert!(forge.check("https://git.lan:443/a/b").is_ok());
         assert!(forge.check("https://git.lan:6379/x").is_err());
         assert!(forge.check("http://git.lan/x").is_err());
+        assert!(forge.check("https://git.lan./x").is_err());
         assert!(forge.check("https://example.org:8443/x").is_ok());
         let any_port = Guard::strict().exempting("git.lan");
         assert!(any_port.check("http://git.lan:6379/x").is_ok());
