@@ -173,8 +173,23 @@ impl LoginThrottle {
         name: &str,
         address: &str,
     ) -> Result<(), Duration> {
-        let now = Instant::now();
-        self.check_at(Who::Directory(subject), address, now)?;
+        self.check_directory_at(subject, name, address, Instant::now())
+    }
+
+    fn check_directory_at(
+        &self,
+        subject: &str,
+        name: &str,
+        address: &str,
+        now: Instant,
+    ) -> Result<(), Duration> {
+        if let Err(wait) = self.check_at(Who::Directory(subject), address, now) {
+            // A locked entry is in use: its names must outlive quieter ones.
+            if let Some((used, _)) = self.lock().aliases.get_mut(subject) {
+                *used = now;
+            }
+            return Err(wait);
+        }
         self.lock()
             .alias(subject, name, now, self.max_alias_entries);
         Ok(())
@@ -894,11 +909,27 @@ mod tests {
             ..LoginThrottle::default()
         };
         let start = Instant::now();
-        let mut state = t.lock();
-        state.alias("s-1", "carol", start, 2);
-        state.alias("s-2", "dave", start + Duration::from_secs(1), 2);
-        state.alias("s-1", "carol", start + Duration::from_secs(2), 2);
-        state.alias("s-3", "erin", start + Duration::from_secs(3), 2);
+        let at = |secs| start + Duration::from_secs(secs);
+        for _ in 0..PER_ACCOUNT_ADDRESS {
+            assert!(
+                t.check_directory_at("s-1", "carol", "10.0.0.1", at(0))
+                    .is_ok()
+            );
+        }
+        assert!(
+            t.check_directory_at("s-2", "dave", "10.0.0.2", at(1))
+                .is_ok()
+        );
+        // Refused, the locked entry still counts as used.
+        assert!(
+            t.check_directory_at("s-1", "carol", "10.0.0.1", at(2))
+                .is_err()
+        );
+        assert!(
+            t.check_directory_at("s-3", "erin", "10.0.0.3", at(3))
+                .is_ok()
+        );
+        let state = t.lock();
         assert_eq!(state.aliases.len(), 2);
         assert!(state.aliases.contains_key("s-1"));
         assert!(!state.aliases.contains_key("s-2"));
