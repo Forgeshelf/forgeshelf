@@ -194,7 +194,9 @@ pub async fn login(
     {
         Ok(signed_in) => signed_in,
         Err(e) => {
-            if !counts_as_failure(&e) {
+            if counts_as_failure(&e) {
+                throttle.release_name(&username, &address);
+            } else {
                 throttle.release(&username, &address);
             }
             return Err(e);
@@ -214,8 +216,10 @@ pub async fn login(
 }
 
 /// A directory entry refusing the attempt (`429`) still costs the address
-/// a failure: otherwise a locked entry would answer, for free and without
-/// end, every search sent to the directory.
+/// a failure, though not the typed name: otherwise a locked entry would
+/// answer, for free and without end, every search sent to the directory;
+/// and the name would stay locked after an unlock, which only clears the
+/// names the entry accepted.
 fn counts_as_failure(e: &ApiError) -> bool {
     matches!(e, ApiError::TooManyRequests(..))
 }

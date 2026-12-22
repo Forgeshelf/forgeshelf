@@ -143,6 +143,19 @@ impl LoginThrottle {
         self.release_who(Who::Name(account), address);
     }
 
+    /// Takes back the attempt from the typed name only: the address keeps
+    /// it. For a sign-in its directory entry refused, which says nothing
+    /// about the name, yet must cost the address.
+    pub fn release_name(&self, account: &str, address: &str) {
+        let addresses: Vec<String> = networks(address).iter().map(|n| address_key(n)).collect();
+        let mut state = self.lock();
+        for (key, _) in Who::Name(account).attempt_keys(address) {
+            if !addresses.contains(&key) {
+                state.unrecord(&key);
+            }
+        }
+    }
+
     /// Takes back the attempt, clears the failures of this address on the
     /// account, and vouches for it should the account come under attack.
     /// Failures from other addresses stay: signing in does not reopen the
@@ -889,6 +902,20 @@ mod tests {
         assert_eq!(state.aliases.len(), 2);
         assert!(state.aliases.contains_key("s-1"));
         assert!(!state.aliases.contains_key("s-2"));
+    }
+
+    #[test]
+    fn releasing_the_name_keeps_the_address_counted() {
+        let t = LoginThrottle::default();
+        assert!(t.check("carol@example.org", "2001:db8:1:1::/64").is_ok());
+        t.release_name("carol@example.org", "2001:db8:1:1::/64");
+        let state = t.lock();
+        let mut keys: Vec<&String> = state.failures.keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["address:2001:db8:1:1::/64", "address:2001:db8:1::/48"]
+        );
     }
 
     #[test]
