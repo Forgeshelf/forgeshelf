@@ -123,15 +123,21 @@ const BAD_CREDENTIALS: &str = "invalid username or password";
 /// The client address: the peer, or with `FORGESHELF_TRUSTED_PROXY` the
 /// right-most `X-Forwarded-For` entry, the one the proxy in front added.
 /// Entries further left, and `Forwarded`/`X-Real-IP`, come from the client
-/// unchecked: they are ignored.
+/// unchecked: they are ignored. An IPv6 client stands for its /64 network,
+/// which it usually has all to itself.
 pub(crate) fn client_address(req: &HttpRequest, trust_proxy: bool) -> String {
-    if trust_proxy && let Some(ip) = last_forwarded_for(req.headers()) {
-        return ip.to_string();
+    let ip = trust_proxy
+        .then(|| last_forwarded_for(req.headers()))
+        .flatten()
+        .or_else(|| req.peer_addr().map(|a| a.ip()));
+    match ip.map(|ip| ip.to_canonical()) {
+        Some(std::net::IpAddr::V6(v6)) => {
+            let network = std::net::Ipv6Addr::from(u128::from(v6) & !(u128::from(u64::MAX)));
+            format!("{network}/64")
+        }
+        Some(ip) => ip.to_string(),
+        None => "unknown".to_owned(),
     }
-    req.connection_info()
-        .peer_addr()
-        .unwrap_or("unknown")
-        .to_owned()
 }
 
 fn last_forwarded_for(headers: &actix_web::http::header::HeaderMap) -> Option<std::net::IpAddr> {
@@ -306,6 +312,15 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_clients_stand_for_their_64_network() {
+        let from = |xff| address(&[("X-Forwarded-For", xff)], true);
+        assert_eq!(from("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+        assert_eq!(from("2001:db8:1:2:bbbb::9"), "2001:db8:1:2::/64");
+        assert_eq!(from("2001:db8:1:3::1"), "2001:db8:1:3::/64");
+        assert_eq!(from("::ffff:198.51.100.20"), "198.51.100.20");
+    }
+
+    #[test]
     fn forwarded_and_x_real_ip_are_ignored() {
         let headers = [("Forwarded", "for=192.0.2.1"), ("X-Real-IP", "192.0.2.2")];
         assert_eq!(address(&headers, true), "172.18.0.3");
@@ -317,7 +332,7 @@ mod tests {
             ("X-Forwarded-For", "198.51.100.20"),
             ("X-Forwarded-For", "203.0.113.7,[2001:db8::1]:443"),
         ];
-        assert_eq!(address(&lines, true), "2001:db8::1");
+        assert_eq!(address(&lines, true), "2001:db8::/64");
         assert_eq!(
             address(&[("X-Forwarded-For", "203.0.113.7, unknown")], true),
             "172.18.0.3"
