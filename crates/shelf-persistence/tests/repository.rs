@@ -1373,6 +1373,12 @@ mod cache_entries {
             .await
             .unwrap();
         assert_eq!((entry.size, entry.hit_count), (1234, 0));
+        // A second verified copy keeps the first.
+        let again = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", t0)
+            .await
+            .unwrap();
+        assert_eq!(again.storage_key, "packages/aa/x");
 
         let t1 = t0 + Duration::minutes(5);
         repo.record_cache_hit(&sha, t1).await.unwrap();

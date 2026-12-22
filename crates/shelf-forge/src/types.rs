@@ -30,7 +30,7 @@ impl std::fmt::Display for RepoRef {
 
 /// The source an asset belongs to: its forge and repository. Credentials
 /// only ever go with the files of that repository.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceOrigin {
     pub forge_id: Uuid,
     pub repo: RepoRef,

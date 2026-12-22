@@ -304,10 +304,10 @@ async fn an_unverified_download_never_completes_a_file() {
     assert!(repo.find_cache_entry(&forged).await.unwrap().is_none());
 }
 
-/// Another source claiming the same digest: a range never joins its
-/// download in flight, whose bytes are not verified yet.
+/// Another source claiming the same digest: a request never joins its
+/// download in flight, whose bytes are not verified yet, nor waits for it.
 #[actix_web::test]
-async fn a_range_never_follows_another_source_s_download() {
+async fn a_request_never_follows_nor_waits_for_another_source_s_download() {
     const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
     let digest = sha(&package());
     let repo = repo_with(&digest).await;
@@ -316,7 +316,12 @@ async fn a_range_never_follows_another_source_s_download() {
     forged[10] ^= 0xff;
     forge.serve(OTHER, forged);
     forge.serve(URL, package());
-    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(10));
+    // The other source's forge never answers.
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), Duration::from_secs(3600));
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
     let asset = stored(&repo, &digest).await;
     let theirs = shelf_core::release::Asset {
@@ -325,25 +330,113 @@ async fn a_range_never_follows_another_source_s_download() {
     };
     let attacker = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
 
-    let slow = {
+    let stuck = {
         let cache = cache.clone();
-        tokio::spawn(async move {
-            let served = cache.serve(&attacker, &theirs).await.unwrap();
-            served.body.collect::<Vec<_>>().await
-        })
+        tokio::spawn(async move { cache.serve(&attacker, &theirs).await.map(|_| ()) })
     };
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(cache.downloads_in_flight(), 1);
-    let served = cache.serve_range(&origin(), &asset, 0..100).await.unwrap();
-    let bytes: Vec<u8> = served
-        .body
-        .map(|c| c.unwrap().to_vec())
-        .collect::<Vec<_>>()
+    for range in [0..100, 0..25_000] {
+        let served = tokio::time::timeout(
+            Duration::from_secs(5),
+            cache.serve_range(&origin(), &asset, range.clone()),
+        )
         .await
-        .concat();
-    assert_eq!(bytes, package()[..100]);
-    assert!(slow.await.unwrap().iter().any(Result::is_err));
-    assert_eq!(forge.downloads(), 2, "a download of its own");
+        .expect("not waiting for the other download")
+        .unwrap();
+        let bytes: Vec<u8> = served
+            .body
+            .map(|c| c.unwrap().to_vec())
+            .collect::<Vec<_>>()
+            .await
+            .concat();
+        assert_eq!(bytes, package()[range.start as usize..range.end as usize]);
+    }
+    let entry = wait_for_entry(&repo, &digest).await;
+    assert_eq!(entry.size, 25_000);
+    stuck.abort();
+}
+
+/// A request going away while its download is being opened: the download
+/// is forgotten, and the next request starts its own.
+#[actix_web::test]
+async fn an_abandoned_download_is_forgotten() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Duration::from_millis(300));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+
+    let abandoned =
+        tokio::time::timeout(Duration::from_millis(50), cache.serve(&origin(), &asset)).await;
+    assert!(abandoned.is_err(), "still opening");
+    assert_eq!(cache.downloads_in_flight(), 0, "forgotten");
+
+    forge.open_delay.lock().unwrap().clear();
+    let served = tokio::time::timeout(Duration::from_secs(5), cache.serve(&origin(), &asset))
+        .await
+        .expect("a download of its own")
+        .unwrap();
+    let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(body.concat(), package());
+    assert_eq!(forge.downloads(), 2);
+}
+
+/// Two origins downloading the same bytes: the first verified copy is
+/// cached, and stays.
+#[actix_web::test]
+async fn concurrent_copies_of_a_file_cache_one() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(2));
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store.clone(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let (ours, other) = (
+        origin(),
+        shelf_forge::SourceOrigin::new(Default::default(), "a", "b"),
+    );
+    let (a, b) = tokio::join!(cache.serve(&ours, &asset), cache.serve(&other, &theirs));
+    for served in [a.unwrap(), b.unwrap()] {
+        let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+        assert_eq!(body.concat(), package());
+    }
+    let entry = wait_for_entry(&repo, &digest).await;
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(cache.downloads_in_flight(), 0);
+    assert_eq!(
+        repo.find_cache_entry(&digest)
+            .await
+            .unwrap()
+            .unwrap()
+            .storage_key,
+        entry.storage_key
+    );
+    assert_eq!(store.size(&entry.storage_key).await.unwrap(), Some(25_000));
+    assert_eq!(forge.downloads(), 2);
 }
 
 #[actix_web::test]

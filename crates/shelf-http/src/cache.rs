@@ -6,11 +6,14 @@
 //! happens only after its size and SHA-256 matched the forge's: a partial or
 //! corrupt download is deleted, never served.
 //!
-//! One download per file at a time (single-flight): the download writes a
-//! local spool file as well, and every client of that file while it is in
-//! flight (the first one included) follows the spool as it grows. Clients
-//! come and go without affecting the download, and memory stays flat
-//! whatever the package size.
+//! One download per file and origin (forge and repository) at a time
+//! (single-flight): the download writes a local spool file as well, and
+//! every client of that file and origin while it is in flight (the first
+//! one included) follows the spool as it grows. Clients come and go without
+//! affecting the download, and memory stays flat whatever the package size.
+//! Until verified, a download's bytes are only its origin's: another
+//! origin's request for the same digest downloads its own file, into its
+//! own blob, and the first verified one enters the cache.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -77,20 +80,6 @@ struct Progress {
 struct Inflight {
     path: PathBuf,
     progress: watch::Receiver<Progress>,
-    /// Whose file is downloaded: until verified, its bytes are only that
-    /// source's.
-    origin: SourceOrigin,
-}
-
-impl Inflight {
-    async fn finished(&self) {
-        let mut progress = self.progress.clone();
-        while progress.borrow_and_update().done.is_none() {
-            if progress.changed().await.is_err() {
-                return;
-            }
-        }
-    }
 }
 
 impl Drop for Inflight {
@@ -103,7 +92,48 @@ impl Drop for Inflight {
     }
 }
 
-type InflightMap = Arc<Mutex<HashMap<String, Arc<Inflight>>>>;
+type InflightKey = (String, SourceOrigin);
+type InflightMap = Arc<Mutex<HashMap<InflightKey, Arc<Inflight>>>>;
+
+/// Removes `key` from `map` if it still holds `inflight`.
+fn forget(map: &InflightMap, key: &InflightKey, inflight: &Arc<Inflight>) {
+    let mut map = map.lock().expect("inflight lock");
+    if map.get(key).is_some_and(|i| Arc::ptr_eq(i, inflight)) {
+        map.remove(key);
+    }
+}
+
+/// A download registered but not handed to its task yet: if the request
+/// starting it goes away meanwhile, the download is ended and forgotten.
+struct Starting {
+    map: InflightMap,
+    key: InflightKey,
+    inflight: Arc<Inflight>,
+    progress: Option<watch::Sender<Progress>>,
+}
+
+impl Starting {
+    fn fail(mut self, reason: String) {
+        self.end(reason);
+    }
+
+    fn started(mut self) -> watch::Sender<Progress> {
+        self.progress.take().expect("not started yet")
+    }
+
+    fn end(&mut self, reason: String) {
+        if let Some(progress) = self.progress.take() {
+            forget(&self.map, &self.key, &self.inflight);
+            progress.send_modify(|p| p.done = Some(Err(reason)));
+        }
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.end("download abandoned".into());
+    }
+}
 
 /// Requests served since the process started.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -166,7 +196,8 @@ impl PackageCache {
                 .inflight
                 .lock()
                 .expect("inflight lock")
-                .contains_key(&entry.sha256)
+                .keys()
+                .any(|(sha, _)| *sha == entry.sha256)
             {
                 continue;
             }
@@ -249,33 +280,31 @@ impl PackageCache {
                 cached_at: None,
             });
         }
-        let inflight = loop {
-            if let Some(served) = self.cached(asset, range.clone()).await? {
-                self.counters.hits.fetch_add(1, Relaxed);
-                return Ok(served);
-            }
-            let joined = self
-                .inflight
-                .lock()
-                .expect("inflight lock")
-                .get(&asset.sha256)
-                .cloned();
-            let (inflight, started) = match joined {
-                Some(inflight) => (inflight, false),
-                None => self.start(origin, asset).await?,
-            };
-            // Another source's download: its bytes are only served once
-            // verified, from the cache.
-            if inflight.origin != *origin {
-                inflight.finished().await;
-                continue;
-            }
-            if started {
-                self.counters.downloads.fetch_add(1, Relaxed);
-            } else {
+        if let Some(served) = self.cached(asset, range.clone()).await? {
+            self.counters.hits.fetch_add(1, Relaxed);
+            return Ok(served);
+        }
+        let key = (asset.sha256.clone(), origin.clone());
+        let joined = self
+            .inflight
+            .lock()
+            .expect("inflight lock")
+            .get(&key)
+            .cloned();
+        let inflight = match joined {
+            Some(inflight) => {
                 self.counters.joined.fetch_add(1, Relaxed);
+                inflight
             }
-            break inflight;
+            None => {
+                let (inflight, started) = self.start(key, asset).await?;
+                if started {
+                    self.counters.downloads.fetch_add(1, Relaxed);
+                } else {
+                    self.counters.joined.fetch_add(1, Relaxed);
+                }
+                inflight
+            }
         };
         Ok(Served {
             size: asset.size,
@@ -321,11 +350,11 @@ impl PackageCache {
         }))
     }
 
-    /// Starts the download of `asset`, or joins the one another request
-    /// started meanwhile (then not started: false).
+    /// Starts the download of `asset` from `key`'s origin; true unless
+    /// another request started it meanwhile.
     async fn start(
         &self,
-        origin: &SourceOrigin,
+        key: InflightKey,
         asset: &Asset,
     ) -> Result<(Arc<Inflight>, bool), CacheError> {
         tokio::fs::create_dir_all(&self.spool_dir).await?;
@@ -337,7 +366,7 @@ impl PackageCache {
         let (progress_tx, progress) = watch::channel(Progress::default());
         let (inflight, spool) = {
             let mut map = self.inflight.lock().expect("inflight lock");
-            if let Some(existing) = map.get(&asset.sha256) {
+            if let Some(existing) = map.get(&key) {
                 return Ok((existing.clone(), false));
             }
             // The spool exists before others can join: they open it at once.
@@ -345,14 +374,19 @@ impl PackageCache {
             let inflight = Arc::new(Inflight {
                 path: path.clone(),
                 progress,
-                origin: origin.clone(),
             });
-            map.insert(asset.sha256.clone(), inflight.clone());
+            map.insert(key.clone(), inflight.clone());
             (inflight, tokio::fs::File::from_std(spool))
+        };
+        let starting = Starting {
+            map: self.inflight.clone(),
+            key: key.clone(),
+            inflight: inflight.clone(),
+            progress: Some(progress_tx),
         };
 
         let opened = async {
-            let download = self.forge.download(origin, &asset.download_url).await?;
+            let download = self.forge.download(&key.1, &asset.download_url).await?;
             if let Some(length) = download.content_length
                 && length != asset.size
             {
@@ -361,28 +395,27 @@ impl PackageCache {
                     expected: asset.size,
                 });
             }
-            let key = package_key(&asset.sha256);
-            let writer = self.store.writer(&key).await?;
-            Ok::<_, CacheError>((spool, download, key, writer))
+            // A blob per download: a concurrent one never touches it.
+            let blob = format!("{}-{}", package_key(&asset.sha256), uuid::Uuid::now_v7());
+            let writer = self.store.writer(&blob).await?;
+            Ok::<_, CacheError>((spool, download, blob, writer))
         }
         .await;
-        let (spool, download, key, writer) = match opened {
+        let (spool, download, blob, writer) = match opened {
             Ok(parts) => parts,
             Err(e) => {
-                self.inflight
-                    .lock()
-                    .expect("inflight lock")
-                    .remove(&asset.sha256);
-                progress_tx.send_modify(|p| p.done = Some(Err(e.to_string())));
+                starting.fail(e.to_string());
                 return Err(e);
             }
         };
+        let progress_tx = starting.started();
 
         let fill = Fill {
             store: self.store.clone(),
             index: self.index.clone(),
             inflight: self.inflight.clone(),
-            key,
+            inflight_key: key,
+            key: blob,
             sha256: asset.sha256.clone(),
             size: asset.size,
         };
@@ -474,6 +507,8 @@ struct Fill {
     store: BlobStore,
     index: Arc<dyn CacheRepository>,
     inflight: InflightMap,
+    inflight_key: InflightKey,
+    /// This download's own blob.
     key: String,
     sha256: String,
     size: u64,
@@ -533,10 +568,20 @@ impl Fill {
                         .commit_cache_entry(&self.sha256, self.size, &self.key, Utc::now())
                         .await
                     {
-                        Ok(_) => log::info!("cached {} ({} bytes)", self.sha256, self.size),
-                        Err(e) => log::error!("indexing cached {} failed: {e}", self.sha256),
+                        Ok(entry) if entry.storage_key == self.key => {
+                            log::info!("cached {} ({} bytes)", self.sha256, self.size);
+                        }
+                        // Another download of these bytes was cached first.
+                        Ok(_) => self.discard(None).await,
+                        Err(e) => {
+                            log::error!("indexing cached {} failed: {e}", self.sha256);
+                            self.discard(None).await;
+                        }
                     },
-                    Err(e) => log::error!("storing {} failed: {e}", self.sha256),
+                    Err(e) => {
+                        log::error!("storing {} failed: {e}", self.sha256);
+                        self.discard(None).await;
+                    }
                 }
                 // Verified: clients may trust what they got.
                 Ok(())
@@ -549,16 +594,13 @@ impl Fill {
             }
         };
         // Later requests go to the cache (or start a new download).
-        self.inflight
-            .lock()
-            .expect("inflight lock")
-            .remove(&self.sha256);
+        forget(&self.inflight, &self.inflight_key, &inflight);
         // Clients end on an error unless the bytes were verified.
         progress.send_modify(|p| p.done = Some(outcome));
         drop(inflight);
     }
 
-    /// Drops a partial blob.
+    /// Drops this download's blob.
     async fn discard(&self, writer: Option<shelf_storage::BlobWriter>) {
         if let Some(w) = writer {
             let _ = w.abort().await;

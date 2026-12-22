@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
-use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
+use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use shelf_core::cache::CacheEntry;
 use shelf_core::repository::{CacheRepository, Result};
@@ -60,15 +60,7 @@ impl CacheRepository for SeaOrmRepository {
             last_access_at: Set(at),
             hit_count: Set(0),
         })
-        .on_conflict(
-            OnConflict::column(cache_entry::Column::Sha256)
-                .update_columns([
-                    cache_entry::Column::Size,
-                    cache_entry::Column::StorageKey,
-                    cache_entry::Column::LastAccessAt,
-                ])
-                .to_owned(),
-        )
+        .on_conflict_do_nothing_on([cache_entry::Column::Sha256])
         .exec(self.connection())
         .await
         .map_err(map_db_err)?;

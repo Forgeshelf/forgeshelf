@@ -361,7 +361,8 @@ pub trait CacheRepository: Send + Sync {
     async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>>;
     /// Every entry, least recently used first.
     async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>>;
-    /// Record a verified file (replaces an entry with the same hash).
+    /// Record a verified file, unless a file with the same hash is
+    /// recorded already: returns the recorded entry.
     async fn commit_cache_entry(
         &self,
         sha256: &str,
