@@ -63,11 +63,15 @@ pub enum CacheError {
     Build(String),
     #[error("the forge announces {announced} bytes, {expected} expected")]
     Size { announced: u64, expected: u64 },
+    #[error("download: {0}")]
+    Open(String),
 }
 
 /// How far a download got.
 #[derive(Debug, Clone, Default)]
 struct Progress {
+    /// The forge answered: bytes are coming, or the download failed.
+    opened: Option<Result<(), OpenFailure>>,
     /// Bytes already in the spool file.
     written: u64,
     /// Set when the download is over: Ok once verified (clients may trust
@@ -80,6 +84,22 @@ struct Progress {
 struct Inflight {
     path: PathBuf,
     progress: watch::Receiver<Progress>,
+}
+
+impl Inflight {
+    /// Waits for the forge's answer: a download that could not start fails
+    /// the request (a `502`), not only its body.
+    async fn opened(&self) -> Result<(), CacheError> {
+        let mut progress = self.progress.clone();
+        loop {
+            if let Some(opened) = progress.borrow_and_update().opened.clone() {
+                return opened.map_err(CacheError::from);
+            }
+            if progress.changed().await.is_err() {
+                return Err(CacheError::Open("download interrupted".into()));
+            }
+        }
+    }
 }
 
 impl Drop for Inflight {
@@ -103,35 +123,43 @@ fn forget(map: &InflightMap, key: &InflightKey, inflight: &Arc<Inflight>) {
     }
 }
 
-/// A download registered but not handed to its task yet: if the request
-/// starting it goes away meanwhile, the download is ended and forgotten.
-struct Starting {
-    map: InflightMap,
-    key: InflightKey,
-    inflight: Arc<Inflight>,
-    progress: Option<watch::Sender<Progress>>,
+/// Why a download could not start.
+#[derive(Debug, Clone)]
+enum OpenFailure {
+    NotFound,
+    Size { announced: u64, expected: u64 },
+    Other(String),
 }
 
-impl Starting {
-    fn fail(mut self, reason: String) {
-        self.end(reason);
-    }
-
-    fn started(mut self) -> watch::Sender<Progress> {
-        self.progress.take().expect("not started yet")
-    }
-
-    fn end(&mut self, reason: String) {
-        if let Some(progress) = self.progress.take() {
-            forget(&self.map, &self.key, &self.inflight);
-            progress.send_modify(|p| p.done = Some(Err(reason)));
+impl From<CacheError> for OpenFailure {
+    fn from(e: CacheError) -> Self {
+        match e {
+            CacheError::Forge(ForgeError::NotFound) => Self::NotFound,
+            CacheError::Size {
+                announced,
+                expected,
+            } => Self::Size {
+                announced,
+                expected,
+            },
+            other => Self::Other(other.to_string()),
         }
     }
 }
 
-impl Drop for Starting {
-    fn drop(&mut self) {
-        self.end("download abandoned".into());
+impl From<OpenFailure> for CacheError {
+    fn from(e: OpenFailure) -> Self {
+        match e {
+            OpenFailure::NotFound => Self::Forge(ForgeError::NotFound),
+            OpenFailure::Size {
+                announced,
+                expected,
+            } => Self::Size {
+                announced,
+                expected,
+            },
+            OpenFailure::Other(reason) => Self::Open(reason),
+        }
     }
 }
 
@@ -297,7 +325,7 @@ impl PackageCache {
                 inflight
             }
             None => {
-                let (inflight, started) = self.start(key, asset).await?;
+                let (inflight, started) = self.start(key, asset)?;
                 if started {
                     self.counters.downloads.fetch_add(1, Relaxed);
                 } else {
@@ -306,6 +334,7 @@ impl PackageCache {
                 inflight
             }
         };
+        inflight.opened().await?;
         Ok(Served {
             size: asset.size,
             body: follow(inflight, asset.size, range.clone()).await?,
@@ -351,18 +380,17 @@ impl PackageCache {
     }
 
     /// Starts the download of `asset` from `key`'s origin; true unless
-    /// another request started it meanwhile.
-    async fn start(
-        &self,
-        key: InflightKey,
-        asset: &Asset,
-    ) -> Result<(Arc<Inflight>, bool), CacheError> {
-        tokio::fs::create_dir_all(&self.spool_dir).await?;
+    /// another request started it meanwhile. The download runs on its own:
+    /// the requests following it come and go without affecting it.
+    fn start(&self, key: InflightKey, asset: &Asset) -> Result<(Arc<Inflight>, bool), CacheError> {
+        std::fs::create_dir_all(&self.spool_dir)?;
         // One spool per download: a failed download's followers, removing
         // theirs when they leave, never touch the next download's.
         let path = self
             .spool_dir
             .join(format!("{}-{}.part", asset.sha256, uuid::Uuid::now_v7()));
+        // A blob per download: a concurrent one never touches it.
+        let blob = format!("{}-{}", package_key(&asset.sha256), uuid::Uuid::now_v7());
         let (progress_tx, progress) = watch::channel(Progress::default());
         let (inflight, spool) = {
             let mut map = self.inflight.lock().expect("inflight lock");
@@ -378,38 +406,6 @@ impl PackageCache {
             map.insert(key.clone(), inflight.clone());
             (inflight, tokio::fs::File::from_std(spool))
         };
-        let starting = Starting {
-            map: self.inflight.clone(),
-            key: key.clone(),
-            inflight: inflight.clone(),
-            progress: Some(progress_tx),
-        };
-
-        let opened = async {
-            let download = self.forge.download(&key.1, &asset.download_url).await?;
-            if let Some(length) = download.content_length
-                && length != asset.size
-            {
-                return Err(CacheError::Size {
-                    announced: length,
-                    expected: asset.size,
-                });
-            }
-            // A blob per download: a concurrent one never touches it.
-            let blob = format!("{}-{}", package_key(&asset.sha256), uuid::Uuid::now_v7());
-            let writer = self.store.writer(&blob).await?;
-            Ok::<_, CacheError>((spool, download, blob, writer))
-        }
-        .await;
-        let (spool, download, blob, writer) = match opened {
-            Ok(parts) => parts,
-            Err(e) => {
-                starting.fail(e.to_string());
-                return Err(e);
-            }
-        };
-        let progress_tx = starting.started();
-
         let fill = Fill {
             store: self.store.clone(),
             index: self.index.clone(),
@@ -419,8 +415,40 @@ impl PackageCache {
             sha256: asset.sha256.clone(),
             size: asset.size,
         };
-        // The task holds the download open until it is over, clients or not.
-        tokio::spawn(fill.run(download.body, writer, spool, progress_tx, inflight.clone()));
+        let forge = self.forge.clone();
+        let url = asset.download_url.clone();
+        let held = inflight.clone();
+        tokio::spawn(async move {
+            let opened = async {
+                let download = forge.download(&fill.inflight_key.1, &url).await?;
+                if let Some(length) = download.content_length
+                    && length != fill.size
+                {
+                    return Err(CacheError::Size {
+                        announced: length,
+                        expected: fill.size,
+                    });
+                }
+                let writer = fill.store.writer(&fill.key).await?;
+                Ok::<_, CacheError>((download, writer))
+            }
+            .await;
+            match opened {
+                Ok((download, writer)) => {
+                    progress_tx.send_modify(|p| p.opened = Some(Ok(())));
+                    fill.run(download.body, writer, spool, progress_tx, held)
+                        .await;
+                }
+                Err(e) => {
+                    forget(&fill.inflight, &fill.inflight_key, &held);
+                    let reason = e.to_string();
+                    progress_tx.send_modify(|p| {
+                        p.opened = Some(Err(OpenFailure::from(e)));
+                        p.done = Some(Err(reason));
+                    });
+                }
+            }
+        });
         Ok((inflight, true))
     }
 }

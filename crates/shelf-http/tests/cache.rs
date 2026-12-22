@@ -358,9 +358,9 @@ async fn a_request_never_follows_nor_waits_for_another_source_s_download() {
 }
 
 /// A request going away while its download is being opened: the download
-/// is forgotten, and the next request starts its own.
+/// goes on, for the requests that joined it.
 #[actix_web::test]
-async fn an_abandoned_download_is_forgotten() {
+async fn an_abandoned_request_leaves_the_download_to_the_others() {
     let digest = sha(&package());
     let repo = repo_with(&digest).await;
     let forge = Arc::new(common::FileForge::default());
@@ -373,19 +373,21 @@ async fn an_abandoned_download_is_forgotten() {
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
     let asset = stored(&repo, &digest).await;
 
+    let joined = {
+        let (cache, asset) = (cache.clone(), asset.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let served = cache.serve(&origin(), &asset).await.unwrap();
+            let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+            body.concat()
+        })
+    };
     let abandoned =
         tokio::time::timeout(Duration::from_millis(50), cache.serve(&origin(), &asset)).await;
     assert!(abandoned.is_err(), "still opening");
-    assert_eq!(cache.downloads_in_flight(), 0, "forgotten");
-
-    forge.open_delay.lock().unwrap().clear();
-    let served = tokio::time::timeout(Duration::from_secs(5), cache.serve(&origin(), &asset))
-        .await
-        .expect("a download of its own")
-        .unwrap();
-    let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
-    assert_eq!(body.concat(), package());
-    assert_eq!(forge.downloads(), 2);
+    assert_eq!(joined.await.unwrap(), package());
+    assert_eq!(forge.downloads(), 1, "one download for both");
+    wait_for_entry(&repo, &digest).await;
 }
 
 /// Two origins downloading the same bytes: the first verified copy is
