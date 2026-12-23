@@ -267,7 +267,7 @@ impl Notifier {
         // Without a proxy, the client's resolver refuses internal addresses:
         // only literal ones need a check. Through one, the destination is
         // looked up first, failing when no lookup slot frees up; a name
-        // that does not resolve here goes to the proxy, which filters it.
+        // that does not resolve here goes to the proxy, which must filter it.
         let checked = match (self.proxied, wait) {
             (false, _) => self.guard.check(url),
             (true, true) => self.guard.check_resolved_waiting(url).await,
