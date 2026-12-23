@@ -9,9 +9,11 @@ pub struct Migration;
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        // SQLite may run it without a transaction: a second run after a
-        // failed one must not add the column twice.
         if !manager.has_column("recipes", "published_from").await? {
             let mut column = integer("published_from");
             column.default(0);

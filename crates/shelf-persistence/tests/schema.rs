@@ -373,6 +373,35 @@ async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
     }
 }
 
+/// m0022 run again with its column already there sets the floors again.
+async fn the_publication_floor_migration_runs_again(conn: &DatabaseConnection) {
+    use sea_orm::ConnectionTrait;
+    let source = insert_source(conn, "again").await;
+    recipe::ActiveModel {
+        source_id: Set(source.id),
+        recipe: Set(json!({})),
+        revision: Set(5),
+        updated_at: Set(Utc::now()),
+        deleted_at: Set(None),
+        published_from: Set(0),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+    conn.execute_unprepared(
+        "DELETE FROM seaql_migrations WHERE version = 'm0022_recipe_publish_floor'",
+    )
+    .await
+    .unwrap();
+    Migrator::up(conn, None).await.unwrap();
+    let row = recipe::Entity::find_by_id(source.id)
+        .one(conn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.published_from, 5);
+}
+
 /// The migration can be rolled back and applied again.
 async fn migrations_are_reversible(conn: &DatabaseConnection) {
     // Every migration rolls back, then applies again.
@@ -414,6 +443,11 @@ async fn sqlite_recipes_get_a_revision_for_new_scripts() {
 }
 
 #[tokio::test]
+async fn sqlite_the_publication_floor_migration_runs_again() {
+    the_publication_floor_migration_runs_again(&sqlite().await).await;
+}
+
+#[tokio::test]
 async fn sqlite_migrations_are_reversible() {
     migrations_are_reversible(&sqlite().await).await;
 }
@@ -439,5 +473,6 @@ async fn postgres_scenarios() {
     fresh!(grants_are_unique_per_subject_and_object);
     fresh!(sources_are_unique_per_forge);
     fresh!(recipes_get_a_revision_for_new_scripts);
+    fresh!(the_publication_floor_migration_runs_again);
     fresh!(migrations_are_reversible);
 }
