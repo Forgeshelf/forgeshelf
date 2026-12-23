@@ -12,7 +12,8 @@
 // Once the packages are built and published, podman containers install
 // them with apt (Debian 13, Ubuntu 26.04), dnf (Fedora 45), pacman (Arch)
 // and apk (Alpine): the binaries run, the user and the directory exist,
-// the unit is valid.
+// the unit is valid, and the scripts keep their markers in a directory of
+// root's, never following a link planted where older packages kept them.
 //
 // Needs network access (GitHub, distribution mirrors) and podman.
 // Run with `task test:recipes`.
@@ -94,6 +95,26 @@ const CHECKS = `
   systemd-analyze verify /usr/lib/systemd/system/${PACKAGE}.service
 `;
 
+/** A link where packages up to 0.5.1 kept their markers, which the
+ * server's account could write. */
+const PLANT = `
+  mkdir -p /var/lib/forgeshelf
+  echo keep > /etc/fs-victim
+  ln -s /etc/fs-victim /var/lib/forgeshelf/${PACKAGE}.seen
+`;
+
+/** Once installed: the marker in a directory of root's, the link removed,
+ * not followed. */
+const MARKERS = `
+  test "$(stat -c '%U:%G %a' /var/lib/forgeshelf-packages)" = "root:root 755"
+  test -f /var/lib/forgeshelf-packages/${PACKAGE}.seen
+  test ! -L /var/lib/forgeshelf-packages/${PACKAGE}.seen
+  test ! -L /var/lib/forgeshelf/${PACKAGE}.seen
+  test "$(cat /etc/fs-victim)" = keep
+`;
+
+const UNMARKED = `test ! -e /var/lib/forgeshelf-packages/${PACKAGE}.seen`;
+
 function aptScript(): string {
   return `
     apt-get update -qq && apt-get install -y -qq curl ca-certificates systemd >/dev/null
@@ -101,10 +122,13 @@ function aptScript(): string {
     curl -fsS ${API}/apt/public.key -o /etc/apt/keyrings/forgeshelf.asc
     echo "deb [signed-by=/etc/apt/keyrings/forgeshelf.asc] ${API}/apt stable main" > /etc/apt/sources.list.d/forgeshelf.list
     apt-get update
+    ${PLANT}
     apt-get install -y ${PACKAGE}
     ${CHECKS}
+    ${MARKERS}
     apt-get purge -y ${PACKAGE}
     ! test -e /usr/bin/${PACKAGE}
+    ${UNMARKED}
   `;
 }
 
@@ -112,10 +136,13 @@ function dnfScript(): string {
   return `
     dnf -y -q install systemd >/dev/null
     printf '[forgeshelf]\\nname=Forgeshelf\\nbaseurl=${API}/rpm/stable\\nrepo_gpgcheck=1\\ngpgcheck=0\\ngpgkey=${API}/rpm/public.key\\nenabled=1\\n' > /etc/yum.repos.d/forgeshelf.repo
+    ${PLANT}
     dnf -y install ${PACKAGE}
     ${CHECKS}
+    ${MARKERS}
     dnf -y remove ${PACKAGE}
     ! test -e /usr/bin/${PACKAGE}
+    ${UNMARKED}
   `;
 }
 
@@ -126,10 +153,13 @@ function pacmanScript(fingerprint: string): string {
     curl -fsS ${API}/arch/public.key | pacman-key --add - >/dev/null
     pacman-key --lsign-key ${fingerprint} >/dev/null
     printf '\\n[forgeshelf]\\nSigLevel = PackageNever DatabaseRequired\\nServer = ${API}/arch/stable/$arch\\n' >> /etc/pacman.conf
+    ${PLANT}
     pacman -Sy --noconfirm ${PACKAGE}
     ${CHECKS}
+    ${MARKERS}
     pacman -R --noconfirm ${PACKAGE}
     ! test -e /usr/bin/${PACKAGE}
+    ${UNMARKED}
   `;
 }
 
@@ -142,6 +172,7 @@ function apkOpenrcScript(keyName: string): string {
     wget -qO /etc/apk/keys/${keyName}.rsa.pub ${API}/alpine/${keyName}.rsa.pub
     echo '${API}/alpine/stable' >> /etc/apk/repositories
     apk update
+    ${PLANT}
     apk add ${PACKAGE}
     ${PACKAGE} --version
     getent passwd ${PACKAGE}
@@ -149,8 +180,10 @@ function apkOpenrcScript(keyName: string): string {
     test "$(stat -c '%U:%G %a' /var/lib/${PACKAGE})" = "${PACKAGE}:${PACKAGE} 750"
     test -x /etc/init.d/${PACKAGE}
     rc-service ${PACKAGE} describe
+    ${MARKERS}
     apk del ${PACKAGE}
     ! test -e /usr/bin/${PACKAGE}
+    ${UNMARKED}
   `;
 }
 

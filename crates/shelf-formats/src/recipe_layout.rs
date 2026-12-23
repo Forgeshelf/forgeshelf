@@ -235,17 +235,83 @@ pub fn files(
     files
 }
 
-/// Where packages note their state between scripts. `forgeshelf` is a
-/// reserved name: no recipe owns this directory.
-const STATE_DIR: &str = "/var/lib/forgeshelf";
+/// Where packages note their state between scripts: root's alone, under a
+/// reserved name no recipe owns.
+const STATE_DIR: &str = "/var/lib/forgeshelf-packages";
 
+/// Where packages up to 0.5.1 noted it: the server's state directory,
+/// which its account writes.
+const LEGACY_STATE_DIR: &str = "/var/lib/forgeshelf";
+
+/// The functions handling markers as root. The state directory is used
+/// only as a directory of root's that no one else may write, so nothing
+/// in it can be swapped for a link; a marker is made with `O_EXCL`
+/// (`set -C`). `fs_migrate`, before the files are unpacked, notes the
+/// service as seen when the installed version brought it (its unit is
+/// there), and moves the markers an older package left in the server's
+/// directory: a `seen` only holds back enabling, so any regular file
+/// counts; a `was-enabled` enables, so only one of root's in a directory
+/// of root's alone. Their content is never read.
+const STATE_FUNCTIONS: &str = r#"fs_root_only() {
+  [ ! -L "$1" ] && [ -d "$1" ] && [ "$(stat -c %u "$1")" = 0 ] && [ $((0$(stat -c %a "$1") & 022)) -eq 0 ]
+}
+fs_state() {
+  if [ "$1" = create ] && [ ! -e STATE ] && [ ! -L STATE ]; then
+    install -d -m 0755 -o root -g root STATE
+  fi
+  if { [ -e STATE ] || [ -L STATE ]; } && ! fs_root_only STATE; then
+    echo "STATE is not a directory of root's alone: refusing" >&2
+    exit 1
+  fi
+}
+fs_marked() {
+  fs_state && [ -e "STATE/$1" ]
+}
+fs_mark() {
+  fs_state create
+  if [ ! -e "STATE/$1" ]; then (set -C; : > "STATE/$1"); fi
+}
+fs_unmark() {
+  for fs_marker; do rm -f "STATE/$fs_marker"; done
+}
+fs_migrate() {
+  if [ -e "$2" ] || [ -L "$2" ] || { [ -f "LEGACY/$1.seen" ] && [ ! -L "LEGACY/$1.seen" ]; }; then
+    fs_mark "$1.seen"
+  fi
+  if [ -f "LEGACY/$1.was-enabled" ] && [ ! -L "LEGACY/$1.was-enabled" ] && [ "$(stat -c %u "LEGACY/$1.was-enabled")" = 0 ] && fs_root_only LEGACY; then
+    fs_mark "$1.was-enabled"
+  fi
+  rm -f "LEGACY/$1.seen" "LEGACY/$1.was-enabled" 2>/dev/null || true
+}"#;
+
+/// The marker's name in the state directory, for the functions of
+/// [`STATE_FUNCTIONS`].
 fn marker(recipe: &Recipe, what: &str) -> String {
-    format!("{STATE_DIR}/{}.{what}", recipe.package_name)
+    format!("{}.{what}", recipe.package_name)
 }
 
-/// Create a marker as root without following a link planted in its place.
-fn touch(path: &str) -> String {
-    format!("mkdir -p {STATE_DIR} && rm -f {path} && : > {path}")
+/// `lines`, after the functions of [`STATE_FUNCTIONS`] if they use them.
+fn with_state(lines: Vec<String>) -> Vec<String> {
+    let uses = lines.iter().any(|l| {
+        ["fs_mark", "fs_unmark", "fs_migrate"]
+            .iter()
+            .any(|f| l.contains(f))
+    });
+    if !uses {
+        return lines;
+    }
+    STATE_FUNCTIONS
+        .replace("LEGACY", LEGACY_STATE_DIR)
+        .replace("STATE", STATE_DIR)
+        .lines()
+        .map(str::to_owned)
+        .chain(lines)
+        .collect()
+}
+
+/// `fs_migrate`, `service_file` being the unit or OpenRC script.
+fn migrate(recipe: &Recipe, service_file: &str) -> String {
+    format!("fs_migrate {} {service_file}", recipe.package_name)
 }
 
 /// Before the files are unpacked: refuse an existing group of the user's
@@ -270,24 +336,31 @@ fn user_checks(recipe: &Recipe) -> Vec<String> {
     lines
 }
 
-/// [`user_checks`], then a service an earlier version had, which the
-/// recipe dropped, stopped while its unit is still there.
+/// [`user_checks`], the markers of an older package moved, then a
+/// service an earlier version had, which the recipe dropped, stopped
+/// while its unit is still there.
 fn check_user(recipe: &Recipe) -> Vec<String> {
     let mut lines = user_checks(recipe);
+    let unit = unit_name(recipe);
+    lines.push(migrate(recipe, &format!("/usr/lib/systemd/system/{unit}")));
     if recipe.service.is_none() {
-        // An earlier version had a service the recipe dropped: stop it
-        // while its unit is still there.
-        let unit = unit_name(recipe);
-        let seen = marker(recipe, "seen");
         lines.extend([
-            format!("if [ -e {seen} ]; then"),
+            format!("if fs_marked {}; then", marker(recipe, "seen")),
             format!("  if command -v systemctl >/dev/null; then systemctl disable {unit} >/dev/null 2>&1 || true; fi"),
             format!("  if [ -d /run/systemd/system ]; then systemctl stop {unit} || true; fi"),
-            format!("  rm -f {seen} {}", marker(recipe, "was-enabled")),
+            format!("  {}", unmark_all(recipe)),
             "fi".to_owned(),
         ]);
     }
     lines
+}
+
+fn unmark_all(recipe: &Recipe) -> String {
+    format!(
+        "fs_unmark {} {}",
+        marker(recipe, "seen"),
+        marker(recipe, "was-enabled")
+    )
 }
 
 /// Lines run once the files are in place: user, directories, units.
@@ -337,11 +410,11 @@ fn service_install(recipe: &Recipe, upgrade: &str) -> Vec<String> {
     };
     let unit = unit_name(recipe);
     let seen = marker(recipe, "seen");
-    let mut lines = vec![format!("if [ ! -e {seen} ]; then")];
+    let mut lines = vec![format!("if ! fs_marked {seen}; then")];
     if service.enable {
         lines.extend(enable(&unit).map(|l| format!("  {l}")));
     }
-    lines.push(format!("  {}", touch(&seen)));
+    lines.push(format!("  fs_mark {seen}"));
     lines.push("fi".to_owned());
     if service.restart_on_upgrade {
         lines.push(format!(
@@ -381,7 +454,7 @@ fn deb_script(blocks: Vec<(&str, Vec<String>)>) -> Option<String> {
         lines.extend(indent(body));
         lines.push("fi".to_owned());
     }
-    script(lines).map(|body| format!("#!/bin/sh\nset -e\n{body}"))
+    script(with_state(lines)).map(|body| format!("#!/bin/sh\nset -e\n{body}"))
 }
 
 /// `preinst`, `postinst`, `prerm` and `postrm` of a Debian package. `$2` of
@@ -397,8 +470,8 @@ pub fn deb_scripts(recipe: &Recipe) -> Scripts {
     // enabled again.
     let restore: Vec<String> = if service {
         let mut lines = vec![
-            format!("if [ -e {was_enabled} ]; then"),
-            format!("  rm -f {was_enabled}"),
+            format!("if fs_marked {was_enabled}; then"),
+            format!("  fs_unmark {was_enabled}"),
         ];
         lines.extend(enable(&unit).map(|l| format!("  {l}")));
         lines.push("fi".to_owned());
@@ -411,13 +484,13 @@ pub fn deb_scripts(recipe: &Recipe) -> Scripts {
     if service {
         remove.extend([
             format!("if command -v systemctl >/dev/null && systemctl is-enabled --quiet {unit} 2>/dev/null; then"),
-            format!("  {}", touch(&was_enabled)),
+            format!("  fs_mark {was_enabled}"),
             "fi".to_owned(),
         ]);
         remove.extend(service_remove(&unit));
     }
     let purge = if service {
-        vec![format!("rm -f {was_enabled} {}", marker(recipe, "seen"))]
+        vec![unmark_all(recipe)]
     } else {
         Vec::new()
     };
@@ -468,11 +541,7 @@ pub fn arch_install(recipe: &Recipe) -> Option<String> {
     };
     let after_remove = if service {
         vec![
-            format!(
-                "rm -f {} {}",
-                marker(recipe, "seen"),
-                marker(recipe, "was-enabled")
-            ),
+            unmark_all(recipe),
             "if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi".to_owned(),
         ]
     } else {
@@ -489,7 +558,11 @@ pub fn arch_install(recipe: &Recipe) -> Option<String> {
     .into_iter()
     .flatten()
     .collect();
-    (!functions.is_empty()).then_some(functions)
+    if functions.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = functions.lines().map(str::to_owned).collect();
+    script(with_state(lines))
 }
 
 /// `%pre`, `%post`, `%preun` and `%postun` of an RPM package (`$1`: how
@@ -500,20 +573,23 @@ pub fn rpm_scripts(recipe: &Recipe) -> Scripts {
     let unit = unit_name(recipe);
     let service = recipe.service.is_some();
     Scripts {
-        before_install: script(check_user(recipe)),
-        after_install: script(install),
+        before_install: script(with_state(check_user(recipe))),
+        after_install: script(with_state(install)),
         before_remove: service.then(|| {
             let mut lines = vec!["if [ \"$1\" -eq 0 ]; then".to_owned()];
             lines.extend(indent(service_remove(&unit)));
             lines.push("fi".to_owned());
             lines.join("\n") + "\n"
         }),
-        after_remove: service.then(|| {
-            format!(
-                "if [ \"$1\" -eq 0 ]; then rm -f {}; fi\nif [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi\n",
-                marker(recipe, "seen")
-            )
-        }),
+        after_remove: service
+            .then(|| {
+                with_state(vec![
+                    format!("if [ \"$1\" -eq 0 ]; then {}; fi", unmark_all(recipe)),
+                    "if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi"
+                        .to_owned(),
+                ])
+            })
+            .and_then(script),
     }
 }
 
@@ -692,7 +768,7 @@ impl ApkScripts {
 /// An apk script: `#!`, `set -e`, the lines. apk reports a failed
 /// script but installs the package all the same.
 fn apk_script(lines: Vec<String>) -> Option<String> {
-    script(lines).map(|body| format!("#!/bin/sh\nset -e\n{body}"))
+    script(with_state(lines)).map(|body| format!("#!/bin/sh\nset -e\n{body}"))
 }
 
 /// Before the files: the same checks as the other formats, then the
@@ -711,11 +787,11 @@ fn apk_before(recipe: &Recipe) -> Vec<String> {
             ),
         ]);
     }
+    lines.push(migrate(recipe, &openrc_path(recipe)));
     if recipe.service.is_none() {
-        let seen = marker(recipe, "seen");
-        lines.extend([format!("if [ -e {seen} ]; then")]);
+        lines.push(format!("if fs_marked {}; then", marker(recipe, "seen")));
         lines.extend(indent(openrc_stop(recipe)));
-        lines.extend([format!("  rm -f {seen}"), "fi".to_owned()]);
+        lines.extend([format!("  {}", unmark_all(recipe)), "fi".to_owned()]);
     }
     lines
 }
@@ -802,14 +878,14 @@ fn apk_after(recipe: &Recipe, upgrade: bool) -> Vec<String> {
     };
     let name = &recipe.package_name;
     let seen = marker(recipe, "seen");
-    lines.push(format!("if [ ! -e {seen} ]; then"));
+    lines.push(format!("if ! fs_marked {seen}; then"));
     if service.enable {
         lines.extend([
             format!("  if command -v rc-update >/dev/null; then rc-update add {name} default; fi"),
             format!("  if [ -d /run/openrc ]; then rc-service {name} start || true; fi"),
         ]);
     }
-    lines.extend([format!("  {}", touch(&seen))]);
+    lines.push(format!("  fs_mark {seen}"));
     if upgrade && service.restart_on_upgrade {
         // Just started: no restart.
         lines.extend([
@@ -835,7 +911,7 @@ pub fn apk_scripts(recipe: &Recipe) -> ApkScripts {
         post_upgrade: apk_script(apk_after(recipe, true)),
         pre_deinstall: service.then(|| openrc_stop(recipe)).and_then(apk_script),
         post_deinstall: service
-            .then(|| vec![format!("rm -f {}", marker(recipe, "seen"))])
+            .then(|| vec![unmark_all(recipe)])
             .and_then(apk_script),
     }
 }
@@ -1018,7 +1094,17 @@ mod tests {
             &format!("echo \"tmpfiles $*\" >> {}", log.display()),
         );
         fake("getent", getent_body);
-        let script = script.replace(STATE_DIR, &dir.join("state").display().to_string());
+        // Root's directories are the test user's here.
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(dir).unwrap());
+        let script = script
+            .replace(STATE_DIR, &dir.join("state").display().to_string())
+            .replace(LEGACY_STATE_DIR, &dir.join("legacy").display().to_string())
+            .replace(
+                "/usr/lib/systemd/system/",
+                &format!("{}/", dir.join("units").display()),
+            )
+            .replace(" -o root -g root", "")
+            .replace("\" = 0 ]", &format!("\" = {uid} ]"));
         let _ = std::fs::remove_file(&log);
         let status = std::process::Command::new("sh")
             .arg("-c")
@@ -1124,7 +1210,7 @@ mod tests {
         assert!(
             rpm.after_remove
                 .unwrap()
-                .contains("rm -f /var/lib/forgeshelf/tool.seen")
+                .contains("then fs_unmark tool.seen tool.was-enabled; fi")
         );
 
         // Nothing to set up: only the check stopping a service an earlier
@@ -1164,6 +1250,7 @@ mod tests {
         dropped.service = None;
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
+        set_mode(&state, 0o755);
         std::fs::write(state.join("tool.seen"), "").unwrap();
         let calls = run(
             &dir,
@@ -1172,6 +1259,163 @@ mod tests {
         );
         assert!(calls.contains("systemctl disable tool.service"), "{calls}");
         assert!(!state.join("tool.seen").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fresh(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn markers_are_kept_in_a_directory_of_roots_alone() {
+        for script in [
+            deb_scripts(&recipe()).before_install.unwrap(),
+            rpm_scripts(&recipe()).after_install.unwrap(),
+            arch_install(&recipe()).unwrap(),
+        ] {
+            assert!(
+                script
+                    .contains("install -d -m 0755 -o root -g root /var/lib/forgeshelf-packages\n"),
+                "{script}"
+            );
+            assert!(script.contains("(set -C; : > \"/var/lib/forgeshelf-packages/$1\")"));
+            assert!(!script.contains(": > /var/lib/forgeshelf/"), "{script}");
+        }
+    }
+
+    #[test]
+    fn scripts_refuse_a_state_directory_others_control() {
+        let dir = fresh("fs-scripts-state");
+        let victim = dir.join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        let mut alpine = alpine_recipe(Restart::OnFailure, false);
+        alpine.directories.clear();
+        alpine.user.as_mut().unwrap().home = None;
+        let first_installs = [
+            (
+                deb_scripts(&recipe()).after_install.unwrap(),
+                vec!["configure", ""],
+            ),
+            (rpm_scripts(&recipe()).after_install.unwrap(), vec!["1"]),
+            (
+                arch_install(&recipe()).unwrap() + "post_install 1.0-1\n",
+                vec![],
+            ),
+            (apk_scripts(&alpine).post_install.unwrap(), vec![]),
+        ];
+        for (script, args) in &first_installs {
+            // A link: nothing is written through it.
+            std::os::unix::fs::symlink(&victim, dir.join("state")).unwrap();
+            run_with(&dir, script, args, "true", false);
+            std::fs::remove_file(dir.join("state")).unwrap();
+            // A directory others may write, or a file.
+            std::fs::create_dir(dir.join("state")).unwrap();
+            set_mode(&dir.join("state"), 0o777);
+            run_with(&dir, script, args, "true", false);
+            std::fs::remove_dir(dir.join("state")).unwrap();
+            std::fs::write(dir.join("state"), "").unwrap();
+            run_with(&dir, script, args, "true", false);
+            std::fs::remove_file(dir.join("state")).unwrap();
+            assert!(!dir.join("enabled").exists(), "{script}");
+            assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
+            // Then made by the script, root's alone.
+            run(&dir, script, args);
+            let state = dir.join("state");
+            let meta = std::fs::symlink_metadata(&state).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(
+                std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+                0o755
+            );
+            assert!(
+                std::fs::symlink_metadata(state.join("tool.seen"))
+                    .unwrap()
+                    .is_file()
+            );
+            std::fs::remove_dir_all(&state).unwrap();
+            let _ = std::fs::remove_file(dir.join("enabled"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_is_never_made_through_a_link() {
+        let dir = fresh("fs-scripts-mark");
+        let state = dir.join("state");
+        std::fs::create_dir(&state).unwrap();
+        set_mode(&state, 0o755);
+        let target = dir.join("target");
+        std::os::unix::fs::symlink(&target, state.join("tool.was-enabled")).unwrap();
+        run(&dir, "systemctl enable tool.service", &[]);
+        let prerm = deb_scripts(&recipe()).before_remove.unwrap();
+        run_with(&dir, &prerm, &["remove"], "true", false);
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markers_of_older_packages_move_without_being_trusted() {
+        let dir = fresh("fs-scripts-legacy");
+        let legacy = dir.join("legacy");
+        std::fs::create_dir(&legacy).unwrap();
+        set_mode(&legacy, 0o755);
+        let deb = deb_scripts(&recipe());
+        let (preinst, postinst) = (deb.before_install.unwrap(), deb.after_install.unwrap());
+        let enabled = || dir.join("enabled").exists();
+        let reset = || {
+            let _ = std::fs::remove_dir_all(dir.join("state"));
+            let _ = std::fs::remove_file(dir.join("enabled"));
+        };
+
+        // The installed version brought the service: seen, whatever the
+        // server's account left or removed.
+        std::fs::create_dir(dir.join("units")).unwrap();
+        std::fs::write(dir.join("units/tool.service"), "").unwrap();
+        run(&dir, &preinst, &["upgrade", "1.0-1"]);
+        run(&dir, &postinst, &["configure", "1.0-1"]);
+        assert!(!enabled());
+        std::fs::remove_dir_all(dir.join("units")).unwrap();
+
+        // Seen before: the upgrade keeps the administrator's choice.
+        reset();
+        std::fs::write(legacy.join("tool.seen"), "").unwrap();
+        run(&dir, &preinst, &["upgrade", "1.0-1"]);
+        assert!(!legacy.join("tool.seen").exists());
+        assert!(dir.join("state/tool.seen").is_file());
+        run(&dir, &postinst, &["configure", "1.0-1"]);
+        assert!(!enabled());
+
+        // A link in place of a marker is neither followed nor taken for one.
+        reset();
+        let target = dir.join("target");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, legacy.join("tool.seen")).unwrap();
+        run(&dir, &preinst, &["upgrade", "1.0-1"]);
+        assert!(std::fs::symlink_metadata(legacy.join("tool.seen")).is_err());
+        assert!(!dir.join("state/tool.seen").exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+
+        // Removed while enabled: trusted only from a directory of root's
+        // alone, not one the server's account writes.
+        for (mode, trusted) in [(0o775, false), (0o755, true)] {
+            reset();
+            set_mode(&legacy, mode);
+            std::fs::write(legacy.join("tool.seen"), "").unwrap();
+            std::fs::write(legacy.join("tool.was-enabled"), "").unwrap();
+            run(&dir, &preinst, &["install", "1.0-1"]);
+            assert!(!legacy.join("tool.was-enabled").exists());
+            assert_eq!(dir.join("state/tool.was-enabled").exists(), trusted);
+            run(&dir, &postinst, &["configure", "1.0-1"]);
+            assert_eq!(enabled(), trusted, "{mode:o}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1283,7 +1527,7 @@ mod tests {
         assert!(
             s.post_deinstall
                 .unwrap()
-                .contains("rm -f /var/lib/forgeshelf/tool.seen")
+                .contains("fs_unmark tool.seen tool.was-enabled")
         );
         // A dropped service is stopped on upgrade.
         let mut dropped = r.clone();

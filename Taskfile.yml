@@ -179,7 +179,7 @@ tasks:
       - "bun scripts/catalog-e2e.ts"
 
   test:recipes:
-    desc: "Paquets construits par une recette (fzf, zellij) installés par apt (Debian 13, Ubuntu 26.04), dnf (Fedora 45), pacman (Arch) et apk (Alpine) : binaire, utilisateur, répertoire, unit systemd ou script OpenRC (podman, réseau)"
+    desc: "Paquets construits par une recette (fzf, zellij) installés par apt (Debian 13, Ubuntu 26.04), dnf (Fedora 45), pacman (Arch) et apk (Alpine) : binaire, utilisateur, répertoire, unit systemd ou script OpenRC, marqueurs des scripts dans un répertoire de root (podman, réseau)"
     cmds:
       - "bun scripts/recipe-e2e.ts"
 
