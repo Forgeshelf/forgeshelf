@@ -368,7 +368,8 @@ async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
             .unwrap()
             .unwrap();
         assert_eq!(row.revision, revision);
-        assert_eq!(row.published_from, 0);
+        // m0022: nothing built before the upgrade is published again.
+        assert_eq!(row.published_from, 4);
     }
 }
 

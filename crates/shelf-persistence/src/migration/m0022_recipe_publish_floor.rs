@@ -21,7 +21,30 @@ impl MigrationTrait for Migration {
                     .add_column(column)
                     .to_owned(),
             )
-            .await
+            .await?;
+        // Nothing built before is trusted: m0021 builds it all again, and a
+        // recipe fixed before the upgrade cannot fall back on what it built
+        // while invalid. A removed recipe set again starts above.
+        for (deleted, floor) in [
+            (false, Expr::col("revision")),
+            (true, Expr::col("revision").add(1)),
+        ] {
+            let deleted_at = Expr::col("deleted_at");
+            manager
+                .exec_stmt(
+                    Query::update()
+                        .table("recipes")
+                        .value("published_from", floor)
+                        .and_where(if deleted {
+                            deleted_at.is_not_null()
+                        } else {
+                            deleted_at.is_null()
+                        })
+                        .to_owned(),
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
