@@ -167,6 +167,22 @@ impl std::fmt::Debug for Egress {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DestinationError {
+    Internal(String),
+    /// Too many destinations being checked at once.
+    Busy,
+}
+
+impl std::fmt::Display for DestinationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Internal(e) => f.write_str(e),
+            Self::Busy => f.write_str("too many destination checks at once"),
+        }
+    }
+}
+
 /// What a failed delivery reports: the details only go to the logs, so
 /// that deliveries do not probe the network for whoever sets channels.
 const UNREACHABLE: &str = "the destination could not be reached (details in the server logs)";
@@ -224,11 +240,12 @@ impl Notifier {
 
     /// Refuses `url` when it is, or only resolves to, an internal address
     /// not in `FORGESHELF_NOTIFY_ALLOWED_HOSTS`.
-    pub async fn check_destination(&self, url: &str) -> Result<(), String> {
-        self.guard
-            .check_resolved(url)
-            .await
-            .map_err(|e| e.to_string())
+    pub async fn check_destination(&self, url: &str) -> Result<(), DestinationError> {
+        match self.guard.check_resolved(url).await {
+            Ok(()) => Ok(()),
+            Err(shelf_forge::ForgeError::RateLimited { .. }) => Err(DestinationError::Busy),
+            Err(e) => Err(DestinationError::Internal(e.to_string())),
+        }
     }
 
     async fn post(
@@ -237,7 +254,15 @@ impl Notifier {
         url: &str,
         req: reqwest::RequestBuilder,
     ) -> Result<(), String> {
-        if let Err(e) = self.check_destination(url).await {
+        let mut checked = self.check_destination(url).await;
+        for _ in 0..10 {
+            if checked != Err(DestinationError::Busy) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            checked = self.check_destination(url).await;
+        }
+        if let Err(e) = checked {
             log::warn!("notification channel {}: {e}", channel.id);
             return Err(UNREACHABLE.to_owned());
         }

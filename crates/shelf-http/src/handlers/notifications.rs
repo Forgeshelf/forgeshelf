@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::handlers::error::ApiError;
-use crate::notify::{Announcement, Notifier};
+use crate::notify::{Announcement, DestinationError, Notifier};
 use crate::rbac::Rbac;
 
 const MAX_RECIPIENTS: usize = 20;
@@ -157,10 +157,18 @@ async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String,
             "{field} must be an http(s) address"
         )));
     }
-    if notifier.check_destination(url).await.is_err() {
-        return Err(ApiError::bad_request(format!(
-            "{field} must not be an internal address (see FORGESHELF_NOTIFY_ALLOWED_HOSTS)"
-        )));
+    match notifier.check_destination(url).await {
+        Ok(()) => {}
+        Err(DestinationError::Busy) => {
+            return Err(ApiError::Unavailable(
+                "too many addresses being checked: try again in a moment".into(),
+            ));
+        }
+        Err(DestinationError::Internal(_)) => {
+            return Err(ApiError::bad_request(format!(
+                "{field} must not be an internal address (see FORGESHELF_NOTIFY_ALLOWED_HOSTS)"
+            )));
+        }
     }
     Ok(url.to_owned())
 }

@@ -26,6 +26,10 @@ const MAX_REDIRECTS: usize = 10;
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Up-front lookups run on blocking threads, which a timeout does not
+/// free: a name that never answers must not tie them all up.
+static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 /// What is exempt from the check: the forge's origin, and whole hosts.
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
@@ -132,9 +136,18 @@ impl Guard {
         if self.is_exempt(&parsed) || host.parse::<IpAddr>().is_ok() {
             return Ok(());
         }
-        let lookup = tokio::net::lookup_host((host.as_str(), 0));
-        let addrs: Vec<SocketAddr> = match tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await {
-            Ok(Ok(addrs)) => addrs.collect(),
+        let Ok(permit) = LOOKUPS.try_acquire() else {
+            return Err(busy());
+        };
+        let lookup = tokio::spawn(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map(|a| a.collect::<Vec<SocketAddr>>());
+            drop(permit);
+            addrs.map(|a| (host, a))
+        });
+        let (host, addrs) = match tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await {
+            Ok(Ok(Ok(found))) => found,
             _ => return Ok(()),
         };
         if !addrs.is_empty() && addrs.iter().all(|a| is_internal(a.ip())) {
@@ -178,6 +191,13 @@ impl Guard {
                     attempt.follow()
                 }
             }))
+    }
+}
+
+/// Too many lookups under way: retry shortly.
+fn busy() -> ForgeError {
+    ForgeError::RateLimited {
+        reset_at: chrono::Utc::now() + RESOLVE_TIMEOUT,
     }
 }
 
@@ -340,6 +360,13 @@ mod tests {
                 .await
                 .is_ok()
         );
+
+        let held: Vec<_> = (0..4).map(|_| LOOKUPS.try_acquire().unwrap()).collect();
+        assert!(matches!(
+            strict.check_resolved("http://localhost/").await,
+            Err(ForgeError::RateLimited { .. })
+        ));
+        drop(held);
     }
 
     #[tokio::test]
