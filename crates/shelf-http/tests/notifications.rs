@@ -46,7 +46,7 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
         .status(),
         403
     );
-    let create = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.invalid/hook", "secret": "whsec_1"}});
+    let create = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://1.1.1.1/hook", "secret": "whsec_1"}});
     let resp = test::call_service(
         &app,
         req(Method::POST, "/api/v1/notifications", &admin, Some(create)),
@@ -56,13 +56,14 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     let created: Value = test::read_body_json(resp).await;
     assert_eq!(
         created["target"],
-        json!({"kind": "webhook", "url": "https://ci.invalid/…", "hasSecret": true})
+        json!({"kind": "webhook", "url": "https://1.1.1.1/…", "hasSecret": true})
     );
     assert!(!created.to_string().contains("whsec_1"));
     let uri = format!("/api/v1/notifications/{}", created["id"].as_str().unwrap());
 
     // Absent: kept. Empty: removed.
-    let keep = json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://ci.invalid/hook"}});
+    let keep =
+        json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://1.1.1.1/hook"}});
     let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(keep))).await;
     let kept: Value = test::read_body_json(resp).await;
     assert_eq!(kept["target"]["hasSecret"], true);
@@ -78,12 +79,12 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     assert_eq!(resp.status(), 200);
     match repo.find_channel(id).await.unwrap().unwrap().input.target {
         NotifyTarget::Webhook { url, secret } => {
-            assert_eq!(url, "https://ci.invalid/hook");
+            assert_eq!(url, "https://1.1.1.1/hook");
             assert_eq!(secret.as_deref(), Some("whsec_1"));
         }
         other => panic!("{other:?}"),
     }
-    let clear = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.invalid/hook", "secret": ""}});
+    let clear = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://1.1.1.1/hook", "secret": ""}});
     let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(clear))).await;
     let cleared: Value = test::read_body_json(resp).await;
     assert_eq!(cleared["target"]["hasSecret"], false);
@@ -93,9 +94,9 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
         json!({"name": "x", "target": {"kind": "webhook", "url": "ftp://x"}}),
         json!({"name": "x", "target": {"kind": "webhook"}}),
         json!({"name": "x", "target": {"kind": "ntfy", "server": "https://ntfy.sh", "topic": "a b"}}),
-        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://bot:pw@ntfy.invalid", "topic": "a"}}),
-        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://ntfy.invalid/prefix", "topic": "a"}}),
-        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://ntfy.invalid/?auth=tk", "topic": "a"}}),
+        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://bot:pw@1.0.0.1", "topic": "a"}}),
+        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://1.0.0.1/prefix", "topic": "a"}}),
+        json!({"name": "x", "target": {"kind": "ntfy", "server": "https://1.0.0.1/?auth=tk", "topic": "a"}}),
         json!({"name": "x", "target": {"kind": "email", "to": ["not an address"]}}),
         json!({"name": "x", "target": {"kind": "email", "to": []}}),
         json!({"name": "x", "target": {"kind": "email", "to": ["a@example.org"]}, "sourceIds": [Uuid::now_v7()]}),
@@ -411,7 +412,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
                 Method::POST,
                 "/api/v1/notifications",
                 &admin,
-                Some(json!({"name": "c", "target": {"kind": "webhook", "url": "https://ci.invalid/hook", "secret": "whsec_1"}})),
+                Some(json!({"name": "c", "target": {"kind": "webhook", "url": "https://1.1.1.1/hook", "secret": "whsec_1"}})),
             ),
         )
         .await,
@@ -423,7 +424,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "webhook", "url": "https://evil.invalid/hook"}),
+            json!({"kind": "webhook", "url": "https://9.9.9.9/hook"}),
         ),
     )
     .await;
@@ -434,7 +435,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "webhook", "url": "https://ci.invalid/other", "secret": "whsec_2"}),
+            json!({"kind": "webhook", "url": "https://1.1.1.1/other", "secret": "whsec_2"}),
         ),
     )
     .await;
@@ -447,7 +448,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
                 Method::POST,
                 "/api/v1/notifications",
                 &admin,
-                Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "a", "token": "tk_1"}})),
+                Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://1.0.0.1", "topic": "a", "token": "tk_1"}})),
             ),
         )
         .await,
@@ -459,7 +460,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "ntfy", "server": "https://ntfy.invalid/", "topic": "a"}),
+            json!({"kind": "ntfy", "server": "https://1.0.0.1/", "topic": "a"}),
         ),
     )
     .await;
@@ -472,21 +473,24 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "b"}),
+            json!({"kind": "ntfy", "server": "https://1.0.0.1", "topic": "b"}),
         ),
     )
     .await;
     assert_eq!(stored(id).await, None, "new topic");
     test::call_service(
         &app,
-        put(&uri, json!({"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "b", "token": "tk_2"})),
+        put(
+            &uri,
+            json!({"kind": "ntfy", "server": "https://1.0.0.1", "topic": "b", "token": "tk_2"}),
+        ),
     )
     .await;
     test::call_service(
         &app,
         put(
             &uri,
-            json!({"kind": "ntfy", "server": "https://evil.invalid", "topic": "b"}),
+            json!({"kind": "ntfy", "server": "https://9.9.9.9", "topic": "b"}),
         ),
     )
     .await;
@@ -612,7 +616,7 @@ async fn deliveries_go_through_the_configured_proxy() {
     let c = repo
         .create_channel(input(
             "c",
-            webhook("http://hooks.forgeshelf.invalid/hook".into()),
+            webhook("http://8.8.4.4/hook".into()),
             vec![],
             false,
         ))
@@ -621,7 +625,7 @@ async fn deliveries_go_through_the_configured_proxy() {
     assert_eq!(notifier.deliver(&c, &Announcement::sample()).await, Ok(()));
     let received = proxy.received_requests().await.unwrap();
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].url.host_str(), Some("hooks.forgeshelf.invalid"));
+    assert_eq!(received[0].url.host_str(), Some("8.8.4.4"));
 
     // The proxy's host is reached as the proxy, never as a destination.
     let port = proxy.address().port();
@@ -660,7 +664,7 @@ async fn a_proxy_named_on_the_internal_network_is_reached_but_not_allowed() {
     let c = repo
         .create_channel(input(
             "c",
-            webhook("http://hooks.forgeshelf.invalid/hook".into()),
+            webhook("http://8.8.4.4/hook".into()),
             vec![],
             false,
         ))
@@ -677,14 +681,14 @@ async fn webhook_urls_are_listed_without_their_path() {
     let app = common::app(repo.clone()).await;
     for (url, shown) in [
         (
-            "https://hooks.slack.invalid/services/T000/B000/XXXXXXXX",
-            "https://hooks.slack.invalid/…",
+            "https://8.8.8.8/services/T000/B000/XXXXXXXX",
+            "https://8.8.8.8/…",
         ),
         (
-            "https://ci.invalid:8443/?token=s3cr3t",
-            "https://ci.invalid:8443/…",
+            "https://1.1.1.1:8443/?token=s3cr3t",
+            "https://1.1.1.1:8443/…",
         ),
-        ("https://bot:pa55w0rd@ci.invalid/", "https://ci.invalid/"),
+        ("https://bot:pa55w0rd@1.1.1.1/", "https://1.1.1.1/"),
     ] {
         let resp = test::call_service(
             &app,
@@ -725,7 +729,7 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
             Method::POST,
             "/api/v1/notifications",
             &admin,
-            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "s3cr3t-topic", "token": "tk_1"}})),
+            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://1.0.0.1", "topic": "s3cr3t-topic", "token": "tk_1"}})),
         ),
     )
     .await;
@@ -733,7 +737,7 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
     let created: Value = test::read_body_json(resp).await;
     assert_eq!(
         created["target"],
-        json!({"kind": "ntfy", "server": "https://ntfy.invalid", "hasToken": true})
+        json!({"kind": "ntfy", "server": "https://1.0.0.1", "hasToken": true})
     );
     let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
     let uri = format!("/api/v1/notifications/{id}");
@@ -743,9 +747,7 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
             Method::PUT,
             &uri,
             &admin,
-            Some(
-                json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid"}}),
-            ),
+            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://1.0.0.1"}})),
         ),
     )
     .await;
@@ -771,15 +773,13 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
             Method::PUT,
             &uri,
             &admin,
-            Some(
-                json!({"name": "n", "target": {"kind": "ntfy", "server": "https://evil.invalid"}}),
-            ),
+            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://9.9.9.9"}})),
         ),
     )
     .await;
     assert_eq!(resp.status(), 400);
     match repo.find_channel(id).await.unwrap().unwrap().input.target {
-        NotifyTarget::Ntfy { server, .. } => assert_eq!(server, "https://ntfy.invalid"),
+        NotifyTarget::Ntfy { server, .. } => assert_eq!(server, "https://1.0.0.1"),
         other => panic!("{other:?}"),
     }
     let resp = test::call_service(
@@ -788,9 +788,7 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
             Method::POST,
             "/api/v1/notifications",
             &admin,
-            Some(
-                json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid"}}),
-            ),
+            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://1.0.0.1"}})),
         ),
     )
     .await;

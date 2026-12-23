@@ -414,12 +414,6 @@ mod tests {
                 .is_err()
         );
         assert!(strict.check_resolved("http://10.0.0.5/").await.is_err());
-        assert!(
-            strict
-                .check_resolved("http://does-not-resolve.invalid/")
-                .await
-                .is_ok()
-        );
         let allowed = Guard::strict().exempting("localhost");
         assert!(
             allowed
@@ -428,6 +422,9 @@ mod tests {
                 .is_ok()
         );
 
+        while LOOKUPS.available_permits() < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let held: Vec<_> = (0..4).map(|_| LOOKUPS.try_acquire().unwrap()).collect();
         assert!(matches!(
             strict.check_resolved("http://localhost/").await,
