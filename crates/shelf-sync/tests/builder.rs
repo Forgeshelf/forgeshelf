@@ -928,6 +928,11 @@ async fn what_a_recipe_built_while_invalid_is_never_published_again() {
         .collect();
     assert_eq!(left.len(), 2, "{left:?}");
     assert!(left.contains(&old.asset.forge_asset_id));
+    assert!(
+        f.store
+            .keys()
+            .contains(&old.asset.built_storage_key().unwrap().to_owned())
+    );
 
     // A valid change keeps the floor: the fixed revision stays published
     // until the next one is built.

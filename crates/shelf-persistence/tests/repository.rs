@@ -2322,6 +2322,58 @@ mod recipes {
     }
 
     #[tokio::test]
+    async fn a_recipe_removed_before_the_upgrade_and_set_again_waits_for_its_rebuild() {
+        use sea_orm::{ActiveValue::NotSet, ActiveValue::Set, EntityTrait};
+        use sea_orm_migration::MigratorTrait;
+        use shelf_persistence::entity::{recipe as row, release};
+        let repo = repo().await;
+        let conn = repo.connection();
+        let src = source(&repo).await;
+        // On 0.5.1: revision 2 built, then the recipe removed.
+        shelf_persistence::Migrator::down(conn, Some(2))
+            .await
+            .unwrap();
+        row::Entity::insert(row::ActiveModel {
+            source_id: Set(src),
+            recipe: Set(serde_json::to_value(recipe("tool")).unwrap()),
+            revision: Set(2),
+            updated_at: Set(Utc::now()),
+            deleted_at: Set(Some(Utc::now())),
+            published_from: NotSet,
+        })
+        .exec_without_returning(conn)
+        .await
+        .unwrap();
+        repo.sync_releases(src, vec![release("1", 1, vec![raw("r1")])])
+            .await
+            .unwrap();
+        let rel = release::Entity::find().one(conn).await.unwrap().unwrap().id;
+        repo.record_built_asset(rel, built(2, "r1", 'b'))
+            .await
+            .unwrap();
+
+        shelf_persistence::Migrator::up(conn, None).await.unwrap();
+        let again = repo.set_recipe(src, recipe("tool")).await.unwrap();
+        assert_eq!(again.revision, 3);
+        let published = |releases: Vec<shelf_core::release::Release>| -> Vec<String> {
+            releases
+                .iter()
+                .flat_map(|r| &r.assets)
+                .filter(|a| a.is_built())
+                .map(|a| a.sha256.clone())
+                .collect()
+        };
+        assert!(published(repo.list_releases(src).await.unwrap()).is_empty());
+        repo.record_built_asset(rel, built(3, "r1", 'c'))
+            .await
+            .unwrap();
+        assert_eq!(
+            published(repo.list_releases(src).await.unwrap()),
+            ["c".repeat(64)]
+        );
+    }
+
+    #[tokio::test]
     async fn built_packages_survive_synchronizations_and_follow_the_revision() {
         let repo = repo().await;
         let src = source(&repo).await;
