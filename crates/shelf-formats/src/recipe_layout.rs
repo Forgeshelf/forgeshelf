@@ -1152,6 +1152,7 @@ mod tests {
                 "/etc/init.d/",
                 &format!("{}/", dir.join("init.d").display()),
             )
+            .replace("/run/openrc", &dir.join("openrc").display().to_string())
             .replace(" -o root -g root", "")
             .replace("\" = 0 ]", &format!("\" = {uid} ]"));
         let _ = std::fs::remove_file(&log);
@@ -1553,6 +1554,11 @@ mod tests {
         let legacy = dir.join("legacy");
         std::fs::create_dir(&legacy).unwrap();
         set_mode(&legacy, 0o755);
+        // OpenRC running and an init script of that name: a stop would show.
+        std::fs::create_dir(dir.join("openrc")).unwrap();
+        std::fs::create_dir(dir.join("init.d")).unwrap();
+        std::fs::write(dir.join("init.d/tool"), "").unwrap();
+        set_mode(&dir.join("init.d/tool"), 0o755);
         for (script, args) in no_service_upgrades() {
             std::fs::write(legacy.join("tool.seen"), "").unwrap();
             let calls = run(&dir, &script, &args);
@@ -1596,6 +1602,8 @@ mod tests {
             );
         }
         // Without a service, a unit of that name is left alone.
+        std::fs::create_dir(dir.join("openrc")).unwrap();
+        set_mode(&dir.join("init.d/tool"), 0o755);
         for (script, args) in no_service_upgrades() {
             let _ = std::fs::remove_dir_all(dir.join("state"));
             let calls = run(&dir, &script, &args);
