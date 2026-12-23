@@ -449,6 +449,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deliveries_wait_for_a_lookup_slot_then_give_up() {
+        let _slots = SLOTS.lock().await;
+        let strict = Guard::strict();
+        free(&WAITING_LOOKUPS, 2).await;
+        let held: Vec<_> = (0..2)
+            .map(|_| WAITING_LOOKUPS.try_acquire().unwrap())
+            .collect();
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            strict.check_resolved_waiting("http://localhost/").await,
+            Err(ForgeError::RateLimited { .. })
+        ));
+        assert!(started.elapsed() >= RESOLVE_TIMEOUT);
+
+        let mut held = held.into_iter();
+        let one = held.next().unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(one);
+        });
+        assert!(matches!(
+            strict.check_resolved_waiting("http://localhost/").await,
+            Err(ForgeError::Network(_))
+        ));
+        drop(held);
+    }
+
+    #[tokio::test]
     async fn redirects_to_internal_addresses_are_not_followed() {
         use wiremock::matchers::path;
         use wiremock::{Mock, MockServer, ResponseTemplate};

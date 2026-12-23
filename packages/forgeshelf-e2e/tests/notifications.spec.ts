@@ -101,3 +101,32 @@ test('an ntfy topic is never shown and kept when left empty', async ({ page }) =
   await page.getByTestId('confirm').click();
   await expect(row).toHaveCount(0);
 });
+
+test('a new ntfy server needs the topic again', async ({ page }) => {
+  const name = `moved-${Date.now()}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Notifications' }).click();
+  await page.getByTestId('create-channel').click();
+  const first = page.getByTestId('channel-name').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(name);
+  await page.getByTestId('kind-ntfy').click();
+  await page.getByTestId('channel-server').getByRole('textbox').fill('https://1.0.0.1');
+  await page.getByTestId('channel-topic').getByRole('textbox').fill('releases');
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
+
+  const row = page.getByTestId(`channel-${name}`);
+  await row.getByTestId('edit-channel').click();
+  await expect(page.getByTestId('channel-name').getByRole('textbox')).toBeFocused();
+  await page.getByTestId('channel-server').getByRole('textbox').fill('https://1.1.1.1');
+  await expect(page.getByText('The server changes: type the topic again.')).toBeVisible();
+  await expect(page.getByTestId('save-channel')).toBeDisabled();
+  await page.getByTestId('channel-topic').getByRole('textbox').fill('releases');
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
+
+  await row.getByTestId('delete-channel').click();
+  await page.getByTestId('confirm').click();
+  await expect(row).toHaveCount(0);
+});

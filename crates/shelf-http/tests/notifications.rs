@@ -875,3 +875,36 @@ async fn urls_are_stored_as_parsed() {
         other => panic!("{other:?}"),
     }
 }
+
+#[actix_web::test]
+async fn through_a_proxy_internal_names_are_refused_before_sending() {
+    let proxy = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&proxy)
+        .await;
+    let repo = common::repo().await;
+    let notifier = Notifier::with_egress(
+        Arc::new(repo.clone()),
+        None,
+        &Egress {
+            allowed_hosts: vec![],
+            proxy: Some(proxy.uri()),
+        },
+    )
+    .unwrap();
+    let c = repo
+        .create_channel(input(
+            "c",
+            webhook("http://localhost:9/hook".into()),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        notifier.deliver(&c, &Announcement::sample()).await,
+        Err("the destination could not be reached (details in the server logs)".into())
+    );
+    assert!(proxy.received_requests().await.unwrap().is_empty());
+}
