@@ -967,18 +967,26 @@ impl PackageCache {
         // spool directory is the instance's own, removed with it (or at the
         // next start, after a crash).
         let spool = tokio::fs::File::create(&path).await?;
+        // Started meanwhile by another request, or failed meanwhile (while
+        // this one waited for its slot).
+        let mut backoff = None;
         let registered = {
             let mut map = lock(&self.inflight);
             match map.get(&key) {
-                Some(existing) => Err(existing.clone()),
+                Some(existing) => Err(Some(existing.clone())),
                 None => {
-                    let inflight = Arc::new(Inflight {
-                        path: path.clone(),
-                        progress,
-                        blob: blob.clone(),
-                    });
-                    map.insert(key.clone(), inflight.clone());
-                    Ok(inflight)
+                    backoff = failed_lately(&self.spool.failures, &key);
+                    if backoff.is_some() {
+                        Err(None)
+                    } else {
+                        let inflight = Arc::new(Inflight {
+                            path: path.clone(),
+                            progress,
+                            blob: blob.clone(),
+                        });
+                        map.insert(key.clone(), inflight.clone());
+                        Ok(inflight)
+                    }
                 }
             }
         };
@@ -987,7 +995,10 @@ impl PackageCache {
             Err(existing) => {
                 drop(spool);
                 let _ = tokio::fs::remove_file(&path).await;
-                return Ok((existing, false));
+                return match (existing, backoff) {
+                    (Some(existing), _) => Ok((existing, false)),
+                    (None, secs) => Err(CacheError::Backoff(secs.unwrap_or(1))),
+                };
             }
         };
         let fill = Fill {
@@ -1513,8 +1524,6 @@ impl Fill {
                         }
                     };
                 cached = kept;
-                // Verified: the origin gives this file after all.
-                lock(&self.failures).remove(&self.inflight_key);
                 // Verified: clients may trust what they got.
                 (Ok(()), (!kept).then_some(None))
             }
@@ -1527,6 +1536,10 @@ impl Fill {
         };
         if hostile {
             self.failed();
+        }
+        if outcome.is_ok() {
+            // Verified: the origin gives this file after all.
+            lock(&self.failures).remove(&self.inflight_key);
         }
         // Later requests go to the cache (or start a new download).
         forget(&self.inflight, &self.inflight_key, &inflight);
