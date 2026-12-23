@@ -68,6 +68,7 @@ async fn repo_with(sha256: &str) -> SeaOrmRepository {
                 name: "tool_1_amd64.deb".into(),
                 size: package().len() as u64,
                 sha256: sha256.to_owned(),
+                sha256_claimed: false,
                 download_url: URL.into(),
                 content_type: None,
                 format: PackageFormat::Deb,
@@ -77,6 +78,25 @@ async fn repo_with(sha256: &str) -> SeaOrmRepository {
     .await
     .unwrap();
     repo
+}
+
+async fn stored(repo: &SeaOrmRepository, sha256: &str) -> shelf_core::release::Asset {
+    let sources: Vec<_> = repo
+        .list_sources()
+        .await
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    repo.find_asset_by_sha256(PackageFormat::Deb, sha256, &sources)
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+fn origin() -> shelf_forge::SourceOrigin {
+    shelf_forge::SourceOrigin::new(Default::default(), "o", "r")
 }
 
 fn pool(sha256: &str) -> String {
@@ -181,13 +201,9 @@ async fn the_cache_fills_even_when_the_client_leaves() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let cache = common::test_cache(&repo, forge);
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &digest).await;
 
-    let mut served = cache.serve(&asset).await.unwrap();
+    let mut served = cache.serve(&origin(), &asset).await.unwrap();
     let _ = served.body.next().await;
     drop(served); // the client hangs up after one chunk
     assert_eq!(wait_for_entry(&repo, &digest).await.size, 25_000);
@@ -201,11 +217,7 @@ async fn concurrent_requests_share_one_download() {
     forge.serve(URL, package());
     *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &digest).await;
 
     // Ten clients, some arriving while the download is under way.
     let mut clients = Vec::new();
@@ -213,7 +225,7 @@ async fn concurrent_requests_share_one_download() {
         let (cache, asset) = (cache.clone(), asset.clone());
         clients.push(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(i * 7)).await;
-            let served = cache.serve(&asset).await.unwrap();
+            let served = cache.serve(&origin(), &asset).await.unwrap();
             let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
             body.concat()
         }));
@@ -236,17 +248,13 @@ async fn followers_of_a_corrupt_download_all_fail() {
     forge.serve(URL, corrupt);
     *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(3));
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
-        .await
-        .unwrap()
-        .unwrap();
+    let asset = stored(&repo, &digest).await;
 
     let mut clients = Vec::new();
     for _ in 0..3 {
         let (cache, asset) = (cache.clone(), asset.clone());
         clients.push(tokio::spawn(async move {
-            let served = cache.serve(&asset).await.unwrap();
+            let served = cache.serve(&origin(), &asset).await.unwrap();
             let items: Vec<_> = served.body.collect().await;
             items.iter().any(Result::is_err)
         }));
@@ -254,6 +262,559 @@ async fn followers_of_a_corrupt_download_all_fail() {
     for client in clients {
         assert!(client.await.unwrap(), "every client sees the failure");
     }
+    assert_eq!(forge.downloads(), 1);
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
+/// A download the digest does not vouch for: everything but the last
+/// byte of a body reaching the end of the file, then an error; a range
+/// before the end does not wait for the whole file.
+#[actix_web::test]
+async fn an_unverified_download_never_completes_a_file() {
+    let forged = "f".repeat(64);
+    let repo = repo_with(&forged).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let cache = common::test_cache(&repo, forge.clone());
+    let asset = stored(&repo, &forged).await;
+
+    for range in [0..25_000, 24_000..25_000] {
+        let served = cache
+            .serve_range(&origin(), &asset, range.clone())
+            .await
+            .unwrap();
+        let items: Vec<_> = served.body.collect().await;
+        let (last, bytes) = items.split_last().unwrap();
+        assert!(last.is_err(), "{range:?} ends on an error");
+        let received: usize = bytes.iter().map(|c| c.as_ref().unwrap().len()).sum();
+        assert_eq!(
+            received,
+            range.end as usize - range.start as usize - 1,
+            "{range:?}"
+        );
+    }
+    // A probe of the first byte, on a slow download.
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let served = cache.serve_range(&origin(), &asset, 0..1).await.unwrap();
+    let probe = tokio::time::timeout(Duration::from_millis(500), served.body.collect::<Vec<_>>())
+        .await
+        .expect("not waiting for the whole file");
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe[0].as_ref().unwrap().as_ref(), &package()[..1]);
+    assert!(repo.find_cache_entry(&forged).await.unwrap().is_none());
+}
+
+/// Another source claiming the same digest: a request never joins its
+/// download in flight, whose bytes are not verified yet, nor waits for it.
+#[actix_web::test]
+async fn a_request_never_follows_nor_waits_for_another_source_s_download() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged);
+    forge.serve(URL, package());
+    // The other source's forge never answers.
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), Duration::from_secs(3600));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let attacker = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+
+    let stuck = {
+        let cache = cache.clone();
+        tokio::spawn(async move { cache.serve(&attacker, &theirs).await.map(|_| ()) })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(cache.downloads_in_flight(), 1);
+    for range in [0..100, 0..25_000] {
+        let served = tokio::time::timeout(
+            Duration::from_secs(5),
+            cache.serve_range(&origin(), &asset, range.clone()),
+        )
+        .await
+        .expect("not waiting for the other download")
+        .unwrap();
+        let bytes: Vec<u8> = served
+            .body
+            .map(|c| c.unwrap().to_vec())
+            .collect::<Vec<_>>()
+            .await
+            .concat();
+        assert_eq!(bytes, package()[range.start as usize..range.end as usize]);
+    }
+    let entry = wait_for_entry(&repo, &digest).await;
+    assert_eq!(entry.size, 25_000);
+    stuck.abort();
+}
+
+/// A request going away while its download is being opened: the download
+/// goes on, for the requests that joined it.
+#[actix_web::test]
+async fn an_abandoned_request_leaves_the_download_to_the_others() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Duration::from_millis(300));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+
+    let joined = {
+        let (cache, asset) = (cache.clone(), asset.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let served = cache.serve(&origin(), &asset).await.unwrap();
+            let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+            body.concat()
+        })
+    };
+    let abandoned =
+        tokio::time::timeout(Duration::from_millis(50), cache.serve(&origin(), &asset)).await;
+    assert!(abandoned.is_err(), "still opening");
+    assert_eq!(joined.await.unwrap(), package());
+    assert_eq!(forge.downloads(), 1, "one download for both");
+    wait_for_entry(&repo, &digest).await;
+}
+
+/// Two origins downloading the same bytes: the first verified copy is
+/// cached, and stays.
+#[actix_web::test]
+async fn concurrent_copies_of_a_file_cache_one() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(2));
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store.clone(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let (ours, other) = (
+        origin(),
+        shelf_forge::SourceOrigin::new(Default::default(), "a", "b"),
+    );
+    let (a, b) = tokio::join!(cache.serve(&ours, &asset), cache.serve(&other, &theirs));
+    for served in [a.unwrap(), b.unwrap()] {
+        let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+        assert_eq!(body.concat(), package());
+    }
+    let entry = wait_for_entry(&repo, &digest).await;
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(cache.downloads_in_flight(), 0);
+    assert_eq!(
+        repo.find_cache_entry(&digest)
+            .await
+            .unwrap()
+            .unwrap()
+            .storage_key,
+        entry.storage_key
+    );
+    assert_eq!(store.size(&entry.storage_key).await.unwrap(), Some(25_000));
+    assert_eq!(forge.downloads(), 2);
+    assert_eq!(
+        blobs(&store).await,
+        [entry.storage_key],
+        "the other one removed"
+    );
+}
+
+async fn blobs(store: &shelf_storage::BlobStore) -> Vec<String> {
+    let mut keys: Vec<_> = store
+        .list("packages/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// A download that fails verification leaves no blob behind.
+#[actix_web::test]
+async fn a_corrupt_download_leaves_no_blob() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let mut corrupt = package();
+    corrupt[1234] ^= 0xff;
+    forge.serve(URL, corrupt);
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache =
+        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let items: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    assert!(items.iter().any(Result::is_err));
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(blobs(&store).await.is_empty());
+}
+
+fn fs_store() -> (shelf_storage::BlobStore, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("forgeshelf-sweep-{}", uuid::Uuid::now_v7()));
+    let store =
+        shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Fs { root: root.clone() })
+            .unwrap();
+    (store, root)
+}
+
+/// Whether file modes are enforced here: not for root (CAP_DAC_OVERRIDE),
+/// where the tests refusing writes through them have nothing to test.
+fn modes_enforced() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("forgeshelf-modes-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = std::fs::File::create(dir.join("probe")).is_err();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    if !refused {
+        eprintln!("skipped: file modes are not enforced for this user (root?)");
+    }
+    refused
+}
+
+async fn write(store: &shelf_storage::BlobStore, key: &str) {
+    let mut writer = store.writer(key).await.unwrap();
+    writer
+        .write(bytes::Bytes::from_static(b"partial"))
+        .await
+        .unwrap();
+    writer.finish().await.unwrap();
+}
+
+/// Blobs of downloads cut short by a restart: deleted by the janitor's
+/// sweep, unlike the cached file and the blob of a download in flight.
+#[actix_web::test]
+async fn unfinished_downloads_are_swept() {
+    const SLOW: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let (store, root) = fs_store();
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store.clone(),
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let asset = stored(&repo, &digest).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    let entry = wait_for_entry(&repo, &digest).await;
+    let stray = format!("packages/{}/{digest}-cut-short", &digest[..2]);
+    write(&store, &stray).await;
+    // Another origin's copy, slowly downloading.
+    forge.serve(SLOW, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(20));
+    repo.delete_cache_entry(&digest, &entry.storage_key)
+        .await
+        .unwrap();
+    let theirs = shelf_core::release::Asset {
+        download_url: SLOW.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let removed = cache
+        .sweep(Utc::now() + chrono::Duration::seconds(5))
+        .await
+        .unwrap();
+    let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(body.concat(), package());
+    let fresh = wait_for_entry(&repo, &digest).await;
+    let left = blobs(&store).await;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(removed, 2, "the stray and the uncommitted copy");
+    assert_eq!(
+        left,
+        [fresh.storage_key],
+        "the download in flight kept its blob"
+    );
+}
+
+/// A store that does not date its blobs: nothing is swept.
+#[actix_web::test]
+async fn undated_blobs_are_not_swept() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = shelf_http::cache::PackageCache::new(
+        store.clone(),
+        Arc::new(common::FileForge::default()),
+        Arc::new(repo.clone()),
+    );
+    let stray = format!("packages/{}/{digest}-cut-short", &digest[..2]);
+    write(&store, &stray).await;
+    let dated = store
+        .list("packages/")
+        .await
+        .unwrap()
+        .iter()
+        .any(|(_, modified)| modified.is_some());
+    let removed = cache
+        .sweep(Utc::now() + chrono::Duration::seconds(5))
+        .await
+        .unwrap();
+    assert_eq!(removed, u64::from(dated));
+}
+
+/// A blob written after the cut-off may be a download in flight in
+/// another process sharing the store: kept.
+#[actix_web::test]
+async fn young_blobs_are_not_swept() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let root = std::env::temp_dir().join(format!("forgeshelf-sweep-{}", uuid::Uuid::now_v7()));
+    let store =
+        shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Fs { root: root.clone() })
+            .unwrap();
+    let cache = shelf_http::cache::PackageCache::new(
+        store.clone(),
+        Arc::new(common::FileForge::default()),
+        Arc::new(repo.clone()),
+    );
+    let stray = format!("packages/{}/{digest}-elsewhere", &digest[..2]);
+    let mut writer = store.writer(&stray).await.unwrap();
+    writer
+        .write(bytes::Bytes::from_static(b"partial"))
+        .await
+        .unwrap();
+    writer.finish().await.unwrap();
+    let young = cache.sweep(Utc::now() - chrono::Duration::hours(1)).await;
+    let old = cache.sweep(Utc::now() + chrono::Duration::seconds(5)).await;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(young.unwrap(), 0);
+    assert_eq!(old.unwrap(), 1);
+}
+
+/// A download that cannot start fails every request waiting for it, with
+/// the forge's reason.
+#[actix_web::test]
+async fn every_request_waiting_on_a_failed_download_fails() {
+    for (served, size) in [(None, 25_000), (Some(package()[..20_000].to_vec()), 25_000)] {
+        let digest = sha(&package());
+        let repo = repo_with(&digest).await;
+        let forge = Arc::new(common::FileForge::default());
+        if let Some(bytes) = served {
+            forge.serve(URL, bytes);
+        }
+        forge
+            .open_delay
+            .lock()
+            .unwrap()
+            .insert(URL.into(), Duration::from_millis(100));
+        let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+        let asset = stored(&repo, &digest).await;
+        assert_eq!(asset.size, size);
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let (cache, asset) = (cache.clone(), asset.clone());
+                tokio::spawn(async move { cache.serve(&origin(), &asset).await.err() })
+            })
+            .collect();
+        for waiter in waiters {
+            let err = waiter.await.unwrap().expect("an error");
+            assert!(
+                matches!(
+                    err,
+                    shelf_http::cache::CacheError::Forge(shelf_forge::ForgeError::NotFound)
+                        | shelf_http::cache::CacheError::Size { .. }
+                ),
+                "{err}"
+            );
+        }
+        assert_eq!(forge.downloads(), 1);
+        assert_eq!(cache.downloads_in_flight(), 0);
+    }
+}
+
+/// A download whose task panics is forgotten: the next request starts
+/// another one instead of joining it.
+#[actix_web::test]
+async fn a_download_whose_task_panics_is_forgotten() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.broken.lock().unwrap().insert(URL.into());
+    let cache = common::test_cache(&repo, forge.clone());
+    let asset = stored(&repo, &digest).await;
+    assert!(matches!(
+        cache.serve(&origin(), &asset).await.err(),
+        Some(shelf_http::cache::CacheError::Internal(_))
+    ));
+    assert_eq!(cache.downloads_in_flight(), 0);
+
+    forge.broken.lock().unwrap().clear();
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<_> = served.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(body.concat(), package());
+    assert_eq!(forge.downloads(), 2);
+}
+
+/// A store refusing writes only stops the caching: the client still gets
+/// the file, from the spool, and nothing is recorded.
+#[actix_web::test]
+async fn a_store_refusing_writes_still_serves_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    if !modes_enforced() {
+        return;
+    }
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let (store, root) = fs_store();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_with(repo.clone(), None, cache).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    let status = resp.status();
+    let body = test::read_body(resp).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(status, 200);
+    assert_eq!(body.to_vec(), package());
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
+/// An S3 endpoint accepting connections and never answering.
+async fn silent_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::S3 {
+        bucket: "cache".into(),
+        region: Some("us-east-1".into()),
+        endpoint: Some(format!("http://127.0.0.1:{port}")),
+        prefix: "forgeshelf".into(),
+        access_key_id: Some("key".into()),
+        secret_access_key: Some("secret".into()),
+    })
+    .unwrap();
+    (store, server)
+}
+
+async fn settled(cache: &shelf_http::cache::PackageCache) {
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("a download is still in flight");
+}
+
+/// A store that never answers holds neither the clients nor the next
+/// requests: a download that fails verification ends at once, one that
+/// passes is served without being cached.
+#[actix_web::test]
+async fn a_silent_store_never_holds_a_download() {
+    let (store, server) = silent_s3().await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    for (digest, verified) in [("f".repeat(64), false), (sha(&package()), true)] {
+        let repo = repo_with(&digest).await;
+        let cache = shelf_http::cache::PackageCache::new(
+            store.clone(),
+            forge.clone(),
+            Arc::new(repo.clone()),
+        )
+        .with_store_timeout(Duration::from_millis(300));
+        let asset = stored(&repo, &digest).await;
+        for _ in 0..2 {
+            let items: Vec<_> = tokio::time::timeout(Duration::from_secs(10), async {
+                match cache.serve(&origin(), &asset).await {
+                    Ok(served) => served.body.collect::<Vec<_>>().await,
+                    Err(e) => vec![Err(std::io::Error::other(e.to_string()))],
+                }
+            })
+            .await
+            .expect("not held by the store");
+            if verified {
+                let body: Vec<u8> = items.into_iter().flat_map(|c| c.unwrap()).collect();
+                assert_eq!(body, package());
+            } else {
+                assert!(items.iter().any(Result::is_err));
+            }
+            settled(&cache).await;
+        }
+        assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    }
+    assert_eq!(forge.downloads(), 4, "each request downloads anew");
+    server.abort();
+}
+
+#[actix_web::test]
+async fn a_download_of_another_size_is_refused_before_any_byte() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package()[..20_000].to_vec());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 502);
     assert_eq!(forge.downloads(), 1);
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
@@ -351,6 +912,116 @@ async fn ranges_conditional_requests_and_validators() {
     assert_eq!(forge.downloads(), 1);
 }
 
+/// Another origin's download of the same bytes, however slow, never
+/// keeps a cached file from being evicted.
+#[actix_web::test]
+async fn a_download_in_flight_does_not_hold_back_eviction() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), Duration::from_secs(3600));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let stuck = {
+        let cache = cache.clone();
+        tokio::spawn(async move {
+            let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+            cache.serve(&other, &theirs).await.map(|_| ())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    wait_for_entry(&repo, &digest).await;
+    for _ in 0..100 {
+        if cache.downloads_in_flight() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        cache.downloads_in_flight(),
+        1,
+        "the other one, still opening"
+    );
+    let tight = shelf_core::cache::CachePolicy {
+        max_bytes: Some(10_000),
+        max_idle: None,
+    };
+    assert_eq!(cache.evict(&tight, Utc::now()).await.unwrap(), (1, 25_000));
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    stuck.abort();
+}
+
+/// A store that can neither list nor delete (an S3 policy without those
+/// rights): the janitor's round still evicts from the index and goes on.
+#[actix_web::test]
+async fn the_janitor_goes_on_when_the_store_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+    if !modes_enforced() {
+        return;
+    }
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let (store, root) = fs_store();
+    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+        store,
+        forge.clone(),
+        Arc::new(repo.clone()),
+    ));
+    let asset = stored(&repo, &digest).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    let entry = wait_for_entry(&repo, &digest).await;
+    let blob_dir = root.join(std::path::Path::new(&entry.storage_key).parent().unwrap());
+    for dir in [&blob_dir, &root] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache.clone(),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        shelf_core::cache::CachePolicy {
+            max_bytes: Some(10_000),
+            max_idle: None,
+        },
+    );
+    let summary = janitor.run(Utc::now()).await;
+    for dir in [&root, &blob_dir] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let left = root.join(&entry.storage_key).exists();
+    let _ = std::fs::remove_dir_all(&root);
+    let summary = summary.unwrap();
+    // A blob the store kept still takes its room: not counted.
+    assert!(left, "the store refused the delete");
+    assert_eq!((summary.evicted_files, summary.orphans), (0, 0));
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
 #[actix_web::test]
 async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let digest = sha(&package());
@@ -358,12 +1029,14 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
-    let asset = repo
-        .find_asset_by_sha256(PackageFormat::Deb, &digest)
+    let asset = stored(&repo, &digest).await;
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
         .await
         .unwrap()
-        .unwrap();
-    let _: Vec<_> = cache.serve(&asset).await.unwrap().body.collect().await;
+        .body
+        .collect()
+        .await;
     wait_for_entry(&repo, &digest).await;
 
     // Within limits: kept.
@@ -393,7 +1066,7 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     let summary = janitor.run(Utc::now()).await.unwrap();
     assert_eq!((summary.evicted_files, summary.evicted_bytes), (1, 25_000));
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
-    let served = cache.serve(&asset).await.unwrap();
+    let served = cache.serve(&origin(), &asset).await.unwrap();
     assert!(!served.hit);
     let _: Vec<_> = served.body.collect().await;
     assert_eq!(forge.downloads(), 2);

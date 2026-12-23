@@ -124,6 +124,7 @@ async fn apks_are_served_flat_at_the_repository_root() {
                 name: "app.apk".into(),
                 size: 4321,
                 sha256: sha.clone(),
+                sha256_claimed: false,
                 download_url: "https://example.invalid/app.apk".into(),
                 content_type: None,
                 format: PackageFormat::Apk,

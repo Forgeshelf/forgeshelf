@@ -60,6 +60,7 @@ async fn icons_need_an_indexed_apk_and_are_remembered_when_missing() {
                 name: "app.apk".into(),
                 size: 1000,
                 sha256: SHA.into(),
+                sha256_claimed: false,
                 download_url: "https://example.invalid/app.apk".into(),
                 content_type: None,
                 format: PackageFormat::Apk,
@@ -82,7 +83,7 @@ async fn icons_need_an_indexed_apk_and_are_remembered_when_missing() {
 
     // Indexed, without an icon resource: no icon, and remembered.
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Apk, SHA)
+        .key(PackageFormat::Apk, SHA, source.id)
         .unwrap();
     repo.store_package_meta(
         &key,

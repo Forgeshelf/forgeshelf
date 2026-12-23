@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::PackageFormat;
-use shelf_core::recipe::{AssetMatcher, Recipe};
+use shelf_core::recipe::{AssetMatcher, BUILT_PREFIX, Recipe};
 use shelf_core::release::{AssetData, ReleaseData};
 use shelf_core::repository::{EventRepository, RecipeRepository, ReleaseRepository};
 use shelf_core::source::Source;
@@ -48,6 +48,14 @@ impl DbReleaseSink {
 }
 
 fn package_asset(asset: ForgeAsset, recipe: Option<&AssetMatcher>) -> Option<AssetData> {
+    // Only the builder makes built packages: a forge naming one is lying.
+    if asset.id.starts_with(BUILT_PREFIX) || asset.download_url.starts_with(BUILT_PREFIX) {
+        log::warn!(
+            "ignoring {}: a forge asset with a built address",
+            asset.name
+        );
+        return None;
+    }
     let check = recipe.is_some_and(|m| m.wants_for_checks(&asset.name));
     let format = PackageFormat::from_file_name(&asset.name).or_else(|| {
         (check || recipe.is_some_and(|m| m.wants(&asset.name))).then_some(PackageFormat::Raw)
@@ -61,6 +69,7 @@ fn package_asset(asset: ForgeAsset, recipe: Option<&AssetMatcher>) -> Option<Ass
     };
     Some(AssetData {
         sha256,
+        sha256_claimed: asset.sha256_claimed,
         forge_asset_id: asset.id,
         name: asset.name,
         size: asset.size,
@@ -184,6 +193,7 @@ mod tests {
             name: name.into(),
             size: 1,
             sha256: sha256.map(str::to_owned),
+            sha256_claimed: false,
             download_url: format!("https://x/{name}"),
             content_type: None,
         }
@@ -214,6 +224,29 @@ mod tests {
         let names: Vec<_> = data.assets.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["tool_amd64.deb", "app.apk"]);
         assert_eq!(data.assets[1].format, PackageFormat::Apk);
+    }
+
+    #[test]
+    fn forge_assets_with_built_addresses_are_dropped() {
+        let sha = "a".repeat(64);
+        let mut by_url = asset("tool_amd64.deb", Some(&sha));
+        by_url.download_url = format!("{BUILT_PREFIX}built/aa/{sha}");
+        let mut by_id = asset("tool_arm64.deb", Some(&sha));
+        by_id.id = format!("{BUILT_PREFIX}1:arm64:1");
+        let data = release_data(
+            ForgeRelease {
+                id: "1".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                assets: vec![by_url, by_id, asset("tool_i386.deb", Some(&sha))],
+                url: None,
+            },
+            None,
+        );
+        let names: Vec<_> = data.assets.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["tool_i386.deb"]);
     }
 
     #[test]

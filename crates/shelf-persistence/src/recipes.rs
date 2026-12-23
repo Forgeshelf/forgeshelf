@@ -259,45 +259,57 @@ impl RecipeRepository for SeaOrmRepository {
 
     async fn sources_publishing(&self, name: &str, except: Uuid) -> Result<Vec<(Uuid, String)>> {
         let db = self.connection();
-        let shas: Vec<String> = package_meta::Entity::find()
+        // A header is its source's: another source with the same digest
+        // does not publish that name.
+        let rows: Vec<(String, String)> = package_meta::Entity::find()
             .select_only()
             .column(package_meta::Column::Sha256)
+            .column(package_meta::Column::Scope)
             .filter(package_meta::Column::PackageName.eq(name))
             .filter(package_meta::Column::Format.is_in(["deb", "rpm"]))
             .into_tuple()
             .all(db)
             .await
             .map_err(map_db_err)?;
-        let mut sources: std::collections::BTreeSet<(String, Uuid)> =
-            std::collections::BTreeSet::new();
-        for chunk in shas.chunks(500) {
-            let releases: Vec<Uuid> = asset::Entity::find()
+        let mut by_source: std::collections::BTreeMap<Uuid, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (sha, scope) in rows {
+            if let Ok(source) = scope.parse::<Uuid>()
+                && source != except
+            {
+                by_source.entry(source).or_default().push(sha);
+            }
+        }
+        let mut sources = std::collections::BTreeSet::new();
+        for (source_id, shas) in by_source {
+            let releases: Vec<Uuid> = release::Entity::find()
                 .select_only()
-                .column(asset::Column::ReleaseId)
-                .filter(asset::Column::Sha256.is_in(chunk.iter().cloned()))
+                .column(release::Column::Id)
+                .filter(release::Column::SourceId.eq(source_id))
                 .into_tuple()
                 .all(db)
                 .await
                 .map_err(map_db_err)?;
-            let mut source_ids: Vec<Uuid> = Vec::new();
-            for ids in releases.chunks(500) {
-                source_ids.extend(
-                    release::Entity::find()
-                        .select_only()
-                        .column(release::Column::SourceId)
-                        .filter(release::Column::Id.is_in(ids.iter().copied()))
-                        .filter(release::Column::SourceId.ne(except))
-                        .into_tuple::<Uuid>()
-                        .all(db)
+            let mut published = false;
+            'search: for ids in releases.chunks(500) {
+                for chunk in shas.chunks(500) {
+                    published = asset::Entity::find()
+                        .filter(asset::Column::ReleaseId.is_in(ids.to_vec()))
+                        .filter(asset::Column::Sha256.is_in(chunk.to_vec()))
+                        .count(db)
                         .await
-                        .map_err(map_db_err)?,
-                );
+                        .map_err(map_db_err)?
+                        > 0;
+                    if published {
+                        break 'search;
+                    }
+                }
             }
-            source_ids.sort();
-            source_ids.dedup();
-            for src in source::Entity::find()
-                .filter(source::Column::Id.is_in(source_ids))
-                .all(db)
+            if !published {
+                continue;
+            }
+            if let Some(src) = source::Entity::find_by_id(source_id)
+                .one(db)
                 .await
                 .map_err(map_db_err)?
             {

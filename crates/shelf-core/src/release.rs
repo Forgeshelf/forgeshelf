@@ -50,6 +50,9 @@ pub struct AssetData {
     pub name: String,
     pub size: u64,
     pub sha256: String,
+    /// `sha256` comes from a checksum file of the release, not from the
+    /// forge (nor from Forgeshelf, for a built package).
+    pub sha256_claimed: bool,
     pub download_url: String,
     pub content_type: Option<String>,
     pub format: PackageFormat,
@@ -75,6 +78,8 @@ pub struct Asset {
     pub name: String,
     pub size: u64,
     pub sha256: String,
+    /// As for `AssetData`.
+    pub sha256_claimed: bool,
     pub download_url: String,
     pub content_type: Option<String>,
     pub format: PackageFormat,

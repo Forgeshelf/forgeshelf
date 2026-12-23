@@ -68,7 +68,11 @@ impl Forge for FileForge {
     ) -> Result<ReleaseList, ForgeError> {
         unimplemented!("the builder never lists releases")
     }
-    async fn download(&self, url: &str) -> Result<Download, ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        url: &str,
+    ) -> Result<Download, ForgeError> {
         self.downloads.lock().unwrap().push(url.to_owned());
         let bytes = self
             .files
@@ -85,7 +89,7 @@ impl Forge for FileForge {
             )),
         })
     }
-    fn range_reader(&self, _: &str) -> Box<dyn RangeReader> {
+    fn range_reader(&self, _: &shelf_forge::SourceOrigin, _: &str) -> Box<dyn RangeReader> {
         unimplemented!("the builder never reads ranges")
     }
     async fn attestations(&self, repo: &RepoRef, sha256: &str) -> Result<Vec<Vec<u8>>, ForgeError> {
@@ -172,6 +176,7 @@ fn raw(forge: &mut FileForge, name: &str, bytes: Vec<u8>, digest: Option<String>
         name: name.into(),
         size: bytes.len() as u64,
         sha256: digest.unwrap_or_else(|| hex(&bytes)),
+        sha256_claimed: false,
         download_url: url.clone(),
         content_type: None,
         format: PackageFormat::Raw,
@@ -305,6 +310,7 @@ async fn kept_releases_are_built_once_stored_and_indexed() {
             format: PackageFormat::Deb,
             parser_version: shelf_formats::DEB_PARSER_VERSION,
             sha256: built.sha256.clone(),
+            scope: f.source,
         }])
         .await
         .unwrap();
@@ -613,6 +619,7 @@ async fn rpm_and_debian_packages_come_from_one_download() {
             format: PackageFormat::Rpm,
             parser_version: shelf_formats::RPM_PARSER_VERSION,
             sha256: rpm.sha256.clone(),
+            scope: f.source,
         }])
         .await
         .unwrap();

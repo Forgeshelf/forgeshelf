@@ -11,6 +11,9 @@ pub struct Model {
     pub parser_version: i32,
     #[sea_orm(primary_key, auto_increment = false)]
     pub sha256: String,
+    /// The source whose file was parsed.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub scope: String,
     /// `indexed` or `failed`.
     pub status: String,
     pub package_name: Option<String>,

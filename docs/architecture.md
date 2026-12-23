@@ -9,7 +9,7 @@ This page explains how the pieces fit and why they were designed this way. [refe
 | Principle | Why |
 |---|---|
 | Package headers are read with **HTTP Range** requests (64 KiB first, larger prefixes only when a header needs them) | Repository metadata is generated **without downloading the package**: this is what makes lazy caching possible. |
-| **Parsed headers are stored** by asset SHA256, with a parser version per format | Each asset is parsed once; bumping a parser version re-parses only that format. |
+| **Parsed headers are stored** by asset SHA256 and source, with a parser version per format | Each asset is parsed once; bumping a parser version re-parses only that format. Headers are stored per source as well: a digest says nothing about what another source's URL serves. |
 | Checksums come from the **SHA256 digest the forge publishes** for each asset | Metadata carries trustworthy checksums without the file having been fetched. |
 | **Content-addressed metadata** (`by-hash`, `{sha}-primary.xml.gz`) | A client reading an older `InRelease` or `repomd.xml` never sees inconsistent files. |
 | **Complete snapshot or nothing**: 503 with `Retry-After` while a header is missing | A partial index is never published. |
@@ -28,7 +28,7 @@ This page explains how the pieces fit and why they were designed this way. [refe
 Forge (GitHub, GitLab, Forgejo)
   └─ Source       = a watched repository (owner/repo) + selection rules
        └─ Release → Asset (.deb, .rpm, .apk, .pkg.tar.zst, .AppImage + digest)
-                      └─ PackageMeta (parsed header, keyed by sha256)
+                      └─ PackageMeta (parsed header, keyed by sha256 and source)
 
 Shelf            = a published repository of one format
   ├─ gathers N sources
@@ -40,7 +40,7 @@ Shelf            = a published repository of one format
 - **Source**: a repository on a forge, the formats to publish, and filters: include or exclude regexes on asset names, architectures, the N latest releases, prereleases or not.
 - **Shelf**: what clients see. Each format has a `default` shelf (`/apt`, `/rpm`, `/fdroid/repo`, …) gathering every source of that format; more shelves can be created (`/s/{shelf}/{format}`), and each source also gets its own (`/gh/{owner}/{repo}/{format}`).
 - **Visibility**: a shelf is `public` (anonymous access) or `private`. Clients authenticate with HTTP Basic and a **read token** as the password. A source only appears in the shelves that contain it: indexes never depend on who asks.
-- **Lazy cache**: a binary is downloaded at the **first client request**, streamed to the client while it is written to the cache, then checked against the digest. Later requests are served from the cache, and an eviction policy (maximum size, least recently used first, or idle days) empties it.
+- **Lazy cache**: a binary is downloaded at the **first client request**, streamed to the client while it is written to the cache, then checked against the digest. Until that check, a download's bytes are only its origin's (the forge and repository it comes from): a request for another origin's copy of the same digest downloads that copy itself, into a blob of its own, and the first copy verified enters the cache. A response reaching the end of the file keeps its last byte until the check, so a file whose digest does not match never reaches a client whole, and its response ends on an error; a range before the end is sent as its bytes arrive, unverified, like any range a client checks only once it holds the whole file. Later requests are served from the cache, and an eviction policy (maximum size, least recently used first, or idle days) empties it.
 
 ## Components
 

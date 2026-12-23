@@ -6,7 +6,8 @@ use std::sync::Arc;
 use shelf_core::model::PackageFormat;
 use shelf_core::release::Asset;
 use shelf_core::repository::PackageMetaRepository;
-use shelf_forge::Forge;
+use shelf_core::source::Source;
+use shelf_forge::{Forge, SourceOrigin};
 use shelf_storage::BlobStore;
 
 /// An icon to send.
@@ -39,8 +40,9 @@ const NO_ICON: u8 = 0;
 const PNG: u8 = 1;
 const WEBP: u8 = 2;
 
-fn key(sha256: &str) -> String {
-    format!("icons/{}/{sha256}", &sha256[..2])
+/// Each source's own: its file was read, not the digest's.
+fn key(sha256: &str, source: uuid::Uuid) -> String {
+    format!("icons/{}/{sha256}-{source}", &sha256[..2])
 }
 
 impl IconCache {
@@ -52,17 +54,22 @@ impl IconCache {
         Self { store, forge, meta }
     }
 
-    /// The icon of an APK asset; None when it has none (or no bitmap one).
-    pub async fn icon(&self, asset: &Asset) -> Result<Option<IconFile>, IconError> {
+    /// The icon of an APK asset of `source`; None when it has none (or no
+    /// bitmap one).
+    pub async fn icon(
+        &self,
+        source: &Source,
+        asset: &Asset,
+    ) -> Result<Option<IconFile>, IconError> {
         if asset.format != PackageFormat::Apk {
             return Ok(None);
         }
-        let key = key(&asset.sha256);
+        let key = key(&asset.sha256, source.id);
         if self.store.size(&key).await?.is_some() {
             return Ok(decode(self.store.read_all(&key).await?));
         }
         let meta_key = shelf_formats::parser_versions()
-            .key(PackageFormat::Apk, &asset.sha256)
+            .asset_key(asset, source.id)
             .expect("APKs have a parser");
         let data = self
             .meta
@@ -75,7 +82,9 @@ impl IconCache {
             .and_then(|v| u32::try_from(v).ok());
         let icon = match icon_resource {
             Some(id) => {
-                let reader = self.forge.range_reader(&asset.download_url);
+                let reader = self
+                    .forge
+                    .range_reader(&SourceOrigin::from(source), &asset.download_url);
                 shelf_formats::apk::read_icon(&*reader, asset.size, id).await?
             }
             None => None,
@@ -110,4 +119,17 @@ fn decode(stored: Vec<u8>) -> Option<IconFile> {
         content_type,
         bytes: bytes.to_vec(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key;
+
+    #[test]
+    fn sources_never_share_an_icon() {
+        let sha = "ab".repeat(32);
+        let (a, b) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        assert_ne!(key(&sha, a), key(&sha, b));
+        assert!(key(&sha, a).starts_with("icons/ab/"));
+    }
 }

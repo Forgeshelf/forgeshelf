@@ -58,6 +58,7 @@ async fn source(repo: &SeaOrmRepository) -> Uuid {
                 name: "gh_1_amd64.deb".into(),
                 size: 10,
                 sha256: sha.clone(),
+                sha256_claimed: false,
                 download_url: String::new(),
                 content_type: None,
                 format: PackageFormat::Deb,
@@ -71,7 +72,7 @@ async fn source(repo: &SeaOrmRepository) -> Uuid {
     )
     .unwrap();
     let key = shelf_formats::parser_versions()
-        .key(PackageFormat::Deb, &sha)
+        .key(PackageFormat::Deb, &sha, source.id)
         .unwrap();
     repo.store_package_meta(
         &key,

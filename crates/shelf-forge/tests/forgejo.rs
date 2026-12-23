@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 use serde_json::json;
-use shelf_forge::{Changed, Forge, ForgeEntry, ForgeSet, Forgejo, GitHub, RepoRef};
+use shelf_forge::{Changed, Forge, ForgeEntry, ForgeSet, Forgejo, GitHub, RepoRef, SourceOrigin};
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -85,6 +85,25 @@ async fn the_token_only_goes_to_the_forge_host() {
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"forge bytes".to_vec()))
         .mount(&forge_server)
         .await;
+    // Another repository of the same forge, linked from the release.
+    Mock::given(path("/acme/private/releases/download/v1/secret.deb"))
+        .respond_with(move |req: &Request| {
+            assert!(
+                !req.headers.contains_key("authorization"),
+                "token sent for another repository"
+            );
+            ResponseTemplate::new(404)
+        })
+        .mount(&forge_server)
+        .await;
+    // A link of the source's own repository redirecting into another one.
+    Mock::given(path("/acme/tool/releases/download/v1/link.deb"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "/acme/private/releases/download/v1/secret.deb"),
+        )
+        .mount(&forge_server)
+        .await;
     Mock::given(path("/elsewhere/tool.deb"))
         .respond_with(move |req: &Request| {
             assert!(
@@ -105,17 +124,31 @@ async fn the_token_only_goes_to_the_forge_host() {
     let read = |d: shelf_forge::Download| async move {
         d.body.map(|c| c.unwrap().to_vec()).concat().await
     };
+    let origin = SourceOrigin::new(Default::default(), "acme", "tool");
     let own = forge
-        .download(&format!(
-            "{forge_url}/acme/tool/releases/download/v1/tool.deb"
-        ))
+        .download(
+            &origin,
+            &format!("{forge_url}/acme/tool/releases/download/v1/tool.deb"),
+        )
         .await
         .unwrap();
     assert_eq!(read(own).await, b"forge bytes");
+    for elsewhere in [
+        "private/releases/download/v1/secret.deb",
+        "tool/releases/download/v1/link.deb",
+    ] {
+        assert!(
+            forge
+                .download(&origin, &format!("{forge_url}/acme/{elsewhere}"))
+                .await
+                .is_err(),
+            "{elsewhere}"
+        );
+    }
     assert!(forge.serves(&format!("{forge_url}/x")));
     assert!(!forge.serves(&format!("{}/elsewhere/tool.deb", other.uri())));
     let foreign = forge
-        .download(&format!("{}/elsewhere/tool.deb", other.uri()))
+        .download(&origin, &format!("{}/elsewhere/tool.deb", other.uri()))
         .await
         .unwrap();
     assert_eq!(read(foreign).await, b"other bytes");
@@ -125,7 +158,7 @@ async fn the_token_only_goes_to_the_forge_host() {
     assert!(!forge.serves(&format!("{other_port}/x")));
     assert!(!forge.serves(&format!("{https}/x")));
     let foreign = forge
-        .download(&format!("{other_port}/elsewhere/tool.deb"))
+        .download(&origin, &format!("{other_port}/elsewhere/tool.deb"))
         .await
         .unwrap();
     assert_eq!(read(foreign).await, b"other bytes");
@@ -140,14 +173,14 @@ async fn the_token_only_goes_to_the_forge_host() {
     let strict = Forgejo::new(&forge_url, Some("s3cret".into())).unwrap();
     assert!(
         strict
-            .download(&format!("{}/elsewhere/tool.deb", other.uri()))
+            .download(&origin, &format!("{}/elsewhere/tool.deb", other.uri()))
             .await
             .is_err()
     );
 }
 
 #[tokio::test]
-async fn forge_sets_route_downloads_by_host_and_unknown_hosts_go_anonymous() {
+async fn forge_sets_send_downloads_to_the_source_s_forge() {
     let codeberg = MockServer::start().await;
     let unknown = MockServer::start().await;
     Mock::given(path("/a/b/releases/download/v1/x.deb"))
@@ -163,14 +196,15 @@ async fn forge_sets_route_downloads_by_host_and_unknown_hosts_go_anonymous() {
         .mount(&unknown)
         .await;
     let codeberg_url = codeberg.uri().replace("127.0.0.1", "localhost");
+    let (github_id, codeberg_id) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
     let set = ForgeSet::new(vec![
         ForgeEntry {
-            id: uuid::Uuid::now_v7(),
+            id: github_id,
             name: "GitHub".into(),
             client: Arc::new(GitHub::new("https://api.github.com", Some("gh".into())).unwrap()),
         },
         ForgeEntry {
-            id: uuid::Uuid::now_v7(),
+            id: codeberg_id,
             name: "codeberg".into(),
             client: Arc::new(Forgejo::new(&codeberg_url, Some("cb".into())).unwrap()),
         },
@@ -180,14 +214,29 @@ async fn forge_sets_route_downloads_by_host_and_unknown_hosts_go_anonymous() {
     let body = |d: shelf_forge::Download| async move {
         d.body.map(|c| c.unwrap().to_vec()).concat().await
     };
+    let url = format!("{codeberg_url}/a/b/releases/download/v1/x.deb");
     let got = set
-        .download(&format!("{codeberg_url}/a/b/releases/download/v1/x.deb"))
+        .download(&SourceOrigin::new(codeberg_id, "a", "b"), &url)
         .await
         .unwrap();
     assert_eq!(body(got).await, b"codeberg");
-    // Unknown hosts go anonymous, never to internal addresses.
+    // The URL's host does not pick the forge: a GitHub source's asset
+    // naming Codeberg goes through the GitHub client, without Codeberg's
+    // token (here refused: an internal address for GitHub).
     assert!(
-        set.download(&format!("{}/x.deb", unknown.uri()))
+        set.download(&SourceOrigin::new(github_id, "a", "b"), &url)
+            .await
+            .is_err()
+    );
+    // Neither does any other host, nor a forge no longer configured.
+    let elsewhere = format!("{}/x.deb", unknown.uri());
+    assert!(
+        set.download(&SourceOrigin::new(codeberg_id, "a", "b"), &elsewhere)
+            .await
+            .is_err()
+    );
+    assert!(
+        set.download(&SourceOrigin::new(uuid::Uuid::now_v7(), "a", "b"), &url)
             .await
             .is_err()
     );
@@ -253,7 +302,7 @@ async fn ranged_reads_never_send_the_token_to_the_attachment_storage() {
     let forge_server = MockServer::start().await;
     let storage = MockServer::start().await;
     let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
-    Mock::given(path("/attachments/abc"))
+    Mock::given(path("/acme/tool/releases/download/v1/abc"))
         .and(header("authorization", "token s3cret"))
         .respond_with(
             ResponseTemplate::new(302)
@@ -272,7 +321,10 @@ async fn ranged_reads_never_send_the_token_to_the_attachment_storage() {
         .await;
     let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
     let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
-    let reader = forge.range_reader(&format!("{forge_url}/attachments/abc"));
+    let reader = forge.range_reader(
+        &SourceOrigin::new(Default::default(), "acme", "tool"),
+        &format!("{forge_url}/acme/tool/releases/download/v1/abc"),
+    );
     for _ in 0..3 {
         assert_eq!(reader.read_at(0, 4).await.unwrap(), b"data");
     }
@@ -283,4 +335,45 @@ async fn ranged_reads_never_send_the_token_to_the_attachment_storage() {
             .iter()
             .all(|r| !r.headers.contains_key("authorization"))
     );
+}
+
+/// `/attachments/<uuid>` names no repository: read without the token,
+/// downloaded or by ranges.
+#[tokio::test]
+async fn attachments_by_uuid_are_read_anonymously() {
+    let forge_server = MockServer::start().await;
+    let forge_url = forge_server.uri().replace("127.0.0.1", "localhost");
+    Mock::given(path("/attachments/0b1e6d4e-0000-4000-8000-000000000000"))
+        .respond_with(|req: &Request| {
+            assert!(
+                !req.headers.contains_key("authorization"),
+                "token sent to an attachment"
+            );
+            match req.headers.get("range") {
+                Some(_) => ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 0-3/4")
+                    .set_body_bytes(b"data".to_vec()),
+                None => ResponseTemplate::new(200).set_body_bytes(b"data".to_vec()),
+            }
+        })
+        .mount(&forge_server)
+        .await;
+    let guard = shelf_forge::Guard::for_forge(&forge_url).exempting("127.0.0.1");
+    let forge = Forgejo::with_guard(&forge_url, Some("s3cret".into()), guard).unwrap();
+    let origin = SourceOrigin::new(Default::default(), "acme", "tool");
+    let url = format!("{forge_url}/attachments/0b1e6d4e-0000-4000-8000-000000000000");
+    let download = forge.download(&origin, &url).await.unwrap();
+    assert_eq!(
+        download.body.map(|c| c.unwrap().to_vec()).concat().await,
+        b"data"
+    );
+    assert_eq!(
+        forge
+            .range_reader(&origin, &url)
+            .read_at(0, 4)
+            .await
+            .unwrap(),
+        b"data"
+    );
+    assert_eq!(forge_server.received_requests().await.unwrap().len(), 2);
 }

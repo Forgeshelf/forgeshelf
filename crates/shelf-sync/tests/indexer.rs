@@ -85,10 +85,14 @@ impl Forge for FileForge {
     ) -> Result<ReleaseList, ForgeError> {
         unimplemented!("the indexer never lists releases")
     }
-    async fn download(&self, _url: &str) -> Result<shelf_forge::Download, ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        _url: &str,
+    ) -> Result<shelf_forge::Download, ForgeError> {
         unimplemented!("not downloaded in these tests")
     }
-    fn range_reader(&self, url: &str) -> Box<dyn RangeReader> {
+    fn range_reader(&self, _: &shelf_forge::SourceOrigin, url: &str) -> Box<dyn RangeReader> {
         Box::new(Served {
             url: url.to_owned(),
             bytes: self.files.get(url).cloned(),
@@ -103,6 +107,7 @@ fn asset(name: &str, sha: char) -> AssetData {
         name: format!("{name}.deb"),
         size: 1000,
         sha256: sha.to_string().repeat(64),
+        sha256_claimed: false,
         download_url: format!("https://example.test/{name}.deb"),
         content_type: None,
         format: PackageFormat::Deb,
@@ -177,10 +182,11 @@ async fn pending_packages_are_parsed_and_failures_recorded() {
     );
 
     let versions = shelf_formats::parser_versions();
+    let source = &repo.list_sources().await.unwrap()[0];
     let keys: Vec<_> = ['a', 'b', 'c']
         .map(|c| {
             versions
-                .key(PackageFormat::Deb, &c.to_string().repeat(64))
+                .key(PackageFormat::Deb, &c.to_string().repeat(64), source.id)
                 .unwrap()
         })
         .into();

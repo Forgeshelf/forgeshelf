@@ -242,6 +242,10 @@ pub struct FileForge {
     pub downloads: std::sync::atomic::AtomicUsize,
     /// Pause between chunks: a slow download, for concurrent requests.
     pub chunk_delay: std::sync::Mutex<Option<std::time::Duration>>,
+    /// URLs whose download panics: a bug in a forge client.
+    pub broken: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Pause before the answer of each URL: a forge slow to answer.
+    pub open_delay: std::sync::Mutex<std::collections::HashMap<String, std::time::Duration>>,
     /// Releases of every repository, newest first; None: not found.
     pub releases: std::sync::Mutex<Option<Vec<shelf_forge::ForgeRelease>>>,
     /// Search results.
@@ -303,7 +307,11 @@ impl shelf_forge::Forge for FileForge {
             .collect())
     }
 
-    fn range_reader(&self, url: &str) -> Box<dyn shelf_core::range::RangeReader> {
+    fn range_reader(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        url: &str,
+    ) -> Box<dyn shelf_core::range::RangeReader> {
         Box::new(
             self.files
                 .lock()
@@ -314,9 +322,19 @@ impl shelf_forge::Forge for FileForge {
         )
     }
 
-    async fn download(&self, url: &str) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        url: &str,
+    ) -> Result<shelf_forge::Download, shelf_forge::ForgeError> {
         self.downloads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let broken = self.broken.lock().unwrap().contains(url);
+        assert!(!broken, "forge bug");
+        let pause = self.open_delay.lock().unwrap().get(url).copied();
+        if let Some(pause) = pause {
+            tokio::time::sleep(pause).await;
+        }
         let bytes = self
             .files
             .lock()

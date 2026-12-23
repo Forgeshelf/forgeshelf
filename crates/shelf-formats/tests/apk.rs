@@ -525,7 +525,10 @@ async fn live_fdroid_client() {
         .to_owned();
     let size: u64 = range.rsplit('/').next().unwrap().parse().unwrap();
     let forge = shelf_forge::GitHub::new("https://api.github.com", None).unwrap();
-    let reader = forge.range_reader(url);
+    let reader = forge.range_reader(
+        &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+        url,
+    );
     let m = read_manifest(&*reader, size).await.unwrap();
     assert_eq!(m.package_name, "org.fdroid.fdroid");
     assert_eq!(

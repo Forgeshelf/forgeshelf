@@ -150,12 +150,15 @@ pub trait ReleaseRepository: Send + Sync {
     /// packages appear only for the current revision of the source's
     /// recipe.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
-    /// A stored package asset with these bytes, whichever release holds it.
+    /// A stored package asset with these bytes published by one of
+    /// `sources`, with the id of its source: one whose digest the forge
+    /// computed first, then the oldest.
     async fn find_asset_by_sha256(
         &self,
         format: crate::model::PackageFormat,
         sha256: &str,
-    ) -> Result<Option<crate::release::Asset>>;
+        sources: &[Uuid],
+    ) -> Result<Option<(crate::release::Asset, Uuid)>>;
     /// Name and source of the assets with these hashes (the newest asset
     /// when several share one).
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
@@ -358,7 +361,8 @@ pub trait CacheRepository: Send + Sync {
     async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>>;
     /// Every entry, least recently used first.
     async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>>;
-    /// Record a verified file (replaces an entry with the same hash).
+    /// Record a verified file, unless a file with the same hash is
+    /// recorded already: returns the recorded entry.
     async fn commit_cache_entry(
         &self,
         sha256: &str,
@@ -368,7 +372,9 @@ pub trait CacheRepository: Send + Sync {
     ) -> Result<CacheEntry>;
     /// A request served from the cache.
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
-    async fn delete_cache_entry(&self, sha256: &str) -> Result<()>;
+    /// Forgets the entry of `sha256` if it still points at `storage_key`
+    /// (it may have been replaced meanwhile); whether it did.
+    async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
 }
 
 #[async_trait]

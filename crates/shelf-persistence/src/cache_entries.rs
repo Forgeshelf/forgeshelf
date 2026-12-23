@@ -3,10 +3,10 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
-use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
+use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use shelf_core::cache::CacheEntry;
-use shelf_core::repository::{CacheRepository, Result};
+use shelf_core::repository::{CacheRepository, PersistenceError, Result};
 
 use crate::SeaOrmRepository;
 use crate::db::map_db_err;
@@ -60,22 +60,13 @@ impl CacheRepository for SeaOrmRepository {
             last_access_at: Set(at),
             hit_count: Set(0),
         })
-        .on_conflict(
-            OnConflict::column(cache_entry::Column::Sha256)
-                .update_columns([
-                    cache_entry::Column::Size,
-                    cache_entry::Column::StorageKey,
-                    cache_entry::Column::LastAccessAt,
-                ])
-                .to_owned(),
-        )
+        .on_conflict_do_nothing_on([cache_entry::Column::Sha256])
         .exec(self.connection())
         .await
         .map_err(map_db_err)?;
-        Ok(self
-            .find_cache_entry(sha256)
+        self.find_cache_entry(sha256)
             .await?
-            .expect("entry just written"))
+            .ok_or_else(|| PersistenceError::Conflict(format!("cache entry {sha256} gone")))
     }
 
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()> {
@@ -92,11 +83,13 @@ impl CacheRepository for SeaOrmRepository {
         Ok(())
     }
 
-    async fn delete_cache_entry(&self, sha256: &str) -> Result<()> {
-        cache_entry::Entity::delete_by_id(sha256.to_owned())
+    async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool> {
+        let deleted = cache_entry::Entity::delete_many()
+            .filter(cache_entry::Column::Sha256.eq(sha256))
+            .filter(cache_entry::Column::StorageKey.eq(storage_key))
             .exec(self.connection())
             .await
             .map_err(map_db_err)?;
-        Ok(())
+        Ok(deleted.rows_affected > 0)
     }
 }

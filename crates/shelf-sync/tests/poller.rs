@@ -51,10 +51,18 @@ impl Forge for ScriptedForge {
             .pop_front()
             .expect("unexpected forge call")
     }
-    async fn download(&self, _url: &str) -> Result<shelf_forge::Download, ForgeError> {
+    async fn download(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        _url: &str,
+    ) -> Result<shelf_forge::Download, ForgeError> {
         unimplemented!("not downloaded in these tests")
     }
-    fn range_reader(&self, _download_url: &str) -> Box<dyn RangeReader> {
+    fn range_reader(
+        &self,
+        _: &shelf_forge::SourceOrigin,
+        _download_url: &str,
+    ) -> Box<dyn RangeReader> {
         unimplemented!("the poller never reads assets")
     }
 }
@@ -323,6 +331,7 @@ async fn the_database_sink_stores_package_assets() {
             name: "bat_0.25.0_amd64.deb".into(),
             size: 42,
             sha256: Some("f".repeat(64)),
+            sha256_claimed: false,
             download_url: "https://github.com/sharkdp/bat/releases/download/v0.25.0/bat.deb".into(),
             content_type: None,
         },
@@ -331,6 +340,7 @@ async fn the_database_sink_stores_package_assets() {
             name: "bat-v0.25.0-x86_64.tar.gz".into(),
             size: 42,
             sha256: Some("e".repeat(64)),
+            sha256_claimed: false,
             download_url: "https://x/bat.tar.gz".into(),
             content_type: None,
         },

@@ -171,6 +171,26 @@ impl BlobStore {
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
         Ok(self.op.delete(key).await?)
     }
+
+    /// The blobs whose keys start with `prefix`, with when they were last
+    /// written when the store tells.
+    pub async fn list(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<(String, Option<std::time::SystemTime>)>, StorageError> {
+        Ok(self
+            .op
+            .list_with(prefix)
+            .recursive(true)
+            .await?
+            .into_iter()
+            .filter(|entry| entry.metadata().mode() == opendal::EntryMode::FILE)
+            .map(|entry| {
+                let modified = entry.metadata().last_modified().map(Into::into);
+                (entry.path().to_owned(), modified)
+            })
+            .collect())
+    }
 }
 
 /// Where a package file lives in the store.

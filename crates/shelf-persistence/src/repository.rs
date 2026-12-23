@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::Utc;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::Expr;
@@ -625,6 +625,7 @@ pub(crate) fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::Active
         name: Set(data.name.clone()),
         size: Set(to_i64(data.size)),
         sha256: Set(Some(data.sha256.clone())),
+        sha256_claimed: Set(data.sha256_claimed),
         download_url: Set(data.download_url.clone()),
         content_type: Set(data.content_type.clone()),
         format: Set(Some(data.format.as_str().to_owned())),
@@ -636,6 +637,7 @@ fn asset_matches(row: &asset::Model, data: &AssetData) -> bool {
     row.name == data.name
         && row.size == to_i64(data.size)
         && row.sha256.as_deref() == Some(data.sha256.as_str())
+        && row.sha256_claimed == data.sha256_claimed
         && row.download_url == data.download_url
         && row.content_type == data.content_type
         && row.format.as_deref() == Some(data.format.as_str())
@@ -670,6 +672,7 @@ async fn sync_assets<C: sea_orm::ConnectionTrait>(
                 active.name = Set(data.name.clone());
                 active.size = Set(to_i64(data.size));
                 active.sha256 = Set(Some(data.sha256.clone()));
+                active.sha256_claimed = Set(data.sha256_claimed);
                 active.download_url = Set(data.download_url.clone());
                 active.content_type = Set(data.content_type.clone());
                 active.format = Set(Some(data.format.as_str().to_owned()));
@@ -710,6 +713,7 @@ pub(crate) fn asset_from_row(row: asset::Model) -> Result<Asset> {
         sha256: row
             .sha256
             .ok_or_else(|| PersistenceError::Mapping("asset without sha256".into()))?,
+        sha256_claimed: row.sha256_claimed,
         download_url: row.download_url,
         content_type: row.content_type,
         format: parse_enum(
@@ -850,15 +854,34 @@ impl ReleaseRepository for SeaOrmRepository {
         &self,
         format: PackageFormat,
         sha256: &str,
-    ) -> Result<Option<Asset>> {
-        asset::Entity::find()
+        sources: &[Uuid],
+    ) -> Result<Option<(Asset, Uuid)>> {
+        // A digest the forge computed first: a release claiming another
+        // source's digest is never fetched in its place.
+        let rows = asset::Entity::find()
             .filter(asset::Column::Format.eq(format.as_str()))
             .filter(asset::Column::Sha256.eq(sha256))
-            .order_by_desc(asset::Column::CreatedAt)
-            .one(&self.conn)
+            .order_by_asc(asset::Column::Sha256Claimed)
+            .order_by_asc(asset::Column::CreatedAt)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        if rows.is_empty() || sources.is_empty() {
+            return Ok(None);
+        }
+        let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
+        let owners: HashMap<Uuid, Uuid> = release::Entity::find()
+            .filter(release::Column::Id.is_in(release_ids))
+            .filter(release::Column::SourceId.is_in(sources.iter().copied()))
+            .all(&self.conn)
             .await
             .map_err(map_db_err)?
-            .map(asset_from_row)
+            .into_iter()
+            .map(|r| (r.id, r.source_id))
+            .collect();
+        rows.into_iter()
+            .find_map(|row| owners.get(&row.release_id).map(|s| (*s, row)))
+            .map(|(source, row)| asset_from_row(row).map(|a| (a, source)))
             .transpose()
     }
 
@@ -1065,33 +1088,5 @@ impl EventRepository for SeaOrmRepository {
             .into_iter()
             .map(event_from_row)
             .collect()
-    }
-}
-
-impl SeaOrmRepository {
-    /// The sources whose releases hold a file with this SHA-256.
-    pub async fn asset_source_ids(&self, sha256: &str) -> Result<Vec<Uuid>> {
-        let release_ids: Vec<Uuid> = asset::Entity::find()
-            .select_only()
-            .column(asset::Column::ReleaseId)
-            .filter(asset::Column::Sha256.eq(sha256))
-            .into_tuple()
-            .all(&self.conn)
-            .await
-            .map_err(map_db_err)?;
-        if release_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut ids: Vec<Uuid> = release::Entity::find()
-            .select_only()
-            .column(release::Column::SourceId)
-            .filter(release::Column::Id.is_in(release_ids))
-            .into_tuple()
-            .all(&self.conn)
-            .await
-            .map_err(map_db_err)?;
-        ids.sort();
-        ids.dedup();
-        Ok(ids)
     }
 }

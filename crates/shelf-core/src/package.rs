@@ -1,8 +1,10 @@
 //! Parsed package headers (`package_meta`) and the indexing state of assets.
 //!
-//! Headers are stored once per `{format}/v{parser_version}/{sha256}`: assets
-//! sharing the same bytes share the entry, and bumping a parser version
-//! makes every package of that format pending again.
+//! Headers are stored once per `{format}/v{parser_version}/{sha256}` and
+//! source: a digest, claimed by a checksum file or computed by the forge
+//! when the release was synchronized, proves nothing about the bytes behind
+//! another source's URL now, so sources never share a header. Bumping a
+//! parser version makes every package of that format pending again.
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -14,6 +16,8 @@ pub struct MetaKey {
     pub format: PackageFormat,
     pub parser_version: u32,
     pub sha256: String,
+    /// The source whose file was parsed.
+    pub scope: uuid::Uuid,
 }
 
 impl std::fmt::Display for MetaKey {
@@ -24,7 +28,8 @@ impl std::fmt::Display for MetaKey {
             self.format.as_str(),
             self.parser_version,
             self.sha256
-        )
+        )?;
+        write!(f, "@{}", self.scope)
     }
 }
 
@@ -38,21 +43,41 @@ impl ParserVersions {
         self.0.iter().find(|(f, _)| *f == format).map(|(_, v)| *v)
     }
 
-    pub fn key(&self, format: PackageFormat, sha256: &str) -> Option<MetaKey> {
+    /// The key of a file with these bytes published by `source_id`.
+    pub fn key(
+        &self,
+        format: PackageFormat,
+        sha256: &str,
+        source_id: uuid::Uuid,
+    ) -> Option<MetaKey> {
         Some(MetaKey {
             format,
             parser_version: self.get(format)?,
             sha256: sha256.to_owned(),
+            scope: source_id,
         })
+    }
+
+    /// The key of `asset`, published by `source_id`.
+    pub fn asset_key(
+        &self,
+        asset: &crate::release::Asset,
+        source_id: uuid::Uuid,
+    ) -> Option<MetaKey> {
+        self.key(asset.format, &asset.sha256, source_id)
     }
 }
 
-/// A header to parse: one per distinct key, whichever asset carries it.
+/// A header to parse: one per distinct key, whichever asset carries it,
+/// read through the forge and repository of that asset's source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexJob {
     pub key: MetaKey,
     pub download_url: String,
     pub size: u64,
+    pub forge_id: uuid::Uuid,
+    pub owner: String,
+    pub repo: String,
 }
 
 /// Name, version and architecture, as the package declares them.
@@ -104,9 +129,10 @@ mod tests {
     #[test]
     fn keys_follow_the_parser_versions() {
         let versions = ParserVersions(vec![(PackageFormat::Deb, 2)]);
-        let key = versions.key(PackageFormat::Deb, "ab").unwrap();
-        assert_eq!(key.to_string(), "deb/v2/ab");
-        assert_eq!(versions.key(PackageFormat::Apk, "ab"), None);
+        let source = uuid::Uuid::nil();
+        let key = versions.key(PackageFormat::Deb, "ab", source).unwrap();
+        assert_eq!(key.to_string(), format!("deb/v2/ab@{source}"));
+        assert_eq!(versions.key(PackageFormat::Apk, "ab", source), None);
     }
 
     #[test]

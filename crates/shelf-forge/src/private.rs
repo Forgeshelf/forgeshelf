@@ -112,6 +112,11 @@ impl PrivateAssets {
     }
 }
 
+/// `(owner, repo)` of a release download URL.
+pub(crate) fn repository_of(download_url: &str) -> Option<(String, String)> {
+    split_download_url(download_url).map(|(owner, repo, _, _)| (owner, repo))
+}
+
 /// `(owner, repo, tag, name)` of `…/{owner}/{repo}/releases/download/{tag}/{name}`:
 /// owner, repo and tag as they appear (URL-encoded, ready for an API path),
 /// the name decoded (to compare with the API's asset names).

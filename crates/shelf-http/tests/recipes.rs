@@ -229,6 +229,7 @@ async fn built_setup() -> Built {
                 name: "tool_linux_amd64.tar.gz".into(),
                 size: archive.len() as u64,
                 sha256: hex(&archive),
+                sha256_claimed: false,
                 download_url: url.into(),
                 content_type: None,
                 format: PackageFormat::Raw,
@@ -526,6 +527,7 @@ async fn other_sources_are_named_only_to_their_readers() {
                 name: "tool_1_amd64.deb".into(),
                 size: 1,
                 sha256: sha.clone(),
+                sha256_claimed: false,
                 download_url: "https://example.test/tool.deb".into(),
                 content_type: None,
                 format: PackageFormat::Deb,
@@ -539,6 +541,7 @@ async fn other_sources_are_named_only_to_their_readers() {
             format: PackageFormat::Deb,
             parser_version: 1,
             sha256: sha,
+            scope: other,
         },
         ParsedMeta {
             summary: PackageSummary {

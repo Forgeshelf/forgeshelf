@@ -28,7 +28,10 @@ fn partial(offset: usize, len: usize) -> ResponseTemplate {
 fn reader(server: &MockServer, asset: &str) -> Box<dyn RangeReader> {
     let forge =
         GitHub::with_guard("http://unused.invalid", Some("secret".into()), loopback()).unwrap();
-    forge.range_reader(&format!("{}{asset}", server.uri()))
+    forge.range_reader(
+        &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+        &format!("{}{asset}", server.uri()),
+    )
 }
 
 #[tokio::test]
@@ -223,7 +226,10 @@ async fn a_ladder_over_http_reads_a_header_in_one_request() {
 async fn live_github_asset_header() {
     let url = "https://github.com/sharkdp/bat/releases/download/v0.25.0/bat_0.25.0_amd64.deb";
     let forge = GitHub::new("https://api.github.com", None).unwrap();
-    let mut ladder = LadderReader::new(forge.range_reader(url));
+    let mut ladder = LadderReader::new(forge.range_reader(
+        &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+        url,
+    ));
     assert_eq!(ladder.read(0, 8).await.unwrap(), b"!<arch>\n");
     // ar member header right after the magic: "debian-binary".
     assert_eq!(&ladder.read(8, 13).await.unwrap(), b"debian-binary");
@@ -256,7 +262,10 @@ async fn downloads_stream_the_whole_asset_through_redirects() {
     let forge =
         GitHub::with_guard("http://unused.invalid", Some("secret".into()), loopback()).unwrap();
     let download = forge
-        .download(&format!("{}/download", server.uri()))
+        .download(
+            &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+            &format!("{}/download", server.uri()),
+        )
         .await
         .unwrap();
     assert_eq!(download.content_length, Some(10_000));
@@ -272,7 +281,10 @@ async fn downloads_stream_the_whole_asset_through_redirects() {
 
     assert!(matches!(
         forge
-            .download(&format!("{}/gone", server.uri()))
+            .download(
+                &shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+                &format!("{}/gone", server.uri())
+            )
             .await
             .err(),
         Some(shelf_forge::ForgeError::NotFound)

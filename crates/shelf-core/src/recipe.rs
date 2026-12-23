@@ -22,6 +22,19 @@ pub const MAX_RECIPE_RELATIONS: usize = 32;
 /// Prefix of the `forge_asset_id` and `download_url` of a built package.
 pub const BUILT_PREFIX: &str = "built:";
 
+/// Whether `key` is where a built package is stored:
+/// `built/<first two hex digits>/<sha256>`.
+pub fn is_built_key(key: &str) -> bool {
+    let Some((prefix, sha)) = key
+        .strip_prefix("built/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    sha.len() == 64 && hex(sha) && sha.starts_with(prefix) && prefix.len() == 2
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Recipe {
@@ -1883,7 +1896,9 @@ impl Asset {
         if !self.is_built() {
             return None;
         }
-        self.download_url.strip_prefix(BUILT_PREFIX)
+        self.download_url
+            .strip_prefix(BUILT_PREFIX)
+            .filter(|key| is_built_key(key))
     }
 }
 
@@ -2517,6 +2532,7 @@ mod tests {
             name: "tool_1.0-3_amd64.deb".into(),
             size: 1,
             sha256: "ab".repeat(32),
+            sha256_claimed: false,
             download_url: format!("{BUILT_PREFIX}built/ab/{}", "ab".repeat(32)),
             content_type: None,
             format: crate::model::PackageFormat::Deb,
@@ -2534,6 +2550,39 @@ mod tests {
             asset.built_storage_key(),
             Some(format!("built/ab/{}", "ab".repeat(32)).as_str())
         );
+    }
+
+    #[test]
+    fn only_built_package_keys_are_built_keys() {
+        let sha = "ab".repeat(32);
+        assert!(is_built_key(&format!("built/ab/{sha}")));
+        for bad in [
+            format!("built/cd/{sha}"),
+            format!("built/AB/{}", sha.to_uppercase()),
+            format!("built/ab/{sha}/x"),
+            format!("built/ab/../../packages/ab/{sha}"),
+            format!("packages/ab/{sha}"),
+            format!("built/ab/{}", &sha[..63]),
+            "built/ab/".into(),
+            String::new(),
+        ] {
+            assert!(!is_built_key(&bad), "{bad}");
+        }
+        let mut asset = Asset {
+            id: Uuid::nil(),
+            forge_asset_id: built_asset_id(1, crate::model::PackageFormat::Deb, "amd64", "1"),
+            name: "tool.deb".into(),
+            size: 1,
+            sha256: sha.clone(),
+            sha256_claimed: false,
+            download_url: format!("{BUILT_PREFIX}built/../signing/key"),
+            content_type: None,
+            format: crate::model::PackageFormat::Deb,
+        };
+        assert_eq!(asset.built_storage_key(), None);
+        asset.download_url = format!("{BUILT_PREFIX}built/ab/{sha}");
+        asset.forge_asset_id = "12345".into();
+        assert_eq!(asset.built_storage_key(), None, "not a built asset");
     }
 
     fn service_recipe() -> Recipe {

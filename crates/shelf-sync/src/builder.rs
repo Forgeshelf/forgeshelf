@@ -795,8 +795,8 @@ impl Builder {
 
     /// Download an input: at most `MAX_INPUT_SIZE` bytes, with the
     /// SHA-256 the forge publishes.
-    async fn download(&self, input: &Asset) -> Result<Vec<u8>, String> {
-        let (data, sha) = self.fetch(input, MAX_INPUT_SIZE).await?;
+    async fn download(&self, source: &Source, input: &Asset) -> Result<Vec<u8>, String> {
+        let (data, sha) = self.fetch(source, input, MAX_INPUT_SIZE).await?;
         if input.sha256.is_empty() || sha != input.sha256 {
             return Err(format!(
                 "{} does not match the digest the forge publishes",
@@ -810,8 +810,8 @@ impl Builder {
     /// bytes, with the forge's SHA-256 if it publishes one (Forgejo and
     /// Gitea only know the digests a checksum file lists; the signature
     /// is what vouches for these files).
-    async fn download_check(&self, asset: &Asset) -> Result<Vec<u8>, String> {
-        let (data, sha) = self.fetch(asset, MAX_CHECK_FILE).await?;
+    async fn download_check(&self, source: &Source, asset: &Asset) -> Result<Vec<u8>, String> {
+        let (data, sha) = self.fetch(source, asset, MAX_CHECK_FILE).await?;
         if !asset.sha256.is_empty() && sha != asset.sha256 {
             return Err(format!(
                 "{} does not match the digest the forge publishes",
@@ -821,15 +821,24 @@ impl Builder {
         Ok(data)
     }
 
-    /// The bytes of an asset, at most `cap` of them, and their SHA-256.
-    async fn fetch(&self, asset: &Asset, cap: u64) -> Result<(Vec<u8>, String), String> {
+    /// The bytes of an asset of `source`, at most `cap` of them, and their
+    /// SHA-256.
+    async fn fetch(
+        &self,
+        source: &Source,
+        asset: &Asset,
+        cap: u64,
+    ) -> Result<(Vec<u8>, String), String> {
         let too_large = || format!("{} is larger than {cap} bytes", asset.name);
         if asset.size > cap {
             return Err(too_large());
         }
         let download = self
             .forge
-            .download(&asset.download_url)
+            .download(
+                &shelf_forge::SourceOrigin::from(source),
+                &asset.download_url,
+            )
             .await
             .map_err(|e| format!("downloading {}: {e}", asset.name))?;
         let mut body = download.body;
@@ -887,7 +896,7 @@ impl Builder {
         wanted: Vec<(PackageFormat, String)>,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Vec<(PackageFormat, String, Result<Written, String>)>, String> {
-        let data = self.download(job.input).await?;
+        let data = self.download(job.source, job.input).await?;
         let binary_sha = self.verify(job, &data).await?;
         let recipe = job.recipe.recipe.clone();
         let upstream = upstream_version(&job.release.tag);
@@ -1048,7 +1057,7 @@ impl Builder {
                         self.check_file(job, |n| matcher.is_checksums(n), "checksum file")?
                     }
                 };
-                let bytes = self.download_check(file).await?;
+                let bytes = self.download_check(job.source, file).await?;
                 let text = String::from_utf8_lossy(&bytes);
                 let mut listed = shelf_forge::checksums::parse(&file.name, &text);
                 // An input's own file may hold the bare hash, or name its
@@ -1105,14 +1114,16 @@ impl Builder {
         if let Some(key) = &verify.minisign_key {
             let name = format!("{signed_name}.minisig");
             let sig = self.check_file(job, |n| n == name, "minisign signature")?;
-            let sig = String::from_utf8_lossy(&self.download_check(sig).await?).into_owned();
+            let sig =
+                String::from_utf8_lossy(&self.download_check(job.source, sig).await?).into_owned();
             shelf_signing::upstream::verify_minisign(key, &sig, signed, signed_name)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
         if let Some(key) = &verify.cosign_key {
             let name = format!("{signed_name}.sig");
             let sig = self.check_file(job, |n| n == name, "cosign signature")?;
-            let sig = String::from_utf8_lossy(&self.download_check(sig).await?).into_owned();
+            let sig =
+                String::from_utf8_lossy(&self.download_check(job.source, sig).await?).into_owned();
             shelf_signing::upstream::verify_cosign(key, &sig, signed)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
@@ -1122,7 +1133,7 @@ impl Builder {
                 .ok_or("verify.sigstore.bundle names no file")?
                 .file_of(signed_name);
             let bundle = self.check_file(job, |n| n == name, &format!("Sigstore bundle {name}"))?;
-            let bundle = self.download_check(bundle).await?;
+            let bundle = self.download_check(job.source, bundle).await?;
             shelf_signing::sigstore::verify_bundle(
                 &self.trust_root.verifier(),
                 &bundle,
@@ -1249,6 +1260,7 @@ impl Builder {
                         format,
                         parser_version,
                         sha256: sha256.clone(),
+                        scope: job.source.id,
                     },
                     meta,
                 )
@@ -1261,6 +1273,7 @@ impl Builder {
                         name,
                         size,
                         sha256,
+                        sha256_claimed: false,
                         download_url: format!("{BUILT_PREFIX}{key}"),
                         content_type: Some(content_type.into()),
                         format,

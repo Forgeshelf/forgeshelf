@@ -372,7 +372,7 @@ pub async fn releases(
     let keys: Vec<MetaKey> = releases
         .iter()
         .flat_map(|r| &r.assets)
-        .filter_map(|a| versions.key(a.format, &a.sha256))
+        .filter_map(|a| versions.asset_key(a, id))
         .collect();
     let mut states = repo.index_states(&keys).await?.into_iter();
 

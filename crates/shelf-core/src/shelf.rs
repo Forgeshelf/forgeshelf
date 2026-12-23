@@ -310,6 +310,7 @@ pub async fn shelf_content(
                 format,
                 parser_version: version,
                 sha256: s.asset.sha256.clone(),
+                scope: source.id,
             })
             .collect();
         let states = meta.index_states(&keys).await?;
@@ -378,6 +379,7 @@ mod tests {
             name: name.into(),
             size: 1,
             sha256: "a".repeat(64),
+            sha256_claimed: false,
             download_url: String::new(),
             content_type: None,
             format,

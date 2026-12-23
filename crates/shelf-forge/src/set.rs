@@ -1,16 +1,15 @@
-//! The configured forges, by id, and the routing of downloads: an asset
-//! URL goes to the forge serving its origin, with that forge's credentials;
-//! a URL no forge serves is downloaded anonymously.
+//! The configured forges, by id. An asset is read through the forge of its
+//! source, whatever its URL names: that forge decides whether its
+//! credentials go with it.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use shelf_core::model::ForgeKind;
-use shelf_core::range::RangeReader;
+use shelf_core::range::{RangeError, RangeReader};
 use uuid::Uuid;
 
-use crate::anonymous::Anonymous;
-use crate::types::{Download, Forge, ForgeError, ReleaseList, RepoRef, RepoSummary};
+use crate::types::{Download, Forge, ForgeError, ReleaseList, RepoRef, RepoSummary, SourceOrigin};
 
 /// A configured forge.
 #[derive(Clone)]
@@ -24,16 +23,12 @@ pub struct ForgeEntry {
 pub struct ForgeSet {
     /// The first is the default (GitHub).
     entries: Vec<ForgeEntry>,
-    anonymous: Anonymous,
 }
 
 impl ForgeSet {
     pub fn new(entries: Vec<ForgeEntry>) -> Result<Self, ForgeError> {
         assert!(!entries.is_empty(), "at least one forge");
-        Ok(Self {
-            entries,
-            anonymous: Anonymous::new()?,
-        })
+        Ok(Self { entries })
     }
 
     /// One forge, for tests and single-forge setups.
@@ -43,7 +38,7 @@ impl ForgeSet {
             name: name.to_owned(),
             client,
         }])
-        .expect("anonymous client")
+        .expect("one forge")
     }
 
     pub fn entries(&self) -> &[ForgeEntry] {
@@ -63,19 +58,21 @@ impl ForgeSet {
     fn default_forge(&self) -> &dyn Forge {
         self.entries[0].client.as_ref()
     }
+}
 
-    /// The forge serving `url`: the first claiming its origin, else the
-    /// default one when it does, else none (anonymous).
-    fn route(&self, url: &str) -> &dyn Forge {
-        self.entries
-            .iter()
-            .find(|e| e.client.serves(url))
-            .map_or(&self.anonymous as &dyn Forge, |e| e.client.as_ref())
+/// A source whose forge is not configured (any more): nothing to read.
+struct NoForge;
+
+#[async_trait]
+impl RangeReader for NoForge {
+    async fn read_at(&self, _offset: u64, _len: u64) -> Result<Vec<u8>, RangeError> {
+        Err(RangeError::NotFound)
     }
 }
 
-/// Downloads and ranged reads are routed by URL; listing, search and
-/// attestations go to the default forge: use `get` for another one.
+/// Downloads and ranged reads go to the forge of the asset's source;
+/// listing, search and attestations go to the default forge: use `get`
+/// for another one.
 #[async_trait]
 impl Forge for ForgeSet {
     fn kind(&self) -> ForgeKind {
@@ -97,12 +94,22 @@ impl Forge for ForgeSet {
             .await
     }
 
-    fn range_reader(&self, download_url: &str) -> Box<dyn RangeReader> {
-        self.route(download_url).range_reader(download_url)
+    fn range_reader(&self, origin: &SourceOrigin, download_url: &str) -> Box<dyn RangeReader> {
+        match self.get(origin.forge_id) {
+            Some(entry) => entry.client.range_reader(origin, download_url),
+            None => Box::new(NoForge),
+        }
     }
 
-    async fn download(&self, download_url: &str) -> Result<Download, ForgeError> {
-        self.route(download_url).download(download_url).await
+    async fn download(
+        &self,
+        origin: &SourceOrigin,
+        download_url: &str,
+    ) -> Result<Download, ForgeError> {
+        match self.get(origin.forge_id) {
+            Some(entry) => entry.client.download(origin, download_url).await,
+            None => Err(ForgeError::NotFound),
+        }
     }
 
     async fn search_repositories(

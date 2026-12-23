@@ -48,6 +48,7 @@ async fn repo_with_packages() -> SeaOrmRepository {
         name: name.into(),
         size: 1000,
         sha256: sha.to_string().repeat(64),
+        sha256_claimed: false,
         download_url: format!("https://github.com/cli/cli/releases/download/v1/{name}"),
         content_type: None,
         format,
@@ -76,7 +77,11 @@ async fn repo_with_packages() -> SeaOrmRepository {
     };
     repo.store_package_meta(
         &versions
-            .key(PackageFormat::Deb, &DEB_SHA.to_string().repeat(64))
+            .key(
+                PackageFormat::Deb,
+                &DEB_SHA.to_string().repeat(64),
+                source.id,
+            )
             .unwrap(),
         ParsedMeta {
             summary: summary.clone(),
@@ -97,7 +102,11 @@ async fn repo_with_packages() -> SeaOrmRepository {
     });
     repo.store_package_meta(
         &versions
-            .key(PackageFormat::Rpm, &RPM_SHA.to_string().repeat(64))
+            .key(
+                PackageFormat::Rpm,
+                &RPM_SHA.to_string().repeat(64),
+                source.id,
+            )
             .unwrap(),
         ParsedMeta {
             summary: PackageSummary {

@@ -263,6 +263,7 @@ mod releases {
             name: format!("tool-{id}_amd64.deb"),
             size: 5_000_000_000,
             sha256: sha.to_string().repeat(64),
+            sha256_claimed: false,
             download_url: format!("https://example.test/{id}.deb"),
             content_type: None,
             format: PackageFormat::Deb,
@@ -458,6 +459,7 @@ mod package_index {
             name: format!("{id}.{}", format.as_str()),
             size: 1000,
             sha256: sha.to_string().repeat(64),
+            sha256_claimed: false,
             download_url: format!("https://example.test/{id}"),
             content_type: None,
             format,
@@ -518,7 +520,7 @@ mod package_index {
     #[tokio::test]
     async fn pending_jobs_skip_disabled_sources_unparsed_formats_and_duplicates() {
         let repo = repo().await;
-        source_with(
+        let a = source_with(
             &repo,
             "a",
             true,
@@ -529,8 +531,8 @@ mod package_index {
             ],
         )
         .await;
-        // Same bytes as a-deb in another source: one job only.
-        source_with(
+        // Same bytes as a-deb in another source: its own job.
+        let b = source_with(
             &repo,
             "b",
             true,
@@ -551,19 +553,145 @@ mod package_index {
             .unwrap();
         let mut keys: Vec<String> = jobs.iter().map(|j| j.key.to_string()).collect();
         keys.sort();
-        assert_eq!(
-            keys,
-            [
-                format!("deb/v1/{}", "a".repeat(64)),
-                format!("rpm/v1/{}", "b".repeat(64))
-            ]
-        );
+        assert_eq!(keys, {
+            let mut expected = [
+                format!("deb/v1/{}@{a}", "a".repeat(64)),
+                format!("deb/v1/{}@{b}", "a".repeat(64)),
+                format!("rpm/v1/{}@{a}", "b".repeat(64)),
+            ];
+            expected.sort();
+            expected
+        });
         assert_eq!(
             repo.pending_index_jobs(&versions(), Utc::now(), 1)
                 .await
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    /// A digest stands for its own source's file only: another source
+    /// with it gets its own header, never the one parsed from the other's
+    /// URL, and a claimed copy is never picked over a digest the forge
+    /// computed.
+    #[tokio::test]
+    async fn claimed_digests_never_mix_sources() {
+        let repo = repo().await;
+        let claimed = |id: &str| AssetData {
+            sha256_claimed: true,
+            ..asset(id, 'a', PackageFormat::Deb)
+        };
+        let victim = source_with(&repo, "victim", true, vec![claimed("victim-deb")]).await;
+        let attacker = source_with(&repo, "attacker", true, vec![claimed("attacker-deb")]).await;
+
+        let jobs = repo
+            .pending_index_jobs(&versions(), Utc::now(), 10)
+            .await
+            .unwrap();
+        let mut scopes: Vec<_> = jobs.iter().map(|j| j.key.scope).collect();
+        scopes.sort();
+        let mut expected = vec![victim, attacker];
+        expected.sort();
+        assert_eq!(scopes, expected, "one header per source");
+        let attacker_job = jobs.iter().find(|j| j.key.scope == attacker).unwrap();
+        assert_eq!(attacker_job.repo, "attacker");
+        assert!(attacker_job.download_url.ends_with("/attacker-deb"));
+        repo.store_package_meta(&attacker_job.key, parsed("evil"))
+            .await
+            .unwrap();
+        let victim_key = jobs
+            .iter()
+            .find(|j| j.key.scope == victim)
+            .unwrap()
+            .key
+            .clone();
+        assert_eq!(
+            repo.index_states(std::slice::from_ref(&victim_key))
+                .await
+                .unwrap(),
+            [IndexState::Pending]
+        );
+        assert_eq!(repo.package_meta(&victim_key).await.unwrap(), None);
+
+        // Asked for by sha, the forge's digest comes first, however new.
+        let verified = source_with(
+            &repo,
+            "verified",
+            true,
+            vec![asset("verified-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let (picked, source) = repo
+            .find_asset_by_sha256(
+                PackageFormat::Deb,
+                &"a".repeat(64),
+                &[attacker, verified, victim],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((source, picked.sha256_claimed), (verified, false));
+        // Within a shelf's sources only, the oldest claimed copy.
+        let (_, source) = repo
+            .find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[attacker, victim])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(source, victim);
+        assert!(
+            repo.find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[])
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The recipe warning names the sources whose own files carry the
+    /// name, not those merely claiming the same digest.
+    #[tokio::test]
+    async fn a_name_is_published_by_the_source_whose_header_has_it() {
+        use shelf_core::repository::RecipeRepository;
+        let repo = repo().await;
+        let mine = source_with(&repo, "mine", true, vec![]).await;
+        let victim = source_with(
+            &repo,
+            "victim",
+            true,
+            vec![asset("v", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let claimer = source_with(
+            &repo,
+            "claimer",
+            true,
+            vec![asset("c", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = |source| {
+            versions()
+                .key(PackageFormat::Deb, &"a".repeat(64), source)
+                .unwrap()
+        };
+        repo.store_package_meta(&key(victim), parsed("tool"))
+            .await
+            .unwrap();
+        repo.store_package_meta(&key(claimer), parsed("other"))
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.sources_publishing("tool", mine).await.unwrap(),
+            [(victim, "o/victim".to_owned())]
+        );
+        assert_eq!(
+            repo.sources_publishing("other", mine).await.unwrap(),
+            [(claimer, "o/claimer".to_owned())]
+        );
+        assert!(
+            repo.sources_publishing("tool", victim)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -735,7 +863,9 @@ mod package_index {
             IndexState::Indexed(_)
         ));
         assert_eq!(
-            repo.index_states(&[versions().key(PackageFormat::Rpm, "x").unwrap()])
+            repo.index_states(&[versions()
+                .key(PackageFormat::Rpm, "x", Uuid::nil())
+                .unwrap()])
                 .await
                 .unwrap(),
             [IndexState::Pending]
@@ -886,6 +1016,7 @@ mod shelves {
                         name: format!("{name}-{tag}.deb"),
                         size: 10,
                         sha256: sha,
+                        sha256_claimed: false,
                         download_url: String::new(),
                         content_type: None,
                         format: PackageFormat::Deb,
@@ -894,7 +1025,7 @@ mod shelves {
             };
             let releases = vec![release("v2-rc", true, 1), release("v1", false, 5)];
             for r in &releases {
-                shas.push(r.assets[0].sha256.clone());
+                shas.push((r.assets[0].sha256.clone(), source.id));
             }
             repo.sync_releases(source.id, releases).await.unwrap();
         }
@@ -918,8 +1049,8 @@ mod shelves {
         let stable = content(Channel::Stable).await;
         assert_eq!((stable.packages.len(), stable.pending), (0, 1));
 
-        for sha in &shas[..2] {
-            let key = versions.key(PackageFormat::Deb, sha).unwrap();
+        for (sha, source) in &shas[..2] {
+            let key = versions.key(PackageFormat::Deb, sha, *source).unwrap();
             let meta = ParsedMeta {
                 summary: PackageSummary {
                     name: "both".into(),
@@ -1242,6 +1373,12 @@ mod cache_entries {
             .await
             .unwrap();
         assert_eq!((entry.size, entry.hit_count), (1234, 0));
+        // A second verified copy keeps the first.
+        let again = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", t0)
+            .await
+            .unwrap();
+        assert_eq!(again.storage_key, "packages/aa/x");
 
         let t1 = t0 + Duration::minutes(5);
         repo.record_cache_hit(&sha, t1).await.unwrap();
@@ -1250,7 +1387,19 @@ mod cache_entries {
         assert_eq!(entry.hit_count, 2);
         assert_eq!(entry.last_access_at.timestamp(), t1.timestamp());
 
-        repo.delete_cache_entry(&sha).await.unwrap();
+        // Only the entry still pointing at that blob.
+        assert!(
+            !repo
+                .delete_cache_entry(&sha, "packages/aa/y")
+                .await
+                .unwrap()
+        );
+        assert!(repo.find_cache_entry(&sha).await.unwrap().is_some());
+        assert!(
+            repo.delete_cache_entry(&sha, "packages/aa/x")
+                .await
+                .unwrap()
+        );
         assert!(repo.find_cache_entry(&sha).await.unwrap().is_none());
     }
 
@@ -2001,6 +2150,7 @@ mod recipes {
             name: format!("tool_{id}_linux_amd64.tar.gz"),
             size: 10,
             sha256: raw_sha(id),
+            sha256_claimed: false,
             download_url: format!("https://example.test/{id}"),
             content_type: None,
             format: PackageFormat::Raw,
@@ -2015,6 +2165,7 @@ mod recipes {
             size: 20,
             download_url: format!("{BUILT_PREFIX}built/{}/{sha256}", &sha256[..2]),
             sha256,
+            sha256_claimed: false,
             content_type: None,
             format: PackageFormat::Deb,
         }
