@@ -529,6 +529,132 @@ async fn making_private_a_source_a_public_shelf_lists_succeeds() {
     );
 }
 
+fn admin_req(method: Method, uri: &str, token: &str, body: Option<Value>) -> actix_http::Request {
+    let mut r = test::TestRequest::default()
+        .method(method)
+        .uri(uri)
+        .insert_header(("Authorization", format!("Bearer {token}")));
+    if let Some(body) = body {
+        r = r.set_json(body);
+    }
+    r.to_request()
+}
+
+#[actix_web::test]
+async fn every_start_deletes_the_gh_shelves_of_private_sources() {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+    use shelf_persistence::entity::source as source_row;
+
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    let publisher = publisher(&repo, true);
+    publisher.publish_all(Utc::now()).await.unwrap();
+    // Made private, then stopped before any publication.
+    let mut row: source_row::ActiveModel = source_row::Entity::find_by_id(id)
+        .one(repo.connection())
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    row.private = Set(true);
+    row.update(repo.connection()).await.unwrap();
+    let managed = || async {
+        repo.list_shelves()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.source_id == Some(id))
+            .count()
+    };
+    assert_eq!(managed().await, 2);
+
+    let forges = shelf_forge::ForgeSet::single(
+        repo.find_forge(ForgeKind::Github).await.unwrap().id,
+        "GitHub",
+        Arc::new(common::FileForge::default()),
+    );
+    let switched =
+        shelf_http::visibility::check_existing_sources_and_publish(&repo, &forges, &publisher)
+            .await
+            .unwrap();
+    assert_eq!(switched, 0, "nothing left to check");
+    assert_eq!(managed().await, 0);
+}
+
+#[actix_web::test]
+async fn a_public_shelf_listing_a_private_source_by_hand_still_serves_it() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    repo.create_shelf(
+        ShelfFormat::Apt,
+        "team",
+        shelf_core::shelf::ShelfInput {
+            name: "Team".into(),
+            visibility: Visibility::Public,
+            auto_include: false,
+            source_ids: vec![id],
+        },
+    )
+    .await
+    .unwrap();
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let app = common::app(repo.clone()).await;
+    let listed = pool_file(&app, "/s/team/apt").await;
+    repo.set_source_private(id, true).await.unwrap();
+    let status = test::call_service(&app, get(&listed)).await.status();
+    assert_ne!(status, 404, "listing it was a choice");
+}
+
+#[actix_web::test]
+async fn an_environment_of_the_default_shelf_refuses_a_private_source() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        admin_req(
+            Method::POST,
+            &format!("/api/v1/shelves/{}/environments", apt.id),
+            &admin,
+            Some(json!({"name": "prod", "channel": "stable"})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let resp = test::call_service(&app, get("/apt/dists/prod/main/binary-amd64/Packages")).await;
+    let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    let file = packages
+        .lines()
+        .find_map(|l| l.strip_prefix("Filename: "))
+        .expect("prod lists the package")
+        .to_owned();
+
+    repo.set_source_private(id, true).await.unwrap();
+    let resp = test::call_service(&app, get("/apt/dists/prod/main/binary-amd64/Packages")).await;
+    let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    assert!(
+        packages.contains("Package: gh"),
+        "pinned until promoted again"
+    );
+    let status = test::call_service(&app, get(&format!("/apt/{file}")))
+        .await
+        .status();
+    assert_eq!(status, 404, "its file is refused all the same");
+}
+
 #[actix_web::test]
 async fn sources_made_private_are_republished_until_every_public_index_is_complete() {
     let repo = common::repo().await;
