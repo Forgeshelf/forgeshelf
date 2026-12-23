@@ -286,12 +286,13 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         // fc00::/7 unique local, fe80::/10 link-local, 2001:db8::/32
-        // documentation, 64:ff9b::/96 NAT64 (an IPv4 address behind it,
-        // as in 64:ff9b:1::/48).
+        // documentation, 64:ff9b::/32 NAT64: the IPv4 address behind
+        // 64:ff9b::/96 decides, the rest (64:ff9b:1::/48 local use) is
+        // internal.
         || (first & 0xfe00) == 0xfc00
         || (first & 0xffc0) == 0xfe80
         || (first == 0x2001 && ip.segments()[1] == 0x0db8)
-        || (first == 0x0064 && ip.segments()[1] == 0xff9b)
+        || (first == 0x0064 && ip.segments()[1] == 0xff9b && nat64_internal(ip))
         // ::/96 IPv4-compatible, fec0::/10 site-local, 2002::/16 6to4 (an
         // IPv4 address in the next 32 bits).
         || ip.segments()[..6] == [0; 6]
@@ -300,6 +301,18 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
             let o = ip.octets();
             internal_v4(Ipv4Addr::new(o[2], o[3], o[4], o[5]))
         })
+        // ::ffff:0:0:0/96 SIIT, 2001::/32 Teredo, 100::/64 discard-only.
+        || ip.segments()[..6] == [0, 0, 0, 0, 0xffff, 0]
+        || (first == 0x2001 && ip.segments()[1] == 0)
+        || ip.segments()[..4] == [0x0100, 0, 0, 0]
+}
+
+fn nat64_internal(ip: Ipv6Addr) -> bool {
+    if ip.segments()[2..6] != [0; 4] {
+        return true;
+    }
+    let o = ip.octets();
+    internal_v4(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
 }
 
 #[cfg(test)]
@@ -328,6 +341,10 @@ mod tests {
             "fec0::1",
             "2002:a00:1::1",
             "2002:c0a8:101::",
+            "::ffff:0:101:101",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "100::1",
+            "64:ff9b:0:1::101:101",
         ] {
             assert!(is_internal(internal.parse().unwrap()), "{internal}");
         }
@@ -337,6 +354,8 @@ mod tests {
             "2606:4700::1111",
             "::ffff:1.1.1.1",
             "2002:101:101::1",
+            "64:ff9b::101:101",
+            "2001:4860::8888",
         ] {
             assert!(!is_internal(public.parse().unwrap()), "{public}");
         }
