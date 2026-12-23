@@ -804,6 +804,41 @@ async fn published(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
+async fn published_revisions(f: &Fixture) -> Vec<u32> {
+    published(f)
+        .await
+        .iter()
+        .map(|id| shelf_core::recipe::parse_built_id(id).unwrap().revision)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_recipe_set_again_after_its_invalid_one_was_removed_publishes_rebuilds_only() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    f.builder.build_pending(now).await.unwrap();
+    let mut reserved = recipe();
+    reserved.package_name = "forgeshelf.packages".into();
+    f.repo.set_recipe(f.source, reserved).await.unwrap();
+    f.repo.delete_recipe(f.source).await.unwrap();
+    let again = f.repo.set_recipe(f.source, recipe()).await.unwrap();
+    assert_eq!(published(&f).await, Vec::<String>::new());
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(published_revisions(&f).await, [again.revision]);
+}
+
 #[tokio::test]
 async fn what_a_recipe_built_while_invalid_is_never_published_again() {
     let f = fixture(5, |forge| {
@@ -842,7 +877,11 @@ async fn what_a_recipe_built_while_invalid_is_never_published_again() {
             size: old.asset.size,
             sha256: "f".repeat(64),
             sha256_claimed: false,
-            download_url: old.asset.download_url.clone(),
+            download_url: format!(
+                "{}built/ff/{}",
+                shelf_core::recipe::BUILT_PREFIX,
+                "f".repeat(64)
+            ),
             content_type: None,
             format: PackageFormat::Deb,
         },
@@ -874,6 +913,30 @@ async fn what_a_recipe_built_while_invalid_is_never_published_again() {
             .revision,
         fixed.revision
     );
+
+    // Below the floor: pruned, unless a kept snapshot lists them.
+    let listed: HashSet<String> = [old.asset.sha256.clone()].into();
+    let pruned = f.builder.prune(&listed).await.unwrap();
+    assert_eq!(pruned.deleted, ["forgeshelf.packages_1.0-2_amd64.deb"]);
+    let left: Vec<String> = f
+        .repo
+        .list_built_assets()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.asset.forge_asset_id)
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&old.asset.forge_asset_id));
+
+    // A valid change keeps the floor: the fixed revision stays published
+    // until the next one is built.
+    let mut described = recipe();
+    described.description = Some("Changed".into());
+    let next = f.repo.set_recipe(f.source, described).await.unwrap();
+    assert_eq!(published_revisions(&f).await, [fixed.revision]);
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(published_revisions(&f).await, [next.revision]);
 }
 
 #[tokio::test]
