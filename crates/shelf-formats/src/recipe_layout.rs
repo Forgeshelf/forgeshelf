@@ -269,6 +269,7 @@ fs_mark() {
   if [ ! -e "STATE/$1" ]; then (set -C; : > "STATE/$1"); fi
 }
 fs_unmark() {
+  fs_state
   for fs_marker; do rm -f "STATE/$fs_marker"; done
 }
 fs_legacy() {
@@ -1395,6 +1396,29 @@ mod tests {
         let prerm = deb_scripts(&recipe()).before_remove.unwrap();
         run_with(&dir, &prerm, &["remove"], "true", false);
         assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markers_are_never_removed_through_a_link() {
+        let dir = fresh("fs-scripts-unmark");
+        let victim = dir.join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::write(victim.join("tool.seen"), "").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("state")).unwrap();
+        let alpine = apk_scripts(&alpine_recipe(Restart::OnFailure, false));
+        for (script, args) in [
+            (deb_scripts(&recipe()).after_remove.unwrap(), vec!["purge"]),
+            (rpm_scripts(&recipe()).after_remove.unwrap(), vec!["0"]),
+            (
+                arch_install(&recipe()).unwrap() + "post_remove 1.0-1\n",
+                vec![],
+            ),
+            (alpine.post_deinstall.unwrap(), vec![]),
+        ] {
+            run_with(&dir, &script, &args, "true", false);
+            assert!(victim.join("tool.seen").exists(), "{script}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
