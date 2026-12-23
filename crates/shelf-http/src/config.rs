@@ -162,6 +162,21 @@ fn spool_config(
                 )
             })?,
     };
+    let max_per_origin = match lookup("FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN")
+        .filter(|v| !v.trim().is_empty())
+    {
+        None => crate::cache::DEFAULT_MAX_DOWNLOADS_PER_ORIGIN,
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=1024).contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN must be between 1 and 1024, got {raw:?}"
+                )
+            })?,
+    };
     let store_dir = match storage {
         shelf_storage::StorageConfig::Fs { root } => Some(root.clone()),
         _ => None,
@@ -172,6 +187,7 @@ fn spool_config(
         store_dir,
         min_free,
         max_per_client,
+        max_per_origin,
         ..crate::cache::SpoolConfig::default()
     })
 }
@@ -1262,6 +1278,13 @@ mod tests {
         let c = config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_CLIENT", "2")]).unwrap();
         assert_eq!(c.spool.max_per_client, 2);
         assert!(config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_CLIENT", "0")]).is_err());
+        assert_eq!(
+            config(&[DB, JWT]).unwrap().spool.max_per_origin,
+            crate::cache::DEFAULT_MAX_DOWNLOADS_PER_ORIGIN
+        );
+        let c = config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN", "16")]).unwrap();
+        assert_eq!(c.spool.max_per_origin, 16);
+        assert!(config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN", "none")]).is_err());
         let c = config(&[DB, JWT, ("FORGESHELF_MIN_FREE_SPACE", "5G")]).unwrap();
         assert_eq!(c.spool.min_free, 5 << 30);
         assert!(config(&[DB, JWT, ("FORGESHELF_MIN_FREE_SPACE", "lots")]).is_err());
