@@ -156,6 +156,17 @@ scrape_configs:
       - targets: ["127.0.0.1:8080"]
 ```
 
+Without a token, `/metrics` reports the public shelves only, since shelf slugs name private shelves and watched repositories. Set `FORGESHELF_METRICS_TOKEN` to require a token and get every shelf, and give it to Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: "forgeshelf"
+    authorization:
+      credentials_file: "/etc/prometheus/forgeshelf-metrics-token"
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+```
+
 ## Storage on S3
 
 Package files can live in an S3-compatible bucket (AWS, MinIO, Garage, SeaweedFS…) instead of the data volume. Set `FORGESHELF_STORAGE=s3` and the `FORGESHELF_S3_*` settings (see [configuration.md](configuration.md)). The database stays where it is.
@@ -193,7 +204,22 @@ The installation:
 
 1. Edit `/etc/forgeshelf/forgeshelf.env`: set `FORGESHELF_PUBLIC_URL`, and the other settings you need ([configuration.md](configuration.md)). Secrets can come from files: `JWT_SECRET_FILE=…`.
 2. `sudo systemctl restart forgeshelf`, and follow the logs with `journalctl -u forgeshelf -f`.
-3. Put a TLS reverse proxy in front, as in [step 4](#4-put-tls-in-front), but towards `127.0.0.1:8080`: the server answers the interface, the API and the repositories on that single port.
+3. Put a TLS reverse proxy in front, as in [step 4](#4-put-tls-in-front), but towards `127.0.0.1:8080`: the server answers the interface, the API and the repositories on that single port. That port also serves `/metrics` and `/ready`, which the web container of the Docker install keeps internal: block them at the proxy, and scrape them on the loopback (see [Monitoring](#monitoring)). With Caddy:
+
+   ```caddyfile
+   packages.example.org {
+   	respond /metrics 404
+   	respond /ready 404
+   	reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+   With nginx, next to the `location /` of step 4:
+
+   ```nginx
+   location = /metrics { return 404; }
+   location = /ready { return 404; }
+   ```
 4. Sign in as `admin` with the generated password (`FORGESHELF_ADMIN_PASSWORD` in the configuration), then follow the [first steps](#5-first-steps).
 
 For PostgreSQL, set `DATABASE_URL=postgres://user:password@host/forgeshelf`.

@@ -70,6 +70,7 @@
     "repository": "Dépôt sur {host}",
     "repositoryHint": "owner/repo, ou https://{host}/owner/repo",
     "repositoryInvalid": "Attendu : owner/repo ou https://{host}/owner/repo",
+    "repositoryLocked": "Seuls les mainteneurs de l'instance changent le dépôt d'une source.",
     "formats": "Formats de paquets",
     "architectures": "Architectures",
     "architecturesHint": "Vide : toutes les architectures",
@@ -103,6 +104,9 @@
     "keepReleasesRange": "Un nombre entier de 1 à 1000, ou vide pour jusqu'à 1000.",
     "suggestions": "Dépôts correspondants",
     "private": "Dépôt privé",
+    "privateSource": "Source privée",
+    "privateSourceHint": "Publiée seulement par les dépôts qui la listent : ni par ceux qui regroupent toutes les sources, ni sous /gh/. Activé sauf si la forge indique un dépôt public.",
+    "privateBadge": "Privée",
     "previewLoading": "Lecture de la dernière release…",
     "previewNone": "Aucune release publiée pour l’instant.",
     "previewError": "Impossible de lire la release : vérifiez le nom du dépôt, ou le token de la forge pour un dépôt privé.",
@@ -185,7 +189,7 @@
   },
   "repositories": {
     "title": "Dépôts",
-    "intro": "Un dépôt par format regroupe les paquets de toutes les sources qui l'ont coché. Stable ne contient que des releases ; prerelease y ajoute les prereleases des sources qui les acceptent.",
+    "intro": "Un dépôt par format regroupe les paquets de toutes les sources publiques qui l'ont coché. Stable ne contient que des releases ; prerelease y ajoute les prereleases des sources qui les acceptent.",
     "visibility": {
       "public": "Public",
       "private": "Privé"

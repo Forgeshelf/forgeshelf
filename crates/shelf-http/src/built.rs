@@ -121,6 +121,10 @@ impl Forge for BuiltAwareForge {
     ) -> Result<Vec<RepoSummary>, ForgeError> {
         self.inner.search_repositories(query, limit).await
     }
+
+    async fn is_private(&self, repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        self.inner.is_private(repo).await
+    }
 }
 
 #[cfg(test)]

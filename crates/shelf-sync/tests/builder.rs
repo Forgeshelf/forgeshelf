@@ -234,6 +234,7 @@ async fn fixture_on(
                 owner: "o".into(),
                 repo: "tool".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats,
                     architectures: vec![],
@@ -704,6 +705,7 @@ async fn a_format_the_source_drops_is_pruned() {
                 owner: source.owner,
                 repo: source.repo,
                 enabled: true,
+                private: false,
                 rules,
                 poll_interval_secs: source.poll_interval_secs,
             },
@@ -791,6 +793,7 @@ async fn a_disabled_source_shows_why_nothing_is_built() {
                 owner: source.owner,
                 repo: source.repo,
                 enabled: false,
+                private: false,
                 rules: source.rules,
                 poll_interval_secs: source.poll_interval_secs,
             },

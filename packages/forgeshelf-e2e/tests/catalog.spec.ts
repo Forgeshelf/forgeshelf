@@ -57,10 +57,10 @@ test('the server accepts every recipe of the catalog', async ({ request }) => {
   for (const file of files) {
     const name = `${file.owner}/${file.repo}`;
     await forget(request, file.owner, file.repo);
-    // Polling is off: creating the source reaches no forge.
+    // Polling is off and `private` is given: creating the source reaches no forge.
     const created = await request.post('/api/v1/sources', {
       headers: CSRF,
-      data: { owner: file.owner, repo: file.repo, ...file.source },
+      data: { owner: file.owner, repo: file.repo, private: false, ...file.source },
     });
     expect(created.ok(), `${name}: ${await created.text()}`).toBe(true);
     const { id } = (await created.json()) as { id: string };

@@ -309,6 +309,42 @@ async fn repositories_are_searched_by_name_within_an_owner() {
     assert_eq!(found[0].stars, 12);
 }
 
+#[tokio::test]
+async fn repository_privacy_is_read_with_the_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/secret"))
+        .and(header("authorization", "Bearer t0k"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"name": "secret", "private": true})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/cli/cli"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"name": "cli", "private": false})),
+        )
+        .mount(&server)
+        .await;
+    let forge = github(&server, Some("t0k")).await;
+    assert_eq!(
+        forge
+            .is_private(&RepoRef::new("acme", "secret"))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        forge.is_private(&RepoRef::new("cli", "cli")).await.unwrap(),
+        Some(false)
+    );
+    assert!(matches!(
+        forge.is_private(&RepoRef::new("acme", "gone")).await,
+        Err(ForgeError::NotFound)
+    ));
+}
+
 /// A recorded Sigstore fixture (see shelf-signing's fixtures README).
 fn sigstore_fixture(name: &str) -> Vec<u8> {
     let path = format!(

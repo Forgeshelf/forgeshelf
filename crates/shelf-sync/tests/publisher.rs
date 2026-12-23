@@ -31,6 +31,7 @@ async fn source(repo: &SeaOrmRepository) -> Uuid {
             owner: "cli".into(),
             repo: "cli".into(),
             enabled: true,
+            private: false,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Deb],
                 architectures: vec![],
@@ -343,6 +344,7 @@ async fn android_packages_make_an_fdroid_index() {
                 owner: "org".into(),
                 repo: "app".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Apk],
                     architectures: vec!["arm64".into()],

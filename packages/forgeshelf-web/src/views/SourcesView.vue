@@ -205,6 +205,9 @@ const headers = [
             {{ item.owner }}/{{ item.repo }}
           </router-link>
           <v-chip v-if="!item.enabled" size="x-small" class="ms-2">{{ t('sources.disabled') }}</v-chip>
+          <v-chip v-if="item.private" size="x-small" class="ms-2" prepend-icon="mdi-lock" data-test="source-private">
+            {{ t('sources.privateBadge') }}
+          </v-chip>
         </div>
       </template>
       <template #[`item.formats`]="{ item }">
@@ -280,6 +283,7 @@ const headers = [
     :error="saveError"
     :saving="saving"
     :catalog="auth.canWriteRecipes"
+    :lock-repository="!auth.canMaintainInstance"
     @submit="save"
   />
   <ConfirmDialog

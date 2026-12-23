@@ -159,6 +159,7 @@ async fn add_source(f: &Fixture, repo: &str, enabled: bool) -> Uuid {
                 owner: "o".into(),
                 repo: repo.into(),
                 enabled,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

@@ -247,6 +247,9 @@ async fn main() -> std::io::Result<()> {
         ))
     });
     let http_metrics = web::Data::new(shelf_http::metrics::HttpMetrics::default());
+    let metrics_access = web::Data::new(shelf_http::handlers::metrics::MetricsAccess {
+        token: config.metrics_token.as_ref().map(|t| t.0.clone()),
+    });
     let policy_data = web::Data::new(config.cache_policy);
     let recipe_access = web::Data::new(shelf_http::handlers::recipes::RecipeAccess {
         maintainers: config.recipes_for_maintainers,
@@ -267,6 +270,16 @@ async fn main() -> std::io::Result<()> {
             .with_passphrase(config.signing_key_passphrase.as_ref().map(|p| p.0.clone())),
     );
     let publisher_data = web::Data::from(publisher.clone());
+
+    // Before anything is served: sources from before private sources
+    // existed must not keep publishing private repositories.
+    match shelf_http::visibility::check_existing_sources_and_publish(&repo, &forges, &publisher)
+        .await
+    {
+        Ok(0) => {}
+        Ok(n) => log::warn!("{n} existing source(s) made private, see the warnings above"),
+        Err(e) => return Err(fatal(e)),
+    }
 
     // Header indexing and publication run even without polling: they serve
     // what is already stored.
@@ -368,6 +381,7 @@ async fn main() -> std::io::Result<()> {
             .app_data(icons.clone())
             .app_data(notifier.clone())
             .app_data(http_metrics.clone())
+            .app_data(metrics_access.clone())
             .app_data(publisher_data.clone())
             .configure(|cfg| {
                 if let Some(oidc) = &oidc_data {

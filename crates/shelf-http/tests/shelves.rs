@@ -35,6 +35,7 @@ async fn shelves_list_their_sources_and_channel_contents() {
                 owner: "cli".into(),
                 repo: "cli".into(),
                 enabled: true,
+                private: false,
                 rules: SelectionRules {
                     formats: vec![PackageFormat::Deb],
                     architectures: vec![],

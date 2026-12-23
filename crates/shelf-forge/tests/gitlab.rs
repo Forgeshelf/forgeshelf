@@ -257,6 +257,35 @@ async fn the_token_only_reads_the_source_s_own_project() {
 }
 
 #[tokio::test]
+async fn projects_not_public_are_private() {
+    let server = MockServer::start().await;
+    for (project, visibility) in [
+        ("open", "public"),
+        ("secret", "private"),
+        ("staff", "internal"),
+    ] {
+        Mock::given(path(format!("/api/v4/projects/group%2Fsub%2F{project}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "path_with_namespace": format!("group/sub/{project}"),
+                "visibility": visibility,
+            })))
+            .mount(&server)
+            .await;
+    }
+    let forge = GitLab::new(&server.uri(), None).unwrap();
+    for (project, expected) in [("open", false), ("secret", true), ("staff", true)] {
+        assert_eq!(
+            forge
+                .is_private(&RepoRef::new("group/sub", project))
+                .await
+                .unwrap(),
+            Some(expected),
+            "{project}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn projects_are_searched_with_their_namespace() {
     let server = MockServer::start().await;
     Mock::given(path("/api/v4/projects"))

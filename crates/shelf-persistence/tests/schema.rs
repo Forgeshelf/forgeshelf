@@ -36,6 +36,10 @@ async fn new_source(conn: &DatabaseConnection, repo: &str) -> source::ActiveMode
         owner: Set("neovim".into()),
         repo: Set(repo.into()),
         enabled: Set(true),
+        private: Set(true),
+        visibility_checked: Set(true),
+        republish_pending: Set(false),
+        republish_generation: Set(0),
         formats: Set(json!([
             PackageFormat::Deb.as_str(),
             PackageFormat::Rpm.as_str()

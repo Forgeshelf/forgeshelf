@@ -89,11 +89,11 @@ fn source_shelf_name(owner: &str, repo: &str) -> String {
         .collect()
 }
 
-/// The shelves to manage: one per enabled source and package format it
-/// publishes.
+/// The shelves to manage: one per enabled public source and package
+/// format it publishes.
 pub fn source_shelves(sources: &[Source]) -> Vec<SourceShelf> {
     let mut out = Vec::new();
-    for source in sources.iter().filter(|s| s.enabled) {
+    for source in sources.iter().filter(|s| s.enabled && !s.private) {
         for format in ShelfFormat::ALL.iter().copied() {
             if source.rules.formats.contains(&format.package_format()) {
                 out.push(SourceShelf {
@@ -280,8 +280,9 @@ impl ShelfContent {
     }
 }
 
-/// The sources a shelf aggregates: with `auto_include`, every source that
-/// ticked the shelf's package format; otherwise its explicit list.
+/// The sources a shelf aggregates: with `auto_include`, every public
+/// source that ticked the shelf's package format; otherwise its explicit
+/// list, without its source once private for a source's own shelf.
 pub async fn shelf_sources(
     shelf: &Shelf,
     shelves: &dyn ShelfRepository,
@@ -292,11 +293,17 @@ pub async fn shelf_sources(
     if shelf.auto_include {
         return Ok(all
             .into_iter()
-            .filter(|s| s.rules.formats.contains(&format))
+            .filter(|s| !s.private && s.rules.formats.contains(&format))
             .collect());
     }
     let ids = shelves.shelf_source_ids(shelf.id).await?;
-    Ok(all.into_iter().filter(|s| ids.contains(&s.id)).collect())
+    // A source's own /gh/ shelf goes once it is private: until then it
+    // serves nothing, whenever the publisher deletes it.
+    let managed = shelf.source_id.is_some();
+    Ok(all
+        .into_iter()
+        .filter(|s| ids.contains(&s.id) && !(managed && s.private))
+        .collect())
 }
 
 /// What a shelf channel publishes: the selected assets of its sources,
@@ -367,6 +374,7 @@ mod tests {
             owner: "o".into(),
             repo: "r".into(),
             enabled: true,
+            private: false,
             rules,
             poll_interval_secs: 3600,
             etag: None,
@@ -524,6 +532,25 @@ mod tests {
         let mut src = source(rules());
         src.enabled = false;
         assert!(select(&src, &releases(), PackageFormat::Deb, Channel::Stable).is_empty());
+    }
+
+    #[test]
+    fn only_enabled_public_sources_get_their_own_shelves() {
+        let mut public = source(rules());
+        public.id = Uuid::now_v7();
+        let mut private = source(rules());
+        private.id = Uuid::now_v7();
+        private.private = true;
+        let mut disabled = source(rules());
+        disabled.id = Uuid::now_v7();
+        disabled.enabled = false;
+        let shelves = source_shelves(&[public.clone(), private, disabled]);
+        assert!(!shelves.is_empty());
+        assert!(shelves.iter().all(|s| s.source_id == public.id));
+        assert_eq!(
+            shelves.len(),
+            source_shelves(std::slice::from_ref(&public)).len()
+        );
     }
 
     #[test]

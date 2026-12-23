@@ -70,6 +70,7 @@
     "repository": "Repository on {host}",
     "repositoryHint": "owner/repo, or https://{host}/owner/repo",
     "repositoryInvalid": "Expected owner/repo or https://{host}/owner/repo",
+    "repositoryLocked": "Only instance maintainers point a source at another repository.",
     "formats": "Package formats",
     "architectures": "Architectures",
     "architecturesHint": "Empty: every architecture",
@@ -103,6 +104,9 @@
     "keepReleasesRange": "A whole number from 1 to 1000, or empty for up to 1000.",
     "suggestions": "Matching repositories",
     "private": "Private repository",
+    "privateSource": "Private source",
+    "privateSourceHint": "Published only by the repositories that list it: not by those gathering every source, nor at /gh/. On unless the forge reports the repository public.",
+    "privateBadge": "Private",
     "previewLoading": "Looking at the latest release…",
     "previewNone": "No published release yet.",
     "previewError": "The release could not be read: check the repository name, or the forge token for a private repository.",
@@ -185,7 +189,7 @@
   },
   "repositories": {
     "title": "Repositories",
-    "intro": "One repository per format gathers the packages of every source that ticked it. Stable holds releases only; prerelease adds the prereleases of the sources that accept them.",
+    "intro": "One repository per format gathers the packages of every public source that ticked it. Stable holds releases only; prerelease adds the prereleases of the sources that accept them.",
     "visibility": {
       "public": "Public",
       "private": "Private"

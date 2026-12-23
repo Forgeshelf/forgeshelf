@@ -111,6 +111,9 @@ pub struct PreviewView {
     prerelease: bool,
     published_at: DateTime<Utc>,
     assets: Vec<PreviewAsset>,
+    /// Whether the forge reports the repository private; null when it
+    /// cannot tell.
+    private: Option<bool>,
 }
 
 fn forge_error(e: ForgeError) -> ApiError {
@@ -163,7 +166,8 @@ pub async fn search(
 }
 
 /// `GET /api/v1/forge/preview?owner=&repo=`: the assets of the latest
-/// release and their detected format; 404 without a release.
+/// release and their detected format, and whether the repository is
+/// private; 404 without a release.
 pub async fn preview(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -212,12 +216,18 @@ pub async fn preview(
         .collect();
     // Packages first, then by name.
     assets.sort_by(|a, b| (a.format.is_none(), &a.name).cmp(&(b.format.is_none(), &b.name)));
+    let private = forge
+        .client
+        .is_private(&RepoRef::new(owner, repo))
+        .await
+        .unwrap_or(None);
     Ok(web::Json(PreviewView {
         tag: release.tag,
         name: release.name,
         prerelease: release.prerelease,
         published_at: release.published_at,
         assets,
+        private,
     }))
 }
 

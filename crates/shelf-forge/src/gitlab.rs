@@ -811,6 +811,12 @@ impl Forge for GitLab {
         crate::anonymous::stream(client, guard, &url).await
     }
 
+    async fn is_private(&self, repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        let url = self.api_url(&format!("/projects/{}", project_id(repo)));
+        let found: ApiProject = self.get_json(&url).await?;
+        Ok(found.visibility.map(|v| v != "public"))
+    }
+
     async fn search_repositories(
         &self,
         query: &str,
@@ -843,7 +849,7 @@ impl Forge for GitLab {
                         repo: repo.to_owned(),
                         description: p.description.filter(|d| !d.trim().is_empty()),
                         stars: p.star_count,
-                        private: p.visibility.as_deref() == Some("private"),
+                        private: p.visibility.as_deref().is_none_or(|v| v != "public"),
                     })
             })
             .collect())

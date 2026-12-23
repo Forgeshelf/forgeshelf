@@ -227,6 +227,254 @@ async fn permissions_follow_grants() {
 }
 
 #[actix_web::test]
+async fn only_those_who_may_create_a_source_point_it_elsewhere() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let source_maintainer = common::create_user(&repo, "scoped", Role::User).await;
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    grant(&repo, maintainer.id, Object::Instance, GrantLevel::Maintain).await;
+    let admin_token = common::token(&admin);
+    let resp = test::call_service(
+        &common::app(repo.clone()).await,
+        req(
+            Method::POST,
+            "/api/v1/sources",
+            Some(&admin_token),
+            Some(neovim()),
+        ),
+    )
+    .await;
+    let id: Uuid = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    grant(
+        &repo,
+        source_maintainer.id,
+        Object::Source(id),
+        GrantLevel::Maintain,
+    )
+    .await;
+    let app = common::app(repo).await;
+    let uri = format!("/api/v1/sources/{id}");
+    let put = |user: &shelf_core::user::User, body: Value| {
+        let token = common::token(user);
+        let app = &app;
+        let uri = uri.clone();
+        async move {
+            test::call_service(app, req(Method::PUT, &uri, Some(&token), Some(body)))
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    let elsewhere = |owner: &str| {
+        let mut body = neovim();
+        body["owner"] = json!(owner);
+        body
+    };
+
+    let mut rules = neovim();
+    rules["keepReleases"] = json!(2);
+    assert_eq!(put(&source_maintainer, rules).await, 200);
+    assert_eq!(put(&source_maintainer, elsewhere("acme")).await, 403);
+    assert_eq!(put(&maintainer, elsewhere("acme")).await, 200);
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("{uri}/recipe"))
+            .insert_header(("authorization", format!("Bearer {admin_token}")))
+            .set_json(json!({
+                "packageName": "tool",
+                "description": "A tool",
+                "license": "MIT",
+                "assets": [{ "pattern": "linux_amd64\\.tar\\.gz$", "architecture": "amd64" }],
+            }))
+            .to_request(),
+    )
+    .await;
+    assert!(resp.status().is_success(), "{}", resp.status());
+    // FORGESHELF_RECIPES=admins: the recipe would package another binary.
+    assert_eq!(put(&maintainer, elsewhere("other")).await, 403);
+    assert_eq!(put(&admin, elsewhere("other")).await, 200);
+
+    let source = test::call_service(&app, req(Method::GET, &uri, Some(&admin_token), None)).await;
+    let source: Value = test::read_body_json(source).await;
+    assert_eq!(source["owner"], "other");
+}
+
+#[actix_web::test]
+async fn private_repositories_make_private_sources_unless_told_otherwise() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let forge = std::sync::Arc::new(common::FileForge::default());
+    *forge.repos.lock().unwrap() = [
+        ("secret", true),
+        ("hidden", true),
+        ("open", false),
+        ("tool", false),
+        ("open2", false),
+        ("open3", false),
+    ]
+    .map(|(name, private)| shelf_forge::RepoSummary {
+        owner: "acme".into(),
+        repo: name.into(),
+        description: None,
+        stars: 0,
+        private,
+    })
+    .to_vec();
+    let cache = common::test_cache(&repo, forge.clone());
+    let app = common::app_full(repo, None, cache, forge).await;
+    let create = |owner: &str, repo: &str, private: Option<bool>| {
+        let mut body = json!({"owner": owner, "repo": repo, "formats": ["deb"]});
+        if let Some(private) = private {
+            body["private"] = json!(private);
+        }
+        let app = &app;
+        let token = token.clone();
+        async move {
+            let resp = test::call_service(
+                app,
+                req(Method::POST, "/api/v1/sources", Some(&token), Some(body)),
+            )
+            .await;
+            assert_eq!(resp.status(), 201);
+            test::read_body_json::<Value, _>(resp).await
+        }
+    };
+
+    assert_eq!(create("acme", "secret", None).await["private"], true);
+    assert_eq!(create("acme", "open", None).await["private"], false);
+    assert_eq!(
+        create("acme", "unknown", None).await["private"],
+        true,
+        "the forge cannot tell"
+    );
+    assert_eq!(create("acme", "other", Some(true)).await["private"], true);
+
+    // Moved, a public source follows the forge's answer for the new repository.
+    let open = create("acme", "tool", None).await;
+    let uri = format!("/api/v1/sources/{}", open["id"].as_str().unwrap());
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &uri,
+            Some(&token),
+            Some(json!({"owner": "acme", "repo": "open2", "formats": ["deb"]})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        test::read_body_json::<Value, _>(resp).await["private"],
+        false
+    );
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &uri,
+            Some(&token),
+            Some(json!({"owner": "acme", "repo": "hidden", "formats": ["deb"]})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        test::read_body_json::<Value, _>(resp).await["private"],
+        true
+    );
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &uri,
+            Some(&token),
+            Some(json!({"owner": "acme", "repo": "hidden", "formats": ["rpm"]})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        test::read_body_json::<Value, _>(resp).await["private"],
+        true,
+        "left out, it stays"
+    );
+    let put = |uri: String, repo: &str| {
+        let app = &app;
+        let token = token.clone();
+        let body = json!({"owner": "acme", "repo": repo, "formats": ["deb"]});
+        async move {
+            let resp =
+                test::call_service(app, req(Method::PUT, &uri, Some(&token), Some(body))).await;
+            assert_eq!(resp.status(), 200);
+            test::read_body_json::<Value, _>(resp).await["private"].clone()
+        }
+    };
+    assert_eq!(
+        put(uri.clone(), "open3").await,
+        true,
+        "a private source moved to a public repository stays private"
+    );
+    let public = create("acme", "pub", Some(false)).await;
+    let public_uri = format!("/api/v1/sources/{}", public["id"].as_str().unwrap());
+    assert_eq!(
+        put(public_uri, "nowhere").await,
+        true,
+        "moved to a repository the forge cannot tell about"
+    );
+}
+
+#[actix_web::test]
+async fn only_instance_maintainers_change_whether_a_source_is_private() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let scoped = common::create_user(&repo, "scoped", Role::User).await;
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    grant(&repo, maintainer.id, Object::Instance, GrantLevel::Maintain).await;
+    let mut body = neovim();
+    body["private"] = json!(true);
+    let resp = test::call_service(
+        &common::app(repo.clone()).await,
+        req(
+            Method::POST,
+            "/api/v1/sources",
+            Some(&common::token(&admin)),
+            Some(body.clone()),
+        ),
+    )
+    .await;
+    let id: Uuid = test::read_body_json::<Value, _>(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    grant(&repo, scoped.id, Object::Source(id), GrantLevel::Maintain).await;
+    let app = common::app(repo).await;
+    let uri = format!("/api/v1/sources/{id}");
+    let put = |user: &shelf_core::user::User, body: Value| {
+        let token = common::token(user);
+        let app = &app;
+        let uri = uri.clone();
+        async move {
+            test::call_service(app, req(Method::PUT, &uri, Some(&token), Some(body)))
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+
+    assert_eq!(put(&scoped, body.clone()).await, 200, "unchanged");
+    assert_eq!(put(&scoped, neovim()).await, 200, "left out: unchanged");
+    let mut public = neovim();
+    public["private"] = json!(false);
+    assert_eq!(put(&scoped, public.clone()).await, 403);
+    assert_eq!(put(&maintainer, public).await, 200);
+}
+
+#[actix_web::test]
 async fn polls_are_queued_on_creation_and_on_demand() {
     let repo = common::repo().await;
     let admin = common::create_user(&repo, "admin", Role::Admin).await;

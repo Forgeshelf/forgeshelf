@@ -228,6 +228,17 @@ impl Forge for GitHub {
         }
     }
 
+    async fn is_private(&self, repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        let url = format!("{}/repos/{}/{}", self.base_url, repo.owner, repo.repo);
+        let resp = self.get(&url, None).await?;
+        check_status(resp.status(), resp.headers())?;
+        let found: GhVisibility = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::Decode(e.without_url().to_string()))?;
+        Ok(Some(found.private))
+    }
+
     async fn search_repositories(
         &self,
         query: &str,
@@ -580,6 +591,11 @@ struct GhRepo {
     #[serde(default)]
     stargazers_count: u64,
     #[serde(default)]
+    private: bool,
+}
+
+#[derive(Deserialize)]
+struct GhVisibility {
     private: bool,
 }
 

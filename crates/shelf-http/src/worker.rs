@@ -237,14 +237,28 @@ pub fn spawn_trust_root_refresh(trust_root: Arc<shelf_signing::sigstore::TrustRo
     });
 }
 
-async fn publish_round(
+/// One publication round, as the worker runs it.
+pub async fn publish_round(
     publisher: &Publisher<SeaOrmRepository>,
     task: &TaskHandle,
 ) -> Result<Option<String>, String> {
+    // Read before publishing: a source made private meanwhile waits for
+    // the next round.
+    let private = publisher
+        .repo()
+        .sources_pending_republish()
+        .await
+        .unwrap_or_else(|e| {
+            log::error!("looking for sources made private: {e}");
+            Vec::new()
+        });
     let outcomes = publisher
         .publish_all(Utc::now())
         .await
         .map_err(|e| format!("publication failed: {e}"))?;
+    if !private.is_empty() {
+        crate::visibility::settle_private_sources(publisher.repo(), &private, &outcomes).await;
+    }
     let (mut published, mut failed) = (0, 0);
     for (shelf, channel, outcome) in outcomes {
         let name = format!(

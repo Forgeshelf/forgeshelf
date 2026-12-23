@@ -15,9 +15,9 @@ const InlineDialog = defineComponent({
   setup: (_, { slots }) => () => h('div', slots.default?.()),
 });
 
-function mountDialog(source: Source | null = null, catalog = false) {
+function mountDialog(source: Source | null = null, catalog = false, lockRepository = false) {
   return mount(SourceDialog, {
-    props: { modelValue: true, source, error: null, saving: false, catalog },
+    props: { modelValue: true, source, error: null, saving: false, catalog, lockRepository },
     global: { plugins: [createVuetify(), i18n], stubs: { VDialog: InlineDialog } },
   });
 }
@@ -133,6 +133,7 @@ describe('SourceDialog', () => {
       owner: 'neovim',
       repo: 'neovim',
       enabled: false,
+      private: false,
       formats: ['apk'],
       architectures: ['arm64'],
       includePattern: 'linux',
@@ -158,6 +159,193 @@ describe('SourceDialog', () => {
       pollIntervalSecs: 1800,
       enabled: false,
     });
+  });
+
+  it('keeps the repository of a source the caller may not point elsewhere', async () => {
+    const wrapper = mountDialog(
+      {
+        id: 's1',
+        forgeId: 'f',
+        owner: 'neovim',
+        repo: 'neovim',
+        enabled: true,
+        private: false,
+        formats: ['deb'],
+        architectures: [],
+        includePattern: null,
+        excludePattern: null,
+        keepReleases: 10,
+        includePrereleases: false,
+        pollIntervalSecs: 3600,
+        lastPolledAt: null,
+        lastError: null,
+        createdAt: '',
+        updatedAt: '',
+      },
+      false,
+      true
+    );
+    const input = wrapper.get('[data-test="repository"] input').element as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect((wrapper.get('[data-test="source-private-switch"] input').element as HTMLInputElement).disabled).toBe(true);
+    expect(wrapper.text()).toContain('Only instance maintainers point a source at another repository.');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ owner: 'neovim', repo: 'neovim' });
+  });
+
+  it('makes the source of a private repository private unless told otherwise', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(client, 'searchRepositories').mockResolvedValue([
+      { owner: 'acme', repo: 'secret', description: null, stars: 0, private: true },
+    ]);
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v1',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [],
+      private: true,
+    });
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('acme/sec');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('[data-test="suggestion-acme-secret"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(preview).toHaveBeenCalled();
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ owner: 'acme', repo: 'secret', private: true });
+
+    // Turned off by hand, it stays off for this repository only.
+    await wrapper.get('[data-test="source-private-switch"] input').setValue(false);
+    await wrapper.get('form').trigger('submit');
+    await wrapper.get('[data-test="repository"] input').setValue('acme/secret2');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0]).toMatchObject({ repo: 'secret', private: false });
+    expect(events[2][0]).toMatchObject({ repo: 'secret2', private: true });
+  });
+
+  it('makes public only the source of a repository the forge reports public', async () => {
+    vi.useFakeTimers();
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v1',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [],
+      private: false,
+    });
+    const wrapper = mountDialog();
+    await wrapper.get('[data-test="repository"] input').setValue('acme/open');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).toMatchObject({ private: true });
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0]).toMatchObject({ private: false });
+
+    // No answer for another repository: private again.
+    preview.mockRejectedValue(new HttpError(404, 'no release'));
+    await wrapper.get('[data-test="repository"] input').setValue('acme/new');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    expect((wrapper.emitted('submit') as unknown as [SourceInput][])[2][0]).toMatchObject({ private: true });
+  });
+
+  it('shows what the server will decide when a public source moves', async () => {
+    vi.useFakeTimers();
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v1',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [],
+      private: false,
+    });
+    const source: Source = {
+      id: 's1',
+      forgeId: 'f',
+      owner: 'acme',
+      repo: 'tool',
+      enabled: true,
+      private: false,
+      formats: ['deb'],
+      architectures: [],
+      includePattern: null,
+      excludePattern: null,
+      keepReleases: 10,
+      includePrereleases: false,
+      pollIntervalSecs: 3600,
+      lastPolledAt: null,
+      lastError: null,
+      createdAt: '',
+      updatedAt: '',
+    };
+    const wrapper = mountDialog(source);
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    const checked = () => (wrapper.get('[data-test="source-private-switch"] input').element as HTMLInputElement).checked;
+    expect(checked()).toBe(false);
+
+    preview.mockResolvedValue({ tag: 'v1', name: null, prerelease: false, publishedAt: '', assets: [], private: true });
+    await wrapper.get('[data-test="repository"] input').setValue('acme/secret');
+    expect(checked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(checked()).toBe(true);
+
+    preview.mockResolvedValue({ tag: 'v1', name: null, prerelease: false, publishedAt: '', assets: [], private: false });
+    await wrapper.get('[data-test="repository"] input').setValue('acme/open');
+    expect(checked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(checked()).toBe(false);
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).not.toHaveProperty('private');
+  });
+
+  it('leaves privacy to the server when editing, unless switched by hand', async () => {
+    const source: Source = {
+      id: 's1',
+      forgeId: 'f',
+      owner: 'acme',
+      repo: 'tool',
+      enabled: true,
+      private: false,
+      formats: ['deb'],
+      architectures: [],
+      includePattern: null,
+      excludePattern: null,
+      keepReleases: 10,
+      includePrereleases: false,
+      pollIntervalSecs: 3600,
+      lastPolledAt: null,
+      lastError: null,
+      createdAt: '',
+      updatedAt: '',
+    };
+    const wrapper = mountDialog(source);
+    await wrapper.get('[data-test="repository"] input').setValue('acme/other');
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).not.toHaveProperty('private');
+
+    await wrapper.get('[data-test="source-private-switch"] input').setValue(false);
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0]).toMatchObject({ private: false });
+  });
+
+  it('lets a new source be typed even when existing ones are locked', () => {
+    const wrapper = mountDialog(null, false, true);
+    const input = wrapper.get('[data-test="repository"] input').element as HTMLInputElement;
+    expect(input.disabled).toBe(false);
   });
 
   it('picks the forge of a pasted URL and refuses a host no forge serves', async () => {
@@ -200,6 +388,7 @@ describe('SourceDialog', () => {
           owner: 'a',
           repo: 'b',
           enabled: true,
+          private: false,
           formats: ['deb'],
           architectures: [],
           includePattern: null,

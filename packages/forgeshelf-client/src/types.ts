@@ -60,6 +60,10 @@ export interface SourceInput {
   repo: string;
   /** Default true. */
   enabled?: boolean;
+  /** Published only by the shelves that list it. Omitted: whether the
+   *  forge reports the repository private at creation, unchanged on
+   *  update. Changing it needs `maintain` on the instance. */
+  private?: boolean;
   /** At least one. */
   formats: PackageFormat[];
   /** Empty or omitted: every architecture. */
@@ -92,6 +96,7 @@ export interface Source {
   owner: string;
   repo: string;
   enabled: boolean;
+  private: boolean;
   formats: PackageFormat[];
   architectures: string[];
   includePattern: string | null;
@@ -382,6 +387,8 @@ export interface ReleasePreview {
     /** Only packages with a SHA-256 published by the forge are served. */
     verifiable: boolean;
   }[];
+  /** Null when the forge cannot tell. */
+  private?: boolean | null;
 }
 
 export type TaskKind = 'poll' | 'build' | 'index' | 'publish' | 'janitor' | 'notify';

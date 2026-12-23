@@ -337,6 +337,102 @@ fn to_u32(value: i32, field: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| PersistenceError::Mapping(format!("negative {field}")))
 }
 
+impl SeaOrmRepository {
+    /// Sets whether a source is private, and nothing else: a concurrent
+    /// edit of its other fields is kept.
+    pub async fn set_source_private(&self, id: Uuid, private: bool) -> Result<()> {
+        let mut update = source::Entity::update_many()
+            .col_expr(source::Column::Private, Expr::value(private))
+            .col_expr(source::Column::UpdatedAt, Expr::value(Utc::now()))
+            .filter(source::Column::Id.eq(id));
+        if private {
+            update = mark_republish(update);
+        }
+        let done = update.exec(&self.conn).await.map_err(map_db_err)?;
+        if done.rows_affected == 0 {
+            return Err(PersistenceError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Sources whose forge was never asked whether they are private.
+    pub async fn sources_with_unchecked_visibility(&self) -> Result<Vec<Source>> {
+        source::Entity::find()
+            .filter(source::Column::VisibilityChecked.eq(false))
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(source_from_row)
+            .collect()
+    }
+
+    /// Records the answer once: `private` makes the source private, and
+    /// nothing ever makes it public. Already checked: left alone.
+    pub async fn record_visibility_check(&self, id: Uuid, private: bool) -> Result<()> {
+        let mut update = source::Entity::update_many()
+            .col_expr(source::Column::VisibilityChecked, Expr::value(true))
+            .filter(source::Column::Id.eq(id))
+            .filter(source::Column::VisibilityChecked.eq(false));
+        if private {
+            update = mark_republish(update.col_expr(source::Column::Private, Expr::value(true)));
+        }
+        update.exec(&self.conn).await.map_err(map_db_err)?;
+        Ok(())
+    }
+
+    /// Sources made private whose removal from every public index is not
+    /// confirmed yet, with the generation read: a mark written again after
+    /// this read is told apart from it.
+    pub async fn sources_pending_republish(&self) -> Result<Vec<RepublishMark>> {
+        Ok(source::Entity::find()
+            .filter(source::Column::RepublishPending.eq(true))
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|s| RepublishMark {
+                id: s.id,
+                generation: s.republish_generation,
+            })
+            .collect())
+    }
+
+    /// After a complete publication that started once `marks` were read:
+    /// a source changed since keeps its mark, the next round decides.
+    pub async fn clear_republish_pending(&self, marks: &[RepublishMark]) -> Result<()> {
+        for mark in marks {
+            source::Entity::update_many()
+                .col_expr(source::Column::RepublishPending, Expr::value(false))
+                .filter(source::Column::Id.eq(mark.id))
+                .filter(source::Column::RepublishGeneration.eq(mark.generation))
+                .exec(&self.conn)
+                .await
+                .map_err(map_db_err)?;
+        }
+        Ok(())
+    }
+}
+
+/// A source made private, as read before a publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepublishMark {
+    pub id: Uuid,
+    pub generation: i64,
+}
+
+/// Sets the republication mark, as a new generation.
+fn mark_republish(
+    update: sea_orm::UpdateMany<source::Entity>,
+) -> sea_orm::UpdateMany<source::Entity> {
+    update
+        .col_expr(source::Column::RepublishPending, Expr::value(true))
+        .col_expr(
+            source::Column::RepublishGeneration,
+            sea_orm::ExprTrait::add(Expr::col(source::Column::RepublishGeneration), 1),
+        )
+}
+
 fn source_from_row(row: source::Model) -> Result<Source> {
     Ok(Source {
         id: row.id,
@@ -344,6 +440,7 @@ fn source_from_row(row: source::Model) -> Result<Source> {
         owner: row.owner,
         repo: row.repo,
         enabled: row.enabled,
+        private: row.private,
         rules: SelectionRules {
             formats: string_list(&row.formats)?
                 .iter()
@@ -375,6 +472,7 @@ fn apply_input(row: &mut source::ActiveModel, input: SourceInput) {
     row.owner = Set(input.owner);
     row.repo = Set(input.repo);
     row.enabled = Set(input.enabled);
+    row.private = Set(input.private);
     row.formats = Set(json!(formats));
     row.architectures = Set(json!(rules.architectures));
     row.include_pattern = Set(rules.include_pattern);
@@ -428,6 +526,7 @@ impl SourceRepository for SeaOrmRepository {
             etag: Set(None),
             last_polled_at: Set(None),
             last_error: Set(None),
+            visibility_checked: Set(true),
             created_at: Set(now),
             ..Default::default()
         };
@@ -441,8 +540,11 @@ impl SourceRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        let private = existing.private;
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
+        // Changed with `set_source_private` only: a concurrent switch stays.
+        row.private = sea_orm::ActiveValue::Unchanged(private);
         // New rules may need releases the last list did not include (more
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);

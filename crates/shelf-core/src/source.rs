@@ -19,6 +19,9 @@ pub struct Source {
     pub owner: String,
     pub repo: String,
     pub enabled: bool,
+    /// Published only by the shelves that list it: neither by those
+    /// gathering every source of a format nor by its own `/gh/` shelves.
+    pub private: bool,
     pub rules: SelectionRules,
     pub poll_interval_secs: u32,
     pub etag: Option<String>,
@@ -77,6 +80,7 @@ pub struct SourceInput {
     pub owner: String,
     pub repo: String,
     pub enabled: bool,
+    pub private: bool,
     pub rules: SelectionRules,
     pub poll_interval_secs: u32,
 }
@@ -186,6 +190,7 @@ mod tests {
             owner: " neovim ".into(),
             repo: "neovim.git".into(),
             enabled: true,
+            private: false,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Rpm, PackageFormat::Deb, PackageFormat::Rpm],
                 architectures: vec![" amd64".into(), "arm64".into(), "amd64".into(), "".into()],
@@ -229,6 +234,7 @@ mod tests {
             owner: v.owner,
             repo: v.repo,
             enabled: true,
+            private: false,
             rules: v.rules,
             poll_interval_secs: 3600,
             etag: None,

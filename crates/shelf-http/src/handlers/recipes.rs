@@ -120,7 +120,7 @@ pub struct RecipeAccess {
     pub maintainers: bool,
 }
 
-async fn require_writer(
+pub(crate) async fn require_writer(
     auth: &AuthUser,
     rbac: &Rbac,
     access: Option<web::Data<RecipeAccess>>,

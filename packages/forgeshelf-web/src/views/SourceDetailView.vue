@@ -225,6 +225,9 @@ function rules(s: Source): { label: string; value: string }[] {
         {{ f }}
       </v-chip>
       <v-chip v-if="!source.enabled" size="small">{{ t('sources.disabled') }}</v-chip>
+      <v-chip v-if="source.private" size="small" prepend-icon="mdi-lock" data-test="source-private">
+        {{ t('sources.privateBadge') }}
+      </v-chip>
       <v-spacer />
       <template v-if="auth.canMaintainSource(source.id)">
       <v-btn variant="outlined" prepend-icon="mdi-sync" :disabled="!source.enabled" data-test="poll-source" @click="poll">
@@ -441,7 +444,14 @@ function rules(s: Source): { label: string; value: string }[] {
       </v-expansion-panel>
     </v-expansion-panels>
 
-    <SourceDialog v-model="dialog" :source="source" :error="saveError" :saving="saving" @submit="save" />
+    <SourceDialog
+      v-model="dialog"
+      :source="source"
+      :error="saveError"
+      :saving="saving"
+      :lock-repository="!auth.canMaintainInstance"
+      @submit="save"
+    />
   </template>
 
   <v-snackbar v-model="snackbar.show" :color="snackbar.color" timeout="4000" data-test="snackbar">

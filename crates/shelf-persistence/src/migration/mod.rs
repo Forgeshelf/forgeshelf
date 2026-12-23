@@ -17,6 +17,9 @@ mod m0014_api_tokens;
 mod m0015_recipes;
 mod m0016_package_meta_name_index;
 mod m0017_claimed_digests;
+mod m0018_private_sources;
+mod m0019_source_visibility_check;
+mod m0020_source_republish_pending;
 
 pub struct Migrator;
 
@@ -41,6 +44,9 @@ impl MigratorTrait for Migrator {
             Box::new(m0015_recipes::Migration),
             Box::new(m0016_package_meta_name_index::Migration),
             Box::new(m0017_claimed_digests::Migration),
+            Box::new(m0018_private_sources::Migration),
+            Box::new(m0019_source_visibility_check::Migration),
+            Box::new(m0020_source_republish_pending::Migration),
         ]
     }
 }

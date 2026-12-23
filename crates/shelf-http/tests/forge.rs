@@ -69,6 +69,7 @@ async fn the_preview_shows_the_latest_stable_release_by_format() {
     assert_eq!(resp.status(), 200);
     let preview: Value = test::read_body_json(resp).await;
     assert_eq!(preview["tag"], "v1");
+    assert_eq!(preview["private"], Value::Null, "the forge cannot tell");
     let assets: Vec<(String, Value, bool)> = preview["assets"]
         .as_array()
         .unwrap()
@@ -89,6 +90,17 @@ async fn the_preview_shows_the_latest_stable_release_by_format() {
             ("checksums.txt".to_owned(), Value::Null, true),
         ]
     );
+
+    *forge.repos.lock().unwrap() = vec![RepoSummary {
+        owner: "o".into(),
+        repo: "r".into(),
+        description: None,
+        stars: 0,
+        private: true,
+    }];
+    let resp = test::call_service(&app, get("/api/v1/forge/preview?owner=o&repo=r", &admin)).await;
+    let preview: Value = test::read_body_json(resp).await;
+    assert_eq!(preview["private"], true);
 
     // No release, or no repository.
     *forge.releases.lock().unwrap() = Some(vec![]);

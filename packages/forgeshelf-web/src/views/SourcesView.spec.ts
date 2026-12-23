@@ -22,6 +22,7 @@ function source(over: Partial<Source>): Source {
     owner: 'sharkdp',
     repo: 'bat',
     enabled: true,
+    private: false,
     formats: ['deb'],
     architectures: [],
     includePattern: null,
@@ -68,6 +69,14 @@ describe('SourcesView', () => {
     expect(text).toContain('Error');
     expect(text).toContain('Pending');
     expect(text).toContain('apk');
+  });
+
+  it('marks private sources', async () => {
+    vi.spyOn(client, 'listSources').mockResolvedValue([source({}), source({ id: 's2', repo: 'secret', private: true })]);
+    const wrapper = await mountView();
+    const badges = wrapper.findAll('[data-test="source-private"]');
+    expect(badges).toHaveLength(1);
+    expect(badges[0].text()).toBe('Private');
   });
 
   it('shows the icon of the forge of each source', async () => {

@@ -25,6 +25,8 @@ const props = defineProps<{
   catalog?: boolean;
   /** The entries offered; the bundled catalog by default. */
   entries?: CatalogEntry[];
+  /** Editing: the caller may not change the repository of the source, nor whether it is private. */
+  lockRepository?: boolean;
 }>();
 const open = defineModel<boolean>({ required: true });
 /** The source to create or save, and the catalog recipe to set on it once created. */
@@ -82,6 +84,9 @@ const keepReleases = ref<number | null>(10);
 const includePrereleases = ref(false);
 const pollIntervalSecs = ref(3600);
 const enabled = ref(true);
+const isPrivate = ref(true);
+/** Set by hand: what the forge says no longer changes it. */
+const privateTouched = ref(false);
 
 // --- recipe catalog ---------------------------------------------------
 
@@ -136,9 +141,13 @@ function reset() {
   includePrereleases.value = s?.includePrereleases ?? false;
   pollIntervalSecs.value = s?.pollIntervalSecs ?? 3600;
   enabled.value = s?.enabled ?? true;
+  isPrivate.value = s?.private ?? true;
+  privateTouched.value = false;
   chosenId.value = null;
 }
 watch(open, (isOpen) => isOpen && reset(), { immediate: true });
+
+const repositoryLocked = computed(() => !!props.source && !!props.lockRepository);
 
 const parsedInput = computed(() => parseRepository(repository.value));
 /** A pasted URL picks its forge; a host no forge serves is refused. */
@@ -217,6 +226,16 @@ watch(
     previewFor = key;
     preview.value = null;
     previewState.value = 'idle';
+    const s = props.source;
+    // Moved, a public source follows the forge's answer, as the server does.
+    const moved = !!s && !!target && (target.owner !== s.owner || target.repo !== s.repo);
+    if (s && !privateTouched.value) isPrivate.value = s.private || moved;
+    // A new source stays private until the forge reports its repository public.
+    if (!s) {
+      // A repository made public by hand does not make the next one public.
+      if (privateTouched.value && !isPrivate.value) privateTouched.value = false;
+      if (!privateTouched.value) isPrivate.value = true;
+    }
     if (!target) return;
     previewTimer = setTimeout(async () => {
       previewState.value = 'loading';
@@ -225,6 +244,10 @@ watch(
         if (previewFor !== key) return;
         preview.value = found;
         previewState.value = 'idle';
+        if (!privateTouched.value && found.private != null) {
+          if (!s) isPrivate.value = found.private;
+          else if (moved) isPrivate.value = s.private || found.private;
+        }
       } catch (e) {
         if (previewFor !== key) return;
         const status = (e as { status?: number }).status;
@@ -267,6 +290,8 @@ function submit() {
     ...(props.source || !forgeParam.value ? {} : { forge: forgeParam.value }),
     ...parsed.value,
     enabled: enabled.value,
+    // Left out on edit, the server keeps it, or asks the forge again for another repository.
+    ...(props.source && !privateTouched.value ? {} : { private: isPrivate.value }),
     formats: formats.value,
     architectures: architectures.value,
     includePattern: includePattern.value.trim() || null,
@@ -314,8 +339,9 @@ function submit() {
           <v-text-field
             v-model="repository"
             :label="t('sources.repository', { host: forgeHostName })"
-            :hint="t('sources.repositoryHint', { host: forgeHostName })"
+            :hint="repositoryLocked ? t('sources.repositoryLocked') : t('sources.repositoryHint', { host: forgeHostName })"
             persistent-hint
+            :disabled="repositoryLocked"
             placeholder="owner/repo"
             :prepend-inner-icon="forgeIcon(currentForge?.kind)"
             variant="outlined"
@@ -503,6 +529,17 @@ function submit() {
             hide-details
           />
           <v-switch v-model="enabled" :label="t('sources.enabled')" color="accent" inset hide-details />
+          <v-switch
+            v-model="isPrivate"
+            :label="t('sources.privateSource')"
+            :hint="t('sources.privateSourceHint')"
+            persistent-hint
+            :disabled="repositoryLocked"
+            color="accent"
+            inset
+            data-test="source-private-switch"
+            @update:model-value="privateTouched = true"
+          />
 
           <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mt-4" data-test="source-error">
             {{ error }}

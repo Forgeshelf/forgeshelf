@@ -10,6 +10,15 @@ pub struct Model {
     pub owner: String,
     pub repo: String,
     pub enabled: bool,
+    pub private: bool,
+    /// Whether the forge was asked if the repository is private: at
+    /// creation, or once for the sources created before.
+    pub visibility_checked: bool,
+    /// Made private since the last complete publication of every public
+    /// shelf: their indexes may still list it.
+    pub republish_pending: bool,
+    /// Grows with every mark: a publication clears only the one it read.
+    pub republish_generation: i64,
     #[sea_orm(column_type = "JsonBinary")]
     pub formats: Json,
     #[sea_orm(column_type = "JsonBinary")]
