@@ -49,6 +49,7 @@ test('a webhook moved to a new address needs its secret again', async ({ page })
   await expect(row).toContainText('https://ci.invalid/…');
   await expect(row).not.toContainText('/hook');
   await row.getByTestId('edit-channel').click();
+  await expect(page.getByTestId('channel-name').getByRole('textbox')).toBeFocused();
   await page.getByTestId('channel-url').getByRole('textbox').fill('https://other.invalid/hook');
   await expect(page.getByText('The destination changes: type the secret again, or remove it.')).toBeVisible();
   await expect(page.getByTestId('save-channel')).toBeDisabled();
@@ -91,6 +92,7 @@ test('an ntfy topic is never shown and kept when left empty', async ({ page }) =
   await expect(row).toContainText('https://ntfy.invalid/…');
   await expect(row).not.toContainText('s3cr3t-topic');
   await row.getByTestId('edit-channel').click();
+  await expect(page.getByTestId('channel-name').getByRole('textbox')).toBeFocused();
   await expect(page.getByText('Leave empty to keep the current topic.')).toBeVisible();
   await page.getByTestId('save-channel').click();
   await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
