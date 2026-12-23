@@ -902,7 +902,6 @@ async fn a_mark_written_again_after_it_was_read_is_kept() {
     repo.set_source_private(id, true).await.unwrap();
     let read = repo.sources_pending_republish().await.unwrap();
     // Made private again while the round publishes.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     repo.set_source_private(id, false).await.unwrap();
     repo.set_source_private(id, true).await.unwrap();
     repo.clear_republish_pending(&read).await.unwrap();
@@ -910,6 +909,29 @@ async fn a_mark_written_again_after_it_was_read_is_kept() {
     let again = repo.sources_pending_republish().await.unwrap();
     repo.clear_republish_pending(&again).await.unwrap();
     assert!(marked(&repo).await.is_empty());
+}
+
+#[actix_web::test]
+async fn a_mark_written_again_by_the_startup_check_is_kept() {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+    use shelf_persistence::entity::source as source_row;
+
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    repo.set_source_private(id, true).await.unwrap();
+    let read = repo.sources_pending_republish().await.unwrap();
+    // The startup check marks it again, without touching updated_at.
+    let mut row: source_row::ActiveModel = source_row::Entity::find_by_id(id)
+        .one(repo.connection())
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    row.visibility_checked = Set(false);
+    row.update(repo.connection()).await.unwrap();
+    repo.record_visibility_check(id, true).await.unwrap();
+    repo.clear_republish_pending(&read).await.unwrap();
+    assert_eq!(marked(&repo).await, vec![id]);
 }
 
 /// The sources marked for a republication.

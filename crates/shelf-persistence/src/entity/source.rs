@@ -17,6 +17,8 @@ pub struct Model {
     /// Made private since the last complete publication of every public
     /// shelf: their indexes may still list it.
     pub republish_pending: bool,
+    /// Grows with every mark: a publication clears only the one it read.
+    pub republish_generation: i64,
     #[sea_orm(column_type = "JsonBinary")]
     pub formats: Json,
     #[sea_orm(column_type = "JsonBinary")]

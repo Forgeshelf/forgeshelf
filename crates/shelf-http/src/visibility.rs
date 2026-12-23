@@ -147,8 +147,9 @@ fn warn_due(shelf: Uuid, channel: Channel) -> bool {
     }
 }
 
-/// After a publication round that started once `pending` were read: clears them if every public shelf was published, else says
-/// which public indexes still list them. Returns whether it was complete.
+/// After a publication round that started once `pending` were read:
+/// clears them if every public shelf was published, else says which public
+/// indexes still list them. Returns whether it was complete.
 pub async fn settle_private_sources(
     repo: &SeaOrmRepository,
     pending: &[RepublishMark],

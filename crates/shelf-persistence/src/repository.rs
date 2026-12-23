@@ -346,7 +346,7 @@ impl SeaOrmRepository {
             .col_expr(source::Column::UpdatedAt, Expr::value(Utc::now()))
             .filter(source::Column::Id.eq(id));
         if private {
-            update = update.col_expr(source::Column::RepublishPending, Expr::value(true));
+            update = mark_republish(update);
         }
         let done = update.exec(&self.conn).await.map_err(map_db_err)?;
         if done.rows_affected == 0 {
@@ -375,17 +375,15 @@ impl SeaOrmRepository {
             .filter(source::Column::Id.eq(id))
             .filter(source::Column::VisibilityChecked.eq(false));
         if private {
-            update = update
-                .col_expr(source::Column::Private, Expr::value(true))
-                .col_expr(source::Column::RepublishPending, Expr::value(true));
+            update = mark_republish(update.col_expr(source::Column::Private, Expr::value(true)));
         }
         update.exec(&self.conn).await.map_err(map_db_err)?;
         Ok(())
     }
 
     /// Sources made private whose removal from every public index is not
-    /// confirmed yet, with the `updated_at` read: a mark written again
-    /// after this read is told apart from it.
+    /// confirmed yet, with the generation read: a mark written again after
+    /// this read is told apart from it.
     pub async fn sources_pending_republish(&self) -> Result<Vec<RepublishMark>> {
         Ok(source::Entity::find()
             .filter(source::Column::RepublishPending.eq(true))
@@ -395,7 +393,7 @@ impl SeaOrmRepository {
             .into_iter()
             .map(|s| RepublishMark {
                 id: s.id,
-                updated_at: s.updated_at,
+                generation: s.republish_generation,
             })
             .collect())
     }
@@ -407,7 +405,7 @@ impl SeaOrmRepository {
             source::Entity::update_many()
                 .col_expr(source::Column::RepublishPending, Expr::value(false))
                 .filter(source::Column::Id.eq(mark.id))
-                .filter(source::Column::UpdatedAt.eq(mark.updated_at))
+                .filter(source::Column::RepublishGeneration.eq(mark.generation))
                 .exec(&self.conn)
                 .await
                 .map_err(map_db_err)?;
@@ -420,7 +418,19 @@ impl SeaOrmRepository {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepublishMark {
     pub id: Uuid,
-    pub updated_at: chrono::DateTime<Utc>,
+    pub generation: i64,
+}
+
+/// Sets the republication mark, as a new generation.
+fn mark_republish(
+    update: sea_orm::UpdateMany<source::Entity>,
+) -> sea_orm::UpdateMany<source::Entity> {
+    update
+        .col_expr(source::Column::RepublishPending, Expr::value(true))
+        .col_expr(
+            source::Column::RepublishGeneration,
+            sea_orm::ExprTrait::add(Expr::col(source::Column::RepublishGeneration), 1),
+        )
 }
 
 fn source_from_row(row: source::Model) -> Result<Source> {
