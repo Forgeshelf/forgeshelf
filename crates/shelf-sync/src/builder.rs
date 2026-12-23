@@ -413,53 +413,58 @@ impl Builder {
             .expect("not poisoned")
             .retain(|_, f| f.retry_at > now);
         let recipes = self.repo.list_recipes().await.map_err(|e| e.to_string())?;
+        let mut ready = Vec::new();
+        for recipe in &recipes {
+            let Some(source) = self
+                .repo
+                .find_source(recipe.source_id)
+                .await
+                .map_err(|e| e.to_string())?
+            else {
+                continue;
+            };
+            let formats: Vec<PackageFormat> = BUILT_FORMATS
+                .iter()
+                .copied()
+                .filter(|f| source.rules.formats.contains(f))
+                .collect();
+            if !source.enabled || formats.is_empty() {
+                continue;
+            }
+            // Stored before a rule it breaks (a name since reserved): its
+            // packages stay as built, none is built until it is fixed.
+            if let Err(e) = recipe.recipe.clone().validated() {
+                self.report_once(
+                    format!("invalid:{}:{}", source.id, recipe.revision),
+                    now,
+                    source.id,
+                    &mut summary,
+                    format!(
+                        "{}/{}: recipe not built, fix or remove it: {e}",
+                        source.owner, source.repo
+                    ),
+                );
+                continue;
+            }
+            let releases = self
+                .repo
+                .list_releases(source.id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let matcher = recipe.recipe.matcher();
+            ready.push((recipe, source, formats, releases, matcher));
+        }
         // The newest release of every recipe first, then the older ones:
         // when every revision is raised, each recipe soon has its current
-        // version back.
+        // version back. A pass builds no release of the other.
         for newest in [true, false] {
-            for recipe in &recipes {
-                let Some(source) = self
-                    .repo
-                    .find_source(recipe.source_id)
-                    .await
-                    .map_err(|e| e.to_string())?
-                else {
-                    continue;
-                };
-                let formats: Vec<PackageFormat> = BUILT_FORMATS
-                    .iter()
-                    .copied()
-                    .filter(|f| source.rules.formats.contains(f))
-                    .collect();
-                if !source.enabled || formats.is_empty() {
-                    continue;
-                }
-                // Stored before a rule it breaks (a name since reserved): its
-                // packages stay as built, none is built until it is fixed.
-                if let Err(e) = recipe.recipe.clone().validated() {
-                    self.report_once(
-                        format!("invalid:{}:{}", source.id, recipe.revision),
-                        now,
-                        source.id,
-                        &mut summary,
-                        format!(
-                            "{}/{}: recipe not built, fix or remove it: {e}",
-                            source.owner, source.repo
-                        ),
-                    );
-                    continue;
-                }
-                let releases = self
-                    .repo
-                    .list_releases(source.id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let matcher = recipe.recipe.matcher();
+            for (recipe, source, formats, releases, matcher) in &ready {
+                let recipe = *recipe;
                 // Two tags giving one version would publish two packages under
                 // one name and version: the newest release wins.
                 let mut versions: HashMap<String, &str> = HashMap::new();
                 for (i, release) in
-                    kept_releases(&source, &releases, source.rules.include_prereleases).enumerate()
+                    kept_releases(source, releases, source.rules.include_prereleases).enumerate()
                 {
                     let version = upstream_version(&release.tag);
                     if let Some(newer) = versions.get(&version) {
@@ -479,15 +484,9 @@ impl Builder {
                     if (i == 0) != newest {
                         continue;
                     }
-                    for job in self.jobs(
-                        &source,
-                        recipe,
-                        &matcher,
-                        &formats,
-                        release,
-                        now,
-                        &mut summary,
-                    ) {
+                    for job in
+                        self.jobs(source, recipe, matcher, formats, release, now, &mut summary)
+                    {
                         let mut wanted = Vec::new();
                         for format in &job.formats {
                             let id = built_asset_id(
