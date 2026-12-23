@@ -245,8 +245,8 @@ const LEGACY_STATE_DIR: &str = "/var/lib/forgeshelf";
 
 /// The functions handling markers as root. The state directory is used
 /// only as a directory of root's that no one else may write, so nothing
-/// in it can be swapped for a link; a marker is made with `O_EXCL`
-/// (`set -C`). `fs_migrate` moves the markers an older package left in
+/// in it can be swapped for a link; a marker found to be a link is
+/// refused, and one made with `set -C`. `fs_migrate` moves the markers an older package left in
 /// the server's directory only when they and that directory are root's
 /// alone; `fs_forget` removes them. Their content is never read.
 const STATE_FUNCTIONS: &str = r#"fs_root_only() {
@@ -266,6 +266,10 @@ fs_marked() {
 }
 fs_mark() {
   fs_state create
+  if [ -L "STATE/$1" ]; then
+    echo "STATE/$1 is a symbolic link: refusing" >&2
+    exit 1
+  fi
   if [ ! -e "STATE/$1" ]; then (set -C; : > "STATE/$1"); fi
 }
 fs_unmark() {
@@ -1396,6 +1400,11 @@ mod tests {
         let prerm = deb_scripts(&recipe()).before_remove.unwrap();
         run_with(&dir, &prerm, &["remove"], "true", false);
         assert!(!target.exists());
+        // Nor taken for one, even to something `set -C` would open.
+        std::fs::remove_file(state.join("tool.was-enabled")).unwrap();
+        std::os::unix::fs::symlink("/dev/null", state.join("tool.was-enabled")).unwrap();
+        run(&dir, "systemctl enable tool.service", &[]);
+        run_with(&dir, &prerm, &["remove"], "true", false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
