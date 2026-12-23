@@ -70,19 +70,30 @@ pub async fn check_existing_sources(repo: &SeaOrmRepository, forges: &ForgeSet) 
     Ok(switched)
 }
 
-/// The check, then a publication when sources became private, before
-/// clients are served: their packages leave the shared shelves and their
-/// `/gh/` repositories at once.
+/// Before clients are served: the check, the `/gh/` shelves of private
+/// sources deleted (every start, in case one stopped half way), and when
+/// sources became private, every shelf published again.
 pub async fn check_existing_sources_and_publish(
     repo: &SeaOrmRepository,
     forges: &ForgeSet,
     publisher: &shelf_sync::Publisher<SeaOrmRepository>,
-) -> Result<usize> {
+) -> std::result::Result<usize, shelf_sync::PublishError> {
     let switched = check_existing_sources(repo, forges).await?;
-    if switched > 0
-        && let Err(e) = publisher.publish_all(chrono::Utc::now()).await
-    {
-        log::warn!("publishing after the source check: {e}");
+    publisher.sync_source_shelves().await?;
+    if switched > 0 {
+        log::info!("publishing all shelves before serving");
+        let started = std::time::Instant::now();
+        for (shelf, channel, outcome) in publisher.publish_all(chrono::Utc::now()).await? {
+            if let Err(e) = outcome {
+                log::error!(
+                    "publishing {} {} {} failed, its previous index stays served: {e}",
+                    shelf.format.as_str(),
+                    shelf.slug,
+                    channel.as_str()
+                );
+            }
+        }
+        log::info!("shelves published in {:.1?}", started.elapsed());
     }
     Ok(switched)
 }

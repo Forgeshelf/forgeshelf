@@ -442,3 +442,46 @@ async fn the_files_of_a_private_source_are_refused_before_any_publication() {
         assert_eq!(status, 404, "{uri}: refused at once, still listed");
     }
 }
+
+#[actix_web::test]
+async fn the_startup_check_republishes_the_shared_indexes_before_serving() {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+    use shelf_persistence::entity::source as source_row;
+
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    let mut row: source_row::ActiveModel = source_row::Entity::find_by_id(id)
+        .one(repo.connection())
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    row.visibility_checked = Set(false);
+    row.update(repo.connection()).await.unwrap();
+    let publisher = publisher(&repo, true);
+    publisher.publish_all(Utc::now()).await.unwrap();
+    let app = common::app(repo.clone()).await;
+    let packages = || async {
+        let resp =
+            test::call_service(&app, get("/apt/dists/stable/main/binary-amd64/Packages")).await;
+        String::from_utf8(test::read_body(resp).await.to_vec()).unwrap()
+    };
+    assert!(packages().await.contains("Package: gh"));
+
+    let forge = Arc::new(common::FileForge::default());
+    *forge.repos.lock().unwrap() = vec![shelf_forge::RepoSummary {
+        owner: "Cli".into(),
+        repo: "gh".into(),
+        description: None,
+        stars: 0,
+        private: true,
+    }];
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap().id;
+    let forges = shelf_forge::ForgeSet::single(github, "GitHub", forge);
+    let switched =
+        shelf_http::visibility::check_existing_sources_and_publish(&repo, &forges, &publisher)
+            .await
+            .unwrap();
+    assert_eq!(switched, 1);
+    assert!(!packages().await.contains("Package: gh"));
+}
