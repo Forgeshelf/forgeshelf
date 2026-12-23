@@ -812,6 +812,15 @@ async fn a_download_of_another_size_is_refused_before_any_byte() {
     assert_eq!(resp.status(), 502);
     assert_eq!(forge.downloads(), 1);
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    // Not asked again for a while: 503 with Retry-After meanwhile.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 503);
+    assert!(resp.headers().get("retry-after").is_some());
+    assert_eq!(forge.downloads(), 1);
 }
 
 #[actix_web::test]
@@ -1900,6 +1909,31 @@ async fn an_opening_that_drags_is_given_up_after_a_window() {
         "one window, not the deadline"
     );
     settled(&cache).await;
+    // The origin is not asked again for a while.
+    assert!(matches!(
+        cache.serve(&origin(), &asset).await,
+        Err(shelf_http::cache::CacheError::Backoff(_))
+    ));
+    assert_eq!(forge.downloads(), 1);
+}
+
+/// A file the forge does not have is a forge error, not a hostile host:
+/// the next request asks again.
+#[actix_web::test]
+async fn a_forge_error_sets_no_backoff() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let cache = common::test_cache(&repo, forge.clone());
+    let asset = stored(&repo, &digest).await;
+    for downloads in [1, 2] {
+        assert!(matches!(
+            cache.serve(&origin(), &asset).await,
+            Err(shelf_http::cache::CacheError::Forge(_))
+        ));
+        assert_eq!(forge.downloads(), downloads);
+        settled(&cache).await;
+    }
 }
 
 /// A download given up for its pace is not tried again from the same

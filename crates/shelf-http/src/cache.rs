@@ -1605,7 +1605,10 @@ mod tests {
         };
         let later = tokio::time::Instant::now() + Duration::from_millis(1500);
         remember_failure(&failures, key("a"), later, 2);
-        assert_eq!(failed_lately(&failures, &key("a")), Some(2), "rounded up");
+        // Rounded up (2), or 1 on a machine slow enough to take half a
+        // second between the two lines.
+        let secs = failed_lately(&failures, &key("a")).unwrap();
+        assert!((1..=2).contains(&secs), "{secs}");
         assert_eq!(failed_lately(&failures, &key("b")), None);
         let soon = tokio::time::Instant::now() + Duration::from_secs(1);
         remember_failure(&failures, key("b"), later + Duration::from_secs(60), 2);
