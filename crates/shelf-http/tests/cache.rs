@@ -2011,4 +2011,19 @@ async fn one_origin_starts_a_bounded_number_of_downloads() {
     );
     let elsewhere = shelf_forge::SourceOrigin::new(Default::default(), "o", "elsewhere");
     assert!(cache.serve(&elsewhere, &other('c')).await.is_ok());
+    // Refused by its origin, a client's request gives its slot back.
+    assert!(matches!(
+        cache
+            .serve_range_for(&origin(), &other('d'), 0..asset.size, Some("192.0.2.1"))
+            .await,
+        Err(shelf_http::cache::CacheError::Busy)
+    ));
+    assert_eq!(cache.download_clients(), 0);
+    let done = tokio::time::timeout(Duration::from_secs(30), async {
+        while cache.downloads_in_flight() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(done.is_ok(), "the downloads end");
 }
