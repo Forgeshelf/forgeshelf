@@ -619,6 +619,52 @@ async fn deliveries_go_through_the_configured_proxy() {
     let received = proxy.received_requests().await.unwrap();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].url.host_str(), Some("hooks.forgeshelf.invalid"));
+
+    // The proxy's host is reached as the proxy, never as a destination.
+    let port = proxy.address().port();
+    for url in [
+        format!("http://127.0.0.1:{port}/hook"),
+        "http://127.0.0.1:6379/".to_owned(),
+    ] {
+        assert!(notifier.check_destination(&url).await.is_err(), "{url}");
+    }
+}
+
+#[actix_web::test]
+async fn a_proxy_named_on_the_internal_network_is_reached_but_not_allowed() {
+    let proxy = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&proxy)
+        .await;
+    let port = proxy.address().port();
+    let repo = common::repo().await;
+    let notifier = Notifier::with_egress(
+        Arc::new(repo.clone()),
+        None,
+        &Egress {
+            allowed_hosts: vec![],
+            proxy: Some(format!("http://localhost:{port}")),
+        },
+    )
+    .unwrap();
+    assert!(
+        notifier
+            .check_destination(&format!("http://localhost:{port}/"))
+            .await
+            .is_err()
+    );
+    let c = repo
+        .create_channel(input(
+            "c",
+            webhook("http://hooks.forgeshelf.invalid/hook".into()),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(notifier.deliver(&c, &Announcement::sample()).await, Ok(()));
+    assert_eq!(proxy.received_requests().await.unwrap().len(), 1);
 }
 
 #[actix_web::test]

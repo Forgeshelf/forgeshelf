@@ -195,13 +195,11 @@ impl Notifier {
             .transpose()
             .map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?;
         let mut guard = Guard::strict();
-        for host in egress
-            .allowed_hosts
-            .iter()
-            .map(String::as_str)
-            .chain(proxy.as_ref().and_then(|p| p.host_str()))
-        {
+        for host in &egress.allowed_hosts {
             guard = guard.exempting(host);
+        }
+        if let Some(host) = proxy.as_ref().and_then(|p| p.host_str()) {
+            guard = guard.resolving(host);
         }
         let mut builder = guard
             .client()

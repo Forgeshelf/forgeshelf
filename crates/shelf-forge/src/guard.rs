@@ -31,6 +31,8 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Guard {
     origins: Arc<[Origin]>,
     hosts: Arc<[String]>,
+    /// Resolved although internal, but refused as destinations: a proxy's.
+    resolvable: Arc<[String]>,
 }
 
 impl Guard {
@@ -43,7 +45,7 @@ impl Guard {
     pub fn for_forge(base_url: &str) -> Self {
         Self {
             origins: Origin::parse(base_url).into_iter().collect(),
-            hosts: Arc::default(),
+            ..Self::default()
         }
     }
 
@@ -51,7 +53,7 @@ impl Guard {
     pub(crate) fn without_forge(&self) -> Self {
         Self {
             origins: Arc::default(),
-            hosts: self.hosts.clone(),
+            ..self.clone()
         }
     }
 
@@ -62,6 +64,18 @@ impl Guard {
         hosts.push(normalize(host));
         Self {
             hosts: hosts.into(),
+            ..self
+        }
+    }
+
+    /// Lets the client resolve `host`, a proxy's, without allowing it as a
+    /// destination.
+    #[must_use]
+    pub fn resolving(self, host: &str) -> Self {
+        let mut resolvable = self.resolvable.to_vec();
+        resolvable.push(normalize(host));
+        Self {
+            resolvable: resolvable.into(),
             ..self
         }
     }
@@ -181,7 +195,8 @@ struct Resolver {
 impl Resolve for Resolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
-        let exempt = self.guard.resolves_internal(&host);
+        let exempt = self.guard.resolves_internal(&host)
+            || self.guard.resolvable.contains(&normalize(&host));
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
