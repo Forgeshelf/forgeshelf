@@ -257,15 +257,20 @@ fs_state() {
     exit 1
   fi
 }
-fs_marked() {
-  fs_state && [ -e "STATE/$1" ]
-}
-fs_mark() {
-  fs_state create
+fs_no_link() {
   if [ -L "STATE/$1" ]; then
     echo "STATE/$1 is a symbolic link: refusing" >&2
     exit 1
   fi
+}
+fs_marked() {
+  fs_state
+  fs_no_link "$1"
+  [ -e "STATE/$1" ]
+}
+fs_mark() {
+  fs_state create
+  fs_no_link "$1"
   if [ ! -e "STATE/$1" ]; then (set -C; : > "STATE/$1"); fi
 }
 fs_unmark() {
@@ -1401,6 +1406,12 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", state.join("tool.was-enabled")).unwrap();
         run(&dir, "systemctl enable tool.service", &[]);
         run_with(&dir, &prerm, &["remove"], "true", false);
+        // Nor read as one.
+        std::os::unix::fs::symlink("/dev/null", state.join("tool.seen")).unwrap();
+        let _ = std::fs::remove_file(dir.join("enabled"));
+        let postinst = deb_scripts(&recipe()).after_install.unwrap();
+        run_with(&dir, &postinst, &["configure", ""], "true", false);
+        assert!(!dir.join("enabled").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
