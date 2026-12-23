@@ -120,8 +120,10 @@ impl Forge for ForgeSet {
         self.default_forge().search_repositories(query, limit).await
     }
 
-    async fn is_private(&self, repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
-        self.default_forge().is_private(repo).await
+    /// Unknown: a repository reference does not say which forge it is on;
+    /// ask `get(forge_id)` instead.
+    async fn is_private(&self, _repo: &RepoRef) -> Result<Option<bool>, ForgeError> {
+        Ok(None)
     }
 
     /// GitHub's, the default forge: the only one with attestations.

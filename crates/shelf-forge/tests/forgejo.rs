@@ -241,6 +241,8 @@ async fn forge_sets_send_downloads_to_the_source_s_forge() {
             .is_err()
     );
     assert!(set.serves("https://github.com/cli/cli/releases/download/v1/x.deb"));
+    // Which forge a repository is on is not known here: no answer.
+    assert_eq!(set.is_private(&RepoRef::new("a", "b")).await.unwrap(), None);
 }
 
 #[tokio::test]
