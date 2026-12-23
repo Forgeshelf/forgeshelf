@@ -85,8 +85,7 @@ pub enum CacheError {
     Backoff(u64),
     #[error("not enough free space to download {needed} bytes ({available} available)")]
     NoSpace { needed: u64, available: u64 },
-    /// The forge, or the store, took the whole time allowed for the
-    /// download to start it.
+    /// The forge took the whole time allowed to answer and redirect.
     #[error("the download took too long to start")]
     Timeout,
 }
@@ -997,8 +996,15 @@ impl PackageCache {
         };
         tokio::spawn(async move {
             let _forgetting = forgetting;
-            let opened = tokio::time::timeout_at(fill.open_by, async {
-                let download = forge.download(&fill.inflight_key.1, &url).await?;
+            let opened = async {
+                // The forge's answer and its redirects; the store has its
+                // own timeout, and its slowness is not the forge's.
+                let download = tokio::time::timeout_at(
+                    fill.open_by,
+                    forge.download(&fill.inflight_key.1, &url),
+                )
+                .await
+                .map_err(|_| CacheError::Timeout)??;
                 if let Some(length) = download.content_length
                     && length != fill.size
                 {
@@ -1011,9 +1017,8 @@ impl PackageCache {
                     .await
                     .map_err(|_| CacheError::Internal("the store does not answer".into()))??;
                 Ok::<_, CacheError>((download, writer))
-            })
-            .await
-            .unwrap_or(Err(CacheError::Timeout));
+            }
+            .await;
             match opened {
                 Ok((download, writer)) => {
                     progress_tx.send_modify(|p| p.opened = Some(Ok(())));
