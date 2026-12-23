@@ -156,7 +156,7 @@ async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String,
     let url = url.trim();
     // Stored as parsed, so that what is checked, listed and delivered match.
     let Some(parsed) = reqwest::Url::parse(url).ok().filter(|u| {
-        matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && url.len() <= 2048
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.as_str().len() <= 2048
     }) else {
         return Err(ApiError::bad_request(format!(
             "{field} must be an http(s) address"

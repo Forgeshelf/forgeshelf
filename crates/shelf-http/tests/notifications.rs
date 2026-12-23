@@ -93,6 +93,8 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
         json!({"name": "", "target": {"kind": "email", "to": ["a@example.org"]}}),
         json!({"name": "x", "target": {"kind": "webhook", "url": "ftp://x"}}),
         json!({"name": "x", "target": {"kind": "webhook"}}),
+        // 2046 bytes typed, 2066 once percent-encoded.
+        json!({"name": "x", "target": {"kind": "webhook", "url": format!("https://1.1.1.1/{}{}", "a".repeat(2020), "\u{e9}".repeat(5))}}),
         json!({"name": "x", "target": {"kind": "ntfy", "server": "https://ntfy.sh", "topic": "a b"}}),
         json!({"name": "x", "target": {"kind": "ntfy", "server": "https://bot:pw@1.0.0.1", "topic": "a"}}),
         json!({"name": "x", "target": {"kind": "ntfy", "server": "https://1.0.0.1/prefix", "topic": "a"}}),
