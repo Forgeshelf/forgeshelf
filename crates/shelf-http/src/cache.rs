@@ -908,8 +908,7 @@ impl PackageCache {
             }
             other => other?,
         };
-        // Counted from here: a host answering its headers a byte at a time,
-        // redirect after redirect, holds the slot as long as a slow body.
+        // Counted from here, the opening included.
         let deadline = tokio::time::Instant::now()
             + allowed_time(
                 asset.size,
@@ -963,6 +962,9 @@ impl PackageCache {
             slot,
             min_rate: (self.spool.min_bytes, self.spool.window),
             deadline,
+            // A host answering its headers a byte at a time, redirect after
+            // redirect, sends no body to judge a pace on: one window at most.
+            open_by: deadline.min(tokio::time::Instant::now() + self.spool.window),
             cleanups: self.spool.cleanups.clone(),
         };
         let forge = self.forge.clone();
@@ -975,7 +977,7 @@ impl PackageCache {
         };
         tokio::spawn(async move {
             let _forgetting = forgetting;
-            let opened = tokio::time::timeout_at(fill.deadline, async {
+            let opened = tokio::time::timeout_at(fill.open_by, async {
                 let download = forge.download(&fill.inflight_key.1, &url).await?;
                 if let Some(length) = download.content_length
                     && length != fill.size
@@ -1239,6 +1241,8 @@ struct Fill {
     min_rate: (u64, std::time::Duration),
     /// When the download, its opening included, is given up.
     deadline: tokio::time::Instant,
+    /// When an opening that sent no body yet is given up.
+    open_by: tokio::time::Instant,
     cleanups: Arc<Semaphore>,
 }
 

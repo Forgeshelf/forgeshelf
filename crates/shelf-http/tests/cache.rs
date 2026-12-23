@@ -1856,3 +1856,37 @@ async fn a_pace_too_slow_for_the_announced_size_is_given_up_early() {
     drop(cache);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A host dripping its headers sends no body to judge a pace on: the
+/// opening gets one window, not the whole time a download of its
+/// announced size may take.
+#[actix_web::test]
+async fn an_opening_that_drags_is_given_up_after_a_window() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge
+        .open_delay
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Duration::from_secs(30));
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            window: Duration::from_millis(300),
+            max_time: Duration::from_secs(20),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        cache.serve(&origin(), &asset).await,
+        Err(shelf_http::cache::CacheError::Timeout)
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "one window, not the deadline"
+    );
+    settled(&cache).await;
+}
