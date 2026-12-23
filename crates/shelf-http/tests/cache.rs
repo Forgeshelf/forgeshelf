@@ -1829,3 +1829,36 @@ async fn completing_the_blob_gets_its_own_time_past_the_download_s() {
     settled(&cache).await;
     server.abort();
 }
+
+/// A file announced larger than its pace can bring by the download's end
+/// is given up as soon as a window shows it, not at the end: a hostile
+/// host announcing most of the disk holds its reservation one window only.
+#[actix_web::test]
+async fn a_pace_too_slow_for_the_announced_size_is_given_up_early() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    // 1000 bytes every 100 ms: 2000 a window, above the floor.
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let root = spool_root();
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            dir: root.clone(),
+            min_free: 0,
+            min_bytes: 1000,
+            window: Duration::from_millis(200),
+            max_time: Duration::from_secs(2),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let started = std::time::Instant::now();
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<_> = served.body.collect().await;
+    let error = body.last().unwrap().as_ref().unwrap_err();
+    assert!(error.to_string().contains("finish in time"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(1), "before its end");
+    settled(&cache).await;
+    drop(cache);
+    let _ = std::fs::remove_dir_all(root);
+}

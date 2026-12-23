@@ -1184,8 +1184,14 @@ impl Pace {
         self.window.saturating_sub(self.waited)
     }
 
-    /// The forge took `waited` to send `bytes`.
-    fn waited(&mut self, waited: std::time::Duration, bytes: u64) -> Result<(), String> {
+    /// The forge took `waited` to send `bytes`; `remaining` bytes are
+    /// still to come, within `time_left`.
+    fn waited(
+        &mut self,
+        waited: std::time::Duration,
+        bytes: u64,
+        (remaining, time_left): (u64, std::time::Duration),
+    ) -> Result<(), String> {
         self.waited += waited;
         self.bytes += bytes;
         if self.waited < self.window {
@@ -1194,6 +1200,17 @@ impl Pace {
         if self.bytes < self.min_bytes {
             return Err(format!(
                 "too slow: {} bytes in {} s",
+                self.bytes,
+                self.window.as_secs()
+            ));
+        }
+        // An announced size the pace cannot bring in time: given up now,
+        // not after holding its slot and its reserved space to the end.
+        if u128::from(remaining) * self.window.as_nanos()
+            > u128::from(self.bytes) * time_left.as_nanos()
+        {
+            return Err(format!(
+                "too slow to finish in time: {} bytes in {} s, {remaining} bytes left",
                 self.bytes,
                 self.window.as_secs()
             ));
@@ -1251,7 +1268,12 @@ impl Fill {
                     Ok(Some(Ok(chunk))) => chunk.len() as u64,
                     _ => 0,
                 };
-                pace.waited(started.elapsed(), bytes)?;
+                let now = tokio::time::Instant::now();
+                let still = (
+                    self.size.saturating_sub(received + bytes),
+                    self.deadline.saturating_duration_since(now),
+                );
+                pace.waited(now - started, bytes, still)?;
                 let Ok(next) = next else { continue };
                 let Some(chunk) = next else { break };
                 let chunk = chunk.map_err(|e| format!("download: {e}"))?;
@@ -1411,18 +1433,34 @@ mod tests {
         // A fast forge, then a store stalling longer than the window between
         // two chunks: only the waits are counted.
         for _ in 0..10 {
-            pace.waited(Duration::from_millis(10), 500).unwrap();
+            pace.waited(Duration::from_millis(10), 500, ANY).unwrap();
         }
         assert!(pace.left() > Duration::from_secs(59));
-        pace.waited(Duration::from_secs(60), 600).unwrap();
+        pace.waited(Duration::from_secs(60), 600, ANY).unwrap();
         assert_eq!(pace.left(), Duration::from_secs(60), "a new window");
     }
 
     #[test]
     fn a_window_short_of_bytes_is_too_slow() {
         let mut pace = Pace::new((1000, Duration::from_secs(60)));
-        pace.waited(Duration::from_secs(30), 400).unwrap();
-        let err = pace.waited(Duration::from_secs(30), 400).unwrap_err();
+        pace.waited(Duration::from_secs(30), 400, ANY).unwrap();
+        let err = pace.waited(Duration::from_secs(30), 400, ANY).unwrap_err();
         assert!(err.contains("too slow"), "{err}");
+    }
+
+    /// Nothing left, all the time in the world.
+    const ANY: (u64, Duration) = (0, Duration::MAX);
+
+    #[test]
+    fn a_pace_that_cannot_bring_the_rest_in_time_is_given_up() {
+        let minute = Duration::from_secs(60);
+        // 2 MiB a minute, above the 1 MiB floor: 6 MiB more fit in 5
+        // minutes, 20 MiB do not.
+        let mut pace = Pace::new((1 << 20, minute));
+        pace.waited(minute, 2 << 20, (6 << 20, 5 * minute)).unwrap();
+        let err = pace
+            .waited(minute, 2 << 20, (20 << 20, 5 * minute))
+            .unwrap_err();
+        assert!(err.contains("finish in time"), "{err}");
     }
 }
