@@ -926,7 +926,8 @@ impl PackageCache {
             other => other?,
         };
         // Counted from here, the opening included.
-        let deadline = tokio::time::Instant::now()
+        let now = tokio::time::Instant::now();
+        let deadline = now
             + allowed_time(
                 asset.size,
                 self.spool.min_bytes,
@@ -979,6 +980,7 @@ impl PackageCache {
             slot,
             min_rate: (self.spool.min_bytes, self.spool.window),
             deadline,
+            max_end: now + self.spool.max_time,
             // A host answering its headers a byte at a time, redirect after
             // redirect, sends no body to judge a pace on: one window at most.
             open_by: deadline.min(tokio::time::Instant::now() + self.spool.window),
@@ -1013,16 +1015,17 @@ impl PackageCache {
                         expected: fill.size,
                     });
                 }
+                let creating = tokio::time::Instant::now();
                 let writer = tokio::time::timeout(fill.store_timeout, fill.store.writer(&fill.key))
                     .await
                     .map_err(|_| CacheError::Internal("the store does not answer".into()))??;
-                Ok::<_, CacheError>((download, writer))
+                Ok::<_, CacheError>((download, writer, creating.elapsed()))
             }
             .await;
             match opened {
-                Ok((download, writer)) => {
+                Ok((download, writer, own)) => {
                     progress_tx.send_modify(|p| p.opened = Some(Ok(())));
-                    fill.run(download.body, writer, spool, progress_tx, held)
+                    fill.run(download.body, writer, spool, progress_tx, held, own)
                         .await;
                 }
                 Err(e) => {
@@ -1191,6 +1194,20 @@ fn allowed_time(
         .min(max)
 }
 
+/// When a download given up at `deadline` by the forge's time alone ends,
+/// once the time our own writes took (`own`) is added back, at most at
+/// `max_end`; and whether reaching it is the forge's doing (not cut short
+/// by `max_end`).
+fn upstream_end(
+    deadline: tokio::time::Instant,
+    own: std::time::Duration,
+    max_end: tokio::time::Instant,
+) -> (tokio::time::Instant, bool) {
+    let cap = max_end.max(deadline);
+    let end = deadline + own;
+    (end.min(cap), end <= cap)
+}
+
 /// The pace of a download, over the time spent waiting for the forge
 /// only: writing to the spool or the store is not the forge's slowness.
 struct Pace {
@@ -1325,8 +1342,11 @@ struct Fill {
     slot: Slot,
     /// At least this many bytes over each window of this length.
     min_rate: (u64, std::time::Duration),
-    /// When the download, its opening included, is given up.
+    /// When the download, its opening included, is given up, before the
+    /// time our own writes took is added back.
     deadline: tokio::time::Instant,
+    /// The latest the download may end, whoever is slow.
+    max_end: tokio::time::Instant,
     /// When an opening that sent no body yet is given up.
     open_by: tokio::time::Instant,
     cleanups: Arc<Semaphore>,
@@ -1352,6 +1372,8 @@ impl Fill {
         mut spool: tokio::fs::File,
         progress: watch::Sender<Progress>,
         inflight: Arc<Inflight>,
+        // Time our own store took so far: added back to the forge's.
+        mut own: std::time::Duration,
     ) {
         let mut hasher = Sha256::new();
         let mut received: u64 = 0;
@@ -1364,11 +1386,12 @@ impl Fill {
             let mut pace = Pace::new(self.min_rate);
             loop {
                 let started = tokio::time::Instant::now();
-                if started >= self.deadline {
-                    hostile = true;
+                let (end, forge_only) = upstream_end(self.deadline, own, self.max_end);
+                if started >= end {
+                    hostile = forge_only;
                     return Err("took too long".into());
                 }
-                let wait = pace.left().min(self.deadline - started);
+                let wait = pace.left().min(end - started);
                 let next = tokio::time::timeout(wait, upstream.next()).await;
                 let bytes = match &next {
                     Ok(Some(Ok(chunk))) => chunk.len() as u64,
@@ -1377,7 +1400,7 @@ impl Fill {
                 let now = tokio::time::Instant::now();
                 let still = (
                     self.size.saturating_sub(received + bytes),
-                    self.deadline.saturating_duration_since(now),
+                    end.saturating_duration_since(now),
                 );
                 pace.waited(now - started, bytes, still).inspect_err(|_| hostile = true)?;
                 let Ok(next) = next else { continue };
@@ -1391,17 +1414,22 @@ impl Fill {
                 hasher.update(&chunk);
                 // A spool write that never returns must not outlast the
                 // download.
-                tokio::time::timeout_at(self.deadline, async {
+                let writing = tokio::time::Instant::now();
+                tokio::time::timeout_at(end, async {
                     spool.write_all(&chunk).await?;
                     spool.flush().await
                 })
                 .await
                 .map_err(|_| "took too long".to_owned())?
                 .map_err(|e| format!("spool: {e}"))?;
+                own += writing.elapsed();
                 progress.send_modify(|p| p.written = received);
                 self.slot.written(chunk.len() as u64);
                 if let Some(w) = writer.as_mut() {
-                    let failure = match tokio::time::timeout(self.store_timeout, w.write(chunk)).await
+                    let writing = tokio::time::Instant::now();
+                    let written = tokio::time::timeout(self.store_timeout, w.write(chunk)).await;
+                    own += writing.elapsed();
+                    let failure = match written
                     {
                         Ok(Ok(())) => None,
                         Ok(Err(e)) => Some(e.to_string()),
@@ -1520,7 +1548,24 @@ impl Fill {
 mod tests {
     use std::time::Duration;
 
-    use super::{Failures, Pace, allowed_time, failed_lately, remember_failure};
+    use super::{Failures, Pace, allowed_time, failed_lately, remember_failure, upstream_end};
+
+    #[test]
+    fn our_own_slowness_is_added_back_and_never_blamed_on_the_forge() {
+        let now = tokio::time::Instant::now();
+        let deadline = now + Duration::from_secs(60);
+        let max_end = now + Duration::from_secs(600);
+        assert_eq!(
+            upstream_end(deadline, Duration::ZERO, max_end),
+            (deadline, true)
+        );
+        // A store that took 2 minutes gives the forge 2 more.
+        let (end, forge) = upstream_end(deadline, Duration::from_secs(120), max_end);
+        assert_eq!((end, forge), (deadline + Duration::from_secs(120), true));
+        // Past the cap, the end is ours: no backoff for the forge.
+        let (end, forge) = upstream_end(deadline, Duration::from_secs(900), max_end);
+        assert_eq!((end, forge), (max_end, false));
+    }
 
     #[test]
     fn failures_are_remembered_for_a_while_and_bounded() {
