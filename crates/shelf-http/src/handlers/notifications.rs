@@ -93,7 +93,8 @@ pub struct ChannelsView {
     channels: Vec<ChannelView>,
 }
 
-/// A secret field: absent keeps the stored value, `""` removes it.
+/// A secret field: absent keeps the stored value while the destination
+/// stays the same, `""` removes it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum TargetInput {
@@ -164,12 +165,16 @@ async fn validate(
     }
     let target = match body.target {
         TargetInput::Webhook { url, secret } => {
+            let url = http_url(&url, "url")?;
             let old = match existing {
-                Some(NotifyTarget::Webhook { secret, .. }) => secret.clone(),
+                Some(NotifyTarget::Webhook {
+                    url: old_url,
+                    secret,
+                }) if *old_url == url => secret.clone(),
                 _ => None,
             };
             NotifyTarget::Webhook {
-                url: http_url(&url, "url")?,
+                url,
                 secret: merge_secret(secret, old),
             }
         }
@@ -188,14 +193,19 @@ async fn validate(
                     "topic must be 1 to 64 letters, digits, dashes or underscores",
                 ));
             }
+            let server = http_url(&server, "server")?
+                .trim_end_matches('/')
+                .to_owned();
             let old = match existing {
-                Some(NotifyTarget::Ntfy { token, .. }) => token.clone(),
+                Some(NotifyTarget::Ntfy {
+                    server: old_server,
+                    topic: old_topic,
+                    token,
+                }) if *old_server == server && *old_topic == topic => token.clone(),
                 _ => None,
             };
             NotifyTarget::Ntfy {
-                server: http_url(&server, "server")?
-                    .trim_end_matches('/')
-                    .to_owned(),
+                server,
                 topic,
                 token: merge_secret(token, old),
             }

@@ -30,3 +30,30 @@ test('a webhook channel is created, tested and deleted', async ({ page }) => {
   await page.getByTestId('confirm').click();
   await expect(row).toHaveCount(0);
 });
+
+test('a webhook moved to a new address needs its secret again', async ({ page }) => {
+  const name = `signed-${Date.now()}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Notifications' }).click();
+  await page.getByTestId('create-channel').click();
+  const first = page.getByTestId('channel-name').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(name);
+  await page.getByTestId('channel-url').getByRole('textbox').fill('https://ci.example/hook');
+  await page.getByTestId('channel-secret').locator('input').fill('whsec_1');
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
+
+  const row = page.getByTestId(`channel-${name}`);
+  await row.getByTestId('edit-channel').click();
+  await page.getByTestId('channel-url').getByRole('textbox').fill('https://other.example/hook');
+  await expect(page.getByText('The destination changes: type the secret again, or remove it.')).toBeVisible();
+  await expect(page.getByTestId('save-channel')).toBeDisabled();
+  await page.getByTestId('channel-secret').locator('input').fill('whsec_2');
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
+
+  await row.getByTestId('delete-channel').click();
+  await page.getByTestId('confirm').click();
+  await expect(row).toHaveCount(0);
+});

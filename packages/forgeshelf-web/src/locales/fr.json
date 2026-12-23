@@ -495,6 +495,7 @@
     "secret": "Secret (facultatif)",
     "secretHint": "Signe chaque requête par un HMAC-SHA256 de son corps, dans l’en-tête X-Forgeshelf-Signature (sha256=…).",
     "secretKept": "Laissez vide pour garder celui enregistré.",
+    "secretAgain": "La destination change : saisissez à nouveau le secret, ou supprimez-le.",
     "clearSecret": "Supprimer le secret enregistré",
     "server": "Serveur",
     "topic": "Topic",

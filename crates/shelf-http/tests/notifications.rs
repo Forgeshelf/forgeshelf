@@ -62,7 +62,7 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     let uri = format!("/api/v1/notifications/{}", created["id"].as_str().unwrap());
 
     // Absent: kept. Empty: removed.
-    let keep = json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://ci.example/hook2"}});
+    let keep = json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://ci.example/hook"}});
     let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(keep))).await;
     let kept: Value = test::read_body_json(resp).await;
     assert_eq!(kept["target"]["hasSecret"], true);
@@ -363,4 +363,117 @@ async fn announcements_link_to_the_forge_release_page() {
         a.url(),
         "https://codeberg.org/acme/tool/releases/tag/v1.0.0"
     );
+}
+
+#[actix_web::test]
+async fn a_new_destination_does_not_inherit_the_stored_secret() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let put = |uri: &str, target: Value| {
+        req(
+            Method::PUT,
+            uri,
+            &admin,
+            Some(json!({"name": "c", "target": target})),
+        )
+    };
+    let stored = |id: Uuid| {
+        let repo = repo.clone();
+        async move {
+            match repo.find_channel(id).await.unwrap().unwrap().input.target {
+                NotifyTarget::Webhook { secret, .. } => secret,
+                NotifyTarget::Ntfy { token, .. } => token,
+                NotifyTarget::Email { .. } => None,
+            }
+        }
+    };
+
+    let hook: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/notifications",
+                &admin,
+                Some(json!({"name": "c", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": "whsec_1"}})),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let id: Uuid = hook["id"].as_str().unwrap().parse().unwrap();
+    let uri = format!("/api/v1/notifications/{id}");
+    let resp = test::call_service(
+        &app,
+        put(
+            &uri,
+            json!({"kind": "webhook", "url": "https://evil.example/hook"}),
+        ),
+    )
+    .await;
+    let moved: Value = test::read_body_json(resp).await;
+    assert_eq!(moved["target"]["hasSecret"], false);
+    assert_eq!(stored(id).await, None);
+    test::call_service(
+        &app,
+        put(
+            &uri,
+            json!({"kind": "webhook", "url": "https://ci.example/other", "secret": "whsec_2"}),
+        ),
+    )
+    .await;
+    assert_eq!(stored(id).await.as_deref(), Some("whsec_2"));
+
+    let ntfy: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/notifications",
+                &admin,
+                Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.example", "topic": "a", "token": "tk_1"}})),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let id: Uuid = ntfy["id"].as_str().unwrap().parse().unwrap();
+    let uri = format!("/api/v1/notifications/{id}");
+    test::call_service(
+        &app,
+        put(
+            &uri,
+            json!({"kind": "ntfy", "server": "https://ntfy.example/", "topic": "a"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        stored(id).await.as_deref(),
+        Some("tk_1"),
+        "same destination"
+    );
+    test::call_service(
+        &app,
+        put(
+            &uri,
+            json!({"kind": "ntfy", "server": "https://ntfy.example", "topic": "b"}),
+        ),
+    )
+    .await;
+    assert_eq!(stored(id).await, None, "new topic");
+    test::call_service(
+        &app,
+        put(&uri, json!({"kind": "ntfy", "server": "https://ntfy.example", "topic": "b", "token": "tk_2"})),
+    )
+    .await;
+    test::call_service(
+        &app,
+        put(
+            &uri,
+            json!({"kind": "ntfy", "server": "https://evil.example", "topic": "b"}),
+        ),
+    )
+    .await;
+    assert_eq!(stored(id).await, None, "new server");
 }

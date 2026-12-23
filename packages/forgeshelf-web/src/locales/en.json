@@ -495,6 +495,7 @@
     "secret": "Secret (optional)",
     "secretHint": "Signs each request with an HMAC-SHA256 of its body, in the X-Forgeshelf-Signature header (sha256=…).",
     "secretKept": "Leave empty to keep the stored one.",
+    "secretAgain": "The destination changes: type the secret again, or remove it.",
     "clearSecret": "Remove the stored secret",
     "server": "Server",
     "topic": "Topic",

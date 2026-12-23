@@ -249,7 +249,7 @@ Notifications: every new release is announced to the channels that want it:
 - an **ntfy** topic, with an optional access token;
 - **email** through the configured SMTP server.
 
-A channel can be limited to some sources and to stable releases. Maintainers manage channels with `GET`/`POST /api/v1/notifications` and `PUT`/`DELETE /api/v1/notifications/{id}`, or from the Notifications page. `POST /api/v1/notifications/{id}/test` sends an example release. Secrets are never read back: leave them out of an update to keep them, send `""` to remove them. Each delivery is recorded on its channel (last delivery, last error), and each announcement appears on the Tasks page.
+A channel can be limited to some sources and to stable releases. Maintainers manage channels with `GET`/`POST /api/v1/notifications` and `PUT`/`DELETE /api/v1/notifications/{id}`, or from the Notifications page. `POST /api/v1/notifications/{id}/test` sends an example release. Secrets are never read back: leave them out of an update to keep them, send `""` to remove them. A secret is only kept while the destination stays the same: an update that changes the webhook URL, or the ntfy server or topic, drops the stored secret unless it sends one, and the Notifications page asks for it again. Each delivery is recorded on its channel (last delivery, last error), and each announcement appears on the Tasks page.
 
 ## Health and metrics
 

@@ -91,6 +91,20 @@ describe('NotificationsView', () => {
     expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: 'https://ci.example/hook', secret: undefined });
   });
 
+  it('asks for the secret again when the destination changes', async () => {
+    const update = vi.spyOn(client, 'updateNotification').mockResolvedValue(channel('ci'));
+    const wrapper = await mountView([channel('ci')]);
+    await wrapper.get('[data-test="channel-ci"] [data-test="edit-channel"]').trigger('click');
+    await wrapper.get('[data-test="channel-url"] input').setValue('https://other.example/hook');
+    expect(wrapper.text()).toContain('The destination changes: type the secret again, or remove it.');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="channel-secret"] input').setValue('whsec_2');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeUndefined();
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: 'https://other.example/hook', secret: 'whsec_2' });
+  });
+
   it('sends a test and says how it went', async () => {
     vi.spyOn(client, 'testNotification').mockResolvedValue({ ok: false, error: 'HTTP 500' });
     const wrapper = await mountView([channel('ci')]);

@@ -68,6 +68,23 @@ const hasStoredSecret = computed(() => {
   return target.kind === 'webhook' ? target.hasSecret : target.kind === 'ntfy' ? target.hasToken : false;
 });
 
+/** A stored secret is not carried to a new destination: it must be typed again. */
+const destinationChanged = computed(() => {
+  const target = editing.value?.target;
+  const f = form.value;
+  if (!target || target.kind !== f.kind) return false;
+  if (target.kind === 'webhook') return f.url.trim() !== target.url;
+  if (target.kind === 'ntfy') return f.server.trim().replace(/\/+$/, '') !== target.server || f.topic.trim() !== target.topic;
+  return false;
+});
+
+const secretRequired = computed(() => hasStoredSecret.value && destinationChanged.value && !form.value.clearSecret);
+
+function secretHint(fallback: string): string {
+  if (secretRequired.value) return t('notifications.secretAgain');
+  return hasStoredSecret.value ? t('notifications.secretKept') : t(fallback);
+}
+
 function openCreate() {
   editing.value = null;
   form.value = {
@@ -131,6 +148,7 @@ function input(): NotificationChannelInput {
 const valid = computed(() => {
   const f = form.value;
   if (!f.name.trim()) return false;
+  if (secretRequired.value && !f.secret.trim()) return false;
   if (f.kind === 'webhook') return /^https?:\/\//.test(f.url.trim());
   if (f.kind === 'ntfy') return /^https?:\/\//.test(f.server.trim()) && /^[A-Za-z0-9_-]{1,64}$/.test(f.topic.trim());
   return f.to.trim().length > 0;
@@ -296,7 +314,8 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
               type="password"
               autocomplete="new-password"
               :label="t('notifications.secret')"
-              :hint="hasStoredSecret ? t('notifications.secretKept') : t('notifications.secretHint')"
+              :hint="secretHint('notifications.secretHint')"
+              :error="secretRequired && !form.secret.trim()"
               persistent-hint
               :disabled="form.clearSecret"
               data-test="channel-secret"
@@ -312,7 +331,8 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
               type="password"
               autocomplete="new-password"
               :label="t('notifications.token')"
-              :hint="hasStoredSecret ? t('notifications.secretKept') : t('notifications.tokenHint')"
+              :hint="secretHint('notifications.tokenHint')"
+              :error="secretRequired && !form.secret.trim()"
               persistent-hint
               :disabled="form.clearSecret"
               data-test="channel-token"
