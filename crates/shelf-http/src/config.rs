@@ -530,10 +530,16 @@ impl Config {
             }
         };
 
-        let metrics_token = resolve_file(&lookup, "FORGESHELF_METRICS_TOKEN")?
+        let metrics_token = lookup("FORGESHELF_METRICS_TOKEN")
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
             .map(Secret);
+        // An empty file would leave /metrics open without a word.
+        if metrics_token.is_none()
+            && lookup("FORGESHELF_METRICS_TOKEN_FILE").is_some_and(|f| !f.trim().is_empty())
+        {
+            return Err("FORGESHELF_METRICS_TOKEN_FILE names an empty file".to_owned());
+        }
 
         let source_shelves = lookup("FORGESHELF_SOURCE_SHELVES").is_none_or(|raw| {
             !matches!(
@@ -1172,6 +1178,17 @@ mod tests {
             Some(super::Secret("m3trics-s3cret".into()))
         );
         assert!(!format!("{c:?}").contains("m3trics-s3cret"));
+
+        let empty = secret_file("\n");
+        let err = config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN_FILE", &empty)]).unwrap_err();
+        assert!(err.contains("empty file"), "{err}");
+        let full = secret_file("m3trics\n");
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN_FILE", &full)])
+                .unwrap()
+                .metrics_token,
+            Some(super::Secret("m3trics".into()))
+        );
     }
 
     #[test]
