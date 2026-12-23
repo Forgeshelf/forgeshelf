@@ -1396,7 +1396,7 @@ async fn requests_wait_a_little_for_a_slot_and_clients_share_them() {
 
     // One download per client: the client's next one waits for it,
     // another client starts at once.
-    let cache = common::test_cache(&repo, forge.clone()).with_spool(config(4, 1));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()).with_spool(config(4, 1)));
     let range = 0..asset.size;
     let _a = cache
         .serve_range_for(&origin(), &other('f'), range.clone(), Some("192.0.2.1"))
@@ -1408,12 +1408,18 @@ async fn requests_wait_a_little_for_a_slot_and_clients_share_them() {
             .await
             .is_ok()
     );
-    assert!(
-        cache
-            .serve_range_for(&origin(), &other('7'), range.clone(), Some("192.0.2.1"))
-            .await
-            .is_ok()
-    );
+    let next = {
+        let (cache, asset, range) = (cache.clone(), other('7'), range.clone());
+        tokio::spawn(async move {
+            cache
+                .serve_range_for(&origin(), &asset, range, Some("192.0.2.1"))
+                .await
+                .is_ok()
+        })
+    };
+    waiters(&cache, 1).await;
+    assert!(next.await.unwrap(), "served once the first download ended");
+    assert_eq!(cache.download_waiters(), 0);
 
     // Past the wait: refused.
     let cache = common::test_cache(&repo, forge.clone()).with_spool(SpoolConfig {
@@ -1432,6 +1438,17 @@ async fn requests_wait_a_little_for_a_slot_and_clients_share_them() {
     ));
     drop(cache);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Waits until `count` requests wait for their client's download slot.
+async fn waiters(cache: &shelf_http::cache::PackageCache, count: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cache.download_waiters() != count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the request waits for its slot");
 }
 
 #[actix_web::test]
@@ -1698,14 +1715,13 @@ async fn a_request_dropped_while_waiting_for_its_slot_leaves_no_client_behind() 
                 .await;
         })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    // Pending, without a download of its own: it waits for the slot.
-    assert!(!waiting.is_finished());
+    waiters(&cache, 1).await;
     assert_eq!(forge.downloads(), 1, "waiting behind the first download");
     assert_eq!(cache.download_clients(), 1);
     // The second client gives up while it waits.
     waiting.abort();
     let _ = waiting.await;
+    assert_eq!(cache.download_waiters(), 0);
     drop(running);
     let done = tokio::time::timeout(Duration::from_secs(30), async {
         while cache.downloads_in_flight() > 0 {

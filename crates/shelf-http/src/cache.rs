@@ -152,6 +152,8 @@ struct Spool {
     window: std::time::Duration,
     max_time: std::time::Duration,
     clients: Clients,
+    /// Requests waiting for a slot of their client.
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
     dir: Mutex<Option<(PathBuf, std::fs::File)>>,
     slots: Arc<Semaphore>,
     /// Bytes the downloads in flight have still to write.
@@ -173,6 +175,7 @@ impl Spool {
             window: config.window,
             max_time: config.max_time,
             clients: Arc::default(),
+            waiting: Arc::default(),
             dir: Mutex::default(),
             slots: Arc::new(Semaphore::new(config.max_downloads.max(1))),
             reserved: Arc::default(),
@@ -236,6 +239,7 @@ impl Spool {
         let deadline = tokio::time::Instant::now() + self.slot_wait;
         let client = match client {
             Some(c) => {
+                let _waiting = Waiting::new(&self.waiting);
                 Some(ClientSlot::take(&self.clients, c, self.max_per_client, deadline).await?)
             }
             None => None,
@@ -300,6 +304,22 @@ pub fn client_key(address: &str) -> String {
         },
         Ok(ip) => ip.to_string(),
         Err(_) => address.to_owned(),
+    }
+}
+
+/// Counts a request while it waits, however it stops waiting.
+struct Waiting(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Waiting {
+    fn new(count: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -725,6 +745,11 @@ impl PackageCache {
     /// Client addresses with downloads running or waiting for a slot.
     pub fn download_clients(&self) -> usize {
         lock(&self.spool.clients).len()
+    }
+
+    /// Requests waiting for a download slot of their client.
+    pub fn download_waiters(&self) -> usize {
+        self.spool.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Removals of partial blobs waiting on the store.
