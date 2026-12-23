@@ -1335,7 +1335,14 @@ async fn slow_clients_finish_from_the_store_and_free_the_spool() {
     }
     assert_eq!(spool_files(&root), 1, "held by the slow client");
     got.extend(body.next().await.unwrap().unwrap());
-    assert_eq!(spool_files(&root), 0, "the rest comes from the store");
+    // Removed off the workers, a moment later.
+    let freed = tokio::time::timeout(Duration::from_secs(10), async {
+        while spool_files(&root) > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(freed.is_ok(), "the rest comes from the store");
     while let Some(chunk) = body.next().await {
         got.extend(chunk.unwrap());
     }
