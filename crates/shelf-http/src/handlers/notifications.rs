@@ -155,8 +155,9 @@ async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String,
     match notifier.check_destination(url).await {
         Ok(()) => {}
         Err(DestinationError::Busy) => {
-            return Err(ApiError::Unavailable(
+            return Err(ApiError::Busy(
                 "too many addresses being checked: try again in a moment".into(),
+                5,
             ));
         }
         Err(DestinationError::Internal(_)) => {

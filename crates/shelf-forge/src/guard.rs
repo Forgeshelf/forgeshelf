@@ -124,8 +124,18 @@ impl Guard {
 
     /// Refuses `url` when its host is, or only resolves to, internal
     /// addresses. A name that does not resolve passes: the client's
-    /// resolver checks it again when it is used.
+    /// resolver checks it again when it is used. Busy (`RateLimited`) when
+    /// too many lookups are under way.
     pub async fn check_resolved(&self, url: &str) -> Result<(), ForgeError> {
+        self.resolved(url, false).await
+    }
+
+    /// As `check_resolved`, waiting up to 5 s for a lookup slot.
+    pub async fn check_resolved_waiting(&self, url: &str) -> Result<(), ForgeError> {
+        self.resolved(url, true).await
+    }
+
+    async fn resolved(&self, url: &str, wait: bool) -> Result<(), ForgeError> {
         self.check(url)?;
         let Some((parsed, host)) = Url::parse(url)
             .ok()
@@ -136,8 +146,13 @@ impl Guard {
         if self.is_exempt(&parsed) || host.parse::<IpAddr>().is_ok() {
             return Ok(());
         }
-        let Ok(permit) = LOOKUPS.try_acquire() else {
-            return Err(busy());
+        let permit = if wait {
+            match tokio::time::timeout(RESOLVE_TIMEOUT, LOOKUPS.acquire()).await {
+                Ok(Ok(permit)) => permit,
+                _ => return Err(busy()),
+            }
+        } else {
+            LOOKUPS.try_acquire().map_err(|_| busy())?
         };
         let lookup = tokio::spawn(async move {
             let addrs = tokio::net::lookup_host((host.as_str(), 0))

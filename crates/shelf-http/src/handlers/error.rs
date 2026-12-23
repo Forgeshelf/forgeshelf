@@ -167,4 +167,17 @@ mod tests {
         assert_eq!(status, 400);
         assert_eq!(body, r#"{"error":"name must not be empty"}"#);
     }
+
+    #[actix_web::test]
+    async fn busy_answers_503_with_a_retry_delay() {
+        let response = ApiError::Busy("try again".into(), 5).error_response();
+        assert_eq!(response.status().as_u16(), 503);
+        assert_eq!(
+            response
+                .headers()
+                .get(actix_web::http::header::RETRY_AFTER)
+                .unwrap(),
+            "5"
+        );
+    }
 }

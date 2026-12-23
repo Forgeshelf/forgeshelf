@@ -191,6 +191,8 @@ pub struct Notifier {
     repo: Arc<dyn NotificationRepository>,
     http: reqwest::Client,
     guard: Guard,
+    /// Through a proxy, which resolves destinations itself.
+    proxied: bool,
     email: Option<Arc<dyn EmailSender>>,
 }
 
@@ -234,6 +236,7 @@ impl Notifier {
             repo,
             http,
             guard,
+            proxied: egress.proxy.is_some(),
             email,
         })
     }
@@ -254,14 +257,14 @@ impl Notifier {
         url: &str,
         req: reqwest::RequestBuilder,
     ) -> Result<(), String> {
-        let mut checked = self.check_destination(url).await;
-        for _ in 0..10 {
-            if checked != Err(DestinationError::Busy) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            checked = self.check_destination(url).await;
-        }
+        // Without a proxy, the client's resolver refuses internal addresses:
+        // only literal ones need a check. Through one, the destination is
+        // looked up first, failing closed when lookups are saturated.
+        let checked = if self.proxied {
+            self.guard.check_resolved_waiting(url).await
+        } else {
+            self.guard.check(url)
+        };
         if let Err(e) = checked {
             log::warn!("notification channel {}: {e}", channel.id);
             return Err(UNREACHABLE.to_owned());
