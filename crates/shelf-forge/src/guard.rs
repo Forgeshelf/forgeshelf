@@ -202,10 +202,15 @@ fn busy() -> ForgeError {
 }
 
 fn normalize(host: &str) -> String {
-    host.trim_start_matches('[')
+    let host = host
+        .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => host,
+    }
 }
 
 struct Resolver {
@@ -352,6 +357,17 @@ mod tests {
         assert!(err.to_string().contains("off its own address"), "{err}");
         let any_port = Guard::strict().exempting("git.lan");
         assert!(any_port.check("http://git.lan:6379/x").is_ok());
+    }
+
+    #[test]
+    fn exemptions_match_hosts_whatever_their_spelling() {
+        let guard = Guard::strict()
+            .exempting("Hooks.LAN.")
+            .exempting("[FD00:0:0::0001]");
+        assert!(guard.is_exempt(&Url::parse("http://hooks.lan:6379/").unwrap()));
+        assert!(!guard.is_exempt(&Url::parse("http://ci.hooks.lan/").unwrap()));
+        assert!(guard.check("http://[fd00::1]:9000/x").is_ok());
+        assert!(guard.check("http://[fd00::2]/x").is_err());
     }
 
     #[tokio::test]
