@@ -29,6 +29,8 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Up-front lookups run on blocking threads, which a timeout does not
 /// free: a name that never answers must not tie them all up.
 static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// Those of `check_resolved_waiting`, apart: saves cannot starve deliveries.
+static WAITING_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// What is exempt from the check: the forge's origin, and whole hosts.
 #[derive(Debug, Clone, Default)]
@@ -130,7 +132,7 @@ impl Guard {
         self.resolved(url, false).await
     }
 
-    /// As `check_resolved`, waiting up to 5 s for a lookup slot.
+    /// As `check_resolved`, waiting up to 5 s for a lookup slot of its own.
     pub async fn check_resolved_waiting(&self, url: &str) -> Result<(), ForgeError> {
         self.resolved(url, true).await
     }
@@ -147,7 +149,7 @@ impl Guard {
             return Ok(());
         }
         let permit = if wait {
-            match tokio::time::timeout(RESOLVE_TIMEOUT, LOOKUPS.acquire()).await {
+            match tokio::time::timeout(RESOLVE_TIMEOUT, WAITING_LOOKUPS.acquire()).await {
                 Ok(Ok(permit)) => permit,
                 _ => return Err(busy()),
             }
@@ -404,8 +406,18 @@ mod tests {
         assert!(guard.check("http://[fd00::2]/x").is_err());
     }
 
+    /// Tests taking lookup slots run one at a time.
+    static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn free(slots: &tokio::sync::Semaphore, count: usize) {
+        while slots.available_permits() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn names_resolving_to_internal_addresses_are_refused_up_front() {
+        let _slots = SLOTS.lock().await;
         let strict = Guard::strict();
         assert!(
             strict
@@ -422,13 +434,16 @@ mod tests {
                 .is_ok()
         );
 
-        while LOOKUPS.available_permits() < 4 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        free(&LOOKUPS, 4).await;
         let held: Vec<_> = (0..4).map(|_| LOOKUPS.try_acquire().unwrap()).collect();
         assert!(matches!(
             strict.check_resolved("http://localhost/").await,
             Err(ForgeError::RateLimited { .. })
+        ));
+        // Deliveries have slots of their own.
+        assert!(matches!(
+            strict.check_resolved_waiting("http://localhost/").await,
+            Err(ForgeError::Network(_))
         ));
         drop(held);
     }
