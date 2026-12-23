@@ -243,12 +243,8 @@ const STATE_DIR: &str = "/var/lib/forgeshelf-packages";
 /// which its account writes.
 const LEGACY_STATE_DIR: &str = "/var/lib/forgeshelf";
 
-/// The functions handling markers as root. The state directory is used
-/// only as a directory of root's that no one else may write, so nothing
-/// in it can be swapped for a link; a marker found to be a link is
-/// refused, and one made with `set -C`. `fs_migrate` moves the markers an older package left in
-/// the server's directory only when they and that directory are root's
-/// alone; `fs_forget` removes them. Their content is never read.
+/// Shell functions for the markers, used only in a directory of root's
+/// alone; markers left by older packages are trusted only from root.
 const STATE_FUNCTIONS: &str = r#"fs_root_only() {
   [ ! -L "$1" ] && [ -d "$1" ] && [ "$(stat -c %u "$1")" = 0 ] && [ $((0$(stat -c %a "$1") & 022)) -eq 0 ]
 }
@@ -1494,6 +1490,41 @@ mod tests {
             assert_eq!(dir.join("state/tool.was-enabled").exists(), trusted);
             run(&dir, &postinst, &["configure", "1.0-1"]);
             assert_eq!(enabled(), trusted, "{mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_format_moves_only_roots_markers() {
+        let dir = fresh("fs-scripts-formats");
+        let legacy = dir.join("legacy");
+        std::fs::create_dir(&legacy).unwrap();
+        let mut alpine = alpine_recipe(Restart::OnFailure, false);
+        alpine.directories.clear();
+        let alpine = apk_scripts(&alpine);
+        let arch = arch_install(&recipe()).unwrap();
+        for (script, args) in [
+            (rpm_scripts(&recipe()).before_install.unwrap(), vec!["2"]),
+            (arch.clone() + "pre_install 1.0-1\n", vec![]),
+            (arch + "pre_upgrade 1.1-1 1.0-1\n", vec![]),
+            (alpine.pre_install.unwrap(), vec![]),
+            (alpine.pre_upgrade.unwrap(), vec![]),
+        ] {
+            for (mode, trusted) in [(0o775, false), (0o755, true)] {
+                let _ = std::fs::remove_dir_all(dir.join("state"));
+                set_mode(&legacy, mode);
+                std::fs::write(legacy.join("tool.seen"), "").unwrap();
+                std::fs::write(legacy.join("tool.was-enabled"), "").unwrap();
+                run(&dir, &script, &args);
+                assert!(!legacy.join("tool.seen").exists(), "{script}");
+                assert!(!legacy.join("tool.was-enabled").exists(), "{script}");
+                assert_eq!(
+                    dir.join("state/tool.seen").exists(),
+                    trusted,
+                    "{script} {mode:o}"
+                );
+                assert_eq!(dir.join("state/tool.was-enabled").exists(), trusted);
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

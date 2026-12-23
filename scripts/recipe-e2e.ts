@@ -95,12 +95,13 @@ const CHECKS = `
   systemd-analyze verify /usr/lib/systemd/system/${PACKAGE}.service
 `;
 
-/** A link where packages up to 0.5.1 kept their markers, which the
- * server's account could write. */
+/** Where packages up to 0.5.1 kept their markers, owned by the server's
+ * account as on a host running it: a link and a marker planted there. */
 const PLANT = `
-  mkdir -p /var/lib/forgeshelf
+  install -d -o 999 -g 999 -m 0750 /var/lib/forgeshelf
   echo keep > /etc/fs-victim
   ln -s /etc/fs-victim /var/lib/forgeshelf/${PACKAGE}.seen
+  : > /var/lib/forgeshelf/${PACKAGE}.was-enabled
 `;
 
 /** Once installed: the marker in a directory of root's, the link removed,
@@ -110,6 +111,8 @@ const MARKERS = `
   test -f /var/lib/forgeshelf-packages/${PACKAGE}.seen
   test ! -L /var/lib/forgeshelf-packages/${PACKAGE}.seen
   test ! -L /var/lib/forgeshelf/${PACKAGE}.seen
+  test ! -e /var/lib/forgeshelf/${PACKAGE}.was-enabled
+  test ! -e /var/lib/forgeshelf-packages/${PACKAGE}.was-enabled
   test "$(cat /etc/fs-victim)" = keep
 `;
 
