@@ -28,6 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/Forgeshelf/forgeshelf/main/deploy/.
 ## 2. Fill in `.env`
 
 ```bash
+COMPOSE_FILE="compose.sqlite.yml"                      # or compose.postgres.yml
 FORGESHELF_VERSION="v0.1.0"                            # or latest
 FORGESHELF_PUBLIC_URL="https://packages.example.org"   # the address clients use
 JWT_SECRET="$(openssl rand -base64 48)"                # write the value, not the command
@@ -37,20 +38,20 @@ FORGESHELF_GITHUB_TOKEN="github_pat_…"                 # optional
 POSTGRES_PASSWORD="…"                                  # compose.postgres.yml only
 ```
 
-`FORGESHELF_PUBLIC_URL` matters for F-Droid: its clients download from the address the index announces. Every setting is described in [configuration.md](configuration.md).
+`COMPOSE_FILE` names the compose files every `docker compose` command loads, so the commands below need no `-f`: an explicit `-f` would ignore it, and any override added later. `FORGESHELF_PUBLIC_URL` matters for F-Droid: its clients download from the address the index announces. With `https://`, it also marks the session cookie `Secure`, which the server cannot tell from the plain HTTP the web container speaks. Every setting is described in [configuration.md](configuration.md).
 
 ## 3. Start
 
 ```bash
-docker compose -f compose.sqlite.yml up -d
-docker compose -f compose.sqlite.yml logs -f http   # "Forgeshelf … listening"
+docker compose up -d
+docker compose logs -f http   # "Forgeshelf … listening"
 ```
 
-The web interface answers on `WEB_HTTP_PORT` (8081 by default) in plain HTTP.
+The web interface answers in plain HTTP on `WEB_HTTP_PORT` (8081 by default), on the host's loopback only (`WEB_BIND`, `127.0.0.1` by default): your TLS proxy, on the same host, is the way in.
 
 ## 4. Put TLS in front
 
-The reverse proxy forwards everything to the web container. With Caddy:
+The reverse proxy forwards everything to the web container. It must hand over the client address it sees in `X-Forwarded-For`, replacing any value the client sent, as Caddy does by default (without `trusted_proxies`); the web container drops `Forwarded` itself:
 
 ```caddyfile
 packages.example.org {
@@ -64,13 +65,41 @@ With nginx, keep the defaults that matter: `proxy_buffering` is turned off by th
 location / {
     proxy_pass http://127.0.0.1:8081;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 1h;
 }
 ```
 
-The server trusts the `X-Forwarded-For` header it receives from Caddy (`FORGESHELF_TRUSTED_PROXY=1` in the compose files), to throttle sign-in attempts per client. Keep the web container reachable only through your proxy.
+Sign-in attempts are throttled per client address, which must survive both proxies. Your proxy replaces `X-Forwarded-For` with the client address (Caddy and the nginx example above do; nginx's `$proxy_add_x_forwarded_for` would append to what the client sent, and let a client on a private address put a forged address in front of its own). The web container believes that header only from `WEB_TRUSTED_PROXIES` (CIDR ranges, space-separated; `private_ranges` by default, which covers a proxy on the host or in a container): it takes the right-most address that is not one of them, drops `Forwarded` and `X-Real-IP`, and passes the server that address alone, which the server trusts (`FORGESHELF_TRUSTED_PROXY=1` in the compose files). Keep the server reachable only through the web container, and the web container only through your proxy, which is why its port is published on the loopback. A client reaching the web container directly from a private address (the LAN, another container, or IPv6 or rootless port forwarding, which hide the real source) could otherwise choose the address it is throttled under; Docker's published ports bypass host firewalls such as ufw.
+
+If your proxy runs on another host, set `WEB_BIND` to the address it connects to, and `WEB_TRUSTED_PROXIES` to the proxy's exact address (`192.0.2.10/32`), so that nobody else's `X-Forwarded-For` is believed.
+
+If your proxy runs in a container of its own, it cannot reach the host's loopback, nor `172.17.0.1` or `host.docker.internal` on `WEB_HTTP_PORT` any more: attach it to the compose network and proxy to `web:$WEB_HTTP_PORT` (8081 by default), or set `WEB_BIND` to an address it reaches. That network is named after the compose project, `forgeshelf_internal` by default (`docker network ls` shows it); declare it `external: true` in the proxy's compose file. Either way, set `WEB_TRUSTED_PROXIES` to that container's address rather than leaving all private ranges.
+
+Connections to the published port from the host itself reach the web container from the Docker bridge gateway, a private address, whether Docker's userland proxy is on or off; a TLS proxy on the host arrives from that same address. On a host shared with users you do not trust, they could therefore choose the address they are throttled under, and no `WEB_TRUSTED_PROXIES` value tells them apart from your proxy. There, run the TLS proxy on the compose network and publish no port for the web container, with a `compose.override.yml` next to the compose file:
+
+```yaml
+services:
+  web:
+    ports: !reset []
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: "172.30.0.0/24"
+          ip_range: "172.30.0.0/25"
+```
+
+Add it to `COMPOSE_FILE` in `.env` (`compose.sqlite.yml:compose.override.yml`, or with `compose.postgres.yml`), so that every `docker compose` command, upgrades included, loads it. A command with an explicit `-f` loads neither `COMPOSE_FILE` nor the override, and publishes the port again. Check that nothing is published: `docker compose port web 8081` (or your `WEB_HTTP_PORT`) must fail, and `docker compose ps` must show no `127.0.0.1:…->` or `0.0.0.0:…->` mapping for `web`; the bare `<port>/tcp` entries it lists are only exposed on the network. `!reset` needs Docker Compose 2.24.4 or later.
+
+With podman-compose, which rejects `!reset`, use one edited copy of the compose file instead of the override: remove the `ports:` of `web`, add the `ipam` block above to the `internal` network, and name the copy alone in `COMPOSE_FILE`. Check that your podman-compose reads `COMPOSE_FILE` from `.env` (older versions do not); otherwise pass the copy with `-f` every time.
+
+The fixed subnet lets the proxy's own compose file pin its address on that network outside the range Docker hands out (`ipv4_address: "172.30.0.200"`), so that no container of the stack can take it, and `WEB_TRUSTED_PROXIES` name it alone (`172.30.0.200/32`). Changing the subnet of an existing network means recreating it: stop the proxy, since a container still attached keeps the network alive; run `docker compose down` and `docker compose up -d`; then recreate the proxy (`docker compose up -d --force-recreate` in its own project), as a container merely started again still points to the old network. Keep its `ipv4_address` and `WEB_TRUSTED_PROXIES` inside the new subnet.
+
+Behind a CDN or another proxy, restore the client address in your proxy first (nginx `real_ip_header` and `set_real_ip_from`, which set `$remote_addr`), otherwise all clients share the CDN's addresses. This also applies when your proxy talks to the server directly (`FORGESHELF_TRUSTED_PROXY` with the packages).
+
+When clients themselves come from private addresses (an internal deployment), narrow `WEB_TRUSTED_PROXIES` to your proxy's address as the web container sees it: otherwise the web container takes those client addresses for proxies too, skips them, and all such clients share your proxy's throttling bucket. A proxy on the host shows up as the Docker network gateway; that is safe only while the port is published on the loopback (`WEB_BIND=127.0.0.1`): published on a LAN address, LAN clients arrive from the gateway too and could forge `X-Forwarded-For`. A proxy on the compose network shows up under its own address.
 
 ## 5. First steps
 
@@ -97,8 +126,8 @@ The signing keys matter most. Clients pin them: the apt and rpm OpenPGP key, and
 
 ```bash
 sed -i 's/^FORGESHELF_VERSION=.*/FORGESHELF_VERSION="v0.2.0"/' .env
-docker compose -f compose.sqlite.yml pull
-docker compose -f compose.sqlite.yml up -d
+docker compose pull
+docker compose up -d
 ```
 
 Database migrations run at startup. Back up first.

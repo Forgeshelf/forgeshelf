@@ -45,7 +45,8 @@ services:
       FORGESHELF_PUBLIC_URL: "${FORGESHELF_PUBLIC_URL:-}"
       FORGESHELF_CACHE_MAX_SIZE: "${FORGESHELF_CACHE_MAX_SIZE:-}"
       FORGESHELF_CACHE_MAX_IDLE_DAYS: "${FORGESHELF_CACHE_MAX_IDLE_DAYS:-}"
-      # Only Caddy reaches this service: trust its X-Forwarded-For.
+      # Only Caddy reaches this service: trust the client address it puts
+      # in X-Forwarded-For.
       FORGESHELF_TRUSTED_PROXY: "1"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
@@ -66,10 +67,14 @@ services:
         condition: "service_healthy"
     environment:
       WEB_HTTP_PORT: "${WEB_HTTP_PORT:-8081}"
+      # Peers whose X-Forwarded-For is believed: your TLS proxy.
+      TRUSTED_PROXIES: "${WEB_TRUSTED_PROXIES:-private_ranges}"
       API_HOST: "http"
       API_PORT: "8080"
     ports:
-      - "${WEB_HTTP_PORT:-8081}:${WEB_HTTP_PORT:-8081}"
+      # Loopback only: the TLS proxy runs on this host. Set WEB_BIND (and
+      # WEB_TRUSTED_PROXIES) when it runs elsewhere.
+      - "${WEB_BIND:-127.0.0.1}:${WEB_HTTP_PORT:-8081}:${WEB_HTTP_PORT:-8081}"
     networks:
       - "internal"
 

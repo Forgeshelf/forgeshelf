@@ -31,6 +31,9 @@ pub struct AuthSettings {
     /// Take the client address from the reverse proxy's headers (login
     /// throttling).
     pub trust_proxy: bool,
+    /// `FORGESHELF_PUBLIC_URL` is `https://`: cookies are `Secure` whatever
+    /// scheme the proxy in front reports.
+    pub public_https: bool,
     /// Only administrators sign in with a password (`FORGESHELF_LOCAL_LOGIN`).
     pub local_login_admins_only: bool,
     /// Session lifetime of accounts linked to an identity provider.
@@ -47,6 +50,7 @@ impl AuthSettings {
             decoding: DecodingKey::from_secret(bytes).map_err(|e| format!("JWT_SECRET: {e}"))?,
             ttl: Duration::hours(ttl_hours),
             trust_proxy: false,
+            public_https: false,
             local_login_admins_only: false,
             external_ttl: Duration::hours(8),
             external_token_max_days: 90,

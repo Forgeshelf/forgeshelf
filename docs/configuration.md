@@ -18,14 +18,14 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
 | `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
-| `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from `X-Forwarded-For`/`Forwarded` (login throttling); only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
+| `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from the right-most `X-Forwarded-For` entry, the one set by the proxy in front, which should replace any value the client sent (login throttling); `Forwarded` and `X-Real-IP` are ignored. Only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
 | `FORGESHELF_STORAGE` | `fs` | Where package files are cached: `fs` (a directory) or `s3` (an S3-compatible bucket) |
 | `FORGESHELF_STORAGE_PATH` | `data/cache` | Cache directory with `fs` (`/app/data/cache` in the image) |
 | `FORGESHELF_S3_BUCKET`, `_REGION`, `_ENDPOINT`, `_PREFIX` | *(prefix `forgeshelf`)* | Bucket with `s3`; the endpoint is for MinIO, Garage, SeaweedFS…. Add a lifecycle rule aborting incomplete multipart uploads (`AbortIncompleteMultipartUpload`, after a day): an upload cut short whose abort the store did not answer is otherwise kept, and billed, for ever |
 | `FORGESHELF_S3_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | *(unset)* | Credentials with `s3`; without them, the usual AWS environment and files apply |
 | `FORGESHELF_CACHE_MAX_SIZE` | *(unlimited)* | Cache size limit (`50G`, `512M`…, powers of 1024): the least recently used files go first |
 | `FORGESHELF_CACHE_MAX_IDLE_DAYS` | *(unlimited)* | Files not requested for this many days go |
-| `FORGESHELF_PUBLIC_URL` | *(unset)* | Address clients reach the server at (`https://packages.example.org`); F-Droid indexes announce their repository address from it, and stay relative without it |
+| `FORGESHELF_PUBLIC_URL` | *(unset)* | Address clients reach the server at (`https://packages.example.org`); F-Droid indexes announce their repository address from it, and stay relative without it. With `https://`, session cookies are `Secure` even though the proxies in front speak plain HTTP; signing in over plain `http://` (directly on the web container's port) then fails |
 | `FORGESHELF_SMTP_URL`, `FORGESHELF_SMTP_FROM` | *(unset)* | Email notifications: `smtp://user:pass@host:587` (STARTTLS), `smtps://…:465` or `smtp://relay:25`, and the sender (`Forgeshelf <bot@example.org>`); both or neither |
 | `FORGESHELF_SIGSTORE_TUF` | on | Refresh the Sigstore trust root of the keyless upstream checks (attestations, keyless cosign) with TUF, at startup and daily, from `tuf-repo-cdn.sigstore.dev`; `0` keeps the root embedded in the build, for air-gapped instances (see [Upstream checks](reference.md#built-packages)) |
 | `FORGESHELF_SIGSTORE_TUF_CACHE` | `sigstore-tuf` in the parent of `FORGESHELF_STORAGE_PATH` | TUF cache directory: verified again and used when the TUF repository cannot be reached. The default is the storage path's parent directory joined with `sigstore-tuf`: `data/sigstore-tuf` (relative to the working directory) for the default `data/cache`, `/app/data/sigstore-tuf` in the image, `/var/lib/forgeshelf/sigstore-tuf` for `/var/lib/forgeshelf/cache`. A storage path of one relative component (`cache`) or `/` gives `sigstore-tuf` in the working directory, and one at the root (`/cache`) gives `/sigstore-tuf`: set this variable then, and with `s3`, which has no cache unless it is set |
@@ -41,7 +41,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_GITHUB_LOGIN_REQUIRED_GROUP` | *(unset)* | Only members of this organization (`acme`) or team (`acme/ops`) may sign in |
 | `FORGESHELF_GITHUB_LOGIN_URL`, `_API_URL` | `https://github.com`, `https://api.github.com` | For GitHub Enterprise Server |
 | `FORGESHELF_LDAP_URL`, `_BIND_DN`, `_BIND_PASSWORD`, `_USER_BASE` | *(unset)* | Sign-in against an LDAP directory, all four or none: `ldaps://host:636`, or `ldap://host:389` with StartTLS; a service account that searches users under the base. Directory accounts use the password form; a local account with the same name goes first |
-| `FORGESHELF_LDAP_USER_FILTER` | `(&(objectClass=person)(uid={username}))` | How users are found; `{username}` is escaped |
+| `FORGESHELF_LDAP_USER_FILTER` | `(&(objectClass=person)(uid={username}))` | How users are found; `{username}` is escaped. Match only attributes users cannot change themselves (`uid`, `sAMAccountName`, not a self-service `mail` or `cn`): a name matching another entry would count its failures there |
 | `FORGESHELF_LDAP_SUBJECT_ATTRIBUTE`, `_USERNAME_ATTRIBUTE`, `_NAME_ATTRIBUTE`, `_EMAIL_ATTRIBUTE`, `_GROUP_ATTRIBUTE` | `entryUUID`, `uid`, `cn`, `mail`, `memberOf` | Attributes read; the subject must never change (`objectGUID` with Active Directory; binary values are kept in hexadecimal) |
 | `FORGESHELF_LDAP_NAME` | `LDAP` | Name of the directory on the sign-in page |
 | `FORGESHELF_LDAP_AUTO_CREATE`, `_REQUIRED_GROUP` | off, *(unset)* | Create an account at first sign-in; only members of this group (its `cn` or full DN). A daily check disables accounts gone from the directory or out of the group |
@@ -52,6 +52,16 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read and API tokens created by such accounts must expire within this many days |
 | `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
+
+## Web container
+
+The compose files read these for the web container (Caddy), see [install.md](install.md#4-put-tls-in-front):
+
+| Variable | Default | Description |
+|---|---|---|
+| `WEB_HTTP_PORT` | `8081` | Port of the web interface, in plain HTTP |
+| `WEB_BIND` | `127.0.0.1` | Host address the port is published on; the loopback for a TLS proxy on the same host. A proxy in another container cannot reach it: attach that container to the compose network and proxy to `web:$WEB_HTTP_PORT`, or set this to an address it reaches. On a host shared with untrusted users, publish no port at all (`ports: !reset []` in a `compose.override.yml` added to `COMPOSE_FILE` in `.env`, never with `-f`) and run the proxy on the compose network, see [install.md](install.md#4-put-tls-in-front) |
+| `WEB_TRUSTED_PROXIES` | `private_ranges` | CIDR ranges, space-separated, whose `X-Forwarded-For` is believed: your TLS proxy. The client address is the right-most entry outside them |
 
 ## Secrets
 

@@ -15,33 +15,91 @@ use crate::handlers::oidc::{Policy, account, apply_rules};
 use crate::handlers::tokens::reload;
 use crate::ldap::{CheckReport, LdapAuth, PROVIDER};
 use crate::rbac::Rbac;
+use crate::throttle::LoginThrottle;
 
 /// Signs `username` in through the directory. None: unknown, wrong
 /// password, not in the required group, or no account may be created.
+/// The entry found is throttled too, whatever name reached it.
 pub async fn sign_in(
     ldap: &LdapAuth,
     repo: &SeaOrmRepository,
     rbac: &Rbac,
+    throttle: &LoginThrottle,
+    address: &str,
     username: &str,
     password: &str,
 ) -> Result<Option<User>, ApiError> {
-    let identity = match ldap.authenticate(username, password).await {
+    let unavailable = |e: crate::ldap::LdapError| {
+        log::error!("{e}");
+        ApiError::Unavailable("the directory cannot be reached".into())
+    };
+    if username.is_empty() || password.is_empty() {
+        return Ok(None);
+    }
+    let Some(candidate) = ldap.find_user(username).await.map_err(unavailable)? else {
+        return Ok(None);
+    };
+    let subject = candidate.identity.subject.clone();
+    if let Err(wait) = throttle.check_directory(&subject, username, address) {
+        return Err(ApiError::TooManyRequests(
+            "too many failed sign-in attempts, retry later".into(),
+            wait.as_secs(),
+        ));
+    }
+    let identity = match ldap.bind(candidate, password).await {
         Ok(Some(identity)) => identity,
         Ok(None) => return Ok(None),
         Err(e) => {
-            log::error!("{e}");
-            return Err(ApiError::Unavailable(
-                "the directory cannot be reached".into(),
-            ));
+            throttle.release_directory(&subject, address);
+            return Err(unavailable(e));
         }
     };
+    let accepted = accept(ldap, repo, rbac, &identity).await;
+    match outcome(&accepted, |user| !user.is_disabled()) {
+        Outcome::Success => throttle.record_directory_success(&subject, address),
+        Outcome::Failure => {}
+        Outcome::Release => throttle.release_directory(&subject, address),
+    }
+    accepted
+}
+
+/// What a bound sign-in leaves on its directory entry's counters.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// Clears the entry's failures from the address, and vouches for it.
+    Success,
+    /// Stays counted.
+    Failure,
+    /// Taken back: the attempt was not about credentials.
+    Release,
+}
+
+/// Only an account that may sign in is a success; one turned away (out of
+/// the required group, not creatable, disabled) stays a failure.
+fn outcome<T>(accepted: &Result<Option<T>, ApiError>, enabled: impl Fn(&T) -> bool) -> Outcome {
+    match accepted {
+        Ok(Some(user)) if enabled(user) => Outcome::Success,
+        Ok(_) => Outcome::Failure,
+        Err(_) => Outcome::Release,
+    }
+}
+
+/// The account of a directory identity whose password was accepted, with
+/// its group rules applied. None: not in the required group, or no account
+/// may be created.
+async fn accept(
+    ldap: &LdapAuth,
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+    identity: &crate::oidc::ProviderIdentity,
+) -> Result<Option<User>, ApiError> {
     let config = ldap.config();
     let policy = Policy {
         provider: PROVIDER,
         auto_create: config.auto_create,
         required_group: config.required_group.as_deref(),
     };
-    let Some(user) = account(repo, &policy, &identity).await? else {
+    let Some(user) = account(repo, &policy, identity).await? else {
         return Ok(None);
     };
     apply_rules(repo, rbac, &user, &identity.groups)
@@ -133,4 +191,20 @@ pub fn spawn_daily_check(ldap: web::Data<LdapAuth>, repo: SeaOrmRepository, rbac
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Outcome, outcome};
+    use crate::handlers::error::ApiError;
+
+    #[test]
+    fn only_an_enabled_account_clears_the_entry() {
+        let enabled = |e: &bool| *e;
+        assert_eq!(outcome(&Ok(Some(true)), enabled), Outcome::Success);
+        assert_eq!(outcome(&Ok(Some(false)), enabled), Outcome::Failure);
+        assert_eq!(outcome(&Ok(None), enabled), Outcome::Failure);
+        let error: Result<Option<bool>, ApiError> = Err(ApiError::Internal("db".into()));
+        assert_eq!(outcome(&error, enabled), Outcome::Release);
+    }
 }

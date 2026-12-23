@@ -1,8 +1,9 @@
 name: "forgeshelf"
 
 # Forgeshelf with SQLite: one backend container and the web front (Caddy).
-# Copy this file and .env.example next to each other, fill .env, then:
-#   docker compose -f compose.sqlite.yml up -d
+# Copy this file and .env.example next to each other, fill .env (its
+# COMPOSE_FILE names this file), then, without -f:
+#   docker compose up -d
 # Required: JWT_SECRET, FORGESHELF_PUBLIC_URL. First run:
 # FORGESHELF_ADMIN_PASSWORD.
 
@@ -50,7 +51,8 @@ services:
       FORGESHELF_LOCAL_LOGIN: "${FORGESHELF_LOCAL_LOGIN:-}"
       FORGESHELF_EXTERNAL_SESSION_HOURS: "${FORGESHELF_EXTERNAL_SESSION_HOURS:-}"
       FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS: "${FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS:-}"
-      # Only Caddy reaches this service: trust its X-Forwarded-For.
+      # Only Caddy reaches this service: trust the client address it puts
+      # in X-Forwarded-For.
       FORGESHELF_TRUSTED_PROXY: "1"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
@@ -65,10 +67,14 @@ services:
       - "http"
     environment:
       WEB_HTTP_PORT: "${WEB_HTTP_PORT:-8081}"
+      # Peers whose X-Forwarded-For is believed: your TLS proxy.
+      TRUSTED_PROXIES: "${WEB_TRUSTED_PROXIES:-private_ranges}"
       API_HOST: "http"
       API_PORT: "8080"
     ports:
-      - "${WEB_HTTP_PORT:-8081}:${WEB_HTTP_PORT:-8081}"
+      # Loopback only: the TLS proxy runs on this host. Set WEB_BIND (and
+      # WEB_TRUSTED_PROXIES) when it runs elsewhere.
+      - "${WEB_BIND:-127.0.0.1}:${WEB_HTTP_PORT:-8081}:${WEB_HTTP_PORT:-8081}"
     networks:
       - "internal"
 

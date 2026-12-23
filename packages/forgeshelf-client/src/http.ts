@@ -414,6 +414,11 @@ export class ForgeshelfClient {
     return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/identity`, { method: 'DELETE' });
   }
 
+  /** Forgets the failed sign-ins on the account, from every address. */
+  unlockUser(id: string): Promise<void> {
+    return this.request<void>(`/api/v1/users/${encodeURIComponent(id)}/unlock`, { method: 'POST' });
+  }
+
   /** Replaces the grants given by hand; those from provider rules stay. */
   setUserGrants(id: string, grants: Grant[]): Promise<ManagedUser> {
     return this.request<ManagedUser>(`/api/v1/users/${encodeURIComponent(id)}/grants`, {

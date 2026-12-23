@@ -212,8 +212,8 @@ pub struct Config {
     /// protects the key stored in the database.
     pub signing_key_passphrase: Option<Secret>,
     /// `FORGESHELF_TRUSTED_PROXY`: the server is only reachable through a
-    /// reverse proxy, whose `X-Forwarded-For`/`Forwarded` headers give the
-    /// client address (login throttling). Off by default: those headers are
+    /// reverse proxy, which puts the client address last in
+    /// `X-Forwarded-For` (login throttling). Off by default: the header is
     /// forgeable when clients reach the server directly.
     pub trusted_proxy: bool,
     /// Binary cache storage: `FORGESHELF_STORAGE` = `fs` (default, directory

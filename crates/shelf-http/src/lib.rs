@@ -202,6 +202,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("", web::post().to(handlers::users::create))
                         .route("/{id}", web::put().to(handlers::users::update))
                         .route("/{id}/grants", web::put().to(handlers::users::set_grants))
+                        .route("/{id}/unlock", web::post().to(handlers::users::unlock))
                         .route(
                             "/{id}/identity",
                             web::put().to(handlers::users::link_identity),

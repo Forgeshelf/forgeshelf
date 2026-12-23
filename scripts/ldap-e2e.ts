@@ -1,8 +1,9 @@
 // End-to-end check of LDAP sign-in against a real directory: lldap in a
 // podman container. Its administrator (in group lldap_admin) and a user
 // bob created here sign in through Forgeshelf's password form; group
-// rules give the administrator role; bob, removed from the directory, is
-// disabled by the account check.
+// rules give the administrator role; carol, found by uid or email, is
+// throttled per directory entry whatever name she types, until unlocked;
+// bob, removed from the directory, is disabled by the account check.
 //
 // Needs podman. Run with `task test:ldap`.
 
@@ -21,6 +22,7 @@ const CONTAINER = 'forgeshelf-ldap-e2e-lldap';
 const BASE_DN = 'dc=example,dc=org';
 const LDAP_ADMIN_PASSWORD = 'ldap-e2e-admin-password';
 const BOB_PASSWORD = 'ldap-e2e-bob-password';
+const CAROL_PASSWORD = 'ldap-e2e-carol-password';
 const ROOT_PASSWORD = 'ldap-e2e-root-password';
 
 function log(message: string) {
@@ -93,6 +95,9 @@ const backend = spawn(['cargo', 'run', '-q', '-p', 'shelf-http'], {
     FORGESHELF_LDAP_BIND_DN: `uid=admin,ou=people,${BASE_DN}`,
     FORGESHELF_LDAP_BIND_PASSWORD: LDAP_ADMIN_PASSWORD,
     FORGESHELF_LDAP_USER_BASE: `ou=people,${BASE_DN}`,
+    // Test only: lldap users cannot change their mail here; never match a
+    // self-service attribute in production (see configuration.md).
+    FORGESHELF_LDAP_USER_FILTER: '(&(objectClass=person)(|(uid={username})(mail={username})))',
     FORGESHELF_LDAP_NAME: 'Example LDAP',
     FORGESHELF_LDAP_AUTO_CREATE: '1',
     RUST_LOG: process.env.RUST_LOG ?? 'info',
@@ -129,6 +134,14 @@ try {
     '--admin-username', 'admin', '--admin-password', LDAP_ADMIN_PASSWORD, '--username', 'bob', '--password', BOB_PASSWORD,
   ]);
 
+  await lldap('mutation($u: CreateUserInput!) { createUser(user: $u) { id } }', {
+    u: { id: 'carol', email: 'carol@example.org', displayName: 'Carol' },
+  });
+  await run([
+    'podman', 'exec', CONTAINER, '/app/lldap_set_password', '--base-url', 'http://localhost:17170',
+    '--admin-username', 'admin', '--admin-password', LDAP_ADMIN_PASSWORD, '--username', 'carol', '--password', CAROL_PASSWORD,
+  ]);
+
   log('starting Forgeshelf');
   for (let i = 0; ; i++) {
     try {
@@ -161,11 +174,31 @@ try {
   check((await signIn('bob', '')).status === 401, 'empty password accepted');
   check((await signIn('nobody', 'whatever')).status === 401, 'unknown user accepted');
 
+  log('carol: failures under her uid lock her entry, also under her email, until unlocked');
+  const carol = await signIn('carol', CAROL_PASSWORD);
+  check(carol.status === 200, `carol sign-in: ${carol.status} ${carol.body}`);
+  for (let i = 0; i < 5; i++) {
+    const attempt = await signIn('carol', 'wrong password');
+    check(attempt.status === 401, `carol wrong password ${i}: ${attempt.status}`);
+  }
+  // The email has no failures of its own, and the entry never accepted it,
+  // so an unlock does not know it: only the entry refuses it, and its
+  // refusals must cost the address, not the email.
+  for (let i = 0; i < 6; i++) {
+    const attempt = await signIn('carol@example.org', i === 0 ? CAROL_PASSWORD : 'wrong password');
+    check(attempt.status === 429, `entry not throttled under the email (${i}): ${attempt.status}`);
+  }
+  const users: any[] = await api(root.cookie, 'GET', '/api/v1/users');
+  const carolId = users.find((u) => u.username === 'carol').id;
+  await api(root.cookie, 'POST', `/api/v1/users/${carolId}/unlock`);
+  check((await signIn('carol@example.org', CAROL_PASSWORD)).status === 200, 'email still locked after unlock');
+  check((await signIn('carol', CAROL_PASSWORD)).status === 200, 'uid still locked after unlock');
+
   log('bob leaves the directory: the check disables him');
   await lldap('mutation { deleteUser(userId: "bob") { ok } }');
   const report = await api(root.cookie, 'POST', '/api/v1/auth/ldap/check');
   console.log(JSON.stringify(report));
-  check(report.checked === 2 && report.disabled.length === 1 && report.disabled[0] === 'bob', 'check report');
+  check(report.checked === 3 && report.disabled.length === 1 && report.disabled[0] === 'bob', 'check report');
   const me = await fetch(`${API}/api/v1/auth/me`, { headers: { Cookie: bob.cookie } });
   check(me.status === 401, `bob's session still works: ${me.status}`);
 

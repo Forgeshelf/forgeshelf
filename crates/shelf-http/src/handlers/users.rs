@@ -401,3 +401,31 @@ pub async fn unlink_identity(
     let grants = repo.list_grants_with_origin().await?;
     Ok(web::Json(view(user, &grants)))
 }
+
+/// `POST /api/v1/users/{id}/unlock`: forgets the failed sign-ins on the
+/// account, for an owner kept out by someone else's attempts (204).
+pub async fn unlock(
+    auth: AuthUser,
+    rbac: web::Data<Rbac>,
+    repo: web::Data<SeaOrmRepository>,
+    throttle: web::Data<crate::throttle::LoginThrottle>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    require_admin(&auth, &rbac).await?;
+    let user = repo
+        .find_user(id.into_inner())
+        .await?
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    let directory = user
+        .external
+        .as_ref()
+        .filter(|e| e.provider == crate::ldap::PROVIDER)
+        .map(|e| e.subject.as_str());
+    throttle.unlock(&user.username, directory);
+    log::info!(
+        "failed sign-ins of user {} cleared by {}",
+        user.username,
+        auth.actor()
+    );
+    Ok(HttpResponse::NoContent().finish())
+}

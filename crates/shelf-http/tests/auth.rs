@@ -14,6 +14,14 @@ fn login(username: &str, password: &str) -> actix_http::Request {
         .to_request()
 }
 
+fn login_from(username: &str, password: &str, address: &str) -> actix_http::Request {
+    test::TestRequest::post()
+        .uri("/api/v1/auth/login")
+        .peer_addr(format!("{address}:40000").parse().unwrap())
+        .set_json(json!({ "username": username, "password": password }))
+        .to_request()
+}
+
 /// The session cookie set by a login response.
 fn session_cookie(resp: &actix_web::dev::ServiceResponse) -> actix_web::cookie::Cookie<'static> {
     resp.response()
@@ -46,7 +54,7 @@ async fn login_sets_an_http_only_session_cookie_that_opens_me() {
         Some(actix_web::cookie::SameSite::Strict)
     );
     assert_eq!(cookie.path(), Some("/api"));
-    // Plain HTTP here: not Secure (it is behind HTTPS).
+    // Plain HTTP and no https public URL: not Secure.
     assert_ne!(cookie.secure(), Some(true));
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["user"]["username"], "alice");
@@ -166,7 +174,7 @@ async fn repeated_failures_lock_the_account_for_a_while() {
     let repo = common::repo().await;
     common::create_user(&repo, "alice", Role::User).await;
     let app = common::app(repo).await;
-    for _ in 0..shelf_http::throttle::PER_ACCOUNT {
+    for _ in 0..shelf_http::throttle::PER_ACCOUNT_ADDRESS {
         let resp = test::call_service(&app, login("alice", "wrong password")).await;
         assert_eq!(resp.status(), 401);
     }
@@ -182,6 +190,210 @@ async fn repeated_failures_lock_the_account_for_a_while() {
         .parse()
         .unwrap();
     assert!(retry > 0 && retry <= 15 * 60, "{retry}");
+}
+
+#[actix_web::test]
+async fn failures_from_other_addresses_do_not_lock_the_owner_out() {
+    use shelf_http::throttle::{PER_ACCOUNT_ADDRESS, PER_ACCOUNT_MAX};
+    let repo = common::repo().await;
+    common::create_user(&repo, "admin", Role::Admin).await;
+    let app = common::app(repo).await;
+    let status = async |req| test::call_service(&app, req).await.status();
+
+    for _ in 0..PER_ACCOUNT_ADDRESS {
+        assert_eq!(
+            status(login_from("admin", "wrong", "198.51.100.1")).await,
+            401
+        );
+    }
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "198.51.100.1")).await,
+        429
+    );
+    // The owner, elsewhere, signs in with the right password.
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "203.0.113.1")).await,
+        200
+    );
+
+    for i in PER_ACCOUNT_ADDRESS..PER_ACCOUNT_MAX {
+        let address = format!("198.51.{}.{}", 101 + i / 250, i % 250);
+        assert_eq!(status(login_from("admin", "wrong", &address)).await, 401);
+    }
+    // Past the maximum, a new address is refused even the right password...
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "203.0.113.2")).await,
+        429
+    );
+    // ...but not the address the owner signed in from.
+    assert_eq!(
+        status(login_from("admin", common::PASSWORD, "203.0.113.1")).await,
+        200
+    );
+}
+
+#[actix_web::test]
+async fn an_https_public_url_makes_the_session_cookie_secure_over_plain_http() {
+    use actix_web::web;
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::Admin).await;
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap();
+    settings.public_https = true;
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(
+                shelf_http::throttle::LoginThrottle::default(),
+            ))
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    // The proxy in front says plain HTTP.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/login")
+            .insert_header(("X-Forwarded-Proto", "http"))
+            .set_json(json!({ "username": "alice", "password": common::PASSWORD }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(session_cookie(&resp).secure(), Some(true));
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/logout")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(session_cookie(&resp).secure(), Some(true));
+}
+
+#[actix_web::test]
+async fn overlong_user_names_are_refused_without_being_counted() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+    let long = "a".repeat(257);
+    for _ in 0..=shelf_http::throttle::PER_ADDRESS {
+        let resp = test::call_service(&app, login(&long, "wrong")).await;
+        assert_eq!(resp.status(), 401);
+        let body: Value = test::read_body_json(resp).await;
+        assert_eq!(body["error"], "invalid username or password");
+    }
+    assert_eq!(
+        test::call_service(&app, login("alice", common::PASSWORD))
+            .await
+            .status(),
+        200
+    );
+}
+
+#[actix_web::test]
+async fn an_administrator_unlocks_an_account_kept_out_by_others() {
+    use shelf_http::throttle::PER_ACCOUNT_MAX;
+    let repo = common::repo().await;
+    let root = common::token(&common::create_user(&repo, "root", Role::Admin).await);
+    let alice = common::create_user(&repo, "alice", Role::User).await;
+    let bob = common::token(&common::create_user(&repo, "bob", Role::User).await);
+    let app = common::app(repo).await;
+    let status = async |req| test::call_service(&app, req).await.status();
+    for i in 0..PER_ACCOUNT_MAX {
+        let address = format!("198.51.100.{i}");
+        assert_eq!(status(login_from("alice", "wrong", &address)).await, 401);
+    }
+    assert_eq!(
+        status(login_from("alice", common::PASSWORD, "203.0.113.1")).await,
+        429
+    );
+    let unlock = |token: &str| {
+        test::TestRequest::post()
+            .uri(&format!("/api/v1/users/{}/unlock", alice.id))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request()
+    };
+    assert_eq!(status(unlock(&bob)).await, 403);
+    assert_eq!(status(unlock(&root)).await, 204);
+    assert_eq!(
+        status(login_from("alice", common::PASSWORD, "203.0.113.1")).await,
+        200
+    );
+}
+
+#[actix_web::test]
+async fn unlocking_clears_the_directory_entry_and_needs_the_csrf_header() {
+    use actix_web::web;
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::ExternalIdentity;
+    use shelf_http::throttle::{LoginThrottle, PER_ACCOUNT_MAX};
+    let repo = common::repo().await;
+    common::create_user(&repo, "root", Role::Admin).await;
+    let carol = common::create_user(&repo, "carol", Role::User).await;
+    repo.link_external_identity(
+        carol.id,
+        Some(ExternalIdentity {
+            provider: "ldap".into(),
+            subject: "s-1".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let throttle = web::Data::new(LoginThrottle::default());
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(
+                shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap(),
+            ))
+            .app_data(throttle.clone())
+            .app_data(web::Data::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            ))
+            .configure(shelf_http::configure),
+    )
+    .await;
+    for i in 0..PER_ACCOUNT_MAX {
+        assert!(
+            throttle
+                .check_directory("s-1", "carol", &format!("198.51.100.{i}"))
+                .is_ok()
+        );
+    }
+    assert!(
+        throttle
+            .check_directory("s-1", "carol", "203.0.113.1")
+            .is_err()
+    );
+
+    let cookie = session_cookie(&test::call_service(&app, login("root", common::PASSWORD)).await);
+    let unlock = |id: uuid::Uuid, csrf: bool| {
+        let mut req = test::TestRequest::post()
+            .uri(&format!("/api/v1/users/{id}/unlock"))
+            .cookie(cookie.clone());
+        if csrf {
+            req = req.insert_header(("X-Forgeshelf-Csrf", "1"));
+        }
+        req.to_request()
+    };
+    let status = async |req| test::call_service(&app, req).await.status();
+    assert_eq!(status(unlock(carol.id, false)).await, 403);
+    assert!(
+        throttle
+            .check_directory("s-1", "carol", "203.0.113.1")
+            .is_err()
+    );
+    assert_eq!(status(unlock(uuid::Uuid::now_v7(), true)).await, 404);
+    assert_eq!(status(unlock(carol.id, true)).await, 204);
+    assert!(
+        throttle
+            .check_directory("s-1", "carol", "203.0.113.1")
+            .is_ok()
+    );
 }
 
 #[actix_web::test]
@@ -440,13 +652,16 @@ async fn local_accounts_go_first_and_an_unreachable_directory_says_so() {
             .status(),
         401
     );
-    // Unknown here: the directory decides, and it is down.
-    assert_eq!(
-        test::call_service(&app, login("bob", "secret"))
-            .await
-            .status(),
-        503
-    );
+    // Unknown here: the directory decides, and it is down. That is no
+    // failed attempt: retrying is never throttled for it.
+    for _ in 0..=shelf_http::throttle::PER_ACCOUNT_ADDRESS {
+        assert_eq!(
+            test::call_service(&app, login("bob", "secret"))
+                .await
+                .status(),
+            503
+        );
+    }
     // An empty password never reaches it.
     assert_eq!(
         test::call_service(&app, login("bob", "")).await.status(),

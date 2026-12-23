@@ -384,7 +384,11 @@
     "linked": "“{name}” linked to {provider}.",
     "unlinked": "“{name}” unlinked.",
     "linkedTo": "Linked to {provider}: {subject}",
-    "noPasswordUnlink": "Set a password before unlinking: nobody could sign in otherwise."
+    "noPasswordUnlink": "Set a password before unlinking: nobody could sign in otherwise.",
+    "signIn": "Sign-in",
+    "unlockHint": "Failed sign-ins from others can keep the owner out for up to 15 minutes. Clearing them lets every address try again.",
+    "unlock": "Clear failed sign-ins",
+    "unlocked": "Failed sign-ins of “{name}” cleared."
   },
   "groupRules": {
     "title": "Group rules",

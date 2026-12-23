@@ -118,6 +118,7 @@ async function saveAccount() {
 
 const identity = ref({ provider: 'oidc' as RuleProvider, subject: '' });
 const linking = ref(false);
+const unlocking = ref(false);
 
 function providerName(provider: string): string {
   return t(`groupRules.providers.${provider}`);
@@ -152,6 +153,20 @@ async function unlinkIdentity() {
     accountError.value = errorMessage(e, t);
   } finally {
     linking.value = false;
+  }
+}
+
+async function unlockUser() {
+  if (!editing.value) return;
+  unlocking.value = true;
+  accountError.value = null;
+  try {
+    await client.unlockUser(editing.value.id);
+    notify(t('users.unlocked', { name: editing.value.username }));
+  } catch (e) {
+    accountError.value = errorMessage(e, t);
+  } finally {
+    unlocking.value = false;
   }
 }
 
@@ -429,6 +444,12 @@ function grantLabel(g: Grant): string {
                 {{ t('users.link') }}
               </v-btn>
             </div>
+            <v-divider class="my-4" />
+            <div class="text-subtitle-2 mb-1">{{ t('users.signIn') }}</div>
+            <p class="text-body-2 text-medium-emphasis mb-3">{{ t('users.unlockHint') }}</p>
+            <v-btn variant="tonal" :loading="unlocking" data-test="unlock-user" @click="unlockUser">
+              {{ t('users.unlock') }}
+            </v-btn>
           </template>
         </v-card-text>
         <v-card-actions>

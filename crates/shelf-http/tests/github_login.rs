@@ -268,3 +268,31 @@ async fn github_sign_ins_are_refused_when_they_should_be() {
     );
     assert!(repo.list_users().await.unwrap().is_empty());
 }
+
+#[actix_web::test]
+async fn the_state_cookie_is_secure_behind_an_https_public_url() {
+    let server = github().await;
+    let repo = common::repo().await;
+    let app = app_with!(repo, config(&server, true, None));
+    let (_, cookie) = start(&app, &server).await;
+    assert_ne!(cookie.secure(), Some(true));
+
+    let mut settings = shelf_http::auth::AuthSettings::new(common::JWT_SECRET, 1).unwrap();
+    settings.public_https = true;
+    let login = web::Data::new(
+        GithubLogin::new(config(&server, true, None), "https://pkg.example").unwrap(),
+    );
+    let app = test::init_service(
+        actix_web::App::new()
+            .app_data(web::Data::new(repo.clone()))
+            .app_data(web::Data::new(settings))
+            .app_data(web::Data::from(Arc::new(
+                shelf_http::rbac::Rbac::bootstrap(&repo).await.unwrap(),
+            )))
+            .app_data(login)
+            .configure(shelf_http::configure),
+    )
+    .await;
+    let (_, cookie) = start(&app, &server).await;
+    assert_eq!(cookie.secure(), Some(true));
+}

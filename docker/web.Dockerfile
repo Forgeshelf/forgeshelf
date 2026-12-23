@@ -38,6 +38,7 @@ COPY --chown=forgeshelf:forgeshelf docker/Caddyfile /etc/caddy/Caddyfile
 ENV WEB_HTTP_PORT=8081 \
     API_HOST=http \
     API_PORT=8080 \
+    TRUSTED_PROXIES=private_ranges \
     XDG_DATA_HOME=/var/lib/caddy \
     XDG_CONFIG_HOME=/config
 EXPOSE 8081

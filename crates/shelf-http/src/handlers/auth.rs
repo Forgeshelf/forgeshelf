@@ -92,20 +92,26 @@ pub struct LoginResponse {
     user: UserView,
 }
 
+/// Cookies are `Secure` when the public URL is `https://`, or the request
+/// came over HTTPS: the proxies in front may well speak plain HTTP.
+pub(crate) fn secure_cookies(req: &HttpRequest) -> bool {
+    req.app_data::<web::Data<AuthSettings>>()
+        .is_some_and(|s| s.public_https)
+        || req.connection_info().scheme() == "https"
+}
+
 /// The session cookie: httpOnly, same-site only, scoped to the API, and
-/// `Secure` when the request came over HTTPS (directly or through the
-/// trusted proxy).
+/// `Secure` (`secure_cookies`).
 pub(crate) fn session_cookie(
     req: &HttpRequest,
     value: String,
     max_age: chrono::Duration,
 ) -> Cookie<'static> {
-    let secure = req.connection_info().scheme() == "https";
     Cookie::build(SESSION_COOKIE, value)
         .path("/api")
         .http_only(true)
         .same_site(SameSite::Strict)
-        .secure(secure)
+        .secure(secure_cookies(req))
         .max_age(actix_web::cookie::time::Duration::seconds(
             max_age.num_seconds(),
         ))
@@ -113,21 +119,46 @@ pub(crate) fn session_cookie(
 }
 
 const BAD_CREDENTIALS: &str = "invalid username or password";
+/// Longer names match no account, and are not worth keeping in the
+/// throttle's memory.
+const MAX_USERNAME_BYTES: usize = 256;
 
-/// The client address: the peer, or the address a trusted reverse proxy
-/// reports (`FORGESHELF_TRUSTED_PROXY`).
+/// The client address: the peer, or with `FORGESHELF_TRUSTED_PROXY` the
+/// right-most `X-Forwarded-For` entry, the one the proxy in front added.
+/// Entries further left, and `Forwarded`/`X-Real-IP`, come from the client
+/// unchecked: they are ignored. An IPv6 client stands for its /64 network,
+/// which it usually has all to itself.
 pub(crate) fn client_address(req: &HttpRequest, trust_proxy: bool) -> String {
-    let info = req.connection_info();
-    let address = if trust_proxy {
-        info.realip_remote_addr()
-    } else {
-        info.peer_addr()
-    };
-    address.unwrap_or("unknown").to_owned()
+    let ip = trust_proxy
+        .then(|| last_forwarded_for(req.headers()))
+        .flatten()
+        .or_else(|| req.peer_addr().map(|a| a.ip()));
+    match ip.map(|ip| ip.to_canonical()) {
+        Some(std::net::IpAddr::V6(v6)) => {
+            let network = std::net::Ipv6Addr::from(u128::from(v6) & !(u128::from(u64::MAX)));
+            format!("{network}/64")
+        }
+        Some(ip) => ip.to_string(),
+        None => "unknown".to_owned(),
+    }
 }
 
-/// `POST /api/v1/auth/login`: throttled per account and per client address
-/// (`429` with `Retry-After` past the limit).
+fn last_forwarded_for(headers: &actix_web::http::header::HeaderMap) -> Option<std::net::IpAddr> {
+    let last = headers
+        .get_all("x-forwarded-for")
+        .last()?
+        .to_str()
+        .ok()?
+        .rsplit(',')
+        .next()?
+        .trim();
+    last.parse()
+        .ok()
+        .or_else(|| last.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()))
+}
+
+/// `POST /api/v1/auth/login`: throttled per client address, and per account
+/// and address (`429` with `Retry-After` past the limit, see `throttle`).
 pub async fn login(
     req: HttpRequest,
     repo: web::Data<SeaOrmRepository>,
@@ -138,38 +169,94 @@ pub async fn login(
     body: web::Json<LoginRequest>,
 ) -> Result<HttpResponse, ApiError> {
     let LoginRequest { username, password } = body.into_inner();
+    if username.len() > MAX_USERNAME_BYTES {
+        return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+    }
     let address = client_address(&req, settings.trust_proxy);
+    // Counts as a failure until it succeeds: concurrent attempts cannot all
+    // slip under the limit while their passwords are being checked.
     if let Err(wait) = throttle.check(&username, &address) {
         return Err(ApiError::TooManyRequests(
             "too many failed sign-in attempts, retry later".into(),
             wait.as_secs(),
         ));
     }
+    let signed_in = match authenticate(
+        &repo,
+        &settings,
+        ldap.as_ref().map(|l| (l.get_ref(), rbac.get_ref())),
+        &throttle,
+        &address,
+        &username,
+        password,
+    )
+    .await
+    {
+        Ok(signed_in) => signed_in,
+        Err(e) => {
+            if counts_as_failure(&e) {
+                throttle.release_name(&username, &address);
+            } else {
+                throttle.release(&username, &address);
+            }
+            return Err(e);
+        }
+    };
+    let Some(user) = signed_in else {
+        return Err(ApiError::unauthorized(BAD_CREDENTIALS));
+    };
+    throttle.record_success(&username, &address);
+    let (token, expires_at) = settings.issue_for(&user)?;
+    Ok(HttpResponse::Ok()
+        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
+        .json(LoginResponse {
+            expires_at,
+            user: user_view(&repo, &settings, &user).await?,
+        }))
+}
+
+/// A directory entry refusing the attempt (`429`) still costs the address
+/// a failure, though not the typed name: otherwise a locked entry would
+/// answer, for free and without end, every search sent to the directory;
+/// and the name would stay locked after an unlock, which only clears the
+/// names the entry accepted.
+fn counts_as_failure(e: &ApiError) -> bool {
+    matches!(e, ApiError::TooManyRequests(..))
+}
+
+/// The account `username` and `password` open, `None` for wrong
+/// credentials.
+async fn authenticate(
+    repo: &SeaOrmRepository,
+    settings: &AuthSettings,
+    ldap: Option<(&crate::ldap::LdapAuth, &crate::rbac::Rbac)>,
+    throttle: &LoginThrottle,
+    address: &str,
+    username: &str,
+    password: String,
+) -> Result<Option<User>, ApiError> {
     let user = repo.find_user_by_username(username.trim()).await?;
 
     // Unknown here, or an account of the directory: the directory decides.
     // Local accounts keep precedence over a namesake in the directory.
-    if let Some(ldap) = &ldap
+    if let Some((ldap, rbac)) = ldap
         && user.as_ref().is_none_or(|u| {
             u.external
                 .as_ref()
                 .is_some_and(|e| e.provider == crate::ldap::PROVIDER)
         })
     {
-        let signed_in =
-            crate::handlers::ldap::sign_in(ldap, &repo, &rbac, username.trim(), &password).await?;
-        let Some(user) = signed_in.filter(|u| !u.is_disabled()) else {
-            throttle.record_failure(&username, &address);
-            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
-        };
-        throttle.record_success(&username);
-        let (token, expires_at) = settings.issue_for(&user)?;
-        return Ok(HttpResponse::Ok()
-            .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
-            .json(LoginResponse {
-                expires_at,
-                user: user_view(&repo, &settings, &user).await?,
-            }));
+        let signed_in = crate::handlers::ldap::sign_in(
+            ldap,
+            repo,
+            rbac,
+            throttle,
+            address,
+            username.trim(),
+            &password,
+        )
+        .await?;
+        return Ok(signed_in.filter(|u| !u.is_disabled()));
     }
 
     // Hash on blocking threads: argon2 takes tens of milliseconds by design.
@@ -183,29 +270,13 @@ pub async fn login(
         .await
         .map_err(|e| ApiError::Internal(format!("password check: {e}")))?;
 
-    let user = match user {
-        // FORGESHELF_LOCAL_LOGIN=admins: the same answer as a wrong password.
-        Some(user)
-            if valid
-                && user.has_password()
-                && !user.is_disabled()
-                && (user.is_admin() || !settings.local_login_admins_only) =>
-        {
-            user
-        }
-        _ => {
-            throttle.record_failure(&username, &address);
-            return Err(ApiError::unauthorized(BAD_CREDENTIALS));
-        }
-    };
-    throttle.record_success(&username);
-    let (token, expires_at) = settings.issue_for(&user)?;
-    Ok(HttpResponse::Ok()
-        .cookie(session_cookie(&req, token, settings.ttl_for(&user)))
-        .json(LoginResponse {
-            expires_at,
-            user: user_view(&repo, &settings, &user).await?,
-        }))
+    // FORGESHELF_LOCAL_LOGIN=admins: the same answer as a wrong password.
+    Ok(user.filter(|user| {
+        valid
+            && user.has_password()
+            && !user.is_disabled()
+            && (user.is_admin() || !settings.local_login_admins_only)
+    }))
 }
 
 /// `POST /api/v1/auth/logout`: 204, the session cookie is cleared.
@@ -243,4 +314,65 @@ pub async fn me(
     settings: web::Data<AuthSettings>,
 ) -> Result<web::Json<UserView>, ApiError> {
     Ok(web::Json(user_view(&repo, &settings, &auth.0).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{client_address, counts_as_failure};
+    use crate::handlers::error::ApiError;
+    use actix_web::test::TestRequest;
+
+    fn address(headers: &[(&str, &str)], trust_proxy: bool) -> String {
+        let mut req = TestRequest::default().peer_addr("172.18.0.3:40000".parse().unwrap());
+        for header in headers {
+            req = req.append_header(*header);
+        }
+        client_address(&req.to_http_request(), trust_proxy)
+    }
+
+    #[test]
+    fn the_proxy_s_own_entry_is_the_right_most_one() {
+        let spoofed = [
+            ("X-Forwarded-For", "203.0.113.7, 198.51.100.20"),
+            ("Forwarded", "for=192.0.2.1"),
+            ("X-Real-IP", "192.0.2.2"),
+        ];
+        assert_eq!(address(&spoofed, true), "198.51.100.20");
+        assert_eq!(address(&spoofed, false), "172.18.0.3");
+    }
+
+    #[test]
+    fn ipv6_clients_stand_for_their_64_network() {
+        let from = |xff| address(&[("X-Forwarded-For", xff)], true);
+        assert_eq!(from("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+        assert_eq!(from("2001:db8:1:2:bbbb::9"), "2001:db8:1:2::/64");
+        assert_eq!(from("2001:db8:1:3::1"), "2001:db8:1:3::/64");
+        assert_eq!(from("::ffff:198.51.100.20"), "198.51.100.20");
+    }
+
+    #[test]
+    fn only_a_refusal_keeps_the_attempt_counted() {
+        assert!(counts_as_failure(&ApiError::TooManyRequests("x".into(), 1)));
+        assert!(!counts_as_failure(&ApiError::Unavailable("x".into())));
+        assert!(!counts_as_failure(&ApiError::Internal("x".into())));
+    }
+
+    #[test]
+    fn forwarded_and_x_real_ip_are_ignored() {
+        let headers = [("Forwarded", "for=192.0.2.1"), ("X-Real-IP", "192.0.2.2")];
+        assert_eq!(address(&headers, true), "172.18.0.3");
+    }
+
+    #[test]
+    fn the_last_header_line_counts_and_garbage_falls_back_to_the_peer() {
+        let lines = [
+            ("X-Forwarded-For", "198.51.100.20"),
+            ("X-Forwarded-For", "203.0.113.7,[2001:db8::1]:443"),
+        ];
+        assert_eq!(address(&lines, true), "2001:db8::/64");
+        assert_eq!(
+            address(&[("X-Forwarded-For", "203.0.113.7, unknown")], true),
+            "172.18.0.3"
+        );
+    }
 }
