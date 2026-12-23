@@ -492,10 +492,11 @@ const RESERVED_NAMES: &[&str] = &[
     "yum",
 ];
 
-/// System names taken whole: systemd's accounts and the directories the
-/// system reads.
+/// System names taken whole: systemd's accounts, the directories the
+/// system reads and the one of the packages' scripts.
 const RESERVED_EXACT: &[&str] = &[
     "dbus-1",
+    "forgeshelf-packages",
     "polkit-1",
     "sudoers",
     "systemd-coredump",
@@ -2737,6 +2738,7 @@ mod tests {
             "dbus-1",
             "docker",
             "forgeshelf",
+            "forgeshelf-packages",
             "default",
             "systemd-journal",
             "grub",
