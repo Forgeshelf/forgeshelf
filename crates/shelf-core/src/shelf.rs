@@ -282,7 +282,7 @@ impl ShelfContent {
 
 /// The sources a shelf aggregates: with `auto_include`, every public
 /// source that ticked the shelf's package format; otherwise its explicit
-/// list.
+/// list, without its source once private for a source's own shelf.
 pub async fn shelf_sources(
     shelf: &Shelf,
     shelves: &dyn ShelfRepository,
@@ -297,7 +297,13 @@ pub async fn shelf_sources(
             .collect());
     }
     let ids = shelves.shelf_source_ids(shelf.id).await?;
-    Ok(all.into_iter().filter(|s| ids.contains(&s.id)).collect())
+    // A source's own /gh/ shelf goes once it is private: until then it
+    // serves nothing, whenever the publisher deletes it.
+    let managed = shelf.source_id.is_some();
+    Ok(all
+        .into_iter()
+        .filter(|s| ids.contains(&s.id) && !(managed && s.private))
+        .collect())
 }
 
 /// What a shelf channel publishes: the selected assets of its sources,

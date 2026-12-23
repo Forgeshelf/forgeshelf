@@ -396,3 +396,49 @@ async fn a_source_shelf_that_cannot_be_created_does_not_stop_the_others() {
         "the other shelves are still published"
     );
 }
+
+/// The package file the shelf at `base` lists for `gh`.
+async fn pool_file(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    base: &str,
+) -> String {
+    let resp = test::call_service(
+        app,
+        get(&format!("{base}/dists/stable/main/binary-amd64/Packages")),
+    )
+    .await;
+    let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    let filename = packages
+        .lines()
+        .find_map(|l| l.strip_prefix("Filename: "))
+        .unwrap_or_else(|| panic!("no file in {packages}"))
+        .to_owned();
+    format!("{base}/{filename}")
+}
+
+#[actix_web::test]
+async fn the_files_of_a_private_source_are_refused_before_any_publication() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    publisher(&repo, true)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let app = common::app(repo.clone()).await;
+    let own = pool_file(&app, "/gh/cli/gh/apt").await;
+    let shared = pool_file(&app, "/apt").await;
+    for uri in [&own, &shared] {
+        let status = test::call_service(&app, get(uri)).await.status();
+        assert_ne!(status, 404, "{uri} is served while public");
+    }
+
+    repo.set_source_private(id, true).await.unwrap();
+    for uri in [&own, &shared] {
+        let status = test::call_service(&app, get(uri)).await.status();
+        assert_eq!(status, 404, "{uri}: refused at once, still listed");
+    }
+}
