@@ -1170,6 +1170,11 @@ struct Pace {
     window: std::time::Duration,
     waited: std::time::Duration,
     bytes: u64,
+    /// Since the body started.
+    total_waited: std::time::Duration,
+    total_bytes: u64,
+    /// Windows in a row after which the rest could not arrive in time.
+    late: u8,
 }
 
 impl Pace {
@@ -1179,6 +1184,9 @@ impl Pace {
             window,
             waited: std::time::Duration::ZERO,
             bytes: 0,
+            total_waited: std::time::Duration::ZERO,
+            total_bytes: 0,
+            late: 0,
         }
     }
 
@@ -1197,6 +1205,8 @@ impl Pace {
     ) -> Result<(), String> {
         self.waited += waited;
         self.bytes += bytes;
+        self.total_waited += waited;
+        self.total_bytes += bytes;
         if self.waited < self.window {
             return Ok(());
         }
@@ -1207,15 +1217,18 @@ impl Pace {
                 self.window.as_secs()
             ));
         }
-        // An announced size the pace cannot bring in time: given up now,
-        // not after holding its slot and its reserved space to the end.
-        if u128::from(remaining) * self.window.as_nanos()
-            > u128::from(self.bytes) * time_left.as_nanos()
-        {
+        // An announced size the average pace cannot bring in time, two
+        // windows in a row: given up then, not after holding its slot and
+        // its reserved space to the end. One slow window (a hiccup, a link
+        // shared with other downloads) is forgiven.
+        let late = u128::from(remaining).saturating_mul(self.total_waited.as_nanos())
+            > u128::from(self.total_bytes).saturating_mul(time_left.as_nanos());
+        self.late = if late { self.late + 1 } else { 0 };
+        if self.late >= 2 {
             return Err(format!(
                 "too slow to finish in time: {} bytes in {} s, {remaining} bytes left",
-                self.bytes,
-                self.window.as_secs()
+                self.total_bytes,
+                self.total_waited.as_secs()
             ));
         }
         self.waited = std::time::Duration::ZERO;
@@ -1460,11 +1473,44 @@ mod tests {
     fn a_pace_that_cannot_bring_the_rest_in_time_is_given_up() {
         let minute = Duration::from_secs(60);
         // 2 MiB a minute, above the 1 MiB floor: 6 MiB more fit in 5
-        // minutes, 20 MiB do not.
+        // minutes, 20 MiB do not, two windows in a row.
         let mut pace = Pace::new((1 << 20, minute));
         pace.waited(minute, 2 << 20, (6 << 20, 5 * minute)).unwrap();
+        pace.waited(minute, 2 << 20, (20 << 20, 5 * minute))
+            .unwrap();
         let err = pace
-            .waited(minute, 2 << 20, (20 << 20, 5 * minute))
+            .waited(minute, 2 << 20, (18 << 20, 4 * minute))
+            .unwrap_err();
+        assert!(err.contains("finish in time"), "{err}");
+    }
+
+    #[test]
+    fn one_slow_window_on_the_average_is_forgiven() {
+        let minute = Duration::from_secs(60);
+        // 40 MiB a minute for 10 minutes, then a 2 MiB minute: the average
+        // still brings the remaining 600 MiB within 30 minutes.
+        let mut pace = Pace::new((1 << 20, minute));
+        for _ in 0..10 {
+            pace.waited(minute, 40 << 20, (600 << 20, 30 * minute))
+                .unwrap();
+        }
+        pace.waited(minute, 2 << 20, (600 << 20, 30 * minute))
+            .unwrap();
+        // A slow minute that the average cannot absorb, but only once.
+        pace.waited(minute, 2 << 20, (2000 << 20, 30 * minute))
+            .unwrap();
+        pace.waited(minute, 40 << 20, (600 << 20, 30 * minute))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_floor_trickle_against_a_huge_size_is_given_up_in_two_windows() {
+        let minute = Duration::from_secs(60);
+        let mut pace = Pace::new((1 << 20, minute));
+        let huge = 100 << 30;
+        pace.waited(minute, 1 << 20, (huge, 360 * minute)).unwrap();
+        let err = pace
+            .waited(minute, 1 << 20, (huge, 359 * minute))
             .unwrap_err();
         assert!(err.contains("finish in time"), "{err}");
     }
