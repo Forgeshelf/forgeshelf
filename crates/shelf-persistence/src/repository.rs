@@ -1049,8 +1049,9 @@ impl ReleaseRepository for SeaOrmRepository {
             .map_err(map_db_err)?
             .and_then(|r| {
                 let recipe: shelf_core::recipe::Recipe = serde_json::from_value(r.recipe).ok()?;
-                // One breaking a rule set since it was stored publishes nothing.
-                let recipe = recipe.validated().ok()?;
+                // One breaking a rule set since it was stored publishes
+                // nothing; the builder matches with the stored one.
+                recipe.clone().validated().ok()?;
                 Some((
                     u32::try_from(r.revision).ok()?,
                     u32::try_from(r.published_from).ok()?,
