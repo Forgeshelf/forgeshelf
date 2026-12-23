@@ -44,7 +44,7 @@ fn allowed_host(entry: &str) -> Result<String, String> {
             "FORGESHELF_NOTIFY_ALLOWED_HOSTS: {entry:?} is not a host name or an IP address (no port, range or wildcard)"
         )
     };
-    if entry.contains(['/', '*', ':', '@', '?', '#', '[', ']'])
+    if entry.contains(['/', '\\', '%', '*', ':', '@', '?', '#', '[', ']'])
         || entry.contains(char::is_whitespace)
     {
         return Err(refused());
@@ -1358,7 +1358,15 @@ mod tests {
             c.notify_egress.allowed_hosts,
             ["xn--bcher-kva.lan", "fd00::1", "fd00::2"]
         );
-        for bad in ["*.lan", "10.0.0.0/8", "ntfy:80", "http://ntfy", "a b"] {
+        for bad in [
+            "*.lan",
+            "10.0.0.0/8",
+            "ntfy:80",
+            "http://ntfy",
+            "a b",
+            "hooks\\evil",
+            "hooks%2eevil",
+        ] {
             assert!(
                 config(&[DB, JWT, ("FORGESHELF_NOTIFY_ALLOWED_HOSTS", bad)]).is_err(),
                 "{bad}"
