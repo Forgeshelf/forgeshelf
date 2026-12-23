@@ -42,9 +42,10 @@ pub async fn get(
             .body(icon.bytes)),
         Ok(None) => Err(ApiError::not_found("this package has no bitmap icon")),
         Err(IconError::NotIndexed) => Err(ApiError::not_found("package not indexed yet")),
-        Err(IconError::Busy) => Ok(HttpResponse::ServiceUnavailable()
-            .insert_header((header::RETRY_AFTER, "30"))
-            .json(serde_json::json!({ "error": "icon extraction busy, retry later" }))),
+        Err(IconError::Busy(secs)) => Err(ApiError::Busy(
+            "icon extraction busy, retry later".into(),
+            secs,
+        )),
         Err(IconError::Format(e @ shelf_formats::FormatError::Range(_))) => Err(
             ApiError::BadGateway(format!("reading the package failed: {e}")),
         ),

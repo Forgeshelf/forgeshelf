@@ -271,10 +271,10 @@ async fn an_apk_the_forge_refuses_is_asked_for_again_later_only() {
         first,
         Err(IconError::Format(shelf_formats::FormatError::Range(_)))
     ));
-    assert!(matches!(second, Err(IconError::Busy)));
+    assert!(matches!(second, Err(IconError::Busy(_))));
     assert!(matches!(
         icons.icon(&source, &asset).await,
-        Err(IconError::Busy)
+        Err(IconError::Busy(_))
     ));
     assert_eq!(forge.range_reads.load(SeqCst), 1, "not on every request");
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -330,7 +330,7 @@ async fn a_slow_icon_read_gives_up_and_is_not_remembered() {
     .unwrap();
     assert!(matches!(
         icons.icon(&source, &asset).await,
-        Err(shelf_http::icons::IconError::Busy)
+        Err(shelf_http::icons::IconError::Busy(_))
     ));
     // Not remembered: the forge is asked again.
     *forge.range_delay.lock().unwrap() = None;
@@ -395,5 +395,14 @@ async fn a_busy_icon_answers_service_unavailable_with_retry_after() {
     );
     let resp = test::call_service(&app, get(&uri, &admin)).await;
     assert_eq!(resp.status(), 503);
-    assert_eq!(resp.headers().get("retry-after").unwrap(), "30");
+    // The time left before the forge is asked again, not a fixed 30 s.
+    let secs: u64 = resp
+        .headers()
+        .get("retry-after")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((250..=300).contains(&secs), "{secs}");
 }

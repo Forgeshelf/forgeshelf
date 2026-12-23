@@ -20,6 +20,8 @@ pub enum ApiError {
     UnsupportedMediaType(String),
     /// Too many attempts: retry after this many seconds.
     TooManyRequests(String, u64),
+    /// Busy for now: retry after this many seconds.
+    Busy(String, u64),
     /// The forge failed to provide a file.
     BadGateway(String),
     /// A required background service is off.
@@ -61,6 +63,7 @@ impl ApiError {
             | Self::Unavailable(m)
             | Self::BadGateway(m)
             | Self::TooManyRequests(m, _)
+            | Self::Busy(m, _)
             | Self::Internal(m) => m,
             Self::Forbidden => "forbidden",
         }
@@ -91,6 +94,7 @@ impl ResponseError for ApiError {
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::TooManyRequests(..) => StatusCode::TOO_MANY_REQUESTS,
+            Self::Busy(..) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -105,7 +109,7 @@ impl ResponseError for ApiError {
             other => other.message(),
         };
         let mut resp = HttpResponse::build(self.status_code());
-        if let Self::TooManyRequests(_, secs) = self {
+        if let Self::TooManyRequests(_, secs) | Self::Busy(_, secs) = self {
             resp.insert_header((actix_web::http::header::RETRY_AFTER, secs.to_string()));
         }
         if matches!(self, Self::UnauthorizedBasic(_)) {

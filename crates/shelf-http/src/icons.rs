@@ -25,9 +25,10 @@ pub struct IconFile {
 pub enum IconError {
     #[error("package not indexed yet")]
     NotIndexed,
-    /// Other extractions hold the way, or the forge is too slow.
+    /// Other extractions hold the way, or the forge is too slow or
+    /// failed lately: worth asking again after that many seconds.
     #[error("icon extraction busy or too slow")]
-    Busy,
+    Busy(u64),
     #[error(transparent)]
     Format(#[from] shelf_formats::FormatError),
     #[error(transparent)]
@@ -51,6 +52,9 @@ pub struct IconCache {
     failed: std::sync::Mutex<HashMap<String, tokio::time::Instant>>,
     retry_after: Duration,
 }
+
+/// When to ask again after waiting in vain for an extraction.
+const BUSY_RETRY_SECS: u64 = 30;
 
 /// Icons extracted at once: each reads up to 24 MiB of the APK.
 const MAX_EXTRACTIONS: usize = 2;
@@ -92,11 +96,13 @@ impl IconCache {
         self
     }
 
-    fn failed_lately(&self, key: &str) -> bool {
+    /// Seconds until an APK the forge failed to give lately may be read
+    /// again; None when it may now.
+    fn failed_lately(&self, key: &str) -> Option<u64> {
         let now = tokio::time::Instant::now();
         let mut failed = lock(&self.failed);
         failed.retain(|_, until| *until > now);
-        failed.contains_key(key)
+        failed.get(key).map(|until| (*until - now).as_secs().max(1))
     }
 
     fn failed_now(&self, key: &str) {
@@ -126,15 +132,15 @@ impl IconCache {
             return Ok(decode(self.store.read_all(&key).await?));
         }
         // Not on every request: each one would read the APK again.
-        if self.failed_lately(&key) {
-            return Err(IconError::Busy);
+        if let Some(secs) = self.failed_lately(&key) {
+            return Err(IconError::Busy(secs));
         }
         let turn = lock(&self.running).entry(key.clone()).or_default().clone();
         // One wait for the turn: behind the same APK, then for a permit.
         let deadline = tokio::time::Instant::now() + self.wait;
         let result = match tokio::time::timeout_at(deadline, turn.lock()).await {
             Ok(_turn) => self.extract(source, asset, &key, deadline).await,
-            Err(_) => Err(IconError::Busy),
+            Err(_) => Err(IconError::Busy(BUSY_RETRY_SECS)),
         };
         let mut running = lock(&self.running);
         if Arc::strong_count(&turn) == 2 {
@@ -154,8 +160,8 @@ impl IconCache {
             return Ok(decode(self.store.read_all(key).await?));
         }
         // The request before in line may just have failed.
-        if self.failed_lately(key) {
-            return Err(IconError::Busy);
+        if let Some(secs) = self.failed_lately(key) {
+            return Err(IconError::Busy(secs));
         }
         let meta_key = shelf_formats::parser_versions()
             .asset_key(asset, source.id)
@@ -178,7 +184,7 @@ impl IconCache {
             Some(id) => {
                 let _permit = tokio::time::timeout_at(deadline, self.extractions.acquire())
                     .await
-                    .map_err(|_| IconError::Busy)?
+                    .map_err(|_| IconError::Busy(BUSY_RETRY_SECS))?
                     .expect("never closed");
                 let reader = self
                     .forge
@@ -186,7 +192,7 @@ impl IconCache {
                 let read = shelf_formats::apk::read_icon(&*reader, asset.size, id);
                 let Ok(read) = tokio::time::timeout(self.read, read).await else {
                     self.failed_now(key);
-                    return Err(IconError::Busy);
+                    return Err(IconError::Busy(self.retry_after.as_secs().max(1)));
                 };
                 match read {
                     Ok(icon) => icon,
