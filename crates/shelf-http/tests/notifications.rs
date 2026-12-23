@@ -710,3 +710,68 @@ async fn webhook_urls_are_listed_without_their_path() {
         assert!(!listed.contains(secret), "{secret}");
     }
 }
+
+#[actix_web::test]
+async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/notifications",
+            &admin,
+            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "s3cr3t-topic", "token": "tk_1"}})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        created["target"],
+        json!({"kind": "ntfy", "server": "https://ntfy.invalid", "hasToken": true})
+    );
+    let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let uri = format!("/api/v1/notifications/{id}");
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &uri,
+            &admin,
+            Some(
+                json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid"}}),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    match repo.find_channel(id).await.unwrap().unwrap().input.target {
+        NotifyTarget::Ntfy { topic, token, .. } => {
+            assert_eq!(topic, "s3cr3t-topic");
+            assert_eq!(token.as_deref(), Some("tk_1"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let list = test::call_service(
+        &app,
+        req(Method::GET, "/api/v1/notifications", &admin, None),
+    )
+    .await;
+    let list: Value = test::read_body_json(list).await;
+    assert!(!list.to_string().contains("s3cr3t-topic"));
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/notifications",
+            &admin,
+            Some(
+                json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid"}}),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+}

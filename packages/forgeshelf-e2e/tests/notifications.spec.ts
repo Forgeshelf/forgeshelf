@@ -72,3 +72,30 @@ test('a webhook to an internal address is refused', async ({ page }) => {
   await page.getByTestId('save-channel').click();
   await expect(page.getByTestId('channel-error')).toContainText('url must not be an internal address');
 });
+
+test('an ntfy topic is never shown and kept when left empty', async ({ page }) => {
+  const name = `phones-${Date.now()}`;
+  await signIn(page);
+  await page.getByRole('link', { name: 'Notifications' }).click();
+  await page.getByTestId('create-channel').click();
+  const first = page.getByTestId('channel-name').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(name);
+  await page.getByTestId('kind-ntfy').click();
+  await page.getByTestId('channel-server').getByRole('textbox').fill('https://ntfy.invalid');
+  await page.getByTestId('channel-topic').getByRole('textbox').fill('s3cr3t-topic');
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
+
+  const row = page.getByTestId(`channel-${name}`);
+  await expect(row).toContainText('https://ntfy.invalid/…');
+  await expect(row).not.toContainText('s3cr3t-topic');
+  await row.getByTestId('edit-channel').click();
+  await expect(page.getByText('Leave empty to keep the current topic.')).toBeVisible();
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
+
+  await row.getByTestId('delete-channel').click();
+  await page.getByTestId('confirm').click();
+  await expect(row).toHaveCount(0);
+});

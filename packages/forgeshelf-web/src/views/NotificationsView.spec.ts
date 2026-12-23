@@ -48,7 +48,7 @@ describe('NotificationsView', () => {
     const wrapper = await mountView([
       channel('ci', { lastSentAt: new Date(Date.now() - 60_000).toISOString() }),
       channel('phones', {
-        target: { kind: 'ntfy', server: 'https://ntfy.sh', topic: 'releases', hasToken: false },
+        target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: false },
         sourceIds: ['s1'],
         includePrereleases: true,
         lastSentAt: new Date().toISOString(),
@@ -58,7 +58,7 @@ describe('NotificationsView', () => {
     expect(wrapper.get('[data-test="channel-ci"]').text()).toContain('Every source · releases');
     expect(wrapper.get('[data-test="channel-ci"] [data-test="last-delivery"]').text()).toBe('Sent 1 minute ago');
     const phones = wrapper.get('[data-test="channel-phones"]').text();
-    expect(phones).toContain('https://ntfy.sh/releases');
+    expect(phones).toContain('https://ntfy.sh/…');
     expect(phones).toContain('cli/cli · releases and prereleases');
     expect(phones).toContain('HTTP 403');
   });
@@ -105,6 +105,23 @@ describe('NotificationsView', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: 'https://other.example/hook', secret: 'whsec_2' });
+  });
+
+  it('keeps the ntfy topic it never shows, unless a new one is typed', async () => {
+    const update = vi.spyOn(client, 'updateNotification').mockResolvedValue(channel('phones'));
+    const wrapper = await mountView([
+      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: true } }),
+    ]);
+    await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
+    expect(wrapper.text()).toContain('Leave empty to keep the current topic.');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(update.mock.calls[0][1].target).toEqual({ kind: 'ntfy', server: 'https://ntfy.sh', topic: undefined, token: undefined });
+
+    await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
+    await wrapper.get('[data-test="channel-topic"] input').setValue('other');
+    expect(wrapper.text()).toContain('The destination changes: type the secret again, or remove it.');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
   });
 
   it('sends a test and says how it went', async () => {

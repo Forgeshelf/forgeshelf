@@ -500,6 +500,7 @@
     "clearSecret": "Remove the stored secret",
     "server": "Server",
     "topic": "Topic",
+    "topicKept": "Leave empty to keep the current topic.",
     "token": "Access token (optional)",
     "tokenHint": "For protected topics.",
     "recipients": "Recipients",

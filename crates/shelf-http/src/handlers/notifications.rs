@@ -29,9 +29,9 @@ pub enum TargetView {
         url: String,
         has_secret: bool,
     },
+    /// No topic: on a public server, whoever knows it reads the topic.
     Ntfy {
         server: String,
-        topic: String,
         has_token: bool,
     },
     Email {
@@ -60,13 +60,8 @@ impl From<NotificationChannel> for ChannelView {
                 url: masked(&url),
                 has_secret: secret.is_some(),
             },
-            NotifyTarget::Ntfy {
+            NotifyTarget::Ntfy { server, token, .. } => TargetView::Ntfy {
                 server,
-                topic,
-                token,
-            } => TargetView::Ntfy {
-                server,
-                topic,
                 has_token: token.is_some(),
             },
             NotifyTarget::Email { to } => TargetView::Email { to },
@@ -106,8 +101,8 @@ pub struct ChannelsView {
 }
 
 /// A secret field: absent keeps the stored value while the destination
-/// stays the same, `""` removes it. A webhook URL, never read back in
-/// full, is kept when absent from an update.
+/// stays the same, `""` removes it. A webhook URL or an ntfy topic, never
+/// read back, is kept when absent from an update.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum TargetInput {
@@ -117,7 +112,7 @@ pub enum TargetInput {
     },
     Ntfy {
         server: String,
-        topic: String,
+        topic: Option<String>,
         token: Option<String>,
     },
     Email {
@@ -217,7 +212,11 @@ async fn validate(
             topic,
             token,
         } => {
-            let topic = topic.trim().to_owned();
+            let topic = match (topic, existing) {
+                (Some(topic), _) => topic.trim().to_owned(),
+                (None, Some(NotifyTarget::Ntfy { topic, .. })) => topic.clone(),
+                (None, _) => return Err(ApiError::bad_request("topic is required")),
+            };
             let valid = (1..=64).contains(&topic.len())
                 && topic
                     .chars()

@@ -500,6 +500,7 @@
     "clearSecret": "Supprimer le secret enregistré",
     "server": "Serveur",
     "topic": "Topic",
+    "topicKept": "Laissez vide pour garder le topic actuel.",
     "token": "Token d’accès (facultatif)",
     "tokenHint": "Pour les topics protégés.",
     "recipients": "Destinataires",
