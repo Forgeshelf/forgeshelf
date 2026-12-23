@@ -1795,3 +1795,37 @@ async fn removals_waiting_on_a_silent_store_are_bounded() {
     assert_eq!(cache.cleanups_in_flight(), 2, "two slots, then the sweep");
     server.abort();
 }
+
+/// The end of a blob gets its own store timeout, even past the time the
+/// download was allowed: a file arriving just in time is still stored.
+#[actix_web::test]
+async fn completing_the_blob_gets_its_own_time_past_the_download_s() {
+    let (store, server) = silent_s3().await;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()))
+        .with_store_timeout(Duration::from_secs(3))
+        .with_spool(shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            max_time: Duration::from_millis(500),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let started = std::time::Instant::now();
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<u8> =
+        tokio::time::timeout(Duration::from_secs(20), served.body.collect::<Vec<_>>())
+            .await
+            .expect("the download ends")
+            .into_iter()
+            .flat_map(|c| c.unwrap())
+            .collect();
+    // The last byte waits for the end of the blob: the store's 3 seconds,
+    // not the half second the download had.
+    assert_eq!(body, package());
+    assert!(started.elapsed() >= Duration::from_millis(2500));
+    settled(&cache).await;
+    server.abort();
+}
