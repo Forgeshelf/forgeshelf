@@ -17,7 +17,8 @@ const emit = defineEmits<{ submit: [input: ShelfInput] }>();
 const { t } = useI18n();
 
 const FORMATS: Shelf['format'][] = ['apt', 'rpm', 'fdroid', 'alpine', 'arch', 'appimage'];
-const SLUG = /^[a-z][a-z0-9-]{0,31}$/;
+// `gh-` is kept for the repositories of the sources.
+const SLUG = /^(?!gh-)[a-z][a-z0-9-]{0,31}$/;
 
 const format = ref<Shelf['format']>('apt');
 const slug = ref('');

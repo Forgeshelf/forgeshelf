@@ -156,6 +156,10 @@ async fn a_shelf_of_chosen_sources_is_created_served_edited_and_deleted() {
             400,
         ),
         (
+            json!({"format": "apt", "slug": "gh-cli-cli", "name": "x", "visibility": "public", "autoInclude": true}),
+            400,
+        ),
+        (
             json!({"format": "deb", "slug": "x", "name": "x", "visibility": "public", "autoInclude": true}),
             400,
         ),

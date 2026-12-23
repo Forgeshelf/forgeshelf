@@ -183,11 +183,25 @@ async fn main() -> std::io::Result<()> {
     let built_forge: Arc<dyn shelf_forge::Forge> = Arc::new(
         shelf_http::built::BuiltAwareForge::new(forge.clone(), store.clone()),
     );
-    let cache = Arc::new(shelf_http::cache::PackageCache::new(
-        store,
-        forge.clone(),
-        Arc::new(repo.clone()),
-    ));
+    // Earlier versions spooled to the temporary directory.
+    let mut stale = shelf_http::cache::remove_stale_spools(&config.spool.dir);
+    if config.spool.dir != std::env::temp_dir() {
+        stale += shelf_http::cache::remove_stale_spools(&std::env::temp_dir());
+    }
+    if stale > 0 {
+        log::info!("removed {stale} spool directories left by an earlier run");
+    }
+    let cache = Arc::new(
+        shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()))
+            .with_spool(config.spool.clone()),
+    );
+    let spool = cache.prepare_spool().map_err(|e| {
+        fatal(format!(
+            "spool directory {} (FORGESHELF_SPOOL_DIR): {e}",
+            config.spool.dir.display()
+        ))
+    })?;
+    log::info!("download spool: {}", spool.display());
     let janitor = Arc::new(
         shelf_http::janitor::Janitor::new(
             cache.clone(),

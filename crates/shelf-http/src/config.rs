@@ -62,6 +62,7 @@ impl std::fmt::Debug for Config {
             .field("trusted_proxy", &self.trusted_proxy)
             .field("storage", &self.storage)
             .field("cache_policy", &self.cache_policy)
+            .field("spool", &self.spool)
             .field("public_url", &self.public_url)
             .field("smtp", &self.smtp)
             .field("source_shelves", &self.source_shelves)
@@ -109,6 +110,86 @@ fn sigstore_tuf_config(
         cache_dir: cache_dir.filter(|_| enabled),
         repository: None,
     }
+}
+
+/// Directory of the download spool, next to the `fs` binary cache directory.
+pub const SPOOL_DIR: &str = "spool";
+
+fn spool_config(
+    lookup: &impl Fn(&str) -> Option<String>,
+    storage: &shelf_storage::StorageConfig,
+) -> Result<crate::cache::SpoolConfig, String> {
+    let dir = lookup("FORGESHELF_SPOOL_DIR")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| match storage {
+            shelf_storage::StorageConfig::Fs { root } => root
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .join(SPOOL_DIR),
+            _ => std::env::temp_dir(),
+        });
+    let max_downloads = match lookup("FORGESHELF_MAX_DOWNLOADS").filter(|v| !v.trim().is_empty()) {
+        None => crate::cache::DEFAULT_MAX_DOWNLOADS,
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=1024).contains(n))
+            .ok_or_else(|| {
+                format!("FORGESHELF_MAX_DOWNLOADS must be between 1 and 1024, got {raw:?}")
+            })?,
+    };
+    let min_free = match lookup("FORGESHELF_MIN_FREE_SPACE").filter(|v| !v.trim().is_empty()) {
+        None => crate::cache::DEFAULT_MIN_FREE,
+        Some(raw) => parse_size(&raw).ok_or_else(|| {
+            format!("FORGESHELF_MIN_FREE_SPACE must be a size such as 1G, got {raw:?}")
+        })?,
+    };
+    let max_per_client = match lookup("FORGESHELF_MAX_DOWNLOADS_PER_CLIENT")
+        .filter(|v| !v.trim().is_empty())
+    {
+        None => crate::cache::DEFAULT_MAX_DOWNLOADS_PER_CLIENT,
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=1024).contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "FORGESHELF_MAX_DOWNLOADS_PER_CLIENT must be between 1 and 1024, got {raw:?}"
+                )
+            })?,
+    };
+    let max_per_origin = match lookup("FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN")
+        .filter(|v| !v.trim().is_empty())
+    {
+        None => crate::cache::DEFAULT_MAX_DOWNLOADS_PER_ORIGIN,
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=1024).contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN must be between 1 and 1024, got {raw:?}"
+                )
+            })?,
+    };
+    let store_dir = match storage {
+        shelf_storage::StorageConfig::Fs { root } => Some(root.clone()),
+        _ => None,
+    };
+    Ok(crate::cache::SpoolConfig {
+        dir,
+        max_downloads,
+        store_dir,
+        min_free,
+        max_per_client,
+        max_per_origin,
+        ..crate::cache::SpoolConfig::default()
+    })
 }
 
 /// Default directory of the binary cache (relative to the working directory).
@@ -225,6 +306,11 @@ pub struct Config {
     /// (bytes, or with a K, M, G or T suffix, powers of 1024) and
     /// `FORGESHELF_CACHE_MAX_IDLE_DAYS`. Unlimited when unset.
     pub cache_policy: shelf_core::cache::CachePolicy,
+    /// Downloads filling the cache: spooled in `FORGESHELF_SPOOL_DIR`
+    /// (default: `spool` next to the `fs` cache directory, the system
+    /// temporary directory with `s3`), `FORGESHELF_MAX_DOWNLOADS` at a time
+    /// (16 by default).
+    pub spool: crate::cache::SpoolConfig,
     /// `FORGESHELF_PUBLIC_URL`: where clients reach the server
     /// (`https://packages.example.org`), announced by F-Droid indexes.
     pub public_url: Option<String>,
@@ -411,6 +497,8 @@ impl Config {
                 .transpose()?,
         };
 
+        let spool = spool_config(&lookup, &storage)?;
+
         let public_url = match lookup("FORGESHELF_PUBLIC_URL").map(|v| v.trim().to_owned()) {
             Some(url) if url.is_empty() => None,
             Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
@@ -525,6 +613,7 @@ impl Config {
             trusted_proxy,
             storage,
             cache_policy,
+            spool,
             public_url,
             smtp,
             source_shelves,
@@ -1162,6 +1251,61 @@ mod tests {
         }
         assert!(config(&[DB, JWT, ("FORGESHELF_CACHE_MAX_SIZE", "lots")]).is_err());
         assert!(config(&[DB, JWT, ("FORGESHELF_CACHE_MAX_IDLE_DAYS", "0")]).is_err());
+    }
+
+    #[test]
+    fn the_spool_sits_next_to_the_cache_unless_set() {
+        let c = config(&[DB, JWT]).unwrap();
+        assert_eq!(c.spool.dir, std::path::PathBuf::from("data/spool"));
+        assert_eq!(
+            c.spool.store_dir,
+            Some(std::path::PathBuf::from("data/cache"))
+        );
+        assert_eq!(c.spool.max_downloads, crate::cache::DEFAULT_MAX_DOWNLOADS);
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_STORAGE", "s3"),
+            ("FORGESHELF_S3_BUCKET", "b"),
+        ])
+        .unwrap();
+        assert_eq!(c.spool.dir, std::env::temp_dir());
+        assert_eq!(c.spool.min_free, crate::cache::DEFAULT_MIN_FREE);
+        assert_eq!(
+            c.spool.max_per_client,
+            crate::cache::DEFAULT_MAX_DOWNLOADS_PER_CLIENT
+        );
+        let c = config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_CLIENT", "2")]).unwrap();
+        assert_eq!(c.spool.max_per_client, 2);
+        assert!(config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_CLIENT", "0")]).is_err());
+        assert_eq!(
+            config(&[DB, JWT]).unwrap().spool.max_per_origin,
+            crate::cache::DEFAULT_MAX_DOWNLOADS_PER_ORIGIN
+        );
+        let c = config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN", "16")]).unwrap();
+        assert_eq!(c.spool.max_per_origin, 16);
+        assert!(config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS_PER_ORIGIN", "none")]).is_err());
+        let c = config(&[DB, JWT, ("FORGESHELF_MIN_FREE_SPACE", "5G")]).unwrap();
+        assert_eq!(c.spool.min_free, 5 << 30);
+        assert!(config(&[DB, JWT, ("FORGESHELF_MIN_FREE_SPACE", "lots")]).is_err());
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_SPOOL_DIR", "/var/spool/forgeshelf"),
+            ("FORGESHELF_MAX_DOWNLOADS", "4"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.spool.dir,
+            std::path::PathBuf::from("/var/spool/forgeshelf")
+        );
+        assert_eq!(c.spool.max_downloads, 4);
+        for bad in ["0", "many", "5000"] {
+            assert!(
+                config(&[DB, JWT, ("FORGESHELF_MAX_DOWNLOADS", bad)]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

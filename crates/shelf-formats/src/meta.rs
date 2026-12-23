@@ -12,8 +12,8 @@ use crate::{FormatError, alpine, apk, appimage, arch, deb, rpm};
 pub const DEB_PARSER_VERSION: u32 = 1;
 pub const RPM_PARSER_VERSION: u32 = 1;
 pub const APK_PARSER_VERSION: u32 = 2;
-pub const ALPINE_PARSER_VERSION: u32 = 1;
-pub const ARCH_PARSER_VERSION: u32 = 1;
+pub const ALPINE_PARSER_VERSION: u32 = 2;
+pub const ARCH_PARSER_VERSION: u32 = 2;
 pub const APPIMAGE_PARSER_VERSION: u32 = 1;
 
 /// Formats with a parser, and their current versions.

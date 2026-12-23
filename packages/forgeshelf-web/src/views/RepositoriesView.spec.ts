@@ -230,10 +230,14 @@ describe('RepositoriesView', () => {
     expect(wrapper.get('[data-test="shelf-apt"]').find('[data-test="delete-shelf"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="create-shelf"]').trigger('click');
-    await wrapper.get('[data-test="shelf-slug"] input').setValue('mobile');
+    await wrapper.get('[data-test="shelf-slug"] input').setValue('gh-mobile');
     await wrapper.get('[data-test="shelf-name"] input').setValue('Mobile');
     await wrapper.get('[data-test="shelf-format-fdroid"]').trigger('click');
     await wrapper.get('[data-test="shelf-auto"] input').setValue(true);
+    await wrapper.get('#shelf-form').trigger('submit');
+    await flushPromises();
+    expect(create, 'gh- is kept for the sources').not.toHaveBeenCalled();
+    await wrapper.get('[data-test="shelf-slug"] input').setValue('mobile');
     await wrapper.get('#shelf-form').trigger('submit');
     await flushPromises();
     expect(create).toHaveBeenCalledWith({

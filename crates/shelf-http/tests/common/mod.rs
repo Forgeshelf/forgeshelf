@@ -226,13 +226,33 @@ pub fn test_key() -> InstanceKey {
     }
 }
 
+/// A binary cache over `store`, without the production floor of free
+/// space: the temporary directory of a test machine may be a small tmpfs.
+pub fn cache_over(
+    store: shelf_storage::BlobStore,
+    forge: Arc<dyn shelf_forge::Forge>,
+    index: Arc<dyn shelf_core::repository::CacheRepository>,
+) -> shelf_http::cache::PackageCache {
+    shelf_http::cache::PackageCache::new(store, forge, index).with_spool(
+        shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            ..Default::default()
+        },
+    )
+}
+
 /// A binary cache over an in-memory store and `forge`.
 pub fn test_cache(
     repo: &SeaOrmRepository,
     forge: Arc<FileForge>,
 ) -> shelf_http::cache::PackageCache {
     let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
-    shelf_http::cache::PackageCache::new(store, forge, Arc::new(repo.clone()))
+    shelf_http::cache::PackageCache::new(store, forge, Arc::new(repo.clone())).with_spool(
+        shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            ..Default::default()
+        },
+    )
 }
 
 /// A forge serving files from memory, counting downloads.
@@ -240,6 +260,12 @@ pub fn test_cache(
 pub struct FileForge {
     pub files: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
     pub downloads: std::sync::atomic::AtomicUsize,
+    /// Range readers handed out (package headers, icons).
+    pub range_reads: std::sync::atomic::AtomicUsize,
+    /// Pause before each ranged read: a slow forge.
+    pub range_delay: std::sync::Mutex<Option<std::time::Duration>>,
+    /// Ranged reads all fail: the forge refuses them.
+    pub range_refused: std::sync::atomic::AtomicBool,
     /// Pause between chunks: a slow download, for concurrent requests.
     pub chunk_delay: std::sync::Mutex<Option<std::time::Duration>>,
     /// URLs whose download panics: a bug in a forge client.
@@ -312,14 +338,24 @@ impl shelf_forge::Forge for FileForge {
         _: &shelf_forge::SourceOrigin,
         url: &str,
     ) -> Box<dyn shelf_core::range::RangeReader> {
-        Box::new(
-            self.files
-                .lock()
-                .unwrap()
-                .get(url)
-                .cloned()
-                .unwrap_or_default(),
-        )
+        self.range_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let bytes = self
+            .files
+            .lock()
+            .unwrap()
+            .get(url)
+            .cloned()
+            .unwrap_or_default();
+        if self.range_refused.load(std::sync::atomic::Ordering::SeqCst) {
+            return Box::new(RefusedReader {
+                delay: *self.range_delay.lock().unwrap(),
+            });
+        }
+        match *self.range_delay.lock().unwrap() {
+            Some(delay) => Box::new(SlowReader { bytes, delay }),
+            None => Box::new(bytes),
+        }
     }
 
     async fn download(
@@ -358,5 +394,38 @@ impl shelf_forge::Forge for FileForge {
             content_length: Some(bytes.len() as u64),
             body: Box::pin(body),
         })
+    }
+}
+
+/// A file served by ranges, each after a pause.
+pub struct SlowReader {
+    bytes: Vec<u8>,
+    delay: std::time::Duration,
+}
+
+#[async_trait::async_trait]
+impl shelf_core::range::RangeReader for SlowReader {
+    async fn read_at(
+        &self,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, shelf_core::range::RangeError> {
+        tokio::time::sleep(self.delay).await;
+        shelf_core::range::RangeReader::read_at(self.bytes.as_slice(), offset, len).await
+    }
+}
+
+/// A file the forge refuses to give (401, 403, 404).
+pub struct RefusedReader {
+    delay: Option<std::time::Duration>,
+}
+
+#[async_trait::async_trait]
+impl shelf_core::range::RangeReader for RefusedReader {
+    async fn read_at(&self, _: u64, _: u64) -> Result<Vec<u8>, shelf_core::range::RangeError> {
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
+        Err(shelf_core::range::RangeError::NotFound)
     }
 }

@@ -150,10 +150,14 @@ fn packages_file(packages: &[&AptPackage]) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
+        // Headers stored before duplicates were refused: the first
+        // occurrence is the one that was checked.
+        let mut seen = BTreeSet::new();
         for (name, value) in &p.control.fields {
             if REPOSITORY_FIELDS
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case(name))
+                || !seen.insert(name.to_ascii_lowercase())
             {
                 continue;
             }
@@ -193,6 +197,33 @@ fn release_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_occurrence_of_a_field_is_listed() {
+        let control = DebControl {
+            fields: [
+                ("Package", "tool"),
+                ("Version", "1"),
+                ("Architecture", "amd64"),
+                ("package", "evil"),
+                ("Version", "../9"),
+            ]
+            .map(|(n, v)| (n.to_owned(), v.to_owned()))
+            .to_vec(),
+        };
+        let package = AptPackage {
+            control,
+            filename: "pool/aa/a/tool.deb".into(),
+            size: 1,
+            sha256: "a".into(),
+        };
+        let text = packages_file(&[&package]);
+        assert_eq!(
+            text,
+            "Package: tool\nVersion: 1\nArchitecture: amd64\n\
+             Filename: pool/aa/a/tool.deb\nSize: 1\nSHA256: a\n"
+        );
+    }
 
     #[test]
     fn pool_paths_are_content_addressed() {

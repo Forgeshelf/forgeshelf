@@ -41,6 +41,8 @@ pub enum PublishError {
     Persistence(#[from] PersistenceError),
     #[error(transparent)]
     Signing(#[from] SigningError),
+    #[error(transparent)]
+    Format(#[from] shelf_formats::FormatError),
     #[error("stored header of {0} is unreadable: {1}")]
     Meta(String, String),
     /// Promoting a channel that has no snapshot yet.
@@ -167,7 +169,9 @@ impl<R: PublishRepository> Publisher<R> {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<ChannelOutcome>, PublishError> {
-        self.sync_source_shelves().await?;
+        if let Err(e) = self.sync_source_shelves().await {
+            log::error!("updating the shelves managed for sources failed: {e}");
+        }
         let mut outcomes = Vec::new();
         for shelf in self.repo.list_shelves().await? {
             for channel in Channel::ALL.iter().copied() {
@@ -460,7 +464,7 @@ impl<R: PublishRepository> Publisher<R> {
             })
             .collect();
         let mut files =
-            shelf_formats::arch::build_db(&entries, u64::try_from(now.timestamp()).unwrap_or(0));
+            shelf_formats::arch::build_db(&entries, u64::try_from(now.timestamp()).unwrap_or(0))?;
         let mut signatures = Vec::new();
         for f in files.iter().filter(|f| f.path.ends_with(".db")) {
             signatures.push(shelf_formats::File {

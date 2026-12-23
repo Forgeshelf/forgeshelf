@@ -48,6 +48,10 @@ impl DbReleaseSink {
 }
 
 fn package_asset(asset: ForgeAsset, recipe: Option<&AssetMatcher>) -> Option<AssetData> {
+    if !shelf_core::release::safe_asset_name(&asset.name) {
+        log::warn!("skipping asset {:?}: unsafe file name", asset.name);
+        return None;
+    }
     // Only the builder makes built packages: a forge naming one is lying.
     if asset.id.starts_with(BUILT_PREFIX) || asset.download_url.starts_with(BUILT_PREFIX) {
         log::warn!(
@@ -216,13 +220,19 @@ mod tests {
                     asset("checksums.txt", Some(&sha)),
                     asset("app.apk", Some(&sha)),
                     asset("tool_linux_amd64.tar.gz", Some(&sha)),
+                    asset("x\n\nPackage: evil\nFilename: x.deb", Some(&sha)),
+                    asset("../escape.apk", Some(&sha)),
                 ],
                 url: None,
             },
             None,
         );
         let names: Vec<_> = data.assets.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["tool_amd64.deb", "app.apk"]);
+        assert_eq!(
+            names,
+            ["tool_amd64.deb", "app.apk"],
+            "unsafe names are skipped"
+        );
         assert_eq!(data.assets[1].format, PackageFormat::Apk);
     }
 

@@ -58,6 +58,7 @@ impl DebControl {
             return Err(FormatError::invalid("control contains a NUL character"));
         }
         let mut fields: Vec<(String, String)> = Vec::new();
+        let mut names = std::collections::HashSet::new();
         for line in text.lines() {
             if line.trim().is_empty() {
                 if fields.is_empty() {
@@ -82,6 +83,13 @@ impl DebControl {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 return Err(FormatError::invalid(format!(
                     "invalid control field name {name:?}"
+                )));
+            }
+            // apt reads the last occurrence, `get` the first: only one may
+            // exist, or a second `Package:` would reach clients unchecked.
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(FormatError::invalid(format!(
+                    "duplicate control field {name:?}"
                 )));
             }
             fields.push((name.to_owned(), value.trim().to_owned()));
@@ -304,5 +312,18 @@ mod tests {
         assert!(DebControl::parse(" leading continuation\n").is_err());
         assert!(DebControl::parse("Package bat\n").is_err());
         assert!(DebControl::parse("Bad Name: x\n").is_err());
+    }
+
+    #[test]
+    fn duplicate_fields_are_rejected() {
+        for dup in [
+            "Package: tool\nVersion: 1\nArchitecture: amd64\nPackage: ../evil\n",
+            "Package: tool\nVersion: 1\nArchitecture: amd64\nversion: 1 2\n",
+            "Package: tool\nVersion: 1\nArchitecture: amd64\nArchitecture: x y\n",
+            "Package: tool\nVersion: 1\nArchitecture: amd64\nDepends: a\nDepends: b\n",
+        ] {
+            let err = DebControl::parse(dup).unwrap_err();
+            assert!(err.to_string().contains("duplicate"), "{dup}: {err}");
+        }
     }
 }

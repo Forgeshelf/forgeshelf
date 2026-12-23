@@ -535,7 +535,7 @@
     "editShort": "Modifier",
     "format": "Format",
     "slug": "Adresse",
-    "slugHint": "Servi sous /s/{slug}/… — elle ne pourra plus changer.",
+    "slugHint": "Servi sous /s/{slug}/… — elle ne pourra plus changer, ni commencer par gh-.",
     "name": "Nom",
     "visibility": "Visibilité",
     "autoInclude": "Toutes les sources de ce format",

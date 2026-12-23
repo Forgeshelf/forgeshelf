@@ -223,27 +223,40 @@ impl SeaOrmRepository {
             .iter()
             .filter(|w| !existing_keys.contains(&key(w.format.as_str(), w.source_id)))
         {
-            let now = Utc::now();
-            let txn = self.begin_write().await?;
-            let row = shelf::ActiveModel {
-                id: Set(Uuid::now_v7()),
-                format: Set(w.format.as_str().to_owned()),
-                slug: Set(w.slug.clone()),
-                name: Set(w.slug.trim_start_matches("gh-").to_owned()),
-                visibility: Set(visibility(w.format).as_str().to_owned()),
-                auto_include: Set(false),
-                source_id: Set(Some(w.source_id)),
-                created_at: Set(now),
-                updated_at: Set(now),
+            // One shelf that cannot be created (its slug taken) must not keep
+            // the others from being.
+            match self.create_source_shelf(w, visibility(w.format)).await {
+                Ok(()) => created += 1,
+                Err(e) => log::warn!(
+                    "creating the {} shelf {} of source {} failed: {e}",
+                    w.format.as_str(),
+                    w.slug,
+                    w.source_id
+                ),
             }
-            .insert(&txn)
-            .await
-            .map_err(map_db_err)?;
-            set_sources(&txn, row.id, &[w.source_id]).await?;
-            txn.commit().await.map_err(map_db_err)?;
-            created += 1;
         }
         Ok((created, deleted))
+    }
+
+    async fn create_source_shelf(&self, w: &SourceShelf, visibility: Visibility) -> Result<()> {
+        let now = Utc::now();
+        let txn = self.begin_write().await?;
+        let row = shelf::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            format: Set(w.format.as_str().to_owned()),
+            slug: Set(w.slug.clone()),
+            name: Set(w.name.clone()),
+            visibility: Set(visibility.as_str().to_owned()),
+            auto_include: Set(false),
+            source_id: Set(Some(w.source_id)),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&txn)
+        .await
+        .map_err(map_db_err)?;
+        set_sources(&txn, row.id, &[w.source_id]).await?;
+        txn.commit().await.map_err(map_db_err)
     }
 }
 
