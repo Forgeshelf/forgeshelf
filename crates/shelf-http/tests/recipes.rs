@@ -11,10 +11,11 @@ use actix_web::test;
 use chrono::Utc;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use shelf_core::model::{ForgeKind, PackageFormat, Role};
+use shelf_core::model::{Channel, ForgeKind, PackageFormat, Role, ShelfFormat};
 use shelf_core::release::{AssetData, ReleaseData};
 use shelf_core::repository::{
-    ForgeRepository, RecipeRepository, ReleaseRepository, SourceRepository,
+    ForgeRepository, RecipeRepository, ReleaseRepository, ShelfRepository, SnapshotRepository,
+    SourceRepository,
 };
 use shelf_core::source::{SelectionRules, SourceInput};
 use shelf_persistence::SeaOrmRepository;
@@ -366,9 +367,46 @@ async fn the_janitor_keeps_what_any_format_s_snapshot_lists() {
         .publish_all(Utc::now())
         .await
         .unwrap();
+    for format in [
+        ShelfFormat::Apt,
+        ShelfFormat::Rpm,
+        ShelfFormat::Arch,
+        ShelfFormat::Alpine,
+    ] {
+        let shelf = repo.find_shelf(format, "default").await.unwrap().unwrap();
+        let snapshot = repo
+            .current_snapshot(shelf.id, Channel::Stable)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.packages, 1, "{format:?}");
+    }
 
-    // No longer published, but every format's snapshot lists its package.
+    // No longer published, but every format's snapshot lists its package;
+    // one more no snapshot lists goes in the same round.
     repo.delete_recipe(id).await.unwrap();
+    let release = repo.list_releases(id).await.unwrap()[0].id;
+    let stray = "e".repeat(64);
+    repo.record_built_asset(
+        release,
+        AssetData {
+            forge_asset_id: shelf_core::recipe::built_asset_id(
+                1,
+                PackageFormat::Deb,
+                "arm64",
+                &stray,
+            ),
+            name: "tool_1.0-1_arm64.deb".into(),
+            size: 1,
+            download_url: format!("{}built/ee/{stray}", shelf_core::recipe::BUILT_PREFIX),
+            sha256: stray,
+            sha256_claimed: false,
+            content_type: None,
+            format: PackageFormat::Deb,
+        },
+    )
+    .await
+    .unwrap();
     let janitor = shelf_http::janitor::Janitor::new(
         Arc::new(shelf_http::cache::PackageCache::new(
             store.clone(),
@@ -383,7 +421,7 @@ async fn the_janitor_keeps_what_any_format_s_snapshot_lists() {
         },
     )
     .with_builder(builder.clone());
-    assert_eq!(janitor.run(Utc::now()).await.unwrap().built, 0);
+    assert_eq!(janitor.run(Utc::now()).await.unwrap().built, 1);
     assert_eq!(repo.list_built_assets().await.unwrap().len(), 4);
     assert_eq!(
         builder.prune(&HashSet::new()).await.unwrap().deleted.len(),

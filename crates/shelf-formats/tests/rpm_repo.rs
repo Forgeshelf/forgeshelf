@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use shelf_core::range::LadderReader;
 use shelf_formats::apt::pool_path;
 use shelf_formats::rpm::read_header;
-use shelf_formats::rpm_repo::{RpmPackage, build_repo};
+use shelf_formats::rpm_repo::{RpmPackage, build_repo, listed_hashes};
 use shelf_signing::Signer;
 
 async fn package(file: &str, sha: char) -> RpmPackage {
@@ -52,6 +52,19 @@ fn generate(packages: &[RpmPackage]) -> (Signer, Vec<shelf_formats::File>) {
     let revision = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 0, 0, 0).unwrap();
     let files = build_repo(packages, revision, &signer).unwrap();
     (signer, files)
+}
+
+#[tokio::test]
+async fn primary_lists_the_hash_of_every_package() {
+    let (_, files) = generate(&packages().await);
+    let primary = files
+        .iter()
+        .find(|f| f.path.ends_with("-primary.xml.gz"))
+        .unwrap();
+    let mut listed = listed_hashes(&primary.bytes).unwrap();
+    listed.sort();
+    assert_eq!(listed, ["a".repeat(64), "b".repeat(64)]);
+    assert_eq!(listed_hashes(b"not gzip"), None);
 }
 
 #[tokio::test]

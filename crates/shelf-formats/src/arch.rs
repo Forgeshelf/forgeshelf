@@ -483,6 +483,11 @@ mod tests {
         );
         let db = &files[3].bytes;
         assert_eq!(&files[2].bytes, db);
+        let mut listed = listed_hashes(db).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["a".repeat(64), "b".repeat(64)]);
+        assert_eq!(listed_hashes(&files[1].bytes).unwrap(), ["b".repeat(64)]);
+        assert_eq!(listed_hashes(b"not a database"), None);
         let mut tar = Vec::new();
         flate2::read::GzDecoder::new(&db[..])
             .read_to_end(&mut tar)
