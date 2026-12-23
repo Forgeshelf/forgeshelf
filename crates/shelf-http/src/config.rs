@@ -32,6 +32,30 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// One `FORGESHELF_NOTIFY_ALLOWED_HOSTS` entry: an IP address, or a host
+/// name in its ASCII (punycode) form.
+fn allowed_host(entry: &str) -> Result<String, String> {
+    let bare = entry.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    let refused = || {
+        format!(
+            "FORGESHELF_NOTIFY_ALLOWED_HOSTS: {entry:?} is not a host name or an IP address (no port, range or wildcard)"
+        )
+    };
+    if entry.contains(['/', '*', ':', '@', '?', '#', '[', ']'])
+        || entry.contains(char::is_whitespace)
+    {
+        return Err(refused());
+    }
+    reqwest::Url::parse(&format!("http://{entry}/"))
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_end_matches('.').to_owned()))
+        .filter(|h| !h.is_empty())
+        .ok_or_else(refused)
+}
+
 /// `scheme://user:password@host…` without the password.
 pub(crate) fn redact_url(url: &str) -> String {
     match (url.find("://"), url.rfind('@')) {
@@ -555,10 +579,12 @@ impl Config {
             allowed_hosts: lookup("FORGESHELF_NOTIFY_ALLOWED_HOSTS")
                 .map(|raw| {
                     raw.split(',')
-                        .map(|h| h.trim().to_ascii_lowercase())
+                        .map(str::trim)
                         .filter(|h| !h.is_empty())
-                        .collect()
+                        .map(allowed_host)
+                        .collect::<Result<Vec<_>, _>>()
                 })
+                .transpose()?
                 .unwrap_or_default(),
             proxy: match lookup("FORGESHELF_NOTIFY_PROXY").map(|v| v.trim().to_owned()) {
                 Some(url) if url.is_empty() => None,
@@ -1319,6 +1345,25 @@ mod tests {
         );
         assert!(!format!("{c:?}").contains("pr0xy"));
         assert!(config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", "not a url")]).is_err());
+        let c = config(&[
+            DB,
+            JWT,
+            (
+                "FORGESHELF_NOTIFY_ALLOWED_HOSTS",
+                "Bücher.LAN.,[FD00:0::1],fd00::2",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.notify_egress.allowed_hosts,
+            ["xn--bcher-kva.lan", "fd00::1", "fd00::2"]
+        );
+        for bad in ["*.lan", "10.0.0.0/8", "ntfy:80", "http://ntfy", "a b"] {
+            assert!(
+                config(&[DB, JWT, ("FORGESHELF_NOTIFY_ALLOWED_HOSTS", bad)]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
