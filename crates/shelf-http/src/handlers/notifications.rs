@@ -61,7 +61,7 @@ impl From<NotificationChannel> for ChannelView {
                 has_secret: secret.is_some(),
             },
             NotifyTarget::Ntfy { server, token, .. } => TargetView::Ntfy {
-                server,
+                server: origin(&server),
                 has_token: token.is_some(),
             },
             NotifyTarget::Email { to } => TargetView::Email { to },
@@ -78,6 +78,12 @@ impl From<NotificationChannel> for ChannelView {
             last_error: c.last_error,
         }
     }
+}
+
+/// `scheme://host[:port]`: ntfy servers saved by earlier versions may
+/// carry credentials.
+fn origin(url: &str) -> String {
+    reqwest::Url::parse(url).map_or_else(|_| "…".to_owned(), |u| u.origin().ascii_serialization())
 }
 
 /// A webhook URL without its path and query: chat webhooks (Slack,

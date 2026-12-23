@@ -794,3 +794,59 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
     .await;
     assert_eq!(resp.status(), 400);
 }
+
+#[actix_web::test]
+async fn ntfy_servers_stored_with_credentials_are_listed_without_them() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let legacy = repo
+        .create_channel(input(
+            "legacy",
+            NotifyTarget::Ntfy {
+                server: "https://alice:pa55@1.0.0.1".into(),
+                topic: "s3cr3t-topic".into(),
+                token: Some("tk_1".into()),
+            },
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    let list: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/notifications", &admin, None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        list["channels"][0]["target"],
+        json!({"kind": "ntfy", "server": "https://1.0.0.1", "hasToken": true})
+    );
+    assert!(!list.to_string().contains("pa55"));
+
+    // Saving it back as listed is a server change: topic and token again.
+    let uri = format!("/api/v1/notifications/{}", legacy.id);
+    let same = json!({"name": "legacy", "target": {"kind": "ntfy", "server": "https://1.0.0.1"}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(same))).await;
+    assert_eq!(resp.status(), 400);
+    let again = json!({"name": "legacy", "target": {"kind": "ntfy", "server": "https://1.0.0.1", "topic": "s3cr3t-topic"}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(again))).await;
+    assert_eq!(resp.status(), 200);
+    match repo
+        .find_channel(legacy.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .input
+        .target
+    {
+        NotifyTarget::Ntfy { server, token, .. } => {
+            assert_eq!(server, "https://1.0.0.1");
+            assert_eq!(token, None);
+        }
+        other => panic!("{other:?}"),
+    }
+}

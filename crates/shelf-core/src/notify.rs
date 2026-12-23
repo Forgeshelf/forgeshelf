@@ -30,28 +30,28 @@ impl NotifyTarget {
     }
 }
 
-/// `scheme://host:port/…`: the rest of a webhook URL may be its credential.
-fn origin_only(url: &str) -> String {
+/// `scheme://host:port`: credentials, path and query may be secrets.
+fn origin(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return "…".to_owned();
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
-    format!("{scheme}://{host}/…")
+    format!("{scheme}://{host}")
 }
 
-/// Never prints secrets, webhook paths or ntfy topics.
+/// Never prints secrets, credentials, webhook paths or ntfy topics.
 impl std::fmt::Debug for NotifyTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Webhook { url, secret } => f
                 .debug_struct("Webhook")
-                .field("url", &origin_only(url))
+                .field("url", &format!("{}/…", origin(url)))
                 .field("secret", &secret.as_ref().map(|_| "***"))
                 .finish(),
             Self::Ntfy { server, token, .. } => f
                 .debug_struct("Ntfy")
-                .field("server", server)
+                .field("server", &origin(server))
                 .field("topic", &"***")
                 .field("token", &token.as_ref().map(|_| "***"))
                 .finish(),
@@ -150,14 +150,22 @@ mod tests {
             secret: Some("whsec".into()),
         };
         let ntfy = NotifyTarget::Ntfy {
-            server: "https://ntfy.sh".into(),
+            server: "https://alice:pa55@ntfy.sh".into(),
             topic: "s3cr3t-topic".into(),
             token: Some("tk_1".into()),
         };
         let out = format!("{webhook:?} {ntfy:?}");
         assert!(out.contains("https://hooks.slack.com/…"), "{out}");
         assert!(out.contains("https://ntfy.sh"), "{out}");
-        for secret in ["pw", "XXXX", "whsec", "s3cr3t-topic", "tk_1"] {
+        for secret in [
+            "pw",
+            "XXXX",
+            "whsec",
+            "s3cr3t-topic",
+            "tk_1",
+            "alice",
+            "pa55",
+        ] {
             assert!(!out.contains(secret), "{secret} in {out}");
         }
     }
