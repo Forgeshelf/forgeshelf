@@ -1010,6 +1010,27 @@ async fn every_recipe_s_newest_release_is_built_first() {
         assert_eq!(releases[0].tag, "v1.0");
         assert!(releases[0].assets.iter().any(|a| a.is_built()), "{source}");
     }
+
+    // The next rounds build the rest.
+    let mut built = summary.built;
+    for _ in 0..5 {
+        let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+        assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+        built.extend(summary.built);
+        if summary.deferred == 0 {
+            break;
+        }
+    }
+    assert_eq!(built.len(), 10);
+    let ids: HashSet<String> = f
+        .repo
+        .list_built_assets()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.asset.forge_asset_id)
+        .collect();
+    assert_eq!(ids.len(), 10);
 }
 
 #[tokio::test]
