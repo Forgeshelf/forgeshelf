@@ -1943,3 +1943,38 @@ async fn a_download_given_up_for_its_pace_is_not_retried_at_once() {
     assert_eq!(body, package());
     assert_eq!(forge.downloads(), 2);
 }
+
+/// One origin starts a bounded number of downloads at once, whatever its
+/// files; another origin, and joining a download in flight, are not held.
+#[actix_web::test]
+async fn one_origin_starts_a_bounded_number_of_downloads() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            max_per_origin: 1,
+            slot_wait: Duration::ZERO,
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let other = |c: char| {
+        let mut a = asset.clone();
+        a.sha256 = c.to_string().repeat(64);
+        a
+    };
+    let _running = cache.serve(&origin(), &asset).await.unwrap();
+    assert!(matches!(
+        cache.serve(&origin(), &other('b')).await,
+        Err(shelf_http::cache::CacheError::Busy)
+    ));
+    assert!(
+        cache.serve(&origin(), &asset).await.is_ok(),
+        "joining is free"
+    );
+    let elsewhere = shelf_forge::SourceOrigin::new(Default::default(), "o", "elsewhere");
+    assert!(cache.serve(&elsewhere, &other('c')).await.is_ok());
+}

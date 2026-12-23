@@ -123,7 +123,12 @@ pub struct SpoolConfig {
     /// How long a download given up for its pace, its time or its size is
     /// not tried again from the same origin.
     pub backoff: std::time::Duration,
+    /// Downloads from one origin (forge and repository) at once: a
+    /// repository with many hostile files cannot take every slot.
+    pub max_per_origin: usize,
 }
+
+pub const DEFAULT_MAX_DOWNLOADS_PER_ORIGIN: usize = 4;
 
 pub const DEFAULT_MAX_DOWNLOADS_PER_CLIENT: usize = 8;
 
@@ -142,6 +147,7 @@ impl Default for SpoolConfig {
             window: std::time::Duration::from_secs(60),
             max_time: std::time::Duration::from_secs(6 * 3600),
             backoff: std::time::Duration::from_secs(300),
+            max_per_origin: DEFAULT_MAX_DOWNLOADS_PER_ORIGIN,
         }
     }
 }
@@ -162,6 +168,8 @@ struct Spool {
     /// Downloads given up lately, by when they may be tried again.
     failures: Failures,
     clients: Clients,
+    max_per_origin: usize,
+    origins: Slots<SourceOrigin>,
     /// Requests waiting for a slot of their client.
     waiting: Arc<std::sync::atomic::AtomicUsize>,
     dir: Mutex<Option<(PathBuf, std::fs::File)>>,
@@ -187,6 +195,8 @@ impl Spool {
             backoff: config.backoff,
             failures: Arc::default(),
             clients: Arc::default(),
+            max_per_origin: config.max_per_origin.max(1),
+            origins: Arc::default(),
             waiting: Arc::default(),
             dir: Mutex::default(),
             slots: Arc::new(Semaphore::new(config.max_downloads.max(1))),
@@ -239,23 +249,30 @@ impl Spool {
         Ok((dir, available, copies))
     }
 
-    /// A download slot for `size` bytes, refused when no slot of the client
-    /// or of the server frees up within `slot_wait`, or when the spool's
-    /// file system cannot hold it besides the downloads in flight.
+    /// A download slot for `size` bytes, refused when no slot of the
+    /// client, of the origin or of the server frees up within `slot_wait`,
+    /// or when the spool's file system cannot hold it besides the downloads
+    /// in flight.
     async fn reserve(
         self: &Arc<Self>,
         size: u64,
         client: Option<&str>,
+        origin: &SourceOrigin,
     ) -> Result<(Slot, PathBuf), CacheError> {
         use std::sync::atomic::Ordering::SeqCst;
         let deadline = tokio::time::Instant::now() + self.slot_wait;
         let client = match client {
             Some(c) => {
                 let _waiting = Waiting::new(&self.waiting);
-                Some(ClientSlot::take(&self.clients, c, self.max_per_client, deadline).await?)
+                Some(
+                    KeySlot::take(&self.clients, client_key(c), self.max_per_client, deadline)
+                        .await?,
+                )
             }
             None => None,
         };
+        let origin =
+            KeySlot::take(&self.origins, origin.clone(), self.max_per_origin, deadline).await?;
         let permit = tokio::time::timeout_at(deadline, self.slots.clone().acquire_owned())
             .await
             .map_err(|_| CacheError::Busy)?
@@ -278,6 +295,7 @@ impl Spool {
         let slot = Slot {
             _permit: permit,
             _client: client,
+            _origin: origin,
             reserved: self.reserved.clone(),
             left: need,
             copies,
@@ -292,7 +310,8 @@ impl Spool {
 /// A running download's share of the spool.
 struct Slot {
     _permit: OwnedSemaphorePermit,
-    _client: Option<ClientSlot>,
+    _client: Option<KeySlot<String>>,
+    _origin: KeySlot<SourceOrigin>,
     reserved: Arc<AtomicU64>,
     left: u64,
     copies: u64,
@@ -336,23 +355,25 @@ impl Drop for Waiting {
 }
 
 /// The download slots of each client address.
-type Clients = Arc<Mutex<HashMap<String, Arc<Semaphore>>>>;
+type Clients = Slots<String>;
 
-/// One of the downloads a client address started.
-struct ClientSlot {
+/// The download slots of each client address or origin.
+type Slots<K> = Arc<Mutex<HashMap<K, Arc<Semaphore>>>>;
+
+/// One of the downloads a client address, or an origin, started.
+struct KeySlot<K: std::hash::Hash + Eq + Clone> {
     permit: Option<OwnedSemaphorePermit>,
-    clients: Clients,
-    client: String,
+    clients: Slots<K>,
+    client: K,
 }
 
-impl ClientSlot {
+impl<K: std::hash::Hash + Eq + Clone> KeySlot<K> {
     async fn take(
-        clients: &Clients,
-        client: &str,
+        clients: &Slots<K>,
+        client: K,
         max: usize,
         deadline: tokio::time::Instant,
     ) -> Result<Self, CacheError> {
-        let client = client_key(client);
         let slots = {
             let mut map = lock(clients);
             // Left by requests dropped or refused while they waited: nobody
@@ -374,7 +395,7 @@ impl ClientSlot {
     }
 }
 
-impl Drop for ClientSlot {
+impl<K: std::hash::Hash + Eq + Clone> Drop for KeySlot<K> {
     /// The last one out forgets the client.
     fn drop(&mut self) {
         drop(self.permit.take());
@@ -916,7 +937,7 @@ impl PackageCache {
         asset: &Asset,
         client: Option<&str>,
     ) -> Result<(Arc<Inflight>, bool), CacheError> {
-        let (slot, dir) = match self.spool.reserve(asset.size, client).await {
+        let (slot, dir) = match self.spool.reserve(asset.size, client, &key.1).await {
             // Started meanwhile by another request: joining takes neither a
             // slot nor room.
             Err(e @ (CacheError::Busy | CacheError::NoSpace { .. })) => {
