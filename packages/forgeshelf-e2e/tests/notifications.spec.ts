@@ -46,6 +46,8 @@ test('a webhook moved to a new address needs its secret again', async ({ page })
   await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
 
   const row = page.getByTestId(`channel-${name}`);
+  await expect(row).toContainText('https://ci.example/…');
+  await expect(row).not.toContainText('/hook');
   await row.getByTestId('edit-channel').click();
   await page.getByTestId('channel-url').getByRole('textbox').fill('https://other.example/hook');
   await expect(page.getByText('The destination changes: type the secret again, or remove it.')).toBeVisible();

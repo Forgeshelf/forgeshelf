@@ -56,7 +56,7 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     let created: Value = test::read_body_json(resp).await;
     assert_eq!(
         created["target"],
-        json!({"kind": "webhook", "url": "https://ci.example/hook", "hasSecret": true})
+        json!({"kind": "webhook", "url": "https://ci.example/…", "hasSecret": true})
     );
     assert!(!created.to_string().contains("whsec_1"));
     let uri = format!("/api/v1/notifications/{}", created["id"].as_str().unwrap());
@@ -72,6 +72,17 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
         NotifyTarget::Webhook { secret, .. } => assert_eq!(secret.as_deref(), Some("whsec_1")),
         other => panic!("{other:?}"),
     }
+    // Without a URL: the stored one, with its secret.
+    let same = json!({"name": "ci", "target": {"kind": "webhook"}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(same))).await;
+    assert_eq!(resp.status(), 200);
+    match repo.find_channel(id).await.unwrap().unwrap().input.target {
+        NotifyTarget::Webhook { url, secret } => {
+            assert_eq!(url, "https://ci.example/hook");
+            assert_eq!(secret.as_deref(), Some("whsec_1"));
+        }
+        other => panic!("{other:?}"),
+    }
     let clear = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": ""}});
     let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(clear))).await;
     let cleared: Value = test::read_body_json(resp).await;
@@ -80,6 +91,7 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     for bad in [
         json!({"name": "", "target": {"kind": "email", "to": ["a@example.org"]}}),
         json!({"name": "x", "target": {"kind": "webhook", "url": "ftp://x"}}),
+        json!({"name": "x", "target": {"kind": "webhook"}}),
         json!({"name": "x", "target": {"kind": "ntfy", "server": "https://ntfy.sh", "topic": "a b"}}),
         json!({"name": "x", "target": {"kind": "email", "to": ["not an address"]}}),
         json!({"name": "x", "target": {"kind": "email", "to": []}}),
@@ -607,4 +619,48 @@ async fn deliveries_go_through_the_configured_proxy() {
     let received = proxy.received_requests().await.unwrap();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].url.host_str(), Some("hooks.forgeshelf.invalid"));
+}
+
+#[actix_web::test]
+async fn webhook_urls_are_listed_without_their_path() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    for (url, shown) in [
+        (
+            "https://hooks.slack.com/services/T000/B000/XXXXXXXX",
+            "https://hooks.slack.com/…",
+        ),
+        (
+            "https://ci.example:8443/?token=s3cr3t",
+            "https://ci.example:8443/…",
+        ),
+        ("https://bot:pa55w0rd@ci.example/", "https://ci.example/"),
+    ] {
+        let resp = test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/notifications",
+                &admin,
+                Some(json!({"name": "x", "target": {"kind": "webhook", "url": url}})),
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), 201, "{url}");
+        let created: Value = test::read_body_json(resp).await;
+        assert_eq!(created["target"]["url"], shown, "{url}");
+    }
+    let list: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/notifications", &admin, None),
+        )
+        .await,
+    )
+    .await;
+    let listed = list.to_string();
+    for secret in ["XXXXXXXX", "s3cr3t", "pa55w0rd"] {
+        assert!(!listed.contains(secret), "{secret}");
+    }
 }

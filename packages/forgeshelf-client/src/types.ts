@@ -457,6 +457,7 @@ export interface CacheStats {
 
 /** Where a notification channel delivers, as the API shows it. */
 export type NotificationTarget =
+  /** `url`: scheme and host only, the path being a credential for many webhooks. */
   | { kind: 'webhook'; url: string; hasSecret: boolean }
   | { kind: 'ntfy'; server: string; topic: string; hasToken: boolean }
   | { kind: 'email'; to: string[] };
@@ -476,9 +477,9 @@ export interface NotificationChannel {
   lastError: string | null;
 }
 
-/** Secrets: absent keeps the stored one, `''` removes it. */
+/** Secrets: absent keeps the stored one while the destination stays the same, `''` removes it. A webhook `url` absent from an update is kept. */
 export type NotificationTargetInput =
-  | { kind: 'webhook'; url: string; secret?: string }
+  | { kind: 'webhook'; url?: string; secret?: string }
   | { kind: 'ntfy'; server: string; topic: string; token?: string }
   | { kind: 'email'; to: string[] };
 

@@ -18,7 +18,7 @@ function channel(name: string, overrides: Partial<NotificationChannel> = {}): No
   return {
     id: name,
     name,
-    target: { kind: 'webhook', url: 'https://ci.example/hook', hasSecret: true },
+    target: { kind: 'webhook', url: 'https://ci.example/…', hasSecret: true },
     enabled: true,
     includePrereleases: false,
     sourceIds: [],
@@ -86,9 +86,11 @@ describe('NotificationsView', () => {
     const wrapper = await mountView([channel('ci')]);
     await wrapper.get('[data-test="channel-ci"] [data-test="edit-channel"]').trigger('click');
     expect(wrapper.text()).toContain('Leave empty to keep the stored one.');
+    expect(wrapper.text()).toContain('Leave empty to keep the current address, shown without its path.');
+    expect(wrapper.get('[data-test="channel-url"] input').attributes('placeholder')).toBe('https://ci.example/…');
     await wrapper.get('form').trigger('submit');
     await flushPromises();
-    expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: 'https://ci.example/hook', secret: undefined });
+    expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: undefined, secret: undefined });
   });
 
   it('asks for the secret again when the destination changes', async () => {

@@ -68,12 +68,20 @@ const hasStoredSecret = computed(() => {
   return target.kind === 'webhook' ? target.hasSecret : target.kind === 'ntfy' ? target.hasToken : false;
 });
 
+/** The stored webhook URL is never read back: an empty field keeps it. */
+const keepsUrl = computed(() => editing.value?.target.kind === 'webhook' && form.value.kind === 'webhook');
+
+const urlPlaceholder = computed(() => {
+  const target = editing.value?.target;
+  return keepsUrl.value && target?.kind === 'webhook' ? target.url : 'https://ci.example.org/hooks/forgeshelf';
+});
+
 /** A stored secret is not carried to a new destination: it must be typed again. */
 const destinationChanged = computed(() => {
   const target = editing.value?.target;
   const f = form.value;
   if (!target || target.kind !== f.kind) return false;
-  if (target.kind === 'webhook') return f.url.trim() !== target.url;
+  if (target.kind === 'webhook') return f.url.trim() !== '';
   if (target.kind === 'ntfy') return f.server.trim().replace(/\/+$/, '') !== target.server || f.topic.trim() !== target.topic;
   return false;
 });
@@ -110,7 +118,7 @@ function openEdit(channel: NotificationChannel) {
   form.value = {
     name: channel.name,
     kind: tg.kind,
-    url: tg.kind === 'webhook' ? tg.url : '',
+    url: '',
     server: tg.kind === 'ntfy' ? tg.server : 'https://ntfy.sh',
     topic: tg.kind === 'ntfy' ? tg.topic : '',
     to: tg.kind === 'email' ? tg.to.join(', ') : '',
@@ -133,7 +141,7 @@ function secretField(): string | undefined {
 function input(): NotificationChannelInput {
   const f = form.value;
   let target: NotificationTargetInput;
-  if (f.kind === 'webhook') target = { kind: 'webhook', url: f.url.trim(), secret: secretField() };
+  if (f.kind === 'webhook') target = { kind: 'webhook', url: f.url.trim() || undefined, secret: secretField() };
   else if (f.kind === 'ntfy') target = { kind: 'ntfy', server: f.server.trim(), topic: f.topic.trim(), token: secretField() };
   else target = { kind: 'email', to: f.to.split(/[\s,;]+/).filter(Boolean) };
   return {
@@ -149,7 +157,7 @@ const valid = computed(() => {
   const f = form.value;
   if (!f.name.trim()) return false;
   if (secretRequired.value && !f.secret.trim()) return false;
-  if (f.kind === 'webhook') return /^https?:\/\//.test(f.url.trim());
+  if (f.kind === 'webhook') return (keepsUrl.value && !f.url.trim()) || /^https?:\/\//.test(f.url.trim());
   if (f.kind === 'ntfy') return /^https?:\/\//.test(f.server.trim()) && /^[A-Za-z0-9_-]{1,64}$/.test(f.topic.trim());
   return f.to.trim().length > 0;
 });
@@ -308,7 +316,16 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
           </v-btn-toggle>
 
           <template v-if="form.kind === 'webhook'">
-            <v-text-field v-model="form.url" label="URL" placeholder="https://ci.example.org/hooks/forgeshelf" data-test="channel-url" class="mb-2" />
+            <v-text-field
+              v-model="form.url"
+              label="URL"
+              :placeholder="urlPlaceholder"
+              :hint="keepsUrl ? t('notifications.urlKept') : undefined"
+              :persistent-hint="keepsUrl"
+              persistent-placeholder
+              data-test="channel-url"
+              class="mb-2"
+            />
             <v-text-field
               v-model="form.secret"
               type="password"

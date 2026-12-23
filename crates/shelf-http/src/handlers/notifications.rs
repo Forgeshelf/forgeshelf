@@ -57,7 +57,7 @@ impl From<NotificationChannel> for ChannelView {
     fn from(c: NotificationChannel) -> Self {
         let target = match c.input.target {
             NotifyTarget::Webhook { url, secret } => TargetView::Webhook {
-                url,
+                url: masked(&url),
                 has_secret: secret.is_some(),
             },
             NotifyTarget::Ntfy {
@@ -85,6 +85,18 @@ impl From<NotificationChannel> for ChannelView {
     }
 }
 
+/// A webhook URL without its path and query: chat webhooks (Slack,
+/// Discord, Teams) carry their credential there.
+fn masked(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) if u.path() == "/" && u.query().is_none() => {
+            format!("{}/", u.origin().ascii_serialization())
+        }
+        Ok(u) => format!("{}/…", u.origin().ascii_serialization()),
+        Err(_) => "…".to_owned(),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelsView {
@@ -94,12 +106,13 @@ pub struct ChannelsView {
 }
 
 /// A secret field: absent keeps the stored value while the destination
-/// stays the same, `""` removes it.
+/// stays the same, `""` removes it. A webhook URL, never read back in
+/// full, is kept when absent from an update.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum TargetInput {
     Webhook {
-        url: String,
+        url: Option<String>,
         secret: Option<String>,
     },
     Ntfy {
@@ -173,6 +186,11 @@ async fn validate(
     }
     let target = match body.target {
         TargetInput::Webhook { url, secret } => {
+            let url = match (url, existing) {
+                (Some(url), _) => url,
+                (None, Some(NotifyTarget::Webhook { url, .. })) => url.clone(),
+                (None, _) => return Err(ApiError::bad_request("url is required")),
+            };
             let url = http_url(notifier, &url, "url").await?;
             let old = match existing {
                 Some(NotifyTarget::Webhook {

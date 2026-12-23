@@ -492,6 +492,7 @@
       "ntfy": "ntfy",
       "email": "Email"
     },
+    "urlKept": "Laissez vide pour garder l’adresse actuelle, affichée sans son chemin.",
     "secret": "Secret (facultatif)",
     "secretHint": "Signe chaque requête par un HMAC-SHA256 de son corps, dans l’en-tête X-Forgeshelf-Signature (sha256=…).",
     "secretKept": "Laissez vide pour garder celui enregistré.",
