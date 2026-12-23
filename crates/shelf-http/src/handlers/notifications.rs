@@ -429,7 +429,15 @@ pub async fn test(
         .find_channel(id.into_inner())
         .await?
         .ok_or_else(|| ApiError::not_found("channel not found"))?;
-    let outcome = notifier.deliver(&channel, &Announcement::sample()).await;
+    let Ok(outcome) = notifier
+        .try_deliver(&channel, &Announcement::sample())
+        .await
+    else {
+        return Err(ApiError::Busy(
+            "too many addresses being checked: try again in a moment".into(),
+            5,
+        ));
+    };
     repo.record_delivery(channel.id, Utc::now(), outcome.clone().err())
         .await?;
     Ok(web::Json(TestView {
