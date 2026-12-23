@@ -11,18 +11,22 @@ use shelf_http::notify::{Announcement, Egress, Notifier};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[actix_web::test]
-async fn deliveries_ignore_the_proxy_environment() {
+#[test]
+fn deliveries_ignore_the_proxy_environment() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_uri = format!("http://{}", listener.local_addr().unwrap());
-    // SAFETY: the only test of this binary, before any other thread reads
-    // the environment.
+    // SAFETY: the only test of this binary, and no runtime runs yet: no
+    // other thread reads the environment.
     unsafe {
         std::env::set_var("HTTP_PROXY", &proxy_uri);
         std::env::set_var("http_proxy", &proxy_uri);
         std::env::remove_var("NO_PROXY");
         std::env::remove_var("no_proxy");
     }
+    actix_web::rt::System::new().block_on(check(listener));
+}
+
+async fn check(listener: std::net::TcpListener) {
     let proxy = MockServer::builder().listener(listener).start().await;
     let hook = MockServer::start().await;
     for server in [&proxy, &hook] {
