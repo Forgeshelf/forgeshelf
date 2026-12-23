@@ -1413,6 +1413,7 @@ mod tests {
         run(&dir, "systemctl enable tool.service", &[]);
         run_with(&dir, &prerm, &["remove"], "true", false);
         // Nor read as one.
+        std::fs::remove_file(state.join("tool.was-enabled")).unwrap();
         std::os::unix::fs::symlink("/dev/null", state.join("tool.seen")).unwrap();
         let _ = std::fs::remove_file(dir.join("enabled"));
         let postinst = deb_scripts(&recipe()).after_install.unwrap();
