@@ -70,6 +70,7 @@ impl SkipReason {
             Self::NoRpmArchitecture => "RPM has no such architecture".into(),
             Self::NoArchArchitecture => "Arch Linux has no such architecture".into(),
             Self::NoAlpineArchitecture => "Alpine has no such architecture".into(),
+            Self::InvalidRecipe { error } => format!("the recipe no longer validates: {error}"),
         }
     }
 }
@@ -214,6 +215,10 @@ pub enum SkipReason {
     NoArchArchitecture,
     /// Alpine has no name for this Debian architecture.
     NoAlpineArchitecture,
+    /// The recipe breaks a rule set since it was stored.
+    InvalidRecipe {
+        error: String,
+    },
 }
 
 /// The build state of one package of a source.
@@ -679,6 +684,8 @@ impl Builder {
             Some(SkipReason::SourceDisabled)
         } else if formats.is_empty() {
             Some(SkipReason::NoFormat)
+        } else if let Err(e) = recipe.recipe.clone().validated() {
+            Some(SkipReason::InvalidRecipe { error: e.0 })
         } else {
             None
         };

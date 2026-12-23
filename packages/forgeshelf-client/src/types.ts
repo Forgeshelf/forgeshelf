@@ -766,4 +766,6 @@ export type BuildSkipReason =
   | { code: 'noAlpineArchitecture' }
   /** An older release with the same version as the newer tag `newer`. */
   | { code: 'versionAgain'; version: string; newer: string }
+  /** The recipe breaks a rule set since it was saved (`error`, in English). */
+  | { code: 'invalidRecipe'; error: string }
   | { code: 'severalAssets'; assets: string[] };

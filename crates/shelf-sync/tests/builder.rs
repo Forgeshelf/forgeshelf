@@ -758,6 +758,18 @@ async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
             .failed
             .is_empty()
     );
+    // The screen says why, rather than leave it pending.
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert_eq!(states.len(), 1);
+    assert!(
+        matches!(
+            &states[0].status,
+            shelf_sync::BuildStatus::Skipped {
+                reason: shelf_sync::SkipReason::InvalidRecipe { error }
+            } if error.contains("reserved")
+        ),
+        "{states:?}"
+    );
 
     // What it built before stays published.
     assert!(
