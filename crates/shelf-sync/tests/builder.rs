@@ -790,9 +790,9 @@ async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
     );
     assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
 
-    // Fixed: published again at once.
+    // Fixed: never published again, only rebuilt.
     f.repo.set_recipe(f.source, recipe()).await.unwrap();
-    assert_eq!(built(&f.repo.list_releases(f.source).await.unwrap()), 1);
+    assert_eq!(built(&f.repo.list_releases(f.source).await.unwrap()), 0);
 }
 
 #[tokio::test]

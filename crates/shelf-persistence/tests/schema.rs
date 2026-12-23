@@ -341,18 +341,21 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
 /// Upgrading to the scripts keeping markers in a directory of root's
 /// raises the revision of every recipe in use, once.
 async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
-    Migrator::down(conn, Some(1)).await.unwrap();
+    // Before m0021 and m0022.
+    Migrator::down(conn, Some(2)).await.unwrap();
     let used = insert_source(conn, "used").await;
     let removed = insert_source(conn, "removed").await;
     for (source, deleted_at) in [(&used, None), (&removed, Some(Utc::now()))] {
-        recipe::ActiveModel {
+        // No `published_from` column yet: nothing read back.
+        recipe::Entity::insert(recipe::ActiveModel {
             source_id: Set(source.id),
             recipe: Set(json!({})),
             revision: Set(3),
             updated_at: Set(Utc::now()),
             deleted_at: Set(deleted_at),
-        }
-        .insert(conn)
+            published_from: sea_orm::ActiveValue::NotSet,
+        })
+        .exec_without_returning(conn)
         .await
         .unwrap();
     }
@@ -365,6 +368,7 @@ async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
             .unwrap()
             .unwrap();
         assert_eq!(row.revision, revision);
+        assert_eq!(row.published_from, 0);
     }
 }
 
