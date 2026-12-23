@@ -940,6 +940,74 @@ async fn what_a_recipe_built_while_invalid_is_never_published_again() {
 }
 
 #[tokio::test]
+async fn every_recipe_s_newest_release_is_built_first() {
+    let mut other = Vec::new();
+    let f = fixture(5, |forge| {
+        let mut releases = |prefix: &str| -> Vec<ReleaseData> {
+            (1..=5)
+                .map(|n| {
+                    let script = format!("#!/bin/sh\necho {prefix}{n}\n");
+                    release(
+                        &format!("v{n}.0"),
+                        i64::from(n),
+                        vec![raw(
+                            forge,
+                            &format!("tool_{prefix}{n}_linux_amd64.tar.gz"),
+                            tar_gz(&[("tool", script.as_bytes())]),
+                            None,
+                        )],
+                    )
+                })
+                .collect()
+        };
+        other = releases("b");
+        releases("a")
+    })
+    .await;
+    let github = f.repo.find_forge(ForgeKind::Github).await.unwrap();
+    let second = f
+        .repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "o".into(),
+                repo: "other".into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: Some("nothing-matches".into()),
+                    exclude_pattern: None,
+                    keep_releases: Some(5),
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    f.repo.set_recipe(second, recipe()).await.unwrap();
+    f.repo.sync_releases(second, other).await.unwrap();
+
+    // Ten inputs, four a round: both newest releases come first.
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(
+        summary.built.len(),
+        shelf_sync::MAX_BUILDS_PER_ROUND,
+        "{:?}",
+        summary.failed
+    );
+    assert_eq!(summary.deferred, 6);
+    for source in [f.source, second] {
+        let releases = f.repo.list_releases(source).await.unwrap();
+        assert_eq!(releases[0].tag, "v1.0");
+        assert!(releases[0].assets.iter().any(|a| a.is_built()), "{source}");
+    }
+}
+
+#[tokio::test]
 async fn build_states_show_failures_until_a_retry() {
     let f = fixture(5, |forge| {
         vec![release(

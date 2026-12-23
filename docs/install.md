@@ -132,6 +132,8 @@ docker compose up -d
 
 Database migrations run at startup. Back up first.
 
+Upgrading from 0.5.1 or earlier builds every recipe's packages again, with new maintainer scripts. Until a recipe's packages are built again, its repositories list none of them; the packages already installed stay as they are. Builds take about 4 archives a minute (one per architecture, every format at once), the newest release of each recipe first. Wait until the "build" task no longer reports "left for the next rounds" before promoting environments: promoting earlier pins a snapshot without those packages.
+
 ## Monitoring
 
 The server answers on port 8080 inside the compose network:

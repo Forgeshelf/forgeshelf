@@ -413,165 +413,175 @@ impl Builder {
             .expect("not poisoned")
             .retain(|_, f| f.retry_at > now);
         let recipes = self.repo.list_recipes().await.map_err(|e| e.to_string())?;
-        for recipe in &recipes {
-            let Some(source) = self
-                .repo
-                .find_source(recipe.source_id)
-                .await
-                .map_err(|e| e.to_string())?
-            else {
-                continue;
-            };
-            let formats: Vec<PackageFormat> = BUILT_FORMATS
-                .iter()
-                .copied()
-                .filter(|f| source.rules.formats.contains(f))
-                .collect();
-            if !source.enabled || formats.is_empty() {
-                continue;
-            }
-            // Stored before a rule it breaks (a name since reserved): its
-            // packages stay as built, none is built until it is fixed.
-            if let Err(e) = recipe.recipe.clone().validated() {
-                self.report_once(
-                    format!("invalid:{}:{}", source.id, recipe.revision),
-                    now,
-                    source.id,
-                    &mut summary,
-                    format!(
-                        "{}/{}: recipe not built, fix or remove it: {e}",
-                        source.owner, source.repo
-                    ),
-                );
-                continue;
-            }
-            let releases = self
-                .repo
-                .list_releases(source.id)
-                .await
-                .map_err(|e| e.to_string())?;
-            let matcher = recipe.recipe.matcher();
-            // Two tags giving one version would publish two packages under
-            // one name and version: the newest release wins.
-            let mut versions: HashMap<String, &str> = HashMap::new();
-            for release in kept_releases(&source, &releases, source.rules.include_prereleases) {
-                let version = upstream_version(&release.tag);
-                if let Some(newer) = versions.get(&version) {
+        // The newest release of every recipe first, then the older ones:
+        // when every revision is raised, each recipe soon has its current
+        // version back.
+        for newest in [true, false] {
+            for recipe in &recipes {
+                let Some(source) = self
+                    .repo
+                    .find_source(recipe.source_id)
+                    .await
+                    .map_err(|e| e.to_string())?
+                else {
+                    continue;
+                };
+                let formats: Vec<PackageFormat> = BUILT_FORMATS
+                    .iter()
+                    .copied()
+                    .filter(|f| source.rules.formats.contains(f))
+                    .collect();
+                if !source.enabled || formats.is_empty() {
+                    continue;
+                }
+                // Stored before a rule it breaks (a name since reserved): its
+                // packages stay as built, none is built until it is fixed.
+                if let Err(e) = recipe.recipe.clone().validated() {
                     self.report_once(
-                        format!("version:{}:{}", recipe.revision, release.id),
+                        format!("invalid:{}:{}", source.id, recipe.revision),
                         now,
                         source.id,
                         &mut summary,
                         format!(
-                            "{}/{} {}: version {version} again (as {newer}), not built",
-                            source.owner, source.repo, release.tag
+                            "{}/{}: recipe not built, fix or remove it: {e}",
+                            source.owner, source.repo
                         ),
                     );
                     continue;
                 }
-                versions.insert(version, &release.tag);
-                for job in self.jobs(
-                    &source,
-                    recipe,
-                    &matcher,
-                    &formats,
-                    release,
-                    now,
-                    &mut summary,
-                ) {
-                    let mut wanted = Vec::new();
-                    for format in &job.formats {
-                        let id = built_asset_id(
-                            recipe.revision,
-                            *format,
-                            &job.architecture,
-                            &job.input.sha256,
+                let releases = self
+                    .repo
+                    .list_releases(source.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let matcher = recipe.recipe.matcher();
+                // Two tags giving one version would publish two packages under
+                // one name and version: the newest release wins.
+                let mut versions: HashMap<String, &str> = HashMap::new();
+                for (i, release) in
+                    kept_releases(&source, &releases, source.rules.include_prereleases).enumerate()
+                {
+                    let version = upstream_version(&release.tag);
+                    if let Some(newer) = versions.get(&version) {
+                        self.report_once(
+                            format!("version:{}:{}", recipe.revision, release.id),
+                            now,
+                            source.id,
+                            &mut summary,
+                            format!(
+                                "{}/{} {}: version {version} again (as {newer}), not built",
+                                source.owner, source.repo, release.tag
+                            ),
                         );
-                        if release.assets.iter().any(|a| a.forge_asset_id == id) {
-                            continue;
-                        }
-                        if let Some(reason) = format_skip(*format, &job.architecture) {
-                            let key = format!(
-                                "skip:{}:{}:{}:{}",
-                                source.id,
+                        continue;
+                    }
+                    versions.insert(version, &release.tag);
+                    if (i == 0) != newest {
+                        continue;
+                    }
+                    for job in self.jobs(
+                        &source,
+                        recipe,
+                        &matcher,
+                        &formats,
+                        release,
+                        now,
+                        &mut summary,
+                    ) {
+                        let mut wanted = Vec::new();
+                        for format in &job.formats {
+                            let id = built_asset_id(
                                 recipe.revision,
-                                format.as_str(),
-                                job.architecture
+                                *format,
+                                &job.architecture,
+                                &job.input.sha256,
                             );
-                            if !self.backed_off(&key, now) {
-                                let note = format!(
-                                    "{}/{} ({}, {}): not built: {}",
-                                    source.owner,
-                                    source.repo,
-                                    job.architecture,
-                                    format.as_str(),
-                                    reason.describe()
-                                );
-                                self.back_off(key, now, source.id, note.clone());
-                                summary.notes.push(note);
+                            if release.assets.iter().any(|a| a.forge_asset_id == id) {
+                                continue;
                             }
+                            if let Some(reason) = format_skip(*format, &job.architecture) {
+                                let key = format!(
+                                    "skip:{}:{}:{}:{}",
+                                    source.id,
+                                    recipe.revision,
+                                    format.as_str(),
+                                    job.architecture
+                                );
+                                if !self.backed_off(&key, now) {
+                                    let note = format!(
+                                        "{}/{} ({}, {}): not built: {}",
+                                        source.owner,
+                                        source.repo,
+                                        job.architecture,
+                                        format.as_str(),
+                                        reason.describe()
+                                    );
+                                    self.back_off(key, now, source.id, note.clone());
+                                    summary.notes.push(note);
+                                }
+                                continue;
+                            }
+                            // The id holds the input's SHA-256: new bytes try again.
+                            if !self.backed_off(&failure_key(source.id, &id), now) {
+                                wanted.push((*format, id));
+                            }
+                        }
+                        if wanted.is_empty() {
                             continue;
                         }
-                        // The id holds the input's SHA-256: new bytes try again.
-                        if !self.backed_off(&failure_key(source.id, &id), now) {
-                            wanted.push((*format, id));
+                        if budget == 0 || started.elapsed() > ROUND_TIME {
+                            summary.deferred += 1;
+                            continue;
                         }
-                    }
-                    if wanted.is_empty() {
-                        continue;
-                    }
-                    if budget == 0 || started.elapsed() > ROUND_TIME {
-                        summary.deferred += 1;
-                        continue;
-                    }
-                    budget -= 1;
-                    let ids: Vec<String> = wanted.iter().map(|(_, id)| id.clone()).collect();
-                    let outcome = self.build(&job, wanted).await;
-                    let label = |format: Option<PackageFormat>| {
-                        format!(
-                            "{}/{} {} ({}{})",
-                            source.owner,
-                            source.repo,
-                            release.tag,
-                            job.architecture,
-                            format
-                                .map(|f| format!(", {}", f.as_str()))
-                                .unwrap_or_default()
-                        )
-                    };
-                    match outcome {
-                        // Download or extraction failed: every format waits.
-                        Err(e) => {
-                            for id in ids {
-                                self.back_off(
-                                    failure_key(source.id, &id),
-                                    now,
-                                    source.id,
-                                    e.clone(),
-                                );
+                        budget -= 1;
+                        let ids: Vec<String> = wanted.iter().map(|(_, id)| id.clone()).collect();
+                        let outcome = self.build(&job, wanted).await;
+                        let label = |format: Option<PackageFormat>| {
+                            format!(
+                                "{}/{} {} ({}{})",
+                                source.owner,
+                                source.repo,
+                                release.tag,
+                                job.architecture,
+                                format
+                                    .map(|f| format!(", {}", f.as_str()))
+                                    .unwrap_or_default()
+                            )
+                        };
+                        match outcome {
+                            // Download or extraction failed: every format waits.
+                            Err(e) => {
+                                for id in ids {
+                                    self.back_off(
+                                        failure_key(source.id, &id),
+                                        now,
+                                        source.id,
+                                        e.clone(),
+                                    );
+                                }
+                                summary.failed.push(format!("{}: {e}", label(None)));
                             }
-                            summary.failed.push(format!("{}: {e}", label(None)));
-                        }
-                        Ok(results) => {
-                            for (format, id, result) in results {
-                                match result {
-                                    Ok(asset) => {
-                                        self.failures
-                                            .lock()
-                                            .expect("not poisoned")
-                                            .remove(&failure_key(source.id, &id));
-                                        summary.built.push(asset.name);
-                                    }
-                                    Err(e) => {
-                                        self.back_off(
-                                            failure_key(source.id, &id),
-                                            now,
-                                            source.id,
-                                            e.clone(),
-                                        );
-                                        summary
-                                            .failed
-                                            .push(format!("{}: {e}", label(Some(format))));
+                            Ok(results) => {
+                                for (format, id, result) in results {
+                                    match result {
+                                        Ok(asset) => {
+                                            self.failures
+                                                .lock()
+                                                .expect("not poisoned")
+                                                .remove(&failure_key(source.id, &id));
+                                            summary.built.push(asset.name);
+                                        }
+                                        Err(e) => {
+                                            self.back_off(
+                                                failure_key(source.id, &id),
+                                                now,
+                                                source.id,
+                                                e.clone(),
+                                            );
+                                            summary
+                                                .failed
+                                                .push(format!("{}: {e}", label(Some(format))));
+                                        }
                                     }
                                 }
                             }
