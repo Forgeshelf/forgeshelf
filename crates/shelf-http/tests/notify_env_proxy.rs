@@ -13,20 +13,23 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[actix_web::test]
 async fn deliveries_ignore_the_proxy_environment() {
-    let proxy = MockServer::start().await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_uri = format!("http://{}", listener.local_addr().unwrap());
+    // SAFETY: the only test of this binary, before any other thread reads
+    // the environment.
+    unsafe {
+        std::env::set_var("HTTP_PROXY", &proxy_uri);
+        std::env::set_var("http_proxy", &proxy_uri);
+        std::env::remove_var("NO_PROXY");
+        std::env::remove_var("no_proxy");
+    }
+    let proxy = MockServer::builder().listener(listener).start().await;
     let hook = MockServer::start().await;
     for server in [&proxy, &hook] {
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(204))
             .mount(server)
             .await;
-    }
-    // SAFETY: the only test of this binary; set before any client exists.
-    unsafe {
-        std::env::set_var("HTTP_PROXY", proxy.uri());
-        std::env::set_var("http_proxy", proxy.uri());
-        std::env::remove_var("NO_PROXY");
-        std::env::remove_var("no_proxy");
     }
     let url = format!("{}/hook", hook.uri());
 

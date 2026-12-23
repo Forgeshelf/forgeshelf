@@ -40,16 +40,16 @@ test('a webhook moved to a new address needs its secret again', async ({ page })
   const first = page.getByTestId('channel-name').getByRole('textbox');
   await expect(first).toBeFocused();
   await first.fill(name);
-  await page.getByTestId('channel-url').getByRole('textbox').fill('https://ci.example/hook');
+  await page.getByTestId('channel-url').getByRole('textbox').fill('https://ci.invalid/hook');
   await page.getByTestId('channel-secret').locator('input').fill('whsec_1');
   await page.getByTestId('save-channel').click();
   await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
 
   const row = page.getByTestId(`channel-${name}`);
-  await expect(row).toContainText('https://ci.example/…');
+  await expect(row).toContainText('https://ci.invalid/…');
   await expect(row).not.toContainText('/hook');
   await row.getByTestId('edit-channel').click();
-  await page.getByTestId('channel-url').getByRole('textbox').fill('https://other.example/hook');
+  await page.getByTestId('channel-url').getByRole('textbox').fill('https://other.invalid/hook');
   await expect(page.getByText('The destination changes: type the secret again, or remove it.')).toBeVisible();
   await expect(page.getByTestId('save-channel')).toBeDisabled();
   await page.getByTestId('channel-secret').locator('input').fill('whsec_2');

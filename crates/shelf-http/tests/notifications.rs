@@ -46,7 +46,7 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
         .status(),
         403
     );
-    let create = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": "whsec_1"}});
+    let create = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.invalid/hook", "secret": "whsec_1"}});
     let resp = test::call_service(
         &app,
         req(Method::POST, "/api/v1/notifications", &admin, Some(create)),
@@ -56,13 +56,13 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     let created: Value = test::read_body_json(resp).await;
     assert_eq!(
         created["target"],
-        json!({"kind": "webhook", "url": "https://ci.example/…", "hasSecret": true})
+        json!({"kind": "webhook", "url": "https://ci.invalid/…", "hasSecret": true})
     );
     assert!(!created.to_string().contains("whsec_1"));
     let uri = format!("/api/v1/notifications/{}", created["id"].as_str().unwrap());
 
     // Absent: kept. Empty: removed.
-    let keep = json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://ci.example/hook"}});
+    let keep = json!({"name": "ci builds", "target": {"kind": "webhook", "url": "https://ci.invalid/hook"}});
     let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(keep))).await;
     let kept: Value = test::read_body_json(resp).await;
     assert_eq!(kept["target"]["hasSecret"], true);
@@ -78,12 +78,12 @@ async fn channels_are_managed_without_ever_reading_secrets_back() {
     assert_eq!(resp.status(), 200);
     match repo.find_channel(id).await.unwrap().unwrap().input.target {
         NotifyTarget::Webhook { url, secret } => {
-            assert_eq!(url, "https://ci.example/hook");
+            assert_eq!(url, "https://ci.invalid/hook");
             assert_eq!(secret.as_deref(), Some("whsec_1"));
         }
         other => panic!("{other:?}"),
     }
-    let clear = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": ""}});
+    let clear = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://ci.invalid/hook", "secret": ""}});
     let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(clear))).await;
     let cleared: Value = test::read_body_json(resp).await;
     assert_eq!(cleared["target"]["hasSecret"], false);
@@ -408,7 +408,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
                 Method::POST,
                 "/api/v1/notifications",
                 &admin,
-                Some(json!({"name": "c", "target": {"kind": "webhook", "url": "https://ci.example/hook", "secret": "whsec_1"}})),
+                Some(json!({"name": "c", "target": {"kind": "webhook", "url": "https://ci.invalid/hook", "secret": "whsec_1"}})),
             ),
         )
         .await,
@@ -420,7 +420,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "webhook", "url": "https://evil.example/hook"}),
+            json!({"kind": "webhook", "url": "https://evil.invalid/hook"}),
         ),
     )
     .await;
@@ -431,7 +431,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "webhook", "url": "https://ci.example/other", "secret": "whsec_2"}),
+            json!({"kind": "webhook", "url": "https://ci.invalid/other", "secret": "whsec_2"}),
         ),
     )
     .await;
@@ -444,7 +444,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
                 Method::POST,
                 "/api/v1/notifications",
                 &admin,
-                Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.example", "topic": "a", "token": "tk_1"}})),
+                Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "a", "token": "tk_1"}})),
             ),
         )
         .await,
@@ -456,7 +456,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "ntfy", "server": "https://ntfy.example/", "topic": "a"}),
+            json!({"kind": "ntfy", "server": "https://ntfy.invalid/", "topic": "a"}),
         ),
     )
     .await;
@@ -469,21 +469,21 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
         &app,
         put(
             &uri,
-            json!({"kind": "ntfy", "server": "https://ntfy.example", "topic": "b"}),
+            json!({"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "b"}),
         ),
     )
     .await;
     assert_eq!(stored(id).await, None, "new topic");
     test::call_service(
         &app,
-        put(&uri, json!({"kind": "ntfy", "server": "https://ntfy.example", "topic": "b", "token": "tk_2"})),
+        put(&uri, json!({"kind": "ntfy", "server": "https://ntfy.invalid", "topic": "b", "token": "tk_2"})),
     )
     .await;
     test::call_service(
         &app,
         put(
             &uri,
-            json!({"kind": "ntfy", "server": "https://evil.example", "topic": "b"}),
+            json!({"kind": "ntfy", "server": "https://evil.invalid", "topic": "b"}),
         ),
     )
     .await;
@@ -674,14 +674,14 @@ async fn webhook_urls_are_listed_without_their_path() {
     let app = common::app(repo.clone()).await;
     for (url, shown) in [
         (
-            "https://hooks.slack.com/services/T000/B000/XXXXXXXX",
-            "https://hooks.slack.com/…",
+            "https://hooks.slack.invalid/services/T000/B000/XXXXXXXX",
+            "https://hooks.slack.invalid/…",
         ),
         (
-            "https://ci.example:8443/?token=s3cr3t",
-            "https://ci.example:8443/…",
+            "https://ci.invalid:8443/?token=s3cr3t",
+            "https://ci.invalid:8443/…",
         ),
-        ("https://bot:pa55w0rd@ci.example/", "https://ci.example/"),
+        ("https://bot:pa55w0rd@ci.invalid/", "https://ci.invalid/"),
     ] {
         let resp = test::call_service(
             &app,
