@@ -460,7 +460,8 @@ export type NotificationTarget =
   /** `url`: scheme and host only, the path being a credential for many webhooks. */
   | { kind: 'webhook'; url: string; hasSecret: boolean }
   /** No topic: on a public server, it is the only access control. */
-  | { kind: 'ntfy'; server: string; hasToken: boolean }
+  /** `serverNeedsTopic`: the stored server has more than `server` (credentials, path); saving it changes it. */
+  | { kind: 'ntfy'; server: string; hasToken: boolean; serverNeedsTopic: boolean }
   | { kind: 'email'; to: string[] };
 
 /** A notification channel (`/api/v1/notifications`). */

@@ -33,6 +33,9 @@ pub enum TargetView {
     Ntfy {
         server: String,
         has_token: bool,
+        /// The stored server is more than `server` (credentials, path):
+        /// saving the channel changes it, so the topic must be sent again.
+        server_needs_topic: bool,
     },
     Email {
         to: Vec<String>,
@@ -61,6 +64,7 @@ impl From<NotificationChannel> for ChannelView {
                 has_secret: secret.is_some(),
             },
             NotifyTarget::Ntfy { server, token, .. } => TargetView::Ntfy {
+                server_needs_topic: !same_server(&server, &origin(&server)),
                 server: origin(&server),
                 has_token: token.is_some(),
             },
@@ -180,6 +184,11 @@ fn normalized(url: &str) -> String {
     reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), String::from)
 }
 
+/// Whether the stored ntfy server `old` is `new`, written another way.
+fn same_server(old: &str, new: &str) -> bool {
+    normalized(old).trim_end_matches('/') == new
+}
+
 /// The ntfy server is listed: nothing secret may hide in it.
 fn bare_origin(url: &str) -> bool {
     reqwest::Url::parse(url.trim()).is_ok_and(|u| {
@@ -256,7 +265,7 @@ async fn validate(
                         topic,
                         ..
                     }),
-                ) if *old_server == server => topic.clone(),
+                ) if same_server(old_server, &server) => topic.clone(),
                 (None, Some(NotifyTarget::Ntfy { .. })) => {
                     return Err(ApiError::bad_request(
                         "topic is required when the server changes",
@@ -278,7 +287,7 @@ async fn validate(
                     server: old_server,
                     topic: old_topic,
                     token,
-                }) if *old_server == server && *old_topic == topic => token.clone(),
+                }) if same_server(old_server, &server) && *old_topic == topic => token.clone(),
                 _ => None,
             };
             NotifyTarget::Ntfy {

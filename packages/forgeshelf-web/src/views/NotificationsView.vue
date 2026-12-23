@@ -72,7 +72,11 @@ const hasStoredSecret = computed(() => {
 const keepsUrl = computed(() => editing.value?.target.kind === 'webhook' && form.value.kind === 'webhook');
 const serverChanged = computed(() => {
   const target = editing.value?.target;
-  return target?.kind === 'ntfy' && form.value.kind === 'ntfy' && form.value.server.trim().replace(/\/+$/, '') !== target.server;
+  return (
+    target?.kind === 'ntfy' &&
+    form.value.kind === 'ntfy' &&
+    (target.serverNeedsTopic || form.value.server.trim().replace(/\/+$/, '') !== target.server)
+  );
 });
 /** A kept topic would leave for the new server: it must be typed again. */
 const keepsTopic = computed(() => editing.value?.target.kind === 'ntfy' && form.value.kind === 'ntfy' && !serverChanged.value);

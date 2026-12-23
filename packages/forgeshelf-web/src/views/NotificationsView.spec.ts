@@ -48,7 +48,7 @@ describe('NotificationsView', () => {
     const wrapper = await mountView([
       channel('ci', { lastSentAt: new Date(Date.now() - 60_000).toISOString() }),
       channel('phones', {
-        target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: false },
+        target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: false, serverNeedsTopic: false },
         sourceIds: ['s1'],
         includePrereleases: true,
         lastSentAt: new Date().toISOString(),
@@ -110,7 +110,7 @@ describe('NotificationsView', () => {
   it('keeps the ntfy topic it never shows, unless a new one is typed', async () => {
     const update = vi.spyOn(client, 'updateNotification').mockResolvedValue(channel('phones'));
     const wrapper = await mountView([
-      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: true } }),
+      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: true, serverNeedsTopic: false } }),
     ]);
     await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
     expect(wrapper.text()).toContain('Leave empty to keep the current topic.');
@@ -126,7 +126,7 @@ describe('NotificationsView', () => {
 
   it('asks for the topic again when the ntfy server changes', async () => {
     const wrapper = await mountView([
-      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: false } }),
+      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: false, serverNeedsTopic: false } }),
     ]);
     await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
     await wrapper.get('[data-test="channel-server"] input').setValue('https://ntfy.invalid');
@@ -134,6 +134,15 @@ describe('NotificationsView', () => {
     expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
     await wrapper.get('[data-test="channel-topic"] input').setValue('releases');
     expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeUndefined();
+  });
+
+  it('asks for the topic of a stored server it cannot show in full', async () => {
+    const wrapper = await mountView([
+      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: true, serverNeedsTopic: true } }),
+    ]);
+    await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
+    expect(wrapper.text()).toContain('The server changes: type the topic again.');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
   });
 
   it('sends a test and says how it went', async () => {
