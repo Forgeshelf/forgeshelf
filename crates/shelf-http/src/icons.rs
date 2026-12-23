@@ -102,7 +102,10 @@ impl IconCache {
         let now = tokio::time::Instant::now();
         let mut failed = lock(&self.failed);
         failed.retain(|_, until| *until > now);
-        failed.get(key).map(|until| (*until - now).as_secs().max(1))
+        failed.get(key).map(|until| {
+            let left = (*until - now).as_millis().div_ceil(1000);
+            u64::try_from(left).unwrap_or(u64::MAX).max(1)
+        })
     }
 
     fn failed_now(&self, key: &str) {
