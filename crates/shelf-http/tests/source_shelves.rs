@@ -704,7 +704,8 @@ async fn sources_made_private_are_republished_until_every_public_index_is_comple
 
     repo.set_source_private(id, true).await.unwrap();
     assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
-    shelf_http::visibility::publish_for_private_sources(&repo, &publisher, "in a test").await;
+    shelf_http::visibility::publish_for_private_sources(&repo, &publisher, "in a test", false)
+        .await;
     assert_eq!(
         repo.sources_pending_republish().await.unwrap(),
         vec![id],
@@ -745,4 +746,164 @@ async fn sources_made_private_are_republished_until_every_public_index_is_comple
         !packages.contains("Package: gh") && packages.contains("Package: late"),
         "{packages}"
     );
+}
+
+/// A source of the default apt shelf whose header is not indexed yet: that
+/// shelf's publication waits. Returns the asset's SHA-256.
+async fn unindexed_source(repo: &SeaOrmRepository) -> (String, Uuid) {
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let late = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "acme".into(),
+                repo: "slow".into(),
+                enabled: true,
+                private: false,
+                rules: rules(vec![PackageFormat::Deb]),
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    let sha = "d".repeat(64);
+    repo.sync_releases(
+        late.id,
+        vec![ReleaseData {
+            forge_release_id: "slow".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "slow".into(),
+                name: "slow_1_amd64.deb".into(),
+                size: 10,
+                sha256: sha.clone(),
+                sha256_claimed: false,
+                download_url: String::new(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    (sha, late.id)
+}
+
+async fn index(repo: &SeaOrmRepository, name: &str, sha: &str, source_id: Uuid) {
+    let control = shelf_formats::deb::DebControl::parse(&format!(
+        "Package: {name}\nVersion: 1\nArchitecture: amd64\nDescription: d\n"
+    ))
+    .unwrap();
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Deb, sha, source_id)
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: name.into(),
+                version: "1".into(),
+                arch: "amd64".into(),
+            },
+            data: serde_json::to_string(&control).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[actix_web::test]
+async fn a_put_marks_the_source_and_a_complete_worker_round_clears_it() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    let (sha, late) = unindexed_source(&repo).await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        admin_req(
+            Method::PUT,
+            &format!("/api/v1/sources/{id}"),
+            &admin,
+            Some(json!({"owner": "Cli", "repo": "gh", "formats": ["deb", "rpm"], "private": true})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        repo.sources_pending_republish().await.unwrap(),
+        vec![id],
+        "the default shelf waits"
+    );
+
+    index(&repo, "slow", &sha, late).await;
+    let publisher = publisher(&repo, true);
+    let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
+    let task = hub.begin("publish", None);
+    shelf_http::worker::publish_round(&publisher, &task)
+        .await
+        .unwrap();
+    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+}
+
+#[actix_web::test]
+async fn only_public_shelves_decide_and_a_failure_keeps_the_mark() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    repo.set_source_private(id, true).await.unwrap();
+    let shelves = repo.list_shelves().await.unwrap();
+    let apt = shelves
+        .iter()
+        .find(|s| s.format == ShelfFormat::Apt && s.slug == "default")
+        .unwrap()
+        .clone();
+    let alpine = shelves
+        .iter()
+        .find(|s| s.format == ShelfFormat::Alpine && s.slug == "default")
+        .unwrap()
+        .clone();
+    assert_eq!(alpine.visibility, Visibility::Private);
+    let channel = shelf_core::model::Channel::Stable;
+
+    let failed: Vec<shelf_sync::ChannelOutcome> = vec![(
+        apt,
+        channel,
+        Err(shelf_sync::PublishError::Meta("x".into(), "y".into())),
+    )];
+    assert!(
+        !shelf_http::visibility::settle_private_sources(&repo, &[id], Utc::now(), &failed).await
+    );
+    assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
+
+    let private_waiting: Vec<shelf_sync::ChannelOutcome> = vec![(
+        alpine,
+        channel,
+        Ok(shelf_sync::PublishOutcome::Waiting { pending: 1 }),
+    )];
+    assert!(
+        shelf_http::visibility::settle_private_sources(&repo, &[id], Utc::now(), &private_waiting)
+            .await
+    );
+    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+}
+
+#[actix_web::test]
+async fn a_source_made_private_again_during_a_round_keeps_its_mark() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    repo.set_source_private(id, true).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let since = Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    repo.set_source_private(id, false).await.unwrap();
+    repo.set_source_private(id, true).await.unwrap();
+    repo.clear_republish_pending(&[id], since).await.unwrap();
+    assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
+    repo.clear_republish_pending(&[id], Utc::now())
+        .await
+        .unwrap();
+    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
 }

@@ -81,25 +81,29 @@ pub async fn check_existing_sources_and_publish(
 ) -> std::result::Result<usize, shelf_sync::PublishError> {
     let switched = check_existing_sources(repo, forges).await?;
     publisher.sync_source_shelves().await?;
-    publish_for_private_sources(repo, publisher, "before serving").await;
+    publish_for_private_sources(repo, publisher, "before serving", false).await;
     Ok(switched)
 }
 
 /// Publishes every shelf when sources made private may still be listed by
-/// an index, and clears that once every public shelf is published.
+/// an index (always with `force`), and clears that once every public
+/// shelf is published.
 pub async fn publish_for_private_sources(
     repo: &SeaOrmRepository,
     publisher: &Publisher<SeaOrmRepository>,
     when: &str,
+    force: bool,
 ) {
-    let pending = match repo.sources_pending_republish().await {
-        Ok(pending) => pending,
+    let since = chrono::Utc::now();
+    let (pending, unknown) = match repo.sources_pending_republish().await {
+        Ok(pending) => (pending, false),
         Err(e) => {
+            // Publish all the same; the marks stay for a later round.
             log::error!("looking for sources made private: {e}");
-            return;
+            (Vec::new(), true)
         }
     };
-    if pending.is_empty() {
+    if pending.is_empty() && !force && !unknown {
         return;
     }
     log::info!("publishing all shelves {when}");
@@ -117,7 +121,7 @@ pub async fn publish_for_private_sources(
                     );
                 }
             }
-            settle_private_sources(repo, &pending, &outcomes).await;
+            settle_private_sources(repo, &pending, since, &outcomes).await;
         }
         Err(e) => log::error!(
             "publishing all shelves {when} failed: {e}; sources made private stay listed by the indexes published before until a complete publication"
@@ -125,12 +129,31 @@ pub async fn publish_for_private_sources(
     }
 }
 
-/// After a publication round that started once `pending` were private:
-/// clears them if every public shelf was published, else says which
-/// public indexes still list them. Returns whether it was complete.
+/// When each shelf was last warned about: at most once an hour.
+static WARNED: std::sync::Mutex<Option<std::collections::HashMap<Uuid, std::time::Instant>>> =
+    std::sync::Mutex::new(None);
+const WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+
+fn warn_due(shelf: Uuid) -> bool {
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let warned = warned.get_or_insert_with(Default::default);
+    let now = std::time::Instant::now();
+    match warned.get(&shelf) {
+        Some(at) if now.duration_since(*at) < WARN_EVERY => false,
+        _ => {
+            warned.insert(shelf, now);
+            true
+        }
+    }
+}
+
+/// After a publication round that started at `since`, once `pending` were
+/// private: clears them if every public shelf was published, else says
+/// which public indexes still list them. Returns whether it was complete.
 pub async fn settle_private_sources(
     repo: &SeaOrmRepository,
     pending: &[Uuid],
+    since: chrono::DateTime<chrono::Utc>,
     outcomes: &[ChannelOutcome],
 ) -> bool {
     let mut complete = true;
@@ -140,20 +163,22 @@ pub async fn settle_private_sources(
         }
         match outcome {
             Ok(PublishOutcome::Waiting { pending: headers }) => {
-                log::warn!(
-                    "{} {} {} waits for {headers} package headers: its index still lists the sources made private until its next complete publication (their files are refused)",
-                    shelf.format.as_str(),
-                    shelf.slug,
-                    channel.as_str()
-                );
+                if !pending.is_empty() && warn_due(shelf.id) {
+                    log::warn!(
+                        "{} {} {} waits for {headers} package headers: its index may still list sources made private until its next complete publication (their files are refused)",
+                        shelf.format.as_str(),
+                        shelf.slug,
+                        channel.as_str()
+                    );
+                }
                 complete = false;
             }
             Err(_) => complete = false,
             Ok(_) => {}
         }
     }
-    if complete {
-        match repo.clear_republish_pending(pending).await {
+    if complete && !pending.is_empty() {
+        match repo.clear_republish_pending(pending, since).await {
             Ok(()) => log::info!("indexes published without the sources made private"),
             Err(e) => log::error!("recording the publication of private sources: {e}"),
         }

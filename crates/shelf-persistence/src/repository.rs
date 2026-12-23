@@ -397,13 +397,20 @@ impl SeaOrmRepository {
     }
 
     /// After a complete publication that started once `ids` were private.
-    pub async fn clear_republish_pending(&self, ids: &[Uuid]) -> Result<()> {
+    /// Sources changed after `since`, when the publication started, keep
+    /// their mark: made private again meanwhile, the next round decides.
+    pub async fn clear_republish_pending(
+        &self,
+        ids: &[Uuid],
+        since: chrono::DateTime<Utc>,
+    ) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
         source::Entity::update_many()
             .col_expr(source::Column::RepublishPending, Expr::value(false))
             .filter(source::Column::Id.is_in(ids.iter().copied()))
+            .filter(source::Column::UpdatedAt.lte(since))
             .exec(&self.conn)
             .await
             .map_err(map_db_err)?;

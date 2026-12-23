@@ -297,6 +297,7 @@ pub async fn update(
                 &repo,
                 &publisher,
                 "after a source was made private",
+                true,
             )
             .await;
             if let Err(e) = crate::visibility::warn_public_shelves_listing(&repo, &source).await {
