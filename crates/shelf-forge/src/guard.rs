@@ -420,9 +420,13 @@ mod tests {
     static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     async fn free(slots: &tokio::sync::Semaphore, count: usize) {
-        while slots.available_permits() < count {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while slots.available_permits() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("lookup slots freed within 10 s");
     }
 
     #[tokio::test]
@@ -450,7 +454,6 @@ mod tests {
             strict.check_resolved("http://localhost/").await,
             Err(ForgeError::RateLimited { .. })
         ));
-        // Deliveries have slots of their own.
         assert!(matches!(
             strict.check_resolved_waiting("http://localhost/").await,
             Err(ForgeError::Network(_))
