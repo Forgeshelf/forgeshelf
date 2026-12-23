@@ -20,6 +20,7 @@ mod m0017_claimed_digests;
 mod m0018_private_sources;
 mod m0019_source_visibility_check;
 mod m0020_source_republish_pending;
+mod m0021_rebuild_recipe_packages;
 
 pub struct Migrator;
 
@@ -47,6 +48,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0018_private_sources::Migration),
             Box::new(m0019_source_visibility_check::Migration),
             Box::new(m0020_source_republish_pending::Migration),
+            Box::new(m0021_rebuild_recipe_packages::Migration),
         ]
     }
 }

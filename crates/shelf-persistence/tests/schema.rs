@@ -12,7 +12,7 @@ use shelf_core::model::{
     TaskStatus, Visibility,
 };
 use shelf_persistence::entity::{
-    api_token, api_token_scope, asset, cache_entry, forge, grant, package_meta, read_token,
+    api_token, api_token_scope, asset, cache_entry, forge, grant, package_meta, read_token, recipe,
     release, shelf, shelf_source, snapshot, source, task, user,
 };
 use shelf_persistence::{Migrator, connect, run_migrations};
@@ -338,6 +338,36 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
     assert!(new_source(conn, "neovim").await.insert(conn).await.is_err());
 }
 
+/// Upgrading to the scripts keeping markers in a directory of root's
+/// raises the revision of every recipe in use, once.
+async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
+    Migrator::down(conn, Some(1)).await.unwrap();
+    let used = insert_source(conn, "used").await;
+    let removed = insert_source(conn, "removed").await;
+    for (source, deleted_at) in [(&used, None), (&removed, Some(Utc::now()))] {
+        recipe::ActiveModel {
+            source_id: Set(source.id),
+            recipe: Set(json!({})),
+            revision: Set(3),
+            updated_at: Set(Utc::now()),
+            deleted_at: Set(deleted_at),
+        }
+        .insert(conn)
+        .await
+        .unwrap();
+    }
+    Migrator::up(conn, None).await.unwrap();
+    Migrator::up(conn, None).await.unwrap();
+    for (source, revision) in [(&used, 4), (&removed, 3)] {
+        let row = recipe::Entity::find_by_id(source.id)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.revision, revision);
+    }
+}
+
 /// The migration can be rolled back and applied again.
 async fn migrations_are_reversible(conn: &DatabaseConnection) {
     // Every migration rolls back, then applies again.
@@ -374,6 +404,11 @@ async fn sqlite_sources_are_unique_per_forge() {
 }
 
 #[tokio::test]
+async fn sqlite_recipes_get_a_revision_for_new_scripts() {
+    recipes_get_a_revision_for_new_scripts(&sqlite().await).await;
+}
+
+#[tokio::test]
 async fn sqlite_migrations_are_reversible() {
     migrations_are_reversible(&sqlite().await).await;
 }
@@ -398,5 +433,6 @@ async fn postgres_scenarios() {
     fresh!(deleting_a_source_cascades);
     fresh!(grants_are_unique_per_subject_and_object);
     fresh!(sources_are_unique_per_forge);
+    fresh!(recipes_get_a_revision_for_new_scripts);
     fresh!(migrations_are_reversible);
 }
