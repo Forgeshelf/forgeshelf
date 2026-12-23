@@ -341,19 +341,14 @@ impl SeaOrmRepository {
     /// Sets whether a source is private, and nothing else: a concurrent
     /// edit of its other fields is kept.
     pub async fn set_source_private(&self, id: Uuid, private: bool) -> Result<()> {
-        let done = source::Entity::update_many()
-            .col_expr(
-                source::Column::Private,
-                sea_orm::sea_query::Expr::value(private),
-            )
-            .col_expr(
-                source::Column::UpdatedAt,
-                sea_orm::sea_query::Expr::value(Utc::now()),
-            )
-            .filter(source::Column::Id.eq(id))
-            .exec(&self.conn)
-            .await
-            .map_err(map_db_err)?;
+        let mut update = source::Entity::update_many()
+            .col_expr(source::Column::Private, Expr::value(private))
+            .col_expr(source::Column::UpdatedAt, Expr::value(Utc::now()))
+            .filter(source::Column::Id.eq(id));
+        if private {
+            update = update.col_expr(source::Column::RepublishPending, Expr::value(true));
+        }
+        let done = update.exec(&self.conn).await.map_err(map_db_err)?;
         if done.rows_affected == 0 {
             return Err(PersistenceError::NotFound);
         }
@@ -380,9 +375,38 @@ impl SeaOrmRepository {
             .filter(source::Column::Id.eq(id))
             .filter(source::Column::VisibilityChecked.eq(false));
         if private {
-            update = update.col_expr(source::Column::Private, Expr::value(true));
+            update = update
+                .col_expr(source::Column::Private, Expr::value(true))
+                .col_expr(source::Column::RepublishPending, Expr::value(true));
         }
         update.exec(&self.conn).await.map_err(map_db_err)?;
+        Ok(())
+    }
+
+    /// Sources made private whose removal from every public index is not
+    /// confirmed yet.
+    pub async fn sources_pending_republish(&self) -> Result<Vec<Uuid>> {
+        Ok(source::Entity::find()
+            .filter(source::Column::RepublishPending.eq(true))
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect())
+    }
+
+    /// After a complete publication that started once `ids` were private.
+    pub async fn clear_republish_pending(&self, ids: &[Uuid]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        source::Entity::update_many()
+            .col_expr(source::Column::RepublishPending, Expr::value(false))
+            .filter(source::Column::Id.is_in(ids.iter().copied()))
+            .exec(&self.conn)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 }

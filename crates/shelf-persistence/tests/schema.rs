@@ -38,6 +38,7 @@ async fn new_source(conn: &DatabaseConnection, repo: &str) -> source::ActiveMode
         enabled: Set(true),
         private: Set(true),
         visibility_checked: Set(true),
+        republish_pending: Set(false),
         formats: Set(json!([
             PackageFormat::Deb.as_str(),
             PackageFormat::Rpm.as_str()

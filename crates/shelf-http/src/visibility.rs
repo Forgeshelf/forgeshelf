@@ -9,6 +9,7 @@ use shelf_core::shelf::Shelf;
 use shelf_core::source::Source;
 use shelf_forge::{ForgeSet, RepoRef};
 use shelf_persistence::SeaOrmRepository;
+use shelf_sync::{ChannelOutcome, PublishOutcome, Publisher};
 use uuid::Uuid;
 
 /// Forge requests in flight at once: an unreachable forge with many sources
@@ -71,31 +72,93 @@ pub async fn check_existing_sources(repo: &SeaOrmRepository, forges: &ForgeSet) 
 }
 
 /// Before clients are served: the check, the `/gh/` shelves of private
-/// sources deleted (every start, in case one stopped half way), and when
-/// sources became private, every shelf published again.
+/// sources deleted (every start, in case one stopped half way), and every
+/// shelf published again while sources made private may still be listed.
 pub async fn check_existing_sources_and_publish(
     repo: &SeaOrmRepository,
     forges: &ForgeSet,
-    publisher: &shelf_sync::Publisher<SeaOrmRepository>,
+    publisher: &Publisher<SeaOrmRepository>,
 ) -> std::result::Result<usize, shelf_sync::PublishError> {
     let switched = check_existing_sources(repo, forges).await?;
     publisher.sync_source_shelves().await?;
-    if switched > 0 {
-        log::info!("publishing all shelves before serving");
-        let started = std::time::Instant::now();
-        for (shelf, channel, outcome) in publisher.publish_all(chrono::Utc::now()).await? {
-            if let Err(e) = outcome {
-                log::error!(
-                    "publishing {} {} {} failed, its previous index stays served: {e}",
+    publish_for_private_sources(repo, publisher, "before serving").await;
+    Ok(switched)
+}
+
+/// Publishes every shelf when sources made private may still be listed by
+/// an index, and clears that once every public shelf is published.
+pub async fn publish_for_private_sources(
+    repo: &SeaOrmRepository,
+    publisher: &Publisher<SeaOrmRepository>,
+    when: &str,
+) {
+    let pending = match repo.sources_pending_republish().await {
+        Ok(pending) => pending,
+        Err(e) => {
+            log::error!("looking for sources made private: {e}");
+            return;
+        }
+    };
+    if pending.is_empty() {
+        return;
+    }
+    log::info!("publishing all shelves {when}");
+    let started = std::time::Instant::now();
+    match publisher.publish_all(chrono::Utc::now()).await {
+        Ok(outcomes) => {
+            log::info!("shelves published in {:.1?}", started.elapsed());
+            for (shelf, channel, outcome) in &outcomes {
+                if let Err(e) = outcome {
+                    log::error!(
+                        "publishing {} {} {} failed, its previous index stays served: {e}",
+                        shelf.format.as_str(),
+                        shelf.slug,
+                        channel.as_str()
+                    );
+                }
+            }
+            settle_private_sources(repo, &pending, &outcomes).await;
+        }
+        Err(e) => log::error!(
+            "publishing all shelves {when} failed: {e}; sources made private stay listed by the indexes published before until a complete publication"
+        ),
+    }
+}
+
+/// After a publication round that started once `pending` were private:
+/// clears them if every public shelf was published, else says which
+/// public indexes still list them. Returns whether it was complete.
+pub async fn settle_private_sources(
+    repo: &SeaOrmRepository,
+    pending: &[Uuid],
+    outcomes: &[ChannelOutcome],
+) -> bool {
+    let mut complete = true;
+    for (shelf, channel, outcome) in outcomes {
+        if shelf.visibility != Visibility::Public {
+            continue;
+        }
+        match outcome {
+            Ok(PublishOutcome::Waiting { pending: headers }) => {
+                log::warn!(
+                    "{} {} {} waits for {headers} package headers: its index still lists the sources made private until its next complete publication (their files are refused)",
                     shelf.format.as_str(),
                     shelf.slug,
                     channel.as_str()
                 );
+                complete = false;
             }
+            Err(_) => complete = false,
+            Ok(_) => {}
         }
-        log::info!("shelves published in {:.1?}", started.elapsed());
     }
-    Ok(switched)
+    if complete {
+        match repo.clear_republish_pending(pending).await {
+            Ok(()) => log::info!("indexes published without the sources made private"),
+            Err(e) => log::error!("recording the publication of private sources: {e}"),
+        }
+    }
+    complete
 }
 
 /// The public shelves that list `source` by hand (not the ones gathering

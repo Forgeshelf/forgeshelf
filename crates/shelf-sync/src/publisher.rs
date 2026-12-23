@@ -122,6 +122,10 @@ struct Keys {
 }
 
 impl<R: PublishRepository> Publisher<R> {
+    pub fn repo(&self) -> &Arc<R> {
+        &self.repo
+    }
+
     pub fn new(repo: Arc<R>, signer: Signer) -> Self {
         Self {
             repo,

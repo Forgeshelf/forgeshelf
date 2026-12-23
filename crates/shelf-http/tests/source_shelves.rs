@@ -528,3 +528,95 @@ async fn making_private_a_source_a_public_shelf_lists_succeeds() {
         1
     );
 }
+
+#[actix_web::test]
+async fn sources_made_private_are_republished_until_every_public_index_is_complete() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    let publisher = publisher(&repo, true);
+    publisher.publish_all(Utc::now()).await.unwrap();
+    // Another source of the default shelf with a header still to index:
+    // its publication waits.
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let other = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "acme".into(),
+                repo: "late".into(),
+                enabled: true,
+                private: false,
+                rules: rules(vec![PackageFormat::Deb]),
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    let sha = "c".repeat(64);
+    repo.sync_releases(
+        other.id,
+        vec![ReleaseData {
+            forge_release_id: "late".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "late".into(),
+                name: "late_1_amd64.deb".into(),
+                size: 10,
+                sha256: sha.clone(),
+                sha256_claimed: false,
+                download_url: String::new(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+
+    repo.set_source_private(id, true).await.unwrap();
+    assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
+    shelf_http::visibility::publish_for_private_sources(&repo, &publisher, "in a test").await;
+    assert_eq!(
+        repo.sources_pending_republish().await.unwrap(),
+        vec![id],
+        "the default shelf waits: its index still lists the source"
+    );
+
+    // As after a crash: the next start publishes again, and completes.
+    let control = shelf_formats::deb::DebControl::parse(
+        "Package: late\nVersion: 1\nArchitecture: amd64\nDescription: d\n",
+    )
+    .unwrap();
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Deb, &sha, other.id)
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "late".into(),
+                version: "1".into(),
+                arch: "amd64".into(),
+            },
+            data: serde_json::to_string(&control).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    let forges =
+        shelf_forge::ForgeSet::single(github.id, "GitHub", Arc::new(common::FileForge::default()));
+    shelf_http::visibility::check_existing_sources_and_publish(&repo, &forges, &publisher)
+        .await
+        .unwrap();
+    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(&app, get("/apt/dists/stable/main/binary-amd64/Packages")).await;
+    let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    assert!(
+        !packages.contains("Package: gh") && packages.contains("Package: late"),
+        "{packages}"
+    );
+}
