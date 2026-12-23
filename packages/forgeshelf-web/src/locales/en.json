@@ -501,6 +501,7 @@
     "server": "Server",
     "topic": "Topic",
     "topicKept": "Leave empty to keep the current topic.",
+    "topicAgain": "The server changes: type the topic again.",
     "token": "Access token (optional)",
     "tokenHint": "For protected topics.",
     "recipients": "Recipients",

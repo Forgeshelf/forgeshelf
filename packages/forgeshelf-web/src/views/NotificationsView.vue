@@ -70,7 +70,12 @@ const hasStoredSecret = computed(() => {
 
 /** The stored webhook URL and ntfy topic are never read back: an empty field keeps them. */
 const keepsUrl = computed(() => editing.value?.target.kind === 'webhook' && form.value.kind === 'webhook');
-const keepsTopic = computed(() => editing.value?.target.kind === 'ntfy' && form.value.kind === 'ntfy');
+const serverChanged = computed(() => {
+  const target = editing.value?.target;
+  return target?.kind === 'ntfy' && form.value.kind === 'ntfy' && form.value.server.trim().replace(/\/+$/, '') !== target.server;
+});
+/** A kept topic would leave for the new server: it must be typed again. */
+const keepsTopic = computed(() => editing.value?.target.kind === 'ntfy' && form.value.kind === 'ntfy' && !serverChanged.value);
 
 const urlPlaceholder = computed(() => {
   const target = editing.value?.target;
@@ -83,7 +88,7 @@ const destinationChanged = computed(() => {
   const f = form.value;
   if (!target || target.kind !== f.kind) return false;
   if (target.kind === 'webhook') return f.url.trim() !== '';
-  if (target.kind === 'ntfy') return f.server.trim().replace(/\/+$/, '') !== target.server || f.topic.trim() !== '';
+  if (target.kind === 'ntfy') return serverChanged.value || f.topic.trim() !== '';
   return false;
 });
 
@@ -349,8 +354,9 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
                   v-model="form.topic"
                   :label="t('notifications.topic')"
                   :placeholder="keepsTopic ? '…' : undefined"
-                  :hint="keepsTopic ? t('notifications.topicKept') : undefined"
-                  :persistent-hint="keepsTopic"
+                  :hint="keepsTopic ? t('notifications.topicKept') : serverChanged ? t('notifications.topicAgain') : undefined"
+                  :persistent-hint="keepsTopic || serverChanged"
+                  :error="serverChanged && !form.topic.trim()"
                   persistent-placeholder
                   data-test="channel-topic"
                 /></v-col>

@@ -124,6 +124,18 @@ describe('NotificationsView', () => {
     expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
   });
 
+  it('asks for the topic again when the ntfy server changes', async () => {
+    const wrapper = await mountView([
+      channel('phones', { target: { kind: 'ntfy', server: 'https://ntfy.sh', hasToken: false } }),
+    ]);
+    await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
+    await wrapper.get('[data-test="channel-server"] input').setValue('https://ntfy.invalid');
+    expect(wrapper.text()).toContain('The server changes: type the topic again.');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="channel-topic"] input').setValue('releases');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeUndefined();
+  });
+
   it('sends a test and says how it went', async () => {
     vi.spyOn(client, 'testNotification').mockResolvedValue({ ok: false, error: 'HTTP 500' });
     const wrapper = await mountView([channel('ci')]);

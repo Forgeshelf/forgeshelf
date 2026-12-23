@@ -761,6 +761,24 @@ async fn ntfy_topics_are_never_listed_and_kept_when_left_out() {
     .await;
     let list: Value = test::read_body_json(list).await;
     assert!(!list.to_string().contains("s3cr3t-topic"));
+    // The kept topic never leaves for another server.
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::PUT,
+            &uri,
+            &admin,
+            Some(
+                json!({"name": "n", "target": {"kind": "ntfy", "server": "https://evil.invalid"}}),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    match repo.find_channel(id).await.unwrap().unwrap().input.target {
+        NotifyTarget::Ntfy { server, .. } => assert_eq!(server, "https://ntfy.invalid"),
+        other => panic!("{other:?}"),
+    }
     let resp = test::call_service(
         &app,
         req(

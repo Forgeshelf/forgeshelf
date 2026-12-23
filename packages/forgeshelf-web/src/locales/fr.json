@@ -501,6 +501,7 @@
     "server": "Serveur",
     "topic": "Topic",
     "topicKept": "Laissez vide pour garder le topic actuel.",
+    "topicAgain": "Le serveur change : saisissez à nouveau le topic.",
     "token": "Token d’accès (facultatif)",
     "tokenHint": "Pour les topics protégés.",
     "recipients": "Destinataires",

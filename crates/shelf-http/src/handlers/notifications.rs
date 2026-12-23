@@ -212,9 +212,26 @@ async fn validate(
             topic,
             token,
         } => {
+            let server = http_url(notifier, &server, "server")
+                .await?
+                .trim_end_matches('/')
+                .to_owned();
+            // A kept topic never leaves for another server.
             let topic = match (topic, existing) {
                 (Some(topic), _) => topic.trim().to_owned(),
-                (None, Some(NotifyTarget::Ntfy { topic, .. })) => topic.clone(),
+                (
+                    None,
+                    Some(NotifyTarget::Ntfy {
+                        server: old_server,
+                        topic,
+                        ..
+                    }),
+                ) if *old_server == server => topic.clone(),
+                (None, Some(NotifyTarget::Ntfy { .. })) => {
+                    return Err(ApiError::bad_request(
+                        "topic is required when the server changes",
+                    ));
+                }
                 (None, _) => return Err(ApiError::bad_request("topic is required")),
             };
             let valid = (1..=64).contains(&topic.len())
@@ -226,10 +243,6 @@ async fn validate(
                     "topic must be 1 to 64 letters, digits, dashes or underscores",
                 ));
             }
-            let server = http_url(notifier, &server, "server")
-                .await?
-                .trim_end_matches('/')
-                .to_owned();
             let old = match existing {
                 Some(NotifyTarget::Ntfy {
                     server: old_server,
