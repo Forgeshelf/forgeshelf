@@ -720,6 +720,58 @@ async fn a_format_the_source_drops_is_pruned() {
 }
 
 #[tokio::test]
+async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
+
+    // Stored before its name was reserved: a new revision, never built.
+    let mut reserved = recipe();
+    reserved.package_name = "forgeshelf.packages".into();
+    f.repo.set_recipe(f.source, reserved).await.unwrap();
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert!(summary.built.is_empty());
+    assert_eq!(summary.failed.len(), 1, "{:?}", summary.failed);
+    assert!(
+        summary.failed[0].contains("reserved"),
+        "{:?}",
+        summary.failed
+    );
+    assert!(
+        f.builder
+            .build_pending(now)
+            .await
+            .unwrap()
+            .failed
+            .is_empty()
+    );
+
+    // What it built before stays published.
+    assert!(
+        f.builder
+            .prune(&HashSet::new())
+            .await
+            .unwrap()
+            .deleted
+            .is_empty()
+    );
+    assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn build_states_show_failures_until_a_retry() {
     let f = fixture(5, |forge| {
         vec![release(

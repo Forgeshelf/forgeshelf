@@ -425,6 +425,21 @@ impl Builder {
             if !source.enabled || formats.is_empty() {
                 continue;
             }
+            // Stored before a rule it breaks (a name since reserved): its
+            // packages stay as built, none is built until it is fixed.
+            if let Err(e) = recipe.recipe.clone().validated() {
+                self.report_once(
+                    format!("invalid:{}:{}", source.id, recipe.revision),
+                    now,
+                    source.id,
+                    &mut summary,
+                    format!(
+                        "{}/{}: recipe not built, fix or remove it: {e}",
+                        source.owner, source.repo
+                    ),
+                );
+                continue;
+            }
             let releases = self
                 .repo
                 .list_releases(source.id)
