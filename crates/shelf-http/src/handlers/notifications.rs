@@ -235,12 +235,14 @@ async fn validate(
             topic,
             token,
         } => {
-            if !bare_origin(&server) {
+            // Trailing slashes are dropped, as the Notifications page does.
+            let server = server.trim().trim_end_matches('/');
+            if !bare_origin(server) {
                 return Err(ApiError::bad_request(
                     "server must be a scheme, host and port only, without credentials, path or query",
                 ));
             }
-            let server = http_url(notifier, &server, "server")
+            let server = http_url(notifier, server, "server")
                 .await?
                 .trim_end_matches('/')
                 .to_owned();

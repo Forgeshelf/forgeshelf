@@ -908,3 +908,23 @@ async fn through_a_proxy_internal_names_are_refused_before_sending() {
     );
     assert!(proxy.received_requests().await.unwrap().is_empty());
 }
+
+#[actix_web::test]
+async fn ntfy_servers_lose_their_trailing_slashes() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/notifications",
+            &admin,
+            Some(json!({"name": "n", "target": {"kind": "ntfy", "server": "https://1.0.0.1//", "topic": "t"}})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(created["target"]["server"], "https://1.0.0.1");
+}
