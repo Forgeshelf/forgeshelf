@@ -1832,8 +1832,9 @@ async fn completing_the_blob_gets_its_own_time_past_the_download_s() {
 }
 
 /// A file announced larger than its pace can bring by the download's end
-/// is given up as soon as a window shows it, not at the end: a hostile
-/// host announcing most of the disk holds its reservation one window only.
+/// is given up after two windows that show it (here the gap is under
+/// fourfold, so the first is forgiven), not at the end: a hostile host
+/// announcing most of the disk holds its reservation two windows at most.
 #[actix_web::test]
 async fn a_pace_too_slow_for_the_announced_size_is_given_up_early() {
     let digest = sha(&package());
@@ -1858,7 +1859,10 @@ async fn a_pace_too_slow_for_the_announced_size_is_given_up_early() {
     let body: Vec<_> = served.body.collect().await;
     let error = body.last().unwrap().as_ref().unwrap_err();
     assert!(error.to_string().contains("finish in time"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(1), "before its end");
+    assert!(
+        started.elapsed() < Duration::from_millis(1800),
+        "before its end"
+    );
     settled(&cache).await;
     drop(cache);
     let _ = std::fs::remove_dir_all(root);

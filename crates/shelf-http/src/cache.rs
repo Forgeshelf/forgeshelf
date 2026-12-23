@@ -1220,11 +1220,13 @@ impl Pace {
         // An announced size the average pace cannot bring in time, two
         // windows in a row: given up then, not after holding its slot and
         // its reserved space to the end. One slow window (a hiccup, a link
-        // shared with other downloads) is forgiven.
-        let late = u128::from(remaining).saturating_mul(self.total_waited.as_nanos())
-            > u128::from(self.total_bytes).saturating_mul(time_left.as_nanos());
+        // shared with other downloads) is forgiven, unless it falls short
+        // fourfold: a size announced far beyond what is sent goes at once.
+        let needed = u128::from(remaining).saturating_mul(self.total_waited.as_nanos());
+        let within = u128::from(self.total_bytes).saturating_mul(time_left.as_nanos());
+        let late = needed > within;
         self.late = if late { self.late + 1 } else { 0 };
-        if self.late >= 2 {
+        if self.late >= 2 || needed > within.saturating_mul(4) {
             return Err(format!(
                 "too slow to finish in time: {} bytes in {} s, {remaining} bytes left",
                 self.total_bytes,
@@ -1504,13 +1506,27 @@ mod tests {
     }
 
     #[test]
-    fn a_floor_trickle_against_a_huge_size_is_given_up_in_two_windows() {
+    fn a_floor_trickle_against_a_huge_size_is_given_up_at_the_first_window() {
         let minute = Duration::from_secs(60);
         let mut pace = Pace::new((1 << 20, minute));
         let huge = 100 << 30;
-        pace.waited(minute, 1 << 20, (huge, 360 * minute)).unwrap();
         let err = pace
-            .waited(minute, 1 << 20, (huge, 359 * minute))
+            .waited(minute, 1 << 20, (huge, 360 * minute))
+            .unwrap_err();
+        assert!(err.contains("finish in time"), "{err}");
+    }
+
+    #[test]
+    fn a_marginal_gap_gets_a_second_window_a_gross_one_does_not() {
+        let minute = Duration::from_secs(60);
+        // 1 MiB/min with 30 MiB left in 10 minutes: three times short.
+        let mut pace = Pace::new((1 << 20, minute));
+        pace.waited(minute, 1 << 20, (30 << 20, 10 * minute))
+            .unwrap();
+        // Five times short: at once.
+        let mut pace = Pace::new((1 << 20, minute));
+        let err = pace
+            .waited(minute, 1 << 20, (50 << 20, 10 * minute))
             .unwrap_err();
         assert!(err.contains("finish in time"), "{err}");
     }
