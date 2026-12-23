@@ -771,7 +771,15 @@ async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
         "{states:?}"
     );
 
-    // What it built before stays published.
+    // What it built before is withdrawn, not deleted.
+    let built = |releases: &[shelf_core::release::Release]| {
+        releases
+            .iter()
+            .flat_map(|r| &r.assets)
+            .filter(|a| a.is_built())
+            .count()
+    };
+    assert_eq!(built(&f.repo.list_releases(f.source).await.unwrap()), 0);
     assert!(
         f.builder
             .prune(&HashSet::new())
@@ -781,6 +789,10 @@ async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
             .is_empty()
     );
     assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
+
+    // Fixed: published again at once.
+    f.repo.set_recipe(f.source, recipe()).await.unwrap();
+    assert_eq!(built(&f.repo.list_releases(f.source).await.unwrap()), 1);
 }
 
 #[tokio::test]

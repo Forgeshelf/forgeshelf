@@ -1341,9 +1341,16 @@ impl Builder {
             else {
                 continue;
             };
-            if !source.enabled {
-                // A disabled source publishes nothing, but keeps what it
-                // built: enabling it again needs no download.
+            let invalid = self
+                .repo
+                .find_recipe(source_id)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_some_and(|r| r.recipe.validated().is_err());
+            if !source.enabled || invalid {
+                // A disabled source, or one whose recipe no longer
+                // validates, publishes nothing but keeps what it built:
+                // enabling or fixing it needs no download.
                 published.extend(
                     built
                         .iter()
