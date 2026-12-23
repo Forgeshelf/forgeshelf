@@ -336,3 +336,64 @@ async fn a_slow_icon_read_gives_up_and_is_not_remembered() {
     *forge.range_delay.lock().unwrap() = None;
     assert!(icons.icon(&source, &asset).await.unwrap().is_none());
 }
+
+#[actix_web::test]
+async fn a_busy_icon_answers_service_unavailable_with_retry_after() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let source = apk_source(&repo).await;
+    let sha = "6".repeat(64);
+    repo.sync_releases(
+        source.id,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "a".into(),
+                name: "app.apk".into(),
+                size: 4096,
+                sha256: sha.clone(),
+                sha256_claimed: false,
+                download_url: "https://example.invalid/busy.apk".into(),
+                content_type: None,
+                format: PackageFormat::Apk,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Apk, &sha, source.id)
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "org.example.app".into(),
+                version: "1".into(),
+                arch: "all".into(),
+            },
+            data: r#"{"iconResource":2130771968,"iconSha256":"ab","iconSize":1}"#.into(),
+        },
+    )
+    .await
+    .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.range_refused.store(true, SeqCst);
+    let cache = common::test_cache(&repo, forge.clone());
+    let app = common::app_full(repo.clone(), None, cache, forge.clone()).await;
+    let uri = format!("/api/v1/assets/{sha}/icon");
+    // Refused by the forge, then not asked again for a while.
+    assert_eq!(
+        test::call_service(&app, get(&uri, &admin)).await.status(),
+        502
+    );
+    let resp = test::call_service(&app, get(&uri, &admin)).await;
+    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.headers().get("retry-after").unwrap(), "30");
+}
