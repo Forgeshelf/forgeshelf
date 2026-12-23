@@ -226,8 +226,12 @@ watch(
     previewFor = key;
     preview.value = null;
     previewState.value = 'idle';
+    const s = props.source;
+    // Moved, a public source follows the forge's answer, as the server does.
+    const moved = !!s && !!target && (target.owner !== s.owner || target.repo !== s.repo);
+    if (s && !privateTouched.value) isPrivate.value = s.private || moved;
     // A new source stays private until the forge reports its repository public.
-    if (!props.source) {
+    if (!s) {
       // A repository made public by hand does not make the next one public.
       if (privateTouched.value && !isPrivate.value) privateTouched.value = false;
       if (!privateTouched.value) isPrivate.value = true;
@@ -240,7 +244,10 @@ watch(
         if (previewFor !== key) return;
         preview.value = found;
         previewState.value = 'idle';
-        if (!props.source && !privateTouched.value && found.private != null) isPrivate.value = found.private;
+        if (!privateTouched.value && found.private != null) {
+          if (!s) isPrivate.value = found.private;
+          else if (moved) isPrivate.value = s.private || found.private;
+        }
       } catch (e) {
         if (previewFor !== key) return;
         const status = (e as { status?: number }).status;

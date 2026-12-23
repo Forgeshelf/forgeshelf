@@ -259,6 +259,58 @@ describe('SourceDialog', () => {
     expect((wrapper.emitted('submit') as unknown as [SourceInput][])[2][0]).toMatchObject({ private: true });
   });
 
+  it('shows what the server will decide when a public source moves', async () => {
+    vi.useFakeTimers();
+    const preview = vi.spyOn(client, 'previewRelease').mockResolvedValue({
+      tag: 'v1',
+      name: null,
+      prerelease: false,
+      publishedAt: new Date().toISOString(),
+      assets: [],
+      private: false,
+    });
+    const source: Source = {
+      id: 's1',
+      forgeId: 'f',
+      owner: 'acme',
+      repo: 'tool',
+      enabled: true,
+      private: false,
+      formats: ['deb'],
+      architectures: [],
+      includePattern: null,
+      excludePattern: null,
+      keepReleases: 10,
+      includePrereleases: false,
+      pollIntervalSecs: 3600,
+      lastPolledAt: null,
+      lastError: null,
+      createdAt: '',
+      updatedAt: '',
+    };
+    const wrapper = mountDialog(source);
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    const checked = () => (wrapper.get('[data-test="source-private-switch"] input').element as HTMLInputElement).checked;
+    expect(checked()).toBe(false);
+
+    preview.mockResolvedValue({ tag: 'v1', name: null, prerelease: false, publishedAt: '', assets: [], private: true });
+    await wrapper.get('[data-test="repository"] input').setValue('acme/secret');
+    expect(checked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(checked()).toBe(true);
+
+    preview.mockResolvedValue({ tag: 'v1', name: null, prerelease: false, publishedAt: '', assets: [], private: false });
+    await wrapper.get('[data-test="repository"] input').setValue('acme/open');
+    expect(checked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(checked()).toBe(false);
+    await wrapper.get('form').trigger('submit');
+    expect(submitted(wrapper)).not.toHaveProperty('private');
+  });
+
   it('leaves privacy to the server when editing, unless switched by hand', async () => {
     const source: Source = {
       id: 's1',
@@ -284,10 +336,10 @@ describe('SourceDialog', () => {
     await wrapper.get('form').trigger('submit');
     expect(submitted(wrapper)).not.toHaveProperty('private');
 
-    await wrapper.get('[data-test="source-private-switch"] input').setValue(true);
+    await wrapper.get('[data-test="source-private-switch"] input').setValue(false);
     await wrapper.get('form').trigger('submit');
     const events = wrapper.emitted('submit') as unknown as [SourceInput][];
-    expect(events[1][0]).toMatchObject({ private: true });
+    expect(events[1][0]).toMatchObject({ private: false });
   });
 
   it('lets a new source be typed even when existing ones are locked', () => {
