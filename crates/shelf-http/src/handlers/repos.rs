@@ -610,6 +610,12 @@ async fn pool(
             log::warn!("refusing a download: {e}");
             return Ok(busy());
         }
+        Err(CacheError::Backoff(secs)) => {
+            return Err(ApiError::Busy(
+                "this file failed lately, retry later".into(),
+                secs,
+            ));
+        }
         other => other.map_err(cache_error)?,
     };
     let mut resp = match range {

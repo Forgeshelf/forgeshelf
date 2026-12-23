@@ -1901,3 +1901,45 @@ async fn an_opening_that_drags_is_given_up_after_a_window() {
     );
     settled(&cache).await;
 }
+
+/// A download given up for its pace is not tried again from the same
+/// origin for a while: the next requests neither reserve room nor reach
+/// the host, and are told when to come back.
+#[actix_web::test]
+async fn a_download_given_up_for_its_pace_is_not_retried_at_once() {
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let cache =
+        common::test_cache(&repo, forge.clone()).with_spool(shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            min_bytes: 10_000,
+            window: Duration::from_millis(300),
+            backoff: Duration::from_millis(1500),
+            ..Default::default()
+        });
+    let asset = stored(&repo, &digest).await;
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<_> = served.body.collect().await;
+    assert!(body.last().unwrap().is_err(), "too slow");
+    settled(&cache).await;
+    match cache.serve(&origin(), &asset).await {
+        Err(shelf_http::cache::CacheError::Backoff(secs)) => assert!((1..=2).contains(&secs)),
+        other => panic!("{:?}", other.err()),
+    }
+    assert_eq!(forge.downloads(), 1, "the host is not asked again");
+    // Past the backoff, tried again.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    *forge.chunk_delay.lock().unwrap() = None;
+    let served = cache.serve(&origin(), &asset).await.unwrap();
+    let body: Vec<u8> = served
+        .body
+        .map(|c| c.unwrap())
+        .collect::<Vec<_>>()
+        .await
+        .concat();
+    assert_eq!(body, package());
+    assert_eq!(forge.downloads(), 2);
+}

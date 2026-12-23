@@ -79,6 +79,10 @@ pub enum CacheError {
     Internal(String),
     #[error("too many downloads in progress")]
     Busy,
+    /// The same file from the same origin was given up lately (too slow,
+    /// too long, another size): not asked for again for that many seconds.
+    #[error("this file failed lately, retry in {0} s")]
+    Backoff(u64),
     #[error("not enough free space to download {needed} bytes ({available} available)")]
     NoSpace { needed: u64, available: u64 },
     /// The forge, or the store, took the whole time allowed for the
@@ -117,6 +121,9 @@ pub struct SpoolConfig {
     /// Whatever its pace, a download takes at most the time its size needs
     /// at that floor, plus a margin, and never more than this.
     pub max_time: std::time::Duration,
+    /// How long a download given up for its pace, its time or its size is
+    /// not tried again from the same origin.
+    pub backoff: std::time::Duration,
 }
 
 pub const DEFAULT_MAX_DOWNLOADS_PER_CLIENT: usize = 8;
@@ -135,6 +142,7 @@ impl Default for SpoolConfig {
             min_bytes: 1 << 20,
             window: std::time::Duration::from_secs(60),
             max_time: std::time::Duration::from_secs(6 * 3600),
+            backoff: std::time::Duration::from_secs(300),
         }
     }
 }
@@ -151,6 +159,9 @@ struct Spool {
     min_bytes: u64,
     window: std::time::Duration,
     max_time: std::time::Duration,
+    backoff: std::time::Duration,
+    /// Downloads given up lately, by when they may be tried again.
+    failures: Failures,
     clients: Clients,
     /// Requests waiting for a slot of their client.
     waiting: Arc<std::sync::atomic::AtomicUsize>,
@@ -174,6 +185,8 @@ impl Spool {
             min_bytes: config.min_bytes,
             window: config.window,
             max_time: config.max_time,
+            backoff: config.backoff,
+            failures: Arc::default(),
             clients: Arc::default(),
             waiting: Arc::default(),
             dir: Mutex::default(),
@@ -827,6 +840,11 @@ impl PackageCache {
             return Ok(served);
         }
         let key = (asset.sha256.clone(), origin.clone());
+        // Not even reserved: a host making its downloads fail on purpose
+        // would otherwise hold the room again at every request.
+        if let Some(secs) = failed_lately(&self.spool.failures, &key) {
+            return Err(CacheError::Backoff(secs));
+        }
         let joined = lock(&self.inflight).get(&key).cloned();
         let inflight = match joined {
             Some(inflight) => {
@@ -966,6 +984,8 @@ impl PackageCache {
             // redirect, sends no body to judge a pace on: one window at most.
             open_by: deadline.min(tokio::time::Instant::now() + self.spool.window),
             cleanups: self.spool.cleanups.clone(),
+            failures: self.spool.failures.clone(),
+            backoff: self.spool.backoff,
         };
         let forge = self.forge.clone();
         let url = asset.download_url.clone();
@@ -1001,6 +1021,9 @@ impl PackageCache {
                         .await;
                 }
                 Err(e) => {
+                    if matches!(e, CacheError::Timeout | CacheError::Size { .. }) {
+                        fill.failed();
+                    }
                     forget(&fill.inflight, &fill.inflight_key, &held);
                     let reason = e.to_string();
                     progress_tx.send_modify(|p| {
@@ -1239,6 +1262,49 @@ impl Pace {
     }
 }
 
+/// Downloads given up lately, by when they may be tried again.
+type Failures = Arc<Mutex<HashMap<InflightKey, tokio::time::Instant>>>;
+
+/// Downloads remembered as failed at once, at most.
+const MAX_FAILURES: usize = 4096;
+
+/// Seconds, rounded up, until the download `key` may be tried again; None
+/// when it may now.
+fn failed_lately(failures: &Failures, key: &InflightKey) -> Option<u64> {
+    let now = tokio::time::Instant::now();
+    let until = *lock(failures).get(key)?;
+    let left = until.checked_duration_since(now)?;
+    Some(
+        u64::try_from(left.as_millis().div_ceil(1000))
+            .unwrap_or(u64::MAX)
+            .max(1),
+    )
+}
+
+/// Remembers `key` as failed until `until`, forgetting the expired ones,
+/// and the soonest to expire past `max`.
+fn remember_failure(
+    failures: &Failures,
+    key: InflightKey,
+    until: tokio::time::Instant,
+    max: usize,
+) {
+    let now = tokio::time::Instant::now();
+    let mut map = lock(failures);
+    map.retain(|_, until| *until > now);
+    while map.len() >= max {
+        let Some(soonest) = map
+            .iter()
+            .min_by_key(|(_, until)| **until)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&soonest);
+    }
+    map.insert(key, until);
+}
+
 /// One download filling the cache.
 struct Fill {
     store: BlobStore,
@@ -1259,9 +1325,21 @@ struct Fill {
     /// When an opening that sent no body yet is given up.
     open_by: tokio::time::Instant,
     cleanups: Arc<Semaphore>,
+    failures: Failures,
+    backoff: std::time::Duration,
 }
 
 impl Fill {
+    /// Not tried again from this origin for a while.
+    fn failed(&self) {
+        remember_failure(
+            &self.failures,
+            self.inflight_key.clone(),
+            tokio::time::Instant::now() + self.backoff,
+            MAX_FAILURES,
+        );
+    }
+
     async fn run(
         mut self,
         mut upstream: BoxStream<'static, Result<Bytes, ForgeError>>,
@@ -1275,11 +1353,14 @@ impl Fill {
         // A storage failure only stops the caching: clients still get the
         // file from the spool.
         let mut writer = Some(writer);
+        // Given up for its pace, its time or its size: the host's doing.
+        let mut hostile = false;
         let outcome: Result<(), String> = async {
             let mut pace = Pace::new(self.min_rate);
             loop {
                 let started = tokio::time::Instant::now();
                 if started >= self.deadline {
+                    hostile = true;
                     return Err("took too long".into());
                 }
                 let wait = pace.left().min(self.deadline - started);
@@ -1293,12 +1374,13 @@ impl Fill {
                     self.size.saturating_sub(received + bytes),
                     self.deadline.saturating_duration_since(now),
                 );
-                pace.waited(now - started, bytes, still)?;
+                pace.waited(now - started, bytes, still).inspect_err(|_| hostile = true)?;
                 let Ok(next) = next else { continue };
                 let Some(chunk) = next else { break };
                 let chunk = chunk.map_err(|e| format!("download: {e}"))?;
                 received += chunk.len() as u64;
                 if received > self.size {
+                    hostile = true;
                     return Err(format!("larger than the announced {} bytes", self.size));
                 }
                 hasher.update(&chunk);
@@ -1381,6 +1463,9 @@ impl Fill {
                 (Err(reason), writer.map(Some))
             }
         };
+        if hostile {
+            self.failed();
+        }
         // Later requests go to the cache (or start a new download).
         forget(&self.inflight, &self.inflight_key, &inflight);
         // Clients end on an error unless the bytes were verified.
@@ -1430,7 +1515,31 @@ impl Fill {
 mod tests {
     use std::time::Duration;
 
-    use super::{Pace, allowed_time};
+    use super::{Failures, Pace, allowed_time, failed_lately, remember_failure};
+
+    #[test]
+    fn failures_are_remembered_for_a_while_and_bounded() {
+        let failures = Failures::default();
+        let key = |sha: &str| {
+            (
+                sha.to_owned(),
+                shelf_forge::SourceOrigin::new(Default::default(), "o", "r"),
+            )
+        };
+        let later = tokio::time::Instant::now() + Duration::from_millis(1500);
+        remember_failure(&failures, key("a"), later, 2);
+        assert_eq!(failed_lately(&failures, &key("a")), Some(2), "rounded up");
+        assert_eq!(failed_lately(&failures, &key("b")), None);
+        let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+        remember_failure(&failures, key("b"), later + Duration::from_secs(60), 2);
+        remember_failure(&failures, key("c"), soon + Duration::from_secs(60), 2);
+        // Two at most: the soonest to expire went.
+        assert_eq!(failures.lock().unwrap().len(), 2);
+        assert_eq!(failed_lately(&failures, &key("a")), None);
+        let past = tokio::time::Instant::now();
+        remember_failure(&failures, key("d"), past, 2);
+        assert_eq!(failed_lately(&failures, &key("d")), None, "expired");
+    }
 
     #[test]
     fn a_download_has_the_time_its_size_needs_at_the_minimum_pace() {
