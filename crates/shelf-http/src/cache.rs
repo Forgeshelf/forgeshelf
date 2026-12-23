@@ -860,11 +860,6 @@ impl PackageCache {
             return Ok(served);
         }
         let key = (asset.sha256.clone(), origin.clone());
-        // Not even reserved: a host making its downloads fail on purpose
-        // would otherwise hold the room again at every request.
-        if let Some(secs) = failed_lately(&self.spool.failures, &key) {
-            return Err(CacheError::Backoff(secs));
-        }
         let joined = lock(&self.inflight).get(&key).cloned();
         let inflight = match joined {
             Some(inflight) => {
@@ -872,6 +867,12 @@ impl PackageCache {
                 inflight
             }
             None => {
+                // Not even reserved: a host making its downloads fail on
+                // purpose would otherwise hold the room again at every
+                // request. Joining a download in flight costs nothing.
+                if let Some(secs) = failed_lately(&self.spool.failures, &key) {
+                    return Err(CacheError::Backoff(secs));
+                }
                 let (inflight, started) = self.start(key, asset, client).await?;
                 if started {
                     self.counters.downloads.fetch_add(1, Relaxed);
@@ -1333,6 +1334,9 @@ fn remember_failure(
     max: usize,
 ) {
     let now = tokio::time::Instant::now();
+    if until <= now {
+        return;
+    }
     let mut map = lock(failures);
     map.retain(|_, until| *until > now);
     while map.len() >= max {
@@ -1507,6 +1511,8 @@ impl Fill {
                         }
                     };
                 cached = kept;
+                // Verified: the origin gives this file after all.
+                lock(&self.failures).remove(&self.inflight_key);
                 // Verified: clients may trust what they got.
                 (Ok(()), (!kept).then_some(None))
             }
