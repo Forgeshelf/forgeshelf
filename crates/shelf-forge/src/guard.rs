@@ -307,6 +307,12 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
         || ip.segments()[..6] == [0, 0, 0, 0, 0xffff, 0]
         || (first == 0x2001 && ip.segments()[1] == 0)
         || ip.segments()[..4] == [0x0100, 0, 0, 0]
+        // 2001:2::/48 benchmarking, 2001:10::/28 ORCHID, 3fff::/20
+        // documentation, 5f00::/16 SRv6 segment identifiers.
+        || ip.segments()[..3] == [0x2001, 0x0002, 0]
+        || (first == 0x2001 && ip.segments()[1] & 0xfff0 == 0x0010)
+        || (first == 0x3fff && ip.segments()[1] & 0xf000 == 0)
+        || first == 0x5f00
 }
 
 fn nat64_internal(ip: Ipv6Addr) -> bool {
@@ -347,6 +353,10 @@ mod tests {
             "2001:0:4136:e378:8000:63bf:3fff:fdd2",
             "100::1",
             "64:ff9b:0:1::101:101",
+            "2001:2::1",
+            "2001:1f::1",
+            "3fff:fff::1",
+            "5f00::1",
         ] {
             assert!(is_internal(internal.parse().unwrap()), "{internal}");
         }
