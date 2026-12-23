@@ -30,23 +30,29 @@ impl NotifyTarget {
     }
 }
 
-/// Never prints secrets.
+/// `scheme://host:port/…`: the rest of a webhook URL may be its credential.
+fn origin_only(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "…".to_owned();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    format!("{scheme}://{host}/…")
+}
+
+/// Never prints secrets, webhook paths or ntfy topics.
 impl std::fmt::Debug for NotifyTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Webhook { url, secret } => f
                 .debug_struct("Webhook")
-                .field("url", url)
+                .field("url", &origin_only(url))
                 .field("secret", &secret.as_ref().map(|_| "***"))
                 .finish(),
-            Self::Ntfy {
-                server,
-                topic,
-                token,
-            } => f
+            Self::Ntfy { server, token, .. } => f
                 .debug_struct("Ntfy")
                 .field("server", server)
-                .field("topic", topic)
+                .field("topic", &"***")
                 .field("token", &token.as_ref().map(|_| "***"))
                 .finish(),
             Self::Email { to } => f.debug_struct("Email").field("to", to).finish(),
@@ -135,5 +141,24 @@ mod tests {
             secret: Some("whsec".into()),
         };
         assert!(!format!("{w:?}").contains("whsec"));
+    }
+
+    #[test]
+    fn debug_output_hides_secrets_webhook_paths_and_topics() {
+        let webhook = NotifyTarget::Webhook {
+            url: "https://bot:pw@hooks.slack.com/services/T0/B0/XXXX?x=1".into(),
+            secret: Some("whsec".into()),
+        };
+        let ntfy = NotifyTarget::Ntfy {
+            server: "https://ntfy.sh".into(),
+            topic: "s3cr3t-topic".into(),
+            token: Some("tk_1".into()),
+        };
+        let out = format!("{webhook:?} {ntfy:?}");
+        assert!(out.contains("https://hooks.slack.com/…"), "{out}");
+        assert!(out.contains("https://ntfy.sh"), "{out}");
+        for secret in ["pw", "XXXX", "whsec", "s3cr3t-topic", "tk_1"] {
+            assert!(!out.contains(secret), "{secret} in {out}");
+        }
     }
 }
