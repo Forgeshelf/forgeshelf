@@ -121,7 +121,7 @@ function dnfScript(): string {
 
 function pacmanScript(fingerprint: string): string {
   return `
-    pacman -Sy --noconfirm --needed systemd >/dev/null
+    pacman -Syu --noconfirm --needed systemd >/dev/null
     pacman-key --init >/dev/null 2>&1
     curl -fsS ${API}/arch/public.key | pacman-key --add - >/dev/null
     pacman-key --lsign-key ${fingerprint} >/dev/null
