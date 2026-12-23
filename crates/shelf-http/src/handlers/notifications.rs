@@ -169,6 +169,17 @@ async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String,
     Ok(url.to_owned())
 }
 
+/// The ntfy server is listed: nothing secret may hide in it.
+fn bare_origin(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|u| {
+        u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
+            && u.query().is_none()
+            && u.fragment().is_none()
+    })
+}
+
 /// `new` replaces, `""` removes, absent keeps `old`.
 fn merge_secret(new: Option<String>, old: Option<String>) -> Option<String> {
     match new {
@@ -213,6 +224,11 @@ async fn validate(
             topic,
             token,
         } => {
+            if !bare_origin(&server) {
+                return Err(ApiError::bad_request(
+                    "server must be a scheme, host and port only, without credentials, path or query",
+                ));
+            }
             let server = http_url(notifier, &server, "server")
                 .await?
                 .trim_end_matches('/')
