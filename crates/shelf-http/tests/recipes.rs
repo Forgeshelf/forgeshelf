@@ -259,8 +259,7 @@ async fn built_packages_are_published_served_and_pruned() {
         .await
         .unwrap();
 
-    let cache =
-        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
     let app = common::app_full(repo.clone(), None, cache, forge.clone()).await;
     let resp = test::call_service(
         &app,
@@ -295,7 +294,7 @@ async fn built_packages_are_published_served_and_pruned() {
 
     // Still published: the janitor keeps it, even if no snapshot listed it.
     let janitor = shelf_http::janitor::Janitor::new(
-        Arc::new(shelf_http::cache::PackageCache::new(
+        Arc::new(common::cache_over(
             store.clone(),
             forge.clone(),
             Arc::new(repo.clone()),
@@ -346,8 +345,7 @@ async fn deleting_a_source_deletes_its_built_files() {
     assert!(store.size(&key).await.unwrap().is_some());
 
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
-    let cache =
-        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
     let app = common::app_full(repo.clone(), None, cache, forge).await;
     let resp = test::call_service(
         &app,
@@ -461,8 +459,7 @@ async fn build_states_and_retries_go_through_the_api() {
     let (repo, id, forge, store, builder) = built_setup().await;
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
     let token = common::token(&admin);
-    let cache =
-        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
     let app = common::app_with_builder(repo.clone(), cache, forge, builder.clone()).await;
     let builds = |token: String| {
         test::TestRequest::get()
@@ -577,8 +574,7 @@ async fn recipe_routes_check_rights_and_sources() {
     let viewer = common::create_user(&repo, "viewer", Role::User).await;
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
     read_grant(&repo, viewer.id, id).await;
-    let cache =
-        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
     let app = common::app_with_builder(repo.clone(), cache, forge, builder).await;
     let req = |method: &str, path: String, user: &shelf_core::user::User| {
         let req = match method {

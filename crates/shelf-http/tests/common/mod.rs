@@ -226,6 +226,21 @@ pub fn test_key() -> InstanceKey {
     }
 }
 
+/// A binary cache over `store`, without the production floor of free
+/// space: the temporary directory of a test machine may be a small tmpfs.
+pub fn cache_over(
+    store: shelf_storage::BlobStore,
+    forge: Arc<dyn shelf_forge::Forge>,
+    index: Arc<dyn shelf_core::repository::CacheRepository>,
+) -> shelf_http::cache::PackageCache {
+    shelf_http::cache::PackageCache::new(store, forge, index).with_spool(
+        shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            ..Default::default()
+        },
+    )
+}
+
 /// A binary cache over an in-memory store and `forge`.
 pub fn test_cache(
     repo: &SeaOrmRepository,

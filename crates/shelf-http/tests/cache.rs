@@ -402,7 +402,7 @@ async fn concurrent_copies_of_a_file_cache_one() {
     forge.serve(OTHER, package());
     *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(2));
     let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
-    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+    let cache = Arc::new(common::cache_over(
         store.clone(),
         forge.clone(),
         Arc::new(repo.clone()),
@@ -468,8 +468,7 @@ async fn a_corrupt_download_leaves_no_blob() {
     corrupt[1234] ^= 0xff;
     forge.serve(URL, corrupt);
     let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
-    let cache =
-        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
     let asset = stored(&repo, &digest).await;
     let items: Vec<_> = cache
         .serve(&origin(), &asset)
@@ -531,7 +530,7 @@ async fn unfinished_downloads_are_swept() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let (store, root) = fs_store();
-    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+    let cache = Arc::new(common::cache_over(
         store.clone(),
         forge.clone(),
         Arc::new(repo.clone()),
@@ -584,7 +583,7 @@ async fn undated_blobs_are_not_swept() {
     let digest = sha(&package());
     let repo = repo_with(&digest).await;
     let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
-    let cache = shelf_http::cache::PackageCache::new(
+    let cache = common::cache_over(
         store.clone(),
         Arc::new(common::FileForge::default()),
         Arc::new(repo.clone()),
@@ -614,7 +613,7 @@ async fn young_blobs_are_not_swept() {
     let store =
         shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Fs { root: root.clone() })
             .unwrap();
-    let cache = shelf_http::cache::PackageCache::new(
+    let cache = common::cache_over(
         store.clone(),
         Arc::new(common::FileForge::default()),
         Arc::new(repo.clone()),
@@ -712,7 +711,7 @@ async fn a_store_refusing_writes_still_serves_the_file() {
     forge.serve(URL, package());
     let (store, root) = fs_store();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()));
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()));
     let app = common::app_with(repo.clone(), None, cache).await;
     let resp = test::call_service(
         &app,
@@ -771,12 +770,8 @@ async fn a_silent_store_never_holds_a_download() {
     forge.serve(URL, package());
     for (digest, verified) in [("f".repeat(64), false), (sha(&package()), true)] {
         let repo = repo_with(&digest).await;
-        let cache = shelf_http::cache::PackageCache::new(
-            store.clone(),
-            forge.clone(),
-            Arc::new(repo.clone()),
-        )
-        .with_store_timeout(Duration::from_millis(300));
+        let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()))
+            .with_store_timeout(Duration::from_millis(300));
         let asset = stored(&repo, &digest).await;
         for _ in 0..2 {
             let items: Vec<_> = tokio::time::timeout(Duration::from_secs(10), async {
@@ -982,7 +977,7 @@ async fn the_janitor_goes_on_when_the_store_refuses() {
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
     let (store, root) = fs_store();
-    let cache = Arc::new(shelf_http::cache::PackageCache::new(
+    let cache = Arc::new(common::cache_over(
         store,
         forge.clone(),
         Arc::new(repo.clone()),
@@ -1630,12 +1625,11 @@ async fn a_slow_client_goes_on_from_the_spool_when_the_cached_file_is_gone() {
     // Slow enough for the client's first read to get part of the file.
     *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
     let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
-    let cache =
-        shelf_http::cache::PackageCache::new(store.clone(), forge.clone(), Arc::new(repo.clone()))
-            .with_spool(shelf_http::cache::SpoolConfig {
-                min_free: 0,
-                ..Default::default()
-            });
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()))
+        .with_spool(shelf_http::cache::SpoolConfig {
+            min_free: 0,
+            ..Default::default()
+        });
     let asset = stored(&repo, &digest).await;
     let mut body = cache.serve(&origin(), &asset).await.unwrap().body;
     let mut got = body.next().await.unwrap().unwrap().to_vec();
@@ -1775,7 +1769,7 @@ async fn removals_waiting_on_a_silent_store_are_bounded() {
     forge.serve(URL, package());
     let digest = "f".repeat(64);
     let repo = repo_with(&digest).await;
-    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()))
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()))
         .with_store_timeout(Duration::from_millis(300))
         .with_spool(shelf_http::cache::SpoolConfig {
             max_downloads: 1,
@@ -1805,7 +1799,7 @@ async fn completing_the_blob_gets_its_own_time_past_the_download_s() {
     let repo = repo_with(&digest).await;
     let forge = Arc::new(common::FileForge::default());
     forge.serve(URL, package());
-    let cache = shelf_http::cache::PackageCache::new(store, forge.clone(), Arc::new(repo.clone()))
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()))
         .with_store_timeout(Duration::from_secs(3))
         .with_spool(shelf_http::cache::SpoolConfig {
             min_free: 0,
