@@ -900,10 +900,11 @@ impl PackageCache {
         client: Option<&str>,
     ) -> Result<(Arc<Inflight>, bool), CacheError> {
         let (slot, dir) = match self.spool.reserve(asset.size, client).await {
-            // Started meanwhile by another request: joining takes no slot.
-            Err(CacheError::Busy) => {
+            // Started meanwhile by another request: joining takes neither a
+            // slot nor room.
+            Err(e @ (CacheError::Busy | CacheError::NoSpace { .. })) => {
                 let joined = lock(&self.inflight).get(&key).cloned();
-                return joined.map(|i| (i, false)).ok_or(CacheError::Busy);
+                return joined.map(|i| (i, false)).ok_or(e);
             }
             other => other?,
         };
