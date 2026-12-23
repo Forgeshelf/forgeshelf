@@ -530,7 +530,14 @@ impl Config {
             }
         };
 
-        let metrics_token = lookup("FORGESHELF_METRICS_TOKEN")
+        let raw_metrics_token = lookup("FORGESHELF_METRICS_TOKEN");
+        if raw_metrics_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty() && t.trim().is_empty())
+        {
+            return Err("FORGESHELF_METRICS_TOKEN is blank".to_owned());
+        }
+        let metrics_token = raw_metrics_token
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
             .map(Secret);
@@ -1167,11 +1174,14 @@ mod tests {
     fn the_metrics_token_is_optional_and_hidden() {
         assert_eq!(config(&[DB, JWT]).unwrap().metrics_token, None);
         assert_eq!(
-            config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN", "  ")])
+            config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN", "")])
                 .unwrap()
                 .metrics_token,
-            None
+            None,
+            "empty: unset, as Compose passes unset variables"
         );
+        let err = config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN", "  ")]).unwrap_err();
+        assert!(err.contains("blank"), "{err}");
         let c = config(&[DB, JWT, ("FORGESHELF_METRICS_TOKEN", " m3trics-s3cret\n")]).unwrap();
         assert_eq!(
             c.metrics_token,
