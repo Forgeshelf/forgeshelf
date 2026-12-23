@@ -485,3 +485,46 @@ async fn the_startup_check_republishes_the_shared_indexes_before_serving() {
     assert_eq!(switched, 1);
     assert!(!packages().await.contains("Package: gh"));
 }
+
+#[actix_web::test]
+async fn making_private_a_source_a_public_shelf_lists_succeeds() {
+    let repo = common::repo().await;
+    let id = source(&repo).await;
+    repo.create_shelf(
+        ShelfFormat::Apt,
+        "team",
+        shelf_core::shelf::ShelfInput {
+            name: "Team".into(),
+            visibility: Visibility::Public,
+            auto_include: false,
+            source_ids: vec![id],
+        },
+    )
+    .await
+    .unwrap();
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("/api/v1/sources/{id}"))
+            .insert_header(("Authorization", format!("Bearer {}", common::token(&admin))))
+            .set_json(
+                json!({"owner": "Cli", "repo": "gh", "formats": ["deb", "rpm"], "private": true}),
+            )
+            .to_request(),
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        200,
+        "the listing shelf is warned about, not an error"
+    );
+    assert_eq!(
+        shelf_http::visibility::public_shelves_listing(&repo, id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

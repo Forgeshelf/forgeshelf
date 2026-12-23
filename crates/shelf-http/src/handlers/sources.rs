@@ -292,10 +292,12 @@ pub async fn update(
             auth.actor()
         );
         if private {
-            crate::visibility::warn_public_shelves_listing(&repo, &source).await?;
             // Out of the shared shelves and its /gh/ ones now, not at the next round.
             if let Err(e) = publisher.publish_all(chrono::Utc::now()).await {
                 log::warn!("publishing after source {id} was made private: {e}");
+            }
+            if let Err(e) = crate::visibility::warn_public_shelves_listing(&repo, &source).await {
+                log::warn!("looking for public shelves listing source {id}: {e}");
             }
         }
     }
