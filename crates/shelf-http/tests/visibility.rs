@@ -184,3 +184,76 @@ async fn new_sources_need_no_check() {
     assert_eq!(unchecked.len(), 1);
     assert_eq!(unchecked[0].repo, "old");
 }
+
+#[actix_web::test]
+async fn a_source_whose_forge_is_gone_becomes_private() {
+    let repo = common::repo().await;
+    let id = old_source(&repo, "open", false).await;
+    let forges = ForgeSet::single(
+        Uuid::now_v7(),
+        "elsewhere",
+        Arc::new(Visibility(vec![known("open", false)])),
+    );
+    assert_eq!(
+        shelf_http::visibility::check_existing_sources(&repo, &forges)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(repo.find_source(id).await.unwrap().unwrap().private);
+}
+
+#[actix_web::test]
+async fn sources_made_private_leave_the_shared_shelves_before_serving() {
+    use shelf_core::model::{ShelfFormat, Visibility as Shown};
+    use shelf_core::repository::ShelfRepository;
+
+    let repo = common::repo().await;
+    let secret = old_source(&repo, "secret", false).await;
+    let listed = repo
+        .create_shelf(
+            ShelfFormat::Apt,
+            "team",
+            shelf_core::shelf::ShelfInput {
+                name: "Team".into(),
+                visibility: Shown::Public,
+                auto_include: false,
+                source_ids: vec![secret],
+            },
+        )
+        .await
+        .unwrap();
+    let publisher = shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .with_jar_signer(common::test_key().jar);
+    publisher.publish_all(chrono::Utc::now()).await.unwrap();
+    let own = || async {
+        repo.list_shelves()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.source_id == Some(secret))
+            .count()
+    };
+    assert_eq!(own().await, 1, "its /gh/ apt shelf");
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap().id;
+    let forges = ForgeSet::single(
+        github,
+        "GitHub",
+        Arc::new(Visibility(vec![known("secret", true)])),
+    );
+
+    let switched =
+        shelf_http::visibility::check_existing_sources_and_publish(&repo, &forges, &publisher)
+            .await
+            .unwrap();
+    assert_eq!(switched, 1);
+    assert_eq!(own().await, 0, "gone before the server starts");
+    // Listed by hand on a public shelf: kept there, and reported.
+    let still = shelf_http::visibility::public_shelves_listing(&repo, secret)
+        .await
+        .unwrap();
+    assert_eq!(
+        still.iter().map(|s| s.id).collect::<Vec<_>>(),
+        vec![listed.id]
+    );
+}
