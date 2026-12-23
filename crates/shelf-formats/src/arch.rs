@@ -314,10 +314,7 @@ fn tar_entry(
 /// The `%SHA256SUM%` of every package a database lists; None if it cannot
 /// be read.
 pub fn listed_hashes(db: &[u8]) -> Option<Vec<String>> {
-    let mut tar = Vec::new();
-    flate2::read::GzDecoder::new(db)
-        .read_to_end(&mut tar)
-        .ok()?;
+    let tar = crate::output::gunzip_index(db)?;
     Some(
         String::from_utf8_lossy(&tar)
             .split("%SHA256SUM%\n")

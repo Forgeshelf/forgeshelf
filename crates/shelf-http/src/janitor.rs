@@ -43,41 +43,37 @@ pub struct Janitor {
     builder: Option<Arc<Builder>>,
 }
 
-/// A file suffix of each format's index, and how to read the SHA-256 of
-/// the packages it lists.
-type Index = (String, fn(&[u8]) -> Option<Vec<String>>);
-
 impl Janitor {
     /// The SHA-256 of every package a kept snapshot or environment lists,
-    /// in any format; None when an index cannot be read.
+    /// in any format's index, read one blob at a time; None when an index
+    /// cannot be read.
     async fn listed(&self) -> Result<Option<HashSet<String>>, CacheError> {
-        let indexes: [Index; 4] = [
-            ("/Packages".into(), |file| {
-                Some(
-                    shelf_formats::apt::listed_hashes(file)
-                        .map(str::to_owned)
-                        .collect(),
-                )
-            }),
-            (
-                "-primary.xml.gz".into(),
-                shelf_formats::rpm_repo::listed_hashes,
-            ),
-            (
-                format!("/{}.db", shelf_formats::arch::REPO),
-                shelf_formats::arch::listed_hashes,
-            ),
-            (
-                "/packages.json".into(),
-                shelf_formats::alpine::listed_hashes,
-            ),
-        ];
+        let arch_db = format!("/{}.db", shelf_formats::arch::REPO);
+        let suffixes = ["/Packages", "-primary.xml.gz", &arch_db, "/packages.json"];
         let mut listed = HashSet::new();
-        for (suffix, read) in indexes {
-            for file in self.snapshots.listed_files(&suffix).await? {
-                match read(&file) {
-                    Some(hashes) => listed.extend(hashes),
-                    None => return Ok(None),
+        for (path, sha) in self.snapshots.listed_files(&suffixes).await? {
+            let hashes = self.snapshots.blob(&sha).await?.and_then(|bytes| {
+                if path.ends_with("/Packages") {
+                    Some(
+                        shelf_formats::apt::listed_hashes(&bytes)
+                            .map(str::to_owned)
+                            .collect(),
+                    )
+                } else if path.ends_with("-primary.xml.gz") {
+                    shelf_formats::rpm_repo::listed_hashes(&bytes)
+                } else if path.ends_with(&arch_db) {
+                    shelf_formats::arch::listed_hashes(&bytes)
+                } else {
+                    shelf_formats::alpine::listed_hashes(&bytes)
+                }
+            });
+            match hashes {
+                Some(hashes) => listed.extend(hashes),
+                None => {
+                    log::warn!(
+                        "index {path} (blob {sha}) cannot be read: no built package deleted"
+                    );
+                    return Ok(None);
                 }
             }
         }
@@ -133,10 +129,7 @@ impl Janitor {
                     }
                     pruned.deleted.len() as u64
                 }
-                None => {
-                    log::warn!("a snapshot index cannot be read: no built package deleted");
-                    0
-                }
+                None => 0,
             },
             None => 0,
         };
