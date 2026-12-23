@@ -1218,16 +1218,17 @@ fn allowed_time(
 
 /// When a download given up at `deadline` by the forge's time alone ends,
 /// once the time our own writes took (`own`) is added back, at most at
-/// `max_end`; and whether reaching it is the forge's doing (not cut short
-/// by `max_end`).
+/// `max_end`; and whether reaching it is the forge's doing: our own time
+/// did not exceed what the cap left us, give or take a `window`.
 fn upstream_end(
     deadline: tokio::time::Instant,
     own: std::time::Duration,
     max_end: tokio::time::Instant,
+    window: std::time::Duration,
 ) -> (tokio::time::Instant, bool) {
     let cap = max_end.max(deadline);
-    let end = deadline + own;
-    (end.min(cap), end <= cap)
+    let end = (deadline + own).min(cap);
+    (end, own <= (cap - deadline) + window)
 }
 
 /// The pace of a download, over the time spent waiting for the forge
@@ -1411,7 +1412,8 @@ impl Fill {
             let mut pace = Pace::new(self.min_rate);
             loop {
                 let started = tokio::time::Instant::now();
-                let (end, forge_only) = upstream_end(self.deadline, own, self.max_end);
+                let (end, forge_only) =
+                    upstream_end(self.deadline, own, self.max_end, self.min_rate.1);
                 if started >= end {
                     hostile = forge_only;
                     return Err("took too long".into());
@@ -1582,16 +1584,23 @@ mod tests {
         let now = tokio::time::Instant::now();
         let deadline = now + Duration::from_secs(60);
         let max_end = now + Duration::from_secs(600);
+        let window = Duration::from_secs(60);
         assert_eq!(
-            upstream_end(deadline, Duration::ZERO, max_end),
+            upstream_end(deadline, Duration::ZERO, max_end, window),
             (deadline, true)
         );
         // A store that took 2 minutes gives the forge 2 more.
-        let (end, forge) = upstream_end(deadline, Duration::from_secs(120), max_end);
+        let (end, forge) = upstream_end(deadline, Duration::from_secs(120), max_end, window);
         assert_eq!((end, forge), (deadline + Duration::from_secs(120), true));
-        // Past the cap, the end is ours: no backoff for the forge.
-        let (end, forge) = upstream_end(deadline, Duration::from_secs(900), max_end);
+        // Past the cap by more than a window, the end is ours: no backoff.
+        let (end, forge) = upstream_end(deadline, Duration::from_secs(900), max_end, window);
         assert_eq!((end, forge), (max_end, false));
+        // A large file whose deadline is the cap: a millisecond of ours, or
+        // up to a window, still leaves the end to the forge.
+        let (end, forge) = upstream_end(max_end, Duration::from_millis(1), max_end, window);
+        assert_eq!((end, forge), (max_end, true));
+        let (_, forge) = upstream_end(max_end, Duration::from_secs(61), max_end, window);
+        assert!(!forge);
     }
 
     #[test]
