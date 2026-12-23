@@ -35,7 +35,8 @@ fn origin(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return "…".to_owned();
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // `\` ends the authority too: URL parsers read it as `/` in http(s).
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
     format!("{scheme}://{host}")
 }
@@ -168,5 +169,12 @@ mod tests {
         ] {
             assert!(!out.contains(secret), "{secret} in {out}");
         }
+        let backslashed = NotifyTarget::Webhook {
+            url: "https://hooks.slack.com\\services\\XXXX@evil.example/x".into(),
+            secret: None,
+        };
+        let out = format!("{backslashed:?}");
+        assert!(out.contains("https://hooks.slack.com/…"), "{out}");
+        assert!(!out.contains("XXXX") && !out.contains("evil"), "{out}");
     }
 }

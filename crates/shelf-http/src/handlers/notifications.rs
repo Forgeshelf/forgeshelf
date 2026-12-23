@@ -150,14 +150,15 @@ async fn require_maintain(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> 
 
 async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String, ApiError> {
     let url = url.trim();
-    let parsed = reqwest::Url::parse(url).ok().filter(|u| {
+    // Stored as parsed, so that what is checked, listed and delivered match.
+    let Some(parsed) = reqwest::Url::parse(url).ok().filter(|u| {
         matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && url.len() <= 2048
-    });
-    if parsed.is_none() {
+    }) else {
         return Err(ApiError::bad_request(format!(
             "{field} must be an http(s) address"
         )));
-    }
+    };
+    let url = parsed.as_str();
     match notifier.check_destination(url).await {
         Ok(()) => {}
         Err(DestinationError::Busy) => {
@@ -173,6 +174,10 @@ async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String,
         }
     }
     Ok(url.to_owned())
+}
+
+fn normalized(url: &str) -> String {
+    reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), String::from)
 }
 
 /// The ntfy server is listed: nothing secret may hide in it.
@@ -217,7 +222,7 @@ async fn validate(
                 Some(NotifyTarget::Webhook {
                     url: old_url,
                     secret,
-                }) if *old_url == url => secret.clone(),
+                }) if normalized(old_url) == url => secret.clone(),
                 _ => None,
             };
             NotifyTarget::Webhook {

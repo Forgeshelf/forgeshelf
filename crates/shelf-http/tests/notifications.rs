@@ -850,3 +850,28 @@ async fn ntfy_servers_stored_with_credentials_are_listed_without_them() {
         other => panic!("{other:?}"),
     }
 }
+
+#[actix_web::test]
+async fn urls_are_stored_as_parsed() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/notifications",
+            &admin,
+            Some(json!({"name": "x", "target": {"kind": "webhook", "url": "https://1.1.1.1\\hook\\s3cr3t"}})),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(created["target"]["url"], "https://1.1.1.1/…");
+    let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    match repo.find_channel(id).await.unwrap().unwrap().input.target {
+        NotifyTarget::Webhook { url, .. } => assert_eq!(url, "https://1.1.1.1/hook/s3cr3t"),
+        other => panic!("{other:?}"),
+    }
+}
