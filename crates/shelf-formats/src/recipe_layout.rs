@@ -246,11 +246,9 @@ const LEGACY_STATE_DIR: &str = "/var/lib/forgeshelf";
 /// The functions handling markers as root. The state directory is used
 /// only as a directory of root's that no one else may write, so nothing
 /// in it can be swapped for a link; a marker is made with `O_EXCL`
-/// (`set -C`). `fs_migrate`, before the files are unpacked, notes the
-/// service as seen when the installed version brought it (its unit is
-/// there), and moves the markers an older package left in the server's
-/// directory only when they and that directory are root's alone; `fs_forget`
-/// removes them. Their content is never read.
+/// (`set -C`). `fs_migrate` moves the markers an older package left in
+/// the server's directory only when they and that directory are root's
+/// alone; `fs_forget` removes them. Their content is never read.
 const STATE_FUNCTIONS: &str = r#"fs_root_only() {
   [ ! -L "$1" ] && [ -d "$1" ] && [ "$(stat -c %u "$1")" = 0 ] && [ $((0$(stat -c %a "$1") & 022)) -eq 0 ]
 }
@@ -280,7 +278,7 @@ fs_forget() {
   rm -f "LEGACY/$1.seen" "LEGACY/$1.was-enabled" 2>/dev/null || true
 }
 fs_migrate() {
-  if [ -e "$2" ] || [ -L "$2" ] || fs_legacy "$1.seen"; then
+  if fs_legacy "$1.seen"; then
     fs_mark "$1.seen"
   fi
   if fs_legacy "$1.was-enabled"; then
@@ -314,9 +312,23 @@ fn with_state(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// `fs_migrate`, `service_file` being the unit or OpenRC script.
-fn migrate(recipe: &Recipe, service_file: &str) -> String {
-    format!("fs_migrate {} {service_file}", recipe.package_name)
+/// Before the files of a recipe with a service are unpacked: the markers
+/// of an older package moved, and on an upgrade (`upgrade`, a shell
+/// condition) the service seen if the installed version brought
+/// `service_file`, its unit or OpenRC script.
+fn migrate(recipe: &Recipe, upgrade: &str, service_file: &str) -> Vec<String> {
+    let mut lines = vec![format!("fs_migrate {}", recipe.package_name)];
+    let installed = format!("[ -e {service_file} ] || [ -L {service_file} ]");
+    let condition = match upgrade {
+        "false" => return lines,
+        "true" => installed,
+        upgrade => format!("{upgrade} && {{ {installed}; }}"),
+    };
+    lines.push(format!(
+        "if {condition}; then fs_mark {}; fi",
+        marker(recipe, "seen")
+    ));
+    lines
 }
 
 fn forget(recipe: &Recipe) -> String {
@@ -348,11 +360,15 @@ fn user_checks(recipe: &Recipe) -> Vec<String> {
 /// [`user_checks`], the markers of an older package moved, then a
 /// service an earlier version had, which the recipe dropped, stopped
 /// while its unit is still there.
-fn check_user(recipe: &Recipe) -> Vec<String> {
+fn check_user(recipe: &Recipe, upgrade: &str) -> Vec<String> {
     let mut lines = user_checks(recipe);
     let unit = unit_name(recipe);
     if recipe.service.is_some() {
-        lines.push(migrate(recipe, &format!("/usr/lib/systemd/system/{unit}")));
+        lines.extend(migrate(
+            recipe,
+            upgrade,
+            &format!("/usr/lib/systemd/system/{unit}"),
+        ));
     } else {
         // Never stopped on the word of a marker left there.
         lines.push(forget(recipe));
@@ -514,7 +530,7 @@ pub fn deb_scripts(recipe: &Recipe) -> Scripts {
     Scripts {
         before_install: deb_script(vec![(
             "[ \"$1\" = install ] || [ \"$1\" = upgrade ]",
-            check_user(recipe),
+            check_user(recipe, "[ \"$1\" = upgrade ]"),
         )]),
         after_install: deb_script(vec![
             ("[ \"$1\" = configure ]", install),
@@ -541,7 +557,6 @@ pub fn arch_install(recipe: &Recipe) -> Option<String> {
     };
     let unit = unit_name(recipe);
     let service = recipe.service.is_some();
-    let check = check_user(recipe);
     let mut install = setup(recipe);
     install.extend(service_install(recipe, "false"));
     let mut upgrade = setup(recipe);
@@ -560,8 +575,8 @@ pub fn arch_install(recipe: &Recipe) -> Option<String> {
         Vec::new()
     };
     let functions: String = [
-        function("pre_install", check.clone()),
-        function("pre_upgrade", check),
+        function("pre_install", check_user(recipe, "false")),
+        function("pre_upgrade", check_user(recipe, "true")),
         function("post_install", install),
         function("post_upgrade", upgrade),
         function("pre_remove", remove),
@@ -585,7 +600,7 @@ pub fn rpm_scripts(recipe: &Recipe) -> Scripts {
     let unit = unit_name(recipe);
     let service = recipe.service.is_some();
     Scripts {
-        before_install: script(with_state(check_user(recipe))),
+        before_install: script(with_state(check_user(recipe, "[ \"$1\" -gt 1 ]"))),
         after_install: script(with_state(install)),
         before_remove: service.then(|| {
             let mut lines = vec!["if [ \"$1\" -eq 0 ]; then".to_owned()];
@@ -786,7 +801,7 @@ fn apk_script(lines: Vec<String>) -> Option<String> {
 /// Before the files: the same checks as the other formats, then the
 /// system user and its group, with Alpine's tools; and a service an
 /// earlier version had, which the recipe dropped, stopped.
-fn apk_before(recipe: &Recipe) -> Vec<String> {
+fn apk_before(recipe: &Recipe, upgrade: bool) -> Vec<String> {
     let mut lines = user_checks(recipe);
     if let Some(user) = &recipe.user {
         let name = &user.name;
@@ -800,7 +815,11 @@ fn apk_before(recipe: &Recipe) -> Vec<String> {
         ]);
     }
     if recipe.service.is_some() {
-        lines.push(migrate(recipe, &openrc_path(recipe)));
+        lines.extend(migrate(
+            recipe,
+            if upgrade { "true" } else { "false" },
+            &openrc_path(recipe),
+        ));
     } else {
         lines.push(forget(recipe));
         lines.push(format!("if fs_marked {}; then", marker(recipe, "seen")));
@@ -919,9 +938,9 @@ fn apk_after(recipe: &Recipe, upgrade: bool) -> Vec<String> {
 pub fn apk_scripts(recipe: &Recipe) -> ApkScripts {
     let service = recipe.service.is_some();
     ApkScripts {
-        pre_install: apk_script(apk_before(recipe)),
+        pre_install: apk_script(apk_before(recipe, false)),
         post_install: apk_script(apk_after(recipe, false)),
-        pre_upgrade: apk_script(apk_before(recipe)),
+        pre_upgrade: apk_script(apk_before(recipe, true)),
         post_upgrade: apk_script(apk_after(recipe, true)),
         pre_deinstall: service.then(|| openrc_stop(recipe)).and_then(apk_script),
         post_deinstall: service
@@ -1116,6 +1135,10 @@ mod tests {
             .replace(
                 "/usr/lib/systemd/system/",
                 &format!("{}/", dir.join("units").display()),
+            )
+            .replace(
+                "/etc/init.d/",
+                &format!("{}/", dir.join("init.d").display()),
             )
             .replace(" -o root -g root", "")
             .replace("\" = 0 ]", &format!("\" = {uid} ]"));
@@ -1467,6 +1490,50 @@ mod tests {
             assert!(!legacy.join("tool.seen").exists());
             assert!(!dir.join("state/tool.seen").exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_an_upgrade_of_a_service_takes_the_installed_unit_for_seen() {
+        let dir = fresh("fs-scripts-unit");
+        std::fs::create_dir(dir.join("units")).unwrap();
+        std::fs::write(dir.join("units/tool.service"), "").unwrap();
+        std::fs::create_dir(dir.join("init.d")).unwrap();
+        std::fs::write(dir.join("init.d/tool"), "").unwrap();
+        let mut alpine = alpine_recipe(Restart::OnFailure, false);
+        alpine.directories.clear();
+        let alpine = apk_scripts(&alpine);
+        let deb = deb_scripts(&recipe()).before_install.unwrap();
+        let rpm = rpm_scripts(&recipe()).before_install.unwrap();
+        let arch = arch_install(&recipe()).unwrap();
+        for (script, args, seen) in [
+            (deb.clone(), vec!["install"], false),
+            (deb, vec!["upgrade", "1.0-1"], true),
+            (rpm.clone(), vec!["1"], false),
+            (rpm, vec!["2"], true),
+            (arch.clone() + "pre_install 1.0-1\n", vec![], false),
+            (arch + "pre_upgrade 1.1-1 1.0-1\n", vec![], true),
+            (alpine.pre_install.unwrap(), vec![], false),
+            (alpine.pre_upgrade.unwrap(), vec![], true),
+        ] {
+            let _ = std::fs::remove_dir_all(dir.join("state"));
+            run(&dir, &script, &args);
+            assert_eq!(
+                dir.join("state/tool.seen").exists(),
+                seen,
+                "{script} {args:?}"
+            );
+        }
+        // Without a service, a unit of that name is left alone.
+        let mut plain = recipe();
+        plain.service = None;
+        let _ = std::fs::remove_dir_all(dir.join("state"));
+        let calls = run(
+            &dir,
+            &deb_scripts(&plain).before_install.unwrap(),
+            &["upgrade", "1.0-1"],
+        );
+        assert!(!calls.contains("systemctl"), "{calls}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
