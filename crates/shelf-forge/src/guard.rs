@@ -266,11 +266,20 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         // fc00::/7 unique local, fe80::/10 link-local, 2001:db8::/32
-        // documentation, 64:ff9b::/96 NAT64 (an IPv4 address behind it).
+        // documentation, 64:ff9b::/96 NAT64 (an IPv4 address behind it,
+        // as in 64:ff9b:1::/48).
         || (first & 0xfe00) == 0xfc00
         || (first & 0xffc0) == 0xfe80
         || (first == 0x2001 && ip.segments()[1] == 0x0db8)
         || (first == 0x0064 && ip.segments()[1] == 0xff9b)
+        // ::/96 IPv4-compatible, fec0::/10 site-local, 2002::/16 6to4 (an
+        // IPv4 address in the next 32 bits).
+        || ip.segments()[..6] == [0; 6]
+        || (first & 0xffc0) == 0xfec0
+        || (first == 0x2002 && {
+            let o = ip.octets();
+            internal_v4(Ipv4Addr::new(o[2], o[3], o[4], o[5]))
+        })
 }
 
 #[cfg(test)]
@@ -292,6 +301,13 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:10.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "::10.0.0.1",
+            "::1.1.1.1",
+            "fec0::1",
+            "2002:a00:1::1",
+            "2002:c0a8:101::",
         ] {
             assert!(is_internal(internal.parse().unwrap()), "{internal}");
         }
@@ -300,6 +316,7 @@ mod tests {
             "1.1.1.1",
             "2606:4700::1111",
             "::ffff:1.1.1.1",
+            "2002:101:101::1",
         ] {
             assert!(!is_internal(public.parse().unwrap()), "{public}");
         }
