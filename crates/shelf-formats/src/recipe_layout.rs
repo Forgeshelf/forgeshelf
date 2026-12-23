@@ -1133,6 +1133,12 @@ mod tests {
             &format!("echo \"tmpfiles $*\" >> {}", log.display()),
         );
         fake("getent", getent_body);
+        for openrc in ["rc-service", "rc-update"] {
+            fake(
+                openrc,
+                &format!("echo \"{openrc} $*\" >> {}", log.display()),
+            );
+        }
         // Root's directories are the test user's here.
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(dir).unwrap());
         let script = script
@@ -1546,22 +1552,11 @@ mod tests {
         let legacy = dir.join("legacy");
         std::fs::create_dir(&legacy).unwrap();
         set_mode(&legacy, 0o755);
-        let mut plain = recipe();
-        plain.service = None;
-        for (script, args) in [
-            (
-                deb_scripts(&plain).before_install.unwrap(),
-                vec!["upgrade", "1.0-1"],
-            ),
-            (rpm_scripts(&plain).before_install.unwrap(), vec!["2"]),
-            (
-                arch_install(&plain).unwrap() + "pre_upgrade 1.1-1 1.0-1\n",
-                vec![],
-            ),
-        ] {
+        for (script, args) in no_service_upgrades() {
             std::fs::write(legacy.join("tool.seen"), "").unwrap();
             let calls = run(&dir, &script, &args);
             assert!(!calls.contains("systemctl"), "{calls}");
+            assert!(!calls.contains("rc-"), "{calls}");
             assert!(!legacy.join("tool.seen").exists());
             assert!(!dir.join("state/tool.seen").exists());
         }
@@ -1600,16 +1595,36 @@ mod tests {
             );
         }
         // Without a service, a unit of that name is left alone.
+        for (script, args) in no_service_upgrades() {
+            let _ = std::fs::remove_dir_all(dir.join("state"));
+            let calls = run(&dir, &script, &args);
+            assert!(!calls.contains("systemctl"), "{calls}");
+            assert!(!calls.contains("rc-"), "{calls}");
+            assert!(!dir.join("state/tool.seen").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The scripts run before unpacking an upgrade of a package without a
+    /// service, with their arguments.
+    fn no_service_upgrades() -> Vec<(String, Vec<&'static str>)> {
         let mut plain = recipe();
         plain.service = None;
-        let _ = std::fs::remove_dir_all(dir.join("state"));
-        let calls = run(
-            &dir,
-            &deb_scripts(&plain).before_install.unwrap(),
-            &["upgrade", "1.0-1"],
-        );
-        assert!(!calls.contains("systemctl"), "{calls}");
-        let _ = std::fs::remove_dir_all(&dir);
+        let mut alpine = alpine_recipe(Restart::OnFailure, false);
+        alpine.service = None;
+        alpine.directories.clear();
+        vec![
+            (
+                deb_scripts(&plain).before_install.unwrap(),
+                vec!["upgrade", "1.0-1"],
+            ),
+            (rpm_scripts(&plain).before_install.unwrap(), vec!["2"]),
+            (
+                arch_install(&plain).unwrap() + "pre_upgrade 1.1-1 1.0-1\n",
+                vec![],
+            ),
+            (apk_scripts(&alpine).pre_upgrade.unwrap(), vec![]),
+        ]
     }
 
     fn alpine_recipe(restart: Restart, environment: bool) -> Recipe {
