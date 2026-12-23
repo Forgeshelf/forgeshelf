@@ -789,10 +789,91 @@ async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
             .is_empty()
     );
     assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
+}
 
-    // Fixed: never published again, only rebuilt.
-    f.repo.set_recipe(f.source, recipe()).await.unwrap();
-    assert_eq!(built(&f.repo.list_releases(f.source).await.unwrap()), 0);
+/// The built packages a source publishes now.
+async fn published(f: &Fixture) -> Vec<String> {
+    f.repo
+        .list_releases(f.source)
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|r| &r.assets)
+        .filter(|a| a.is_built())
+        .map(|a| a.forge_asset_id.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn what_a_recipe_built_while_invalid_is_never_published_again() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    f.builder.build_pending(now).await.unwrap();
+    let old = f.repo.list_built_assets().await.unwrap().remove(0);
+
+    // Stored before its name was reserved, and built under it then.
+    let mut reserved = recipe();
+    reserved.package_name = "forgeshelf.packages".into();
+    let invalid = f.repo.set_recipe(f.source, reserved).await.unwrap();
+    let id = shelf_core::recipe::parse_built_id(&old.asset.forge_asset_id).unwrap();
+    shelf_core::repository::RecipeRepository::record_built_asset(
+        &f.repo,
+        old.release_id,
+        shelf_core::release::AssetData {
+            forge_asset_id: shelf_core::recipe::built_asset_id(
+                invalid.revision,
+                PackageFormat::Deb,
+                id.architecture,
+                id.input,
+            ),
+            name: "forgeshelf.packages_1.0-2_amd64.deb".into(),
+            size: old.asset.size,
+            sha256: "f".repeat(64),
+            sha256_claimed: false,
+            download_url: old.asset.download_url.clone(),
+            content_type: None,
+            format: PackageFormat::Deb,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(published(&f).await, Vec::<String>::new());
+
+    // Renamed, but its build fails: nothing built before comes back.
+    let mut renamed = recipe();
+    renamed.package_name = "tool2".into();
+    renamed.binary_path = Some("nothing-here".into());
+    f.repo.set_recipe(f.source, renamed).await.unwrap();
+    assert_eq!(published(&f).await, Vec::<String>::new());
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert!(summary.built.is_empty(), "{:?}", summary.built);
+    assert_eq!(summary.failed.len(), 1, "{:?}", summary.failed);
+    assert_eq!(published(&f).await, Vec::<String>::new());
+
+    // A rebuild that works is published.
+    let fixed = f.repo.set_recipe(f.source, recipe()).await.unwrap();
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert_eq!(summary.built.len(), 1, "{:?}", summary.failed);
+    let now_published = published(&f).await;
+    assert_eq!(now_published.len(), 1);
+    assert_eq!(
+        shelf_core::recipe::parse_built_id(&now_published[0])
+            .unwrap()
+            .revision,
+        fixed.revision
+    );
 }
 
 #[tokio::test]
