@@ -9,8 +9,7 @@ pub struct Model {
     #[sea_orm(column_type = "JsonBinary")]
     pub recipe: Json,
     pub revision: i32,
-    /// Built packages of older revisions are never published: those of a
-    /// recipe replaced while it broke a rule set since it was stored.
+    /// Built packages of older revisions are never published.
     pub published_from: i32,
     pub updated_at: DateTimeUtc,
     /// Removed; kept for its revision.

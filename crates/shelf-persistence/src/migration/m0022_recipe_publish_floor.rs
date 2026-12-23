@@ -1,7 +1,5 @@
-//! The first revision of a recipe whose built packages may be published.
-//! A recipe stored before a rule it breaks (a name reserved since) may have
-//! built packages under that name: once it is replaced, the packages of its
-//! revisions are never published again, only those built after.
+//! `recipes.published_from`: the first revision whose built packages may
+//! be published.
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::*;

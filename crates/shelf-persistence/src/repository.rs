@@ -659,11 +659,11 @@ fn to_i64(size: u64) -> i64 {
 
 /// Drop the built packages a release must not publish. Per release, input
 /// (raw asset SHA-256), architecture and format, the newest revision built
-/// so far, up to the recipe's current one and from its `published_from`,
-/// so a failed rebuild keeps the working package; and only while the current recipe still makes one of
-/// the release's raw assets with those bytes the input of that
-/// architecture and format. None without a recipe. Older revisions stay
-/// stored for the snapshots listing them.
+/// so far, from the recipe's `published_from` up to its current revision,
+/// so a failed rebuild keeps the working package; and only while the
+/// current recipe still makes one of the release's raw assets with those
+/// bytes the input of that architecture and format. None without a
+/// recipe. Older revisions stay stored for the snapshots listing them.
 fn published_built(
     assets: Vec<asset::Model>,
     current: Option<(u32, u32, shelf_core::recipe::AssetMatcher)>,
