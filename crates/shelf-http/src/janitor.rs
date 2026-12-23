@@ -1,6 +1,7 @@
 //! The janitor: keeps the binary cache within its limits, drops the
 //! snapshots (and their blobs) clients no longer need, then the packages
-//! built from recipes that no source publishes and no kept snapshot lists.
+//! built from recipes that no source publishes and no kept snapshot lists
+//! (in the index of any format).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -42,7 +43,47 @@ pub struct Janitor {
     builder: Option<Arc<Builder>>,
 }
 
+/// A file suffix of each format's index, and how to read the SHA-256 of
+/// the packages it lists.
+type Index = (String, fn(&[u8]) -> Option<Vec<String>>);
+
 impl Janitor {
+    /// The SHA-256 of every package a kept snapshot or environment lists,
+    /// in any format; None when an index cannot be read.
+    async fn listed(&self) -> Result<Option<HashSet<String>>, CacheError> {
+        let indexes: [Index; 4] = [
+            ("/Packages".into(), |file| {
+                Some(
+                    shelf_formats::apt::listed_hashes(file)
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            }),
+            (
+                "-primary.xml.gz".into(),
+                shelf_formats::rpm_repo::listed_hashes,
+            ),
+            (
+                format!("/{}.db", shelf_formats::arch::REPO),
+                shelf_formats::arch::listed_hashes,
+            ),
+            (
+                "/packages.json".into(),
+                shelf_formats::alpine::listed_hashes,
+            ),
+        ];
+        let mut listed = HashSet::new();
+        for (suffix, read) in indexes {
+            for file in self.snapshots.listed_files(&suffix).await? {
+                match read(&file) {
+                    Some(hashes) => listed.extend(hashes),
+                    None => return Ok(None),
+                }
+            }
+        }
+        Ok(Some(listed))
+    }
+
     pub fn new(
         cache: Arc<PackageCache>,
         snapshots: Arc<dyn SnapshotRepository>,
@@ -84,19 +125,19 @@ impl Janitor {
         let snapshots = self.snapshots.prune_snapshots(KEPT_SNAPSHOTS).await?;
         // After the snapshots: those just pruned no longer hold anything.
         let built = match &self.builder {
-            Some(builder) => {
-                let packages = self.snapshots.listed_files("/Packages").await?;
-                let listed: HashSet<String> = packages
-                    .iter()
-                    .flat_map(|file| shelf_formats::apt::listed_hashes(file))
-                    .map(str::to_owned)
-                    .collect();
-                let pruned = builder.prune(&listed).await.map_err(CacheError::Build)?;
-                for name in &pruned.deleted {
-                    log::info!("deleted built package {name}: nothing serves it any more");
+            Some(builder) => match self.listed().await? {
+                Some(listed) => {
+                    let pruned = builder.prune(&listed).await.map_err(CacheError::Build)?;
+                    for name in &pruned.deleted {
+                        log::info!("deleted built package {name}: nothing serves it any more");
+                    }
+                    pruned.deleted.len() as u64
                 }
-                pruned.deleted.len() as u64
-            }
+                None => {
+                    log::warn!("a snapshot index cannot be read: no built package deleted");
+                    0
+                }
+            },
             None => 0,
         };
         let tasks = self

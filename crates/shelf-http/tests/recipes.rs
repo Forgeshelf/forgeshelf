@@ -335,6 +335,63 @@ async fn built_packages_are_published_served_and_pruned() {
 }
 
 #[actix_web::test]
+async fn the_janitor_keeps_what_any_format_s_snapshot_lists() {
+    let (repo, id, forge, store, builder) = built_setup().await;
+    let source = repo.find_source(id).await.unwrap().unwrap();
+    let formats = vec![
+        PackageFormat::Deb,
+        PackageFormat::Rpm,
+        PackageFormat::Arch,
+        PackageFormat::Alpine,
+    ];
+    repo.update_source(
+        id,
+        SourceInput {
+            owner: source.owner,
+            repo: source.repo,
+            enabled: true,
+            private: source.private,
+            rules: SelectionRules {
+                formats,
+                ..source.rules
+            },
+            poll_interval_secs: source.poll_interval_secs,
+        },
+    )
+    .await
+    .unwrap();
+    let built = builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(built.built.len(), 4, "{:?}", built.failed);
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+
+    // No longer published, but every format's snapshot lists its package.
+    repo.delete_recipe(id).await.unwrap();
+    let janitor = shelf_http::janitor::Janitor::new(
+        Arc::new(shelf_http::cache::PackageCache::new(
+            store.clone(),
+            forge.clone(),
+            Arc::new(repo.clone()),
+        )),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        shelf_core::cache::CachePolicy {
+            max_bytes: None,
+            max_idle: None,
+        },
+    )
+    .with_builder(builder.clone());
+    assert_eq!(janitor.run(Utc::now()).await.unwrap().built, 0);
+    assert_eq!(repo.list_built_assets().await.unwrap().len(), 4);
+    assert_eq!(
+        builder.prune(&HashSet::new()).await.unwrap().deleted.len(),
+        4
+    );
+}
+
+#[actix_web::test]
 async fn deleting_a_source_deletes_its_built_files() {
     let (repo, id, forge, store, builder) = built_setup().await;
     builder.build_pending(Utc::now()).await.unwrap();

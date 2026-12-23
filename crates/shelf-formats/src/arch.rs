@@ -311,6 +311,23 @@ fn tar_entry(
         .map_err(|e| FormatError::invalid(format!("database entry {name:?}: {e}")))
 }
 
+/// The `%SHA256SUM%` of every package a database lists; None if it cannot
+/// be read.
+pub fn listed_hashes(db: &[u8]) -> Option<Vec<String>> {
+    let mut tar = Vec::new();
+    flate2::read::GzDecoder::new(db)
+        .read_to_end(&mut tar)
+        .ok()?;
+    Some(
+        String::from_utf8_lossy(&tar)
+            .split("%SHA256SUM%\n")
+            .skip(1)
+            .filter_map(|rest| rest.lines().next())
+            .map(|sha| sha.trim().to_owned())
+            .collect(),
+    )
+}
+
 /// For each architecture: `<arch>/forgeshelf.db` (and the same bytes as
 /// `forgeshelf.db.tar.gz`); the caller adds `<arch>/forgeshelf.db.sig`.
 /// `any` packages are listed under every architecture; `x86_64` and

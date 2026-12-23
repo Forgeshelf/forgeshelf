@@ -25,6 +25,23 @@ pub struct RpmPackage {
     pub sha256: String,
 }
 
+/// The SHA-256 of every package a gzipped `primary.xml` lists; None if it
+/// cannot be read.
+pub fn listed_hashes(primary_gz: &[u8]) -> Option<Vec<String>> {
+    use std::io::Read as _;
+    let mut xml = String::new();
+    flate2::read::GzDecoder::new(primary_gz)
+        .read_to_string(&mut xml)
+        .ok()?;
+    Some(
+        xml.split("<checksum type=\"sha256\" pkgid=\"YES\">")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("</checksum>"))
+            .map(|(sha, _)| sha.trim().to_owned())
+            .collect(),
+    )
+}
+
 /// Every file of the repository: the three metadata blobs under
 /// `repodata/<sha256>-<type>.xml.gz`, then `repomd.xml.asc`, then
 /// `repomd.xml`, which points at them and is written last.

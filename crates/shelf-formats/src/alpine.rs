@@ -292,6 +292,14 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     encoder.finish().expect("writing to memory")
 }
 
+/// The SHA-256 of every package a `packages.json` lists; None if it cannot
+/// be read.
+pub fn listed_hashes(packages_json: &[u8]) -> Option<Vec<String>> {
+    serde_json::from_slice::<BTreeMap<String, String>>(packages_json)
+        .ok()
+        .map(|map| map.into_values().collect())
+}
+
 /// `<arch>/APKINDEX.tar.gz` for each architecture, signed with `sign`
 /// under `key_name` (the client's `/etc/apk/keys/<key_name>.rsa.pub`;
 /// unsigned without one, for `apk --allow-untrusted`), and
