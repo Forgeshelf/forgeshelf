@@ -132,6 +132,10 @@ mod sources {
         assert!(!updated.private, "only set_source_private changes it");
         repo.set_source_private(created.id, true).await.unwrap();
         assert!(repo.find_source(created.id).await.unwrap().unwrap().private);
+        let mut public = input("neovim");
+        public.private = false;
+        let kept = repo.update_source(created.id, public).await.unwrap();
+        assert!(kept.private, "an update leaves a concurrent switch alone");
         assert_eq!(updated.rules.formats, [PackageFormat::Apk]);
         assert_eq!(updated.rules.keep_releases, None);
         assert_eq!(updated.created_at, created.created_at);
