@@ -15,6 +15,7 @@ use sha2::Sha256;
 use shelf_core::event::{EventPayload, ReleasePublished};
 use shelf_core::notify::{NotificationChannel, NotifyTarget};
 use shelf_core::repository::NotificationRepository;
+use shelf_forge::Guard;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -142,20 +143,114 @@ impl EmailSender for SmtpSender {
     }
 }
 
+/// Where webhook and ntfy deliveries may go.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Egress {
+    /// `FORGESHELF_NOTIFY_ALLOWED_HOSTS`: hosts allowed although they are,
+    /// or resolve to, internal addresses.
+    pub allowed_hosts: Vec<String>,
+    /// `FORGESHELF_NOTIFY_PROXY`: the proxy deliveries go through. The
+    /// `HTTP_PROXY`/`HTTPS_PROXY` variables are ignored: the proxy would
+    /// resolve the destination, out of the guard's reach.
+    pub proxy: Option<String>,
+}
+
+impl std::fmt::Debug for Egress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Egress")
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field(
+                "proxy",
+                &self.proxy.as_deref().map(crate::config::redact_url),
+            )
+            .finish()
+    }
+}
+
+/// What a failed delivery reports: the details only go to the logs, so
+/// that deliveries do not probe the network for whoever sets channels.
+const UNREACHABLE: &str = "the destination could not be reached (details in the server logs)";
+
 pub struct Notifier {
     repo: Arc<dyn NotificationRepository>,
     http: reqwest::Client,
+    guard: Guard,
     email: Option<Arc<dyn EmailSender>>,
 }
 
 impl Notifier {
     pub fn new(repo: Arc<dyn NotificationRepository>, email: Option<Arc<dyn EmailSender>>) -> Self {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+        Self::with_egress(repo, email, &Egress::default()).expect("HTTP client")
+    }
+
+    pub fn with_egress(
+        repo: Arc<dyn NotificationRepository>,
+        email: Option<Arc<dyn EmailSender>>,
+        egress: &Egress,
+    ) -> Result<Self, String> {
+        let proxy = egress
+            .proxy
+            .as_deref()
+            .map(reqwest::Url::parse)
+            .transpose()
+            .map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?;
+        let mut guard = Guard::strict();
+        for host in egress
+            .allowed_hosts
+            .iter()
+            .map(String::as_str)
+            .chain(proxy.as_ref().and_then(|p| p.host_str()))
+        {
+            guard = guard.exempting(host);
+        }
+        let mut builder = guard
+            .client()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(TIMEOUT)
+            .no_proxy();
+        if let Some(proxy) = proxy {
+            builder = builder.proxy(
+                reqwest::Proxy::all(proxy).map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?,
+            );
+        }
+        let http = builder
             .build()
-            .expect("HTTP client");
-        Self { repo, http, email }
+            .map_err(|e| format!("notification HTTP client: {e}"))?;
+        Ok(Self {
+            repo,
+            http,
+            guard,
+            email,
+        })
+    }
+
+    /// Refuses `url` when it is, or only resolves to, an internal address
+    /// not in `FORGESHELF_NOTIFY_ALLOWED_HOSTS`.
+    pub async fn check_destination(&self, url: &str) -> Result<(), String> {
+        self.guard
+            .check_resolved(url)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn post(
+        &self,
+        channel: &NotificationChannel,
+        url: &str,
+        req: reqwest::RequestBuilder,
+    ) -> Result<(), String> {
+        if let Err(e) = self.check_destination(url).await {
+            log::warn!("notification channel {}: {e}", channel.id);
+            return Err(UNREACHABLE.to_owned());
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) => Err(format!("HTTP {}", resp.status().as_u16())),
+            Err(e) => {
+                log::warn!("notification channel {}: {}", channel.id, e.without_url());
+                Err(UNREACHABLE.to_owned())
+            }
+        }
     }
 
     /// Whether email channels can deliver.
@@ -192,23 +287,24 @@ impl Notifier {
                 if let Some(secret) = secret {
                     req = req.header("X-Forgeshelf-Signature", signature(secret, &body));
                 }
-                check(req.body(body).send().await).await
+                self.post(channel, url, req.body(body)).await
             }
             NotifyTarget::Ntfy {
                 server,
                 topic,
                 token,
             } => {
+                let url = format!("{}/{topic}", server.trim_end_matches('/'));
                 let mut req = self
                     .http
-                    .post(format!("{}/{topic}", server.trim_end_matches('/')))
+                    .post(&url)
                     .header("Title", a.title())
                     .header("Click", a.url())
                     .header("Tags", "package");
                 if let Some(token) = token {
                     req = req.bearer_auth(token);
                 }
-                check(req.body(a.text()).send().await).await
+                self.post(channel, &url, req.body(a.text())).await
             }
             NotifyTarget::Email { to } => {
                 let sender = self
@@ -299,13 +395,4 @@ pub fn signature(secret: &str, body: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect();
     format!("sha256={hex}")
-}
-
-async fn check(resp: Result<reqwest::Response, reqwest::Error>) -> Result<(), String> {
-    let resp = resp.map_err(|e| e.without_url().to_string())?;
-    if resp.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("HTTP {}", resp.status().as_u16()))
-    }
 }

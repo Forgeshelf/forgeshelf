@@ -170,10 +170,17 @@ async fn build_with(
             ))
             .app_data(web::Data::new(shelf_http::metrics::HttpMetrics::default()))
             .app_data(web::Data::new(icons))
-            .app_data(web::Data::new(shelf_http::notify::Notifier::new(
-                Arc::new(repo_notify),
-                None,
-            )))
+            .app_data(web::Data::new(
+                shelf_http::notify::Notifier::with_egress(
+                    Arc::new(repo_notify),
+                    None,
+                    &shelf_http::notify::Egress {
+                        allowed_hosts: vec!["127.0.0.1".into()],
+                        proxy: None,
+                    },
+                )
+                .unwrap(),
+            ))
             .app_data(web::Data::new(shelf_core::cache::CachePolicy {
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),

@@ -14,8 +14,9 @@ test('a webhook channel is created, tested and deleted', async ({ page }) => {
   const first = page.getByTestId('channel-name').getByRole('textbox');
   await expect(first).toBeFocused();
   await first.fill(name);
-  // The backend posts to itself: /health only answers GET, so the test
-  // delivery reaches it and fails visibly.
+  // The backend posts to itself (allowed by FORGESHELF_NOTIFY_ALLOWED_HOSTS):
+  // /health only answers GET, so the test delivery reaches it and fails
+  // visibly.
   await page.getByTestId('channel-url').getByRole('textbox').fill(`http://127.0.0.1:${API_PORT}/health`);
   await page.getByTestId('save-channel').click();
   await expect(page.getByTestId('snackbar')).toContainText(`Channel “${name}” saved.`);
@@ -56,4 +57,16 @@ test('a webhook moved to a new address needs its secret again', async ({ page })
   await row.getByTestId('delete-channel').click();
   await page.getByTestId('confirm').click();
   await expect(row).toHaveCount(0);
+});
+
+test('a webhook to an internal address is refused', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('link', { name: 'Notifications' }).click();
+  await page.getByTestId('create-channel').click();
+  const first = page.getByTestId('channel-name').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(`internal-${Date.now()}`);
+  await page.getByTestId('channel-url').getByRole('textbox').fill('http://169.254.169.254/latest/meta-data');
+  await page.getByTestId('save-channel').click();
+  await expect(page.getByTestId('channel-error')).toContainText('url must not be an internal address');
 });

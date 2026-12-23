@@ -13,6 +13,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Url};
@@ -22,6 +23,8 @@ use crate::types::ForgeError;
 
 /// Redirects followed per request, as reqwest's default policy.
 const MAX_REDIRECTS: usize = 10;
+
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What is exempt from the check: the forge's origin, and whole hosts.
 #[derive(Debug, Clone, Default)]
@@ -99,6 +102,33 @@ impl Guard {
             ))),
             None => Ok(()),
         }
+    }
+
+    /// Refuses `url` when its host is, or only resolves to, internal
+    /// addresses. A name that does not resolve passes: the client's
+    /// resolver checks it again when it is used.
+    pub async fn check_resolved(&self, url: &str) -> Result<(), ForgeError> {
+        self.check(url)?;
+        let Some((parsed, host)) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(normalize).map(|h| (u, h)))
+        else {
+            return Ok(());
+        };
+        if self.is_exempt(&parsed) || host.parse::<IpAddr>().is_ok() {
+            return Ok(());
+        }
+        let lookup = tokio::net::lookup_host((host.as_str(), 0));
+        let addrs: Vec<SocketAddr> = match tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await {
+            Ok(Ok(addrs)) => addrs.collect(),
+            _ => return Ok(()),
+        };
+        if !addrs.is_empty() && addrs.iter().all(|a| is_internal(a.ip())) {
+            return Err(ForgeError::Network(format!(
+                "{host} resolves to internal addresses only"
+            )));
+        }
+        Ok(())
     }
 
     /// A client builder resolving and redirecting through this guard.
@@ -270,6 +300,31 @@ mod tests {
         assert!(err.to_string().contains("off its own address"), "{err}");
         let any_port = Guard::strict().exempting("git.lan");
         assert!(any_port.check("http://git.lan:6379/x").is_ok());
+    }
+
+    #[tokio::test]
+    async fn names_resolving_to_internal_addresses_are_refused_up_front() {
+        let strict = Guard::strict();
+        assert!(
+            strict
+                .check_resolved("http://localhost:6379/")
+                .await
+                .is_err()
+        );
+        assert!(strict.check_resolved("http://10.0.0.5/").await.is_err());
+        assert!(
+            strict
+                .check_resolved("http://does-not-resolve.invalid/")
+                .await
+                .is_ok()
+        );
+        let allowed = Guard::strict().exempting("localhost");
+        assert!(
+            allowed
+                .check_resolved("http://localhost:6379/")
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]

@@ -134,15 +134,22 @@ async fn require_maintain(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> 
         .await
 }
 
-fn http_url(url: &str, field: &str) -> Result<String, ApiError> {
+async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String, ApiError> {
     let url = url.trim();
-    if (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 2048 {
-        Ok(url.to_owned())
-    } else {
-        Err(ApiError::bad_request(format!(
+    let parsed = reqwest::Url::parse(url).ok().filter(|u| {
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && url.len() <= 2048
+    });
+    if parsed.is_none() {
+        return Err(ApiError::bad_request(format!(
             "{field} must be an http(s) address"
-        )))
+        )));
     }
+    if notifier.check_destination(url).await.is_err() {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not be an internal address (see FORGESHELF_NOTIFY_ALLOWED_HOSTS)"
+        )));
+    }
+    Ok(url.to_owned())
 }
 
 /// `new` replaces, `""` removes, absent keeps `old`.
@@ -156,6 +163,7 @@ fn merge_secret(new: Option<String>, old: Option<String>) -> Option<String> {
 
 async fn validate(
     repo: &SeaOrmRepository,
+    notifier: &Notifier,
     body: ChannelRequest,
     existing: Option<&NotifyTarget>,
 ) -> Result<ChannelInput, ApiError> {
@@ -165,7 +173,7 @@ async fn validate(
     }
     let target = match body.target {
         TargetInput::Webhook { url, secret } => {
-            let url = http_url(&url, "url")?;
+            let url = http_url(notifier, &url, "url").await?;
             let old = match existing {
                 Some(NotifyTarget::Webhook {
                     url: old_url,
@@ -193,7 +201,8 @@ async fn validate(
                     "topic must be 1 to 64 letters, digits, dashes or underscores",
                 ));
             }
-            let server = http_url(&server, "server")?
+            let server = http_url(notifier, &server, "server")
+                .await?
                 .trim_end_matches('/')
                 .to_owned();
             let old = match existing {
@@ -267,10 +276,11 @@ pub async fn create(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    notifier: web::Data<Notifier>,
     body: web::Json<ChannelRequest>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    let input = validate(&repo, body.into_inner(), None).await?;
+    let input = validate(&repo, &notifier, body.into_inner(), None).await?;
     let channel = repo.create_channel(input).await?;
     log::info!(
         "notification channel {} created by {}",
@@ -285,6 +295,7 @@ pub async fn update(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    notifier: web::Data<Notifier>,
     id: web::Path<Uuid>,
     body: web::Json<ChannelRequest>,
 ) -> Result<web::Json<ChannelView>, ApiError> {
@@ -294,7 +305,13 @@ pub async fn update(
         .find_channel(id)
         .await?
         .ok_or_else(|| ApiError::not_found("channel not found"))?;
-    let input = validate(&repo, body.into_inner(), Some(&existing.input.target)).await?;
+    let input = validate(
+        &repo,
+        &notifier,
+        body.into_inner(),
+        Some(&existing.input.target),
+    )
+    .await?;
     let channel = repo.update_channel(id, input).await?;
     log::info!("notification channel {id} updated by {}", auth.actor());
     Ok(web::Json(channel.into()))

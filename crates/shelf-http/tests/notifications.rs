@@ -13,7 +13,7 @@ use shelf_core::event::{Event, EventPayload, ReleasePublished};
 use shelf_core::model::Role;
 use shelf_core::notify::{ChannelInput, NotifyTarget};
 use shelf_core::repository::NotificationRepository;
-use shelf_http::notify::{Announcement, EmailSender, Notifier, signature};
+use shelf_http::notify::{Announcement, Egress, EmailSender, Notifier, signature};
 use shelf_http::task_hub::TaskHub;
 use uuid::Uuid;
 use wiremock::matchers::{header, method, path};
@@ -476,4 +476,135 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
     )
     .await;
     assert_eq!(stored(id).await, None, "new server");
+}
+
+#[actix_web::test]
+async fn internal_destinations_are_refused_unless_allowed() {
+    let repo = common::repo().await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    for target in [
+        json!({"kind": "webhook", "url": "http://10.0.0.5:6379/"}),
+        json!({"kind": "webhook", "url": "http://169.254.169.254/latest/meta-data"}),
+        json!({"kind": "webhook", "url": "http://[::ffff:192.168.1.1]/"}),
+        json!({"kind": "webhook", "url": "http://localhost:5432/"}),
+        json!({"kind": "webhook", "url": "http://"}),
+        json!({"kind": "ntfy", "server": "http://172.17.0.1", "topic": "t"}),
+    ] {
+        let resp = test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/notifications",
+                &admin,
+                Some(json!({"name": "x", "target": target.clone()})),
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), 400, "{target}");
+    }
+}
+
+fn webhook(url: String) -> NotifyTarget {
+    NotifyTarget::Webhook { url, secret: None }
+}
+
+#[actix_web::test]
+async fn deliveries_stay_off_internal_addresses_and_report_no_details() {
+    let server = MockServer::start().await;
+    Mock::given(path("/moved"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("Location", format!("{}/hook", server.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/hook"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let port = server.address().port();
+    let repo = common::repo().await;
+    let strict = Notifier::new(Arc::new(repo.clone()), None);
+    let allowed = Notifier::with_egress(
+        Arc::new(repo.clone()),
+        None,
+        &Egress {
+            allowed_hosts: vec!["127.0.0.1".into()],
+            proxy: None,
+        },
+    )
+    .unwrap();
+    let channel = |target| async {
+        repo.create_channel(input("c", target, vec![], false))
+            .await
+            .unwrap()
+    };
+    let a = Announcement::sample();
+    let unreachable = "the destination could not be reached (details in the server logs)";
+
+    // Stored before the check, or resolving elsewhere since: refused at
+    // send time.
+    for url in [
+        format!("http://127.0.0.1:{port}/hook"),
+        format!("http://localhost:{port}/hook"),
+    ] {
+        let c = channel(webhook(url.clone())).await;
+        assert_eq!(
+            strict.deliver(&c, &a).await,
+            Err(unreachable.into()),
+            "{url}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // Redirects are not followed.
+    let c = channel(webhook(format!("{}/moved", server.uri()))).await;
+    assert_eq!(allowed.deliver(&c, &a).await, Err("HTTP 307".into()));
+    let paths: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.url.path().to_owned())
+        .collect();
+    assert_eq!(paths, ["/moved"]);
+
+    // Connection errors are not told apart.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let c = channel(webhook(format!("http://127.0.0.1:{closed_port}/"))).await;
+    assert_eq!(allowed.deliver(&c, &a).await, Err(unreachable.into()));
+}
+
+#[actix_web::test]
+async fn deliveries_go_through_the_configured_proxy() {
+    let proxy = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&proxy)
+        .await;
+    let repo = common::repo().await;
+    let notifier = Notifier::with_egress(
+        Arc::new(repo.clone()),
+        None,
+        &Egress {
+            allowed_hosts: vec![],
+            proxy: Some(proxy.uri()),
+        },
+    )
+    .unwrap();
+    let c = repo
+        .create_channel(input(
+            "c",
+            webhook("http://hooks.forgeshelf.invalid/hook".into()),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(notifier.deliver(&c, &Announcement::sample()).await, Ok(()));
+    let received = proxy.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].url.host_str(), Some("hooks.forgeshelf.invalid"));
 }

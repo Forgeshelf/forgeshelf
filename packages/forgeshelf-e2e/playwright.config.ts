@@ -37,6 +37,8 @@ export default defineConfig({
         FORGESHELF_ADMIN_PASSWORD: ADMIN_PASSWORD,
         // Never reach the real GitHub from the e2e suite.
         FORGESHELF_POLLING: '0',
+        // The webhook test posts to the backend itself.
+        FORGESHELF_NOTIFY_ALLOWED_HOSTS: '127.0.0.1',
         RUST_LOG: 'warn',
       },
       // The first run compiles the backend.
