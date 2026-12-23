@@ -703,11 +703,11 @@ async fn sources_made_private_are_republished_until_every_public_index_is_comple
     .unwrap();
 
     repo.set_source_private(id, true).await.unwrap();
-    assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
+    assert_eq!(marked(&repo).await, vec![id]);
     shelf_http::visibility::publish_for_private_sources(&repo, &publisher, "in a test", false)
         .await;
     assert_eq!(
-        repo.sources_pending_republish().await.unwrap(),
+        marked(&repo).await,
         vec![id],
         "the default shelf waits: its index still lists the source"
     );
@@ -738,7 +738,7 @@ async fn sources_made_private_are_republished_until_every_public_index_is_comple
     shelf_http::visibility::check_existing_sources_and_publish(&repo, &forges, &publisher)
         .await
         .unwrap();
-    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+    assert!(marked(&repo).await.is_empty());
     let app = common::app(repo.clone()).await;
     let resp = test::call_service(&app, get("/apt/dists/stable/main/binary-amd64/Packages")).await;
     let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
@@ -833,11 +833,7 @@ async fn a_put_marks_the_source_and_a_complete_worker_round_clears_it() {
     )
     .await;
     assert_eq!(resp.status(), 200);
-    assert_eq!(
-        repo.sources_pending_republish().await.unwrap(),
-        vec![id],
-        "the default shelf waits"
-    );
+    assert_eq!(marked(&repo).await, vec![id], "the default shelf waits");
 
     index(&repo, "slow", &sha, late).await;
     let publisher = publisher(&repo, true);
@@ -846,7 +842,7 @@ async fn a_put_marks_the_source_and_a_complete_worker_round_clears_it() {
     shelf_http::worker::publish_round(&publisher, &task)
         .await
         .unwrap();
-    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+    assert!(marked(&repo).await.is_empty());
 }
 
 #[actix_web::test]
@@ -874,9 +870,14 @@ async fn only_public_shelves_decide_and_a_failure_keeps_the_mark() {
         Err(shelf_sync::PublishError::Meta("x".into(), "y".into())),
     )];
     assert!(
-        !shelf_http::visibility::settle_private_sources(&repo, &[id], Utc::now(), &failed).await
+        !shelf_http::visibility::settle_private_sources(
+            &repo,
+            &repo.sources_pending_republish().await.unwrap(),
+            &failed
+        )
+        .await
     );
-    assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
+    assert_eq!(marked(&repo).await, vec![id]);
 
     let private_waiting: Vec<shelf_sync::ChannelOutcome> = vec![(
         alpine,
@@ -884,26 +885,39 @@ async fn only_public_shelves_decide_and_a_failure_keeps_the_mark() {
         Ok(shelf_sync::PublishOutcome::Waiting { pending: 1 }),
     )];
     assert!(
-        shelf_http::visibility::settle_private_sources(&repo, &[id], Utc::now(), &private_waiting)
-            .await
+        shelf_http::visibility::settle_private_sources(
+            &repo,
+            &repo.sources_pending_republish().await.unwrap(),
+            &private_waiting
+        )
+        .await
     );
-    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+    assert!(marked(&repo).await.is_empty());
 }
 
 #[actix_web::test]
-async fn a_source_made_private_again_during_a_round_keeps_its_mark() {
+async fn a_mark_written_again_after_it_was_read_is_kept() {
     let repo = common::repo().await;
     let id = source(&repo).await;
     repo.set_source_private(id, true).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let since = Utc::now();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let read = repo.sources_pending_republish().await.unwrap();
+    // Made private again while the round publishes.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     repo.set_source_private(id, false).await.unwrap();
     repo.set_source_private(id, true).await.unwrap();
-    repo.clear_republish_pending(&[id], since).await.unwrap();
-    assert_eq!(repo.sources_pending_republish().await.unwrap(), vec![id]);
-    repo.clear_republish_pending(&[id], Utc::now())
+    repo.clear_republish_pending(&read).await.unwrap();
+    assert_eq!(marked(&repo).await, vec![id]);
+    let again = repo.sources_pending_republish().await.unwrap();
+    repo.clear_republish_pending(&again).await.unwrap();
+    assert!(marked(&repo).await.is_empty());
+}
+
+/// The sources marked for a republication.
+async fn marked(repo: &SeaOrmRepository) -> Vec<Uuid> {
+    repo.sources_pending_republish()
         .await
-        .unwrap();
-    assert!(repo.sources_pending_republish().await.unwrap().is_empty());
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect()
 }

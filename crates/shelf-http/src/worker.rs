@@ -244,7 +244,6 @@ pub async fn publish_round(
 ) -> Result<Option<String>, String> {
     // Read before publishing: a source made private meanwhile waits for
     // the next round.
-    let since = Utc::now();
     let private = publisher
         .repo()
         .sources_pending_republish()
@@ -258,8 +257,7 @@ pub async fn publish_round(
         .await
         .map_err(|e| format!("publication failed: {e}"))?;
     if !private.is_empty() {
-        crate::visibility::settle_private_sources(publisher.repo(), &private, since, &outcomes)
-            .await;
+        crate::visibility::settle_private_sources(publisher.repo(), &private, &outcomes).await;
     }
     let (mut published, mut failed) = (0, 0);
     for (shelf, channel, outcome) in outcomes {

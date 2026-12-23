@@ -3,12 +3,12 @@
 //! reports its repository public.
 
 use futures_util::StreamExt;
-use shelf_core::model::Visibility;
+use shelf_core::model::{Channel, Visibility};
 use shelf_core::repository::{Result, ShelfRepository};
 use shelf_core::shelf::Shelf;
 use shelf_core::source::Source;
 use shelf_forge::{ForgeSet, RepoRef};
-use shelf_persistence::SeaOrmRepository;
+use shelf_persistence::{RepublishMark, SeaOrmRepository};
 use shelf_sync::{ChannelOutcome, PublishOutcome, Publisher};
 use uuid::Uuid;
 
@@ -94,7 +94,6 @@ pub async fn publish_for_private_sources(
     when: &str,
     force: bool,
 ) {
-    let since = chrono::Utc::now();
     let (pending, unknown) = match repo.sources_pending_republish().await {
         Ok(pending) => (pending, false),
         Err(e) => {
@@ -121,7 +120,7 @@ pub async fn publish_for_private_sources(
                     );
                 }
             }
-            settle_private_sources(repo, &pending, since, &outcomes).await;
+            settle_private_sources(repo, &pending, &outcomes).await;
         }
         Err(e) => log::error!(
             "publishing all shelves {when} failed: {e}; sources made private stay listed by the indexes published before until a complete publication"
@@ -129,31 +128,30 @@ pub async fn publish_for_private_sources(
     }
 }
 
-/// When each shelf was last warned about: at most once an hour.
-static WARNED: std::sync::Mutex<Option<std::collections::HashMap<Uuid, std::time::Instant>>> =
-    std::sync::Mutex::new(None);
+/// When each shelf channel was last warned about: at most once an hour.
+static WARNED: std::sync::Mutex<
+    Option<std::collections::HashMap<(Uuid, Channel), std::time::Instant>>,
+> = std::sync::Mutex::new(None);
 const WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
-fn warn_due(shelf: Uuid) -> bool {
+fn warn_due(shelf: Uuid, channel: Channel) -> bool {
     let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
     let warned = warned.get_or_insert_with(Default::default);
     let now = std::time::Instant::now();
-    match warned.get(&shelf) {
+    match warned.get(&(shelf, channel)) {
         Some(at) if now.duration_since(*at) < WARN_EVERY => false,
         _ => {
-            warned.insert(shelf, now);
+            warned.insert((shelf, channel), now);
             true
         }
     }
 }
 
-/// After a publication round that started at `since`, once `pending` were
-/// private: clears them if every public shelf was published, else says
+/// After a publication round that started once `pending` were read: clears them if every public shelf was published, else says
 /// which public indexes still list them. Returns whether it was complete.
 pub async fn settle_private_sources(
     repo: &SeaOrmRepository,
-    pending: &[Uuid],
-    since: chrono::DateTime<chrono::Utc>,
+    pending: &[RepublishMark],
     outcomes: &[ChannelOutcome],
 ) -> bool {
     let mut complete = true;
@@ -163,7 +161,7 @@ pub async fn settle_private_sources(
         }
         match outcome {
             Ok(PublishOutcome::Waiting { pending: headers }) => {
-                if !pending.is_empty() && warn_due(shelf.id) {
+                if !pending.is_empty() && warn_due(shelf.id, *channel) {
                     log::warn!(
                         "{} {} {} waits for {headers} package headers: its index may still list sources made private until its next complete publication (their files are refused)",
                         shelf.format.as_str(),
@@ -178,7 +176,7 @@ pub async fn settle_private_sources(
         }
     }
     if complete && !pending.is_empty() {
-        match repo.clear_republish_pending(pending, since).await {
+        match repo.clear_republish_pending(pending).await {
             Ok(()) => log::info!("indexes published without the sources made private"),
             Err(e) => log::error!("recording the publication of private sources: {e}"),
         }

@@ -384,38 +384,43 @@ impl SeaOrmRepository {
     }
 
     /// Sources made private whose removal from every public index is not
-    /// confirmed yet.
-    pub async fn sources_pending_republish(&self) -> Result<Vec<Uuid>> {
+    /// confirmed yet, with the `updated_at` read: a mark written again
+    /// after this read is told apart from it.
+    pub async fn sources_pending_republish(&self) -> Result<Vec<RepublishMark>> {
         Ok(source::Entity::find()
             .filter(source::Column::RepublishPending.eq(true))
             .all(&self.conn)
             .await
             .map_err(map_db_err)?
             .into_iter()
-            .map(|s| s.id)
+            .map(|s| RepublishMark {
+                id: s.id,
+                updated_at: s.updated_at,
+            })
             .collect())
     }
 
-    /// After a complete publication that started once `ids` were private.
-    /// Sources changed after `since`, when the publication started, keep
-    /// their mark: made private again meanwhile, the next round decides.
-    pub async fn clear_republish_pending(
-        &self,
-        ids: &[Uuid],
-        since: chrono::DateTime<Utc>,
-    ) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
+    /// After a complete publication that started once `marks` were read:
+    /// a source changed since keeps its mark, the next round decides.
+    pub async fn clear_republish_pending(&self, marks: &[RepublishMark]) -> Result<()> {
+        for mark in marks {
+            source::Entity::update_many()
+                .col_expr(source::Column::RepublishPending, Expr::value(false))
+                .filter(source::Column::Id.eq(mark.id))
+                .filter(source::Column::UpdatedAt.eq(mark.updated_at))
+                .exec(&self.conn)
+                .await
+                .map_err(map_db_err)?;
         }
-        source::Entity::update_many()
-            .col_expr(source::Column::RepublishPending, Expr::value(false))
-            .filter(source::Column::Id.is_in(ids.iter().copied()))
-            .filter(source::Column::UpdatedAt.lte(since))
-            .exec(&self.conn)
-            .await
-            .map_err(map_db_err)?;
         Ok(())
     }
+}
+
+/// A source made private, as read before a publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepublishMark {
+    pub id: Uuid,
+    pub updated_at: chrono::DateTime<Utc>,
 }
 
 fn source_from_row(row: source::Model) -> Result<Source> {
