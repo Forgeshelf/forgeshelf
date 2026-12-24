@@ -746,6 +746,31 @@ mod tests {
         assert!(err.contains("does not resolve"), "{err}");
     }
 
+    #[tokio::test]
+    async fn a_forge_on_the_proxy_s_host_is_refused() {
+        let _slots = SLOTS.lock().await;
+        for (forge, proxy) in [
+            ("http://localhost:3000", "socks5://localhost:1080"),
+            ("http://localhost:3000", "socks5://127.0.0.1:1080"),
+            ("http://127.0.0.1:3000", "socks5://localhost:1080"),
+        ] {
+            let guard = Guard::for_forge(forge).through(proxy).unwrap();
+            assert!(
+                guard.check_resolved_waiting(forge).await.is_err(),
+                "{forge} {proxy}"
+            );
+        }
+        let elsewhere = Guard::for_forge("http://127.0.0.3:3000")
+            .through("socks5://127.0.0.2:1080")
+            .unwrap();
+        assert!(
+            elsewhere
+                .check_resolved_waiting("http://127.0.0.3:3000")
+                .await
+                .is_ok()
+        );
+    }
+
     #[test]
     fn a_socks_proxy_gets_ipv4_addresses_first() {
         let mut addrs: Vec<SocketAddr> = [

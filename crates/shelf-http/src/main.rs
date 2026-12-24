@@ -18,6 +18,24 @@ fn fatal(message: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(message.to_string())
 }
 
+/// The guard of the forge at `base_url`, through the forge proxy if any.
+/// A forge on the proxy's own host cannot be reached through it: refused.
+async fn forge_guard(base_url: &str, proxy: Option<&str>) -> std::io::Result<shelf_forge::Guard> {
+    let guard = shelf_forge::Guard::for_forge(base_url);
+    let Some(proxy) = proxy else {
+        return Ok(guard);
+    };
+    let guard = guard
+        .through(proxy)
+        .map_err(|e| fatal(format!("FORGESHELF_FORGE_PROXY: {e}")))?;
+    match guard.check_resolved_waiting(base_url).await {
+        Err(e) if !matches!(e, shelf_forge::ForgeError::RateLimited { .. }) => Err(fatal(format!(
+            "forge {base_url} is on the host of FORGESHELF_FORGE_PROXY, which cannot reach it: {e}"
+        ))),
+        _ => Ok(guard),
+    }
+}
+
 /// Create the first administrator when the database holds no user.
 async fn ensure_initial_admin(
     repo: &SeaOrmRepository,
@@ -109,15 +127,7 @@ async fn main() -> std::io::Result<()> {
         signing.signer.fingerprint()
     );
 
-    let guard = |base_url: &str| {
-        let guard = shelf_forge::Guard::for_forge(base_url);
-        match &config.forge_proxy {
-            Some(proxy) => guard
-                .through(proxy)
-                .map_err(|e| fatal(format!("FORGESHELF_FORGE_PROXY: {e}"))),
-            None => Ok(guard),
-        }
-    };
+    let proxy = config.forge_proxy.as_deref();
     let github = repo.find_forge(ForgeKind::Github).await.map_err(fatal)?;
     let mut entries = vec![shelf_forge::ForgeEntry {
         id: github.id,
@@ -126,7 +136,7 @@ async fn main() -> std::io::Result<()> {
             shelf_forge::GitHub::with_guard(
                 &github.base_url,
                 config.github_token.clone(),
-                guard(&github.base_url)?,
+                forge_guard(&github.base_url, proxy).await?,
             )
             .map_err(fatal)?,
         ),
@@ -155,7 +165,7 @@ async fn main() -> std::io::Result<()> {
                 shelf_forge::Forgejo::with_guard(
                     &forge.url,
                     forge.token.clone(),
-                    guard(&forge.url)?,
+                    forge_guard(&forge.url, proxy).await?,
                 )
                 .map_err(fatal)?,
             ),
@@ -163,7 +173,7 @@ async fn main() -> std::io::Result<()> {
                 shelf_forge::GitLab::with_guard(
                     &forge.url,
                     forge.token.clone(),
-                    guard(&forge.url)?,
+                    forge_guard(&forge.url, proxy).await?,
                 )
                 .map_err(fatal)?,
             ),
