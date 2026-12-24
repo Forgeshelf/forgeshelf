@@ -108,10 +108,18 @@ impl Guard {
             .filter(|_| proxy.contains("://"))
             .ok_or_else(|| "expected socks5://host:port".to_owned())?;
         if url.scheme() != "socks5" {
-            return Err(format!(
-                "only socks5:// proxies are supported, which leave name resolution to Forgeshelf, not {}://",
-                url.scheme()
-            ));
+            let scheme = format!("{}://", url.scheme());
+            let named = proxy
+                .get(..scheme.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(&scheme));
+            return Err(if named {
+                format!(
+                    "only socks5:// proxies are supported, which leave name resolution to Forgeshelf, not {scheme}"
+                )
+            } else {
+                "only socks5:// proxies are supported, which leave name resolution to Forgeshelf"
+                    .to_owned()
+            });
         }
         let host = url
             .host_str()

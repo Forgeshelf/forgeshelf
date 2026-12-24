@@ -56,15 +56,26 @@ fn allowed_host(entry: &str) -> Result<String, String> {
         .ok_or_else(refused)
 }
 
-/// `scheme://user:password@host…` without the password.
+/// Only values reading as `scheme://host…` are repeated in errors, and
+/// redacted: anything else may be credentials in the wrong place.
+fn shown(url: &str) -> bool {
+    url.contains("://") && reqwest::Url::parse(url).is_ok_and(|u| u.has_host())
+}
+
+/// `scheme://user:password@host…` without the password; anything else
+/// holding an `@` without everything before its last one.
 pub(crate) fn redact_url(url: &str) -> String {
-    match (url.find("://"), url.rfind('@')) {
-        (Some(scheme), Some(at)) if at > scheme => {
-            let userinfo = &url[scheme + 3..at];
-            let user = userinfo.split(':').next().unwrap_or("");
-            format!("{}{user}:***{}", &url[..scheme + 3], &url[at..])
+    match reqwest::Url::parse(url) {
+        Ok(mut parsed)
+            if url.contains("://") && parsed.has_host() && parsed.password().is_some() =>
+        {
+            let _ = parsed.set_password(Some("***"));
+            parsed.to_string()
         }
-        _ => url.to_owned(),
+        _ => match url.rfind('@') {
+            Some(at) => format!("***{}", &url[at..]),
+            None => url.to_owned(),
+        },
     }
 }
 
@@ -483,7 +494,7 @@ impl Config {
             Some(url) if url.is_empty() => None,
             Some(url) => match shelf_forge::Guard::strict().through(&url) {
                 Ok(_) => Some(url),
-                Err(e) if url.contains("://") => {
+                Err(e) if shown(&url) => {
                     return Err(format!(
                         "FORGESHELF_FORGE_PROXY: {e}, got {:?}",
                         redact_url(&url)
@@ -607,11 +618,14 @@ impl Config {
             proxy: match lookup("FORGESHELF_NOTIFY_PROXY").map(|v| v.trim().to_owned()) {
                 Some(url) if url.is_empty() => None,
                 Some(url) if reqwest::Proxy::all(url.as_str()).is_ok() => Some(url),
-                Some(url) => {
+                Some(url) if shown(&url) => {
                     return Err(format!(
                         "FORGESHELF_NOTIFY_PROXY must be a proxy address, got {:?}",
                         redact_url(&url)
                     ));
+                }
+                Some(_) => {
+                    return Err("FORGESHELF_NOTIFY_PROXY must be a proxy address".to_owned());
                 }
                 None => None,
             },
@@ -1345,6 +1359,46 @@ mod tests {
     }
 
     #[test]
+    fn redacted_urls_never_show_a_password() {
+        use super::redact_url;
+        assert_eq!(
+            redact_url("postgres://forgeshelf:s3cret@db:5432/forgeshelf"),
+            "postgres://forgeshelf:***@db:5432/forgeshelf"
+        );
+        assert_eq!(
+            redact_url("sqlite://forgeshelf.db?mode=rwc"),
+            "sqlite://forgeshelf.db?mode=rwc"
+        );
+        for (url, secret) in [
+            ("bot:s3cret@socks:1080", "s3cret"),
+            ("socks5://bot:a://s3cret@socks:1080", "s3cret"),
+            ("http://bot:12/s3cret@squid:3128", "s3cret"),
+            ("http://bot:p@ss:s3cret@squid:3128", "s3cret"),
+            ("smtp://bot:s3cret@mail:587", "s3cret"),
+        ] {
+            let redacted = redact_url(url);
+            assert!(!redacted.contains(secret), "{url}: {redacted}");
+            assert!(redacted.contains('@'), "{url}: {redacted}");
+        }
+    }
+
+    #[test]
+    fn invalid_notification_proxies_never_show_a_password() {
+        for refused in [
+            "bot:pr0xy@squid:3128",
+            "bot:pr0xy://squid",
+            "ftp://bot:pr0xy@squid:3128",
+            "http://bot:pr0xy@",
+        ] {
+            let Err(err) = config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", refused)]) else {
+                continue;
+            };
+            assert!(err.starts_with("FORGESHELF_NOTIFY_PROXY"), "{err}");
+            assert!(!err.contains("pr0xy"), "{err}");
+        }
+    }
+
+    #[test]
     fn the_forge_proxy_is_socks5_only_and_hides_its_password() {
         assert_eq!(config(&[DB, JWT]).unwrap().forge_proxy, None);
         assert_eq!(
@@ -1370,6 +1424,8 @@ mod tests {
             "socks5h://bot:pr0xy@socks:1080",
             "socks4://bot:pr0xy@socks:1080",
             "bot:pr0xy@socks:1080",
+            "bot:pr0xy://socks:1080",
+            "socks5://bot:a://pr0xy@socks:1080",
             "socks5://bot:pr0xy@",
             "not a url",
         ] {
