@@ -91,7 +91,8 @@ pub(crate) fn redact_url(url: &str) -> String {
 }
 
 /// `url` with the values of its `password` and `sslpassword` parameters
-/// masked.
+/// masked, however their names are encoded, up to the next `&`: a `#`
+/// may belong to the password.
 fn mask_params(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     let mut rest = url;
@@ -99,18 +100,42 @@ fn mask_params(url: &str) -> String {
         out.push_str(&rest[..=i]);
         rest = &rest[i + 1..];
         let key_end = rest.find(['=', '&', '#']).unwrap_or(rest.len());
-        let key = &rest[..key_end];
+        let key = percent_decoded(&rest[..key_end]);
         if rest[key_end..].starts_with('=')
             && (key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword"))
         {
-            out.push_str(key);
+            out.push_str(&rest[..key_end]);
             out.push_str("=***");
             let value = &rest[key_end + 1..];
-            rest = &value[value.find(['&', '#']).unwrap_or(value.len())..];
+            rest = &value[value.find('&').unwrap_or(value.len())..];
         }
     }
     out.push_str(rest);
     out
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b'+', _, _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 impl std::fmt::Debug for Config {
@@ -1406,11 +1431,19 @@ mod tests {
         assert_eq!(redact_url("smtp://bot@mail:25"), "smtp://***@mail:25");
         assert_eq!(
             redact_url("postgres://db/forgeshelf?user=bot&password=s3cret&sslpassword=k3y#x"),
-            "postgres://db/forgeshelf?user=bot&password=***&sslpassword=***#x"
+            "postgres://db/forgeshelf?user=bot&password=***&sslpassword=***"
         );
         assert_eq!(
             redact_url("postgres:forgeshelf?Password=s3cret"),
             "postgres:forgeshelf?Password=***"
+        );
+        assert_eq!(
+            redact_url("postgres://db/x?pass%77ord=s3cret&ssl%50assword=k3y"),
+            "postgres://db/x?pass%77ord=***&ssl%50assword=***"
+        );
+        assert_eq!(
+            redact_url("postgres://db/x?password=s3#cr3t&user=bot"),
+            "postgres://db/x?password=***&user=bot"
         );
         for (url, secret) in [
             ("bot:s3cret@socks:1080", "s3cret"),
