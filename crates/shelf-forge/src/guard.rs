@@ -175,7 +175,9 @@ impl Guard {
         Ok(())
     }
 
-    /// A client builder resolving and redirecting through this guard.
+    /// A client builder resolving and redirecting through this guard. It
+    /// ignores the proxy environment: a proxy would resolve destinations
+    /// itself.
     pub fn client(&self) -> ClientBuilder {
         self.client_following(|_, _| true)
     }
@@ -190,6 +192,7 @@ impl Guard {
         let guard = self.clone();
         reqwest::Client::builder()
             .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+            .no_proxy()
             .dns_resolver(Arc::new(Resolver {
                 guard: self.clone(),
             }))

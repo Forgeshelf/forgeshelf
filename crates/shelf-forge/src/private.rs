@@ -34,6 +34,7 @@ impl PrivateAssets {
         let client = Client::builder()
             .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()
