@@ -991,7 +991,7 @@ impl ReleaseRepository for SeaOrmRepository {
         &self,
         sha256s: &[String],
     ) -> Result<Vec<shelf_core::release::AssetOrigin>> {
-        let mut origins = std::collections::BTreeMap::new();
+        let mut origins = Vec::new();
         for chunk in sha256s.chunks(500) {
             let assets: Vec<(Option<String>, String, Uuid)> = asset::Entity::find()
                 .select_only()
@@ -1016,21 +1016,17 @@ impl ReleaseRepository for SeaOrmRepository {
                 .map_err(map_db_err)?
                 .into_iter()
                 .collect();
-            // Oldest first: the newest asset of a hash wins.
             for (sha, name, release_id) in assets {
                 if let (Some(sha), Some(source_id)) = (sha, sources.get(&release_id)) {
-                    origins.insert(
-                        sha.clone(),
-                        shelf_core::release::AssetOrigin {
-                            sha256: sha,
-                            name,
-                            source_id: *source_id,
-                        },
-                    );
+                    origins.push(shelf_core::release::AssetOrigin {
+                        sha256: sha,
+                        name,
+                        source_id: *source_id,
+                    });
                 }
             }
         }
-        Ok(origins.into_values().collect())
+        Ok(origins)
     }
 
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {

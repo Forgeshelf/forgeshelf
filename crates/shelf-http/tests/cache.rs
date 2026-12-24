@@ -566,6 +566,89 @@ async fn another_source_never_joins_a_download_in_flight() {
     assert_eq!(forge.downloads(), 2);
 }
 
+/// A blob stays while any source still proves it, and goes with the last
+/// proof; a file no source proves is evicted whatever the limits.
+#[actix_web::test]
+async fn eviction_keeps_a_file_while_a_source_still_proves_it() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let other_source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "a".into(),
+                repo: "b".into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let ours = shelf_forge::SourceOrigin::new(github.id, "o", "r");
+    let other = shelf_forge::SourceOrigin::new(github.id, "a", "b");
+    for (o, a) in [(&ours, &asset), (&other, &theirs)] {
+        let _: Vec<_> = cache.serve(o, a).await.unwrap().body.collect().await;
+        for _ in 0..100 {
+            if cache.cached_at(o, a).await.unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let entry = repo.find_cache_entry(&digest).await.unwrap().unwrap();
+    assert_eq!(
+        repo.list_cache_proofs(std::slice::from_ref(&digest))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let unlimited = shelf_core::cache::CachePolicy::default();
+
+    let first = repo
+        .list_sources()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.repo == "r")
+        .unwrap();
+    repo.delete_source(first.id).await.unwrap();
+    assert_eq!(cache.evict(&unlimited, Utc::now()).await.unwrap(), (0, 0));
+    assert_eq!(store.size(&entry.storage_key).await.unwrap(), Some(25_000));
+    assert!(cache.cached_at(&ours, &asset).await.unwrap().is_none());
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(served.hit);
+
+    repo.delete_source(other_source.id).await.unwrap();
+    assert_eq!(
+        cache.evict(&unlimited, Utc::now()).await.unwrap(),
+        (1, 25_000)
+    );
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    assert_eq!(store.size(&entry.storage_key).await.unwrap(), None);
+}
+
 async fn blobs(store: &shelf_storage::BlobStore) -> Vec<String> {
     let mut keys: Vec<_> = store
         .list("packages/")
@@ -1154,6 +1237,9 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     forge.serve(URL, package());
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
     let asset = stored(&repo, &digest).await;
+    // The source's own origin: the janitor forgets those no source watches.
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let origin = || shelf_forge::SourceOrigin::new(github.id, "o", "r");
     let _: Vec<_> = cache
         .serve(&origin(), &asset)
         .await

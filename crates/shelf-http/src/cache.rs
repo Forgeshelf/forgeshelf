@@ -673,25 +673,45 @@ impl PackageCache {
         self
     }
 
-    /// Evicts what `policy` rejects, least recently used first. Returns the
-    /// files and bytes removed.
+    /// Forgets the proofs of the origins no source watches any more, then
+    /// evicts the files no origin proves (nothing can serve them), and what
+    /// `policy` rejects, least recently used first. Returns the files and
+    /// bytes removed.
     pub async fn evict(
         &self,
         policy: &shelf_core::cache::CachePolicy,
         now: chrono::DateTime<Utc>,
     ) -> Result<(u64, u64), CacheError> {
+        self.index.prune_cache_proofs().await?;
+        let unproven = self.index.list_unproven_cache_entries().await?;
         let entries = self.index.list_cache_entries().await?;
+        let unproven_keys: std::collections::HashSet<&str> =
+            unproven.iter().map(|e| e.storage_key.as_str()).collect();
+        let rest: Vec<_> = entries
+            .iter()
+            .filter(|e| !unproven_keys.contains(e.storage_key.as_str()))
+            .cloned()
+            .collect();
+        let selected = unproven
+            .iter()
+            .map(|e| (e, true))
+            .chain(policy.select(&rest, now).into_iter().map(|e| (e, false)));
         let (mut files, mut bytes) = (0, 0);
         let mut refused = Vec::new();
-        for entry in policy.select(&entries, now) {
+        for (entry, unproven) in selected {
             // The index first: a request that misses the entry downloads
             // again rather than reading a blob being deleted. An entry
-            // replaced meanwhile is left alone.
-            if !self
-                .index
-                .delete_cache_entry(&entry.sha256, &entry.storage_key)
-                .await?
-            {
+            // replaced meanwhile, or proven meanwhile, is left alone.
+            let deleted = if unproven {
+                self.index
+                    .delete_unproven_cache_entry(&entry.sha256, &entry.storage_key)
+                    .await?
+            } else {
+                self.index
+                    .delete_cache_entry(&entry.sha256, &entry.storage_key)
+                    .await?
+            };
+            if !deleted {
                 continue;
             }
             // No longer served: a blob the store refuses to delete still

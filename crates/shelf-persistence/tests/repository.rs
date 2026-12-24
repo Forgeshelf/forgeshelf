@@ -1373,7 +1373,9 @@ mod concurrency {
 mod cache_entries {
     use chrono::{Duration, Utc};
     use shelf_core::cache::CacheOrigin;
-    use shelf_core::repository::CacheRepository;
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::repository::{CacheRepository, ForgeRepository, SourceRepository};
+    use shelf_core::source::{SelectionRules, SourceInput};
     use uuid::Uuid;
 
     use super::repo;
@@ -1469,6 +1471,91 @@ mod cache_entries {
             .await
             .unwrap();
         assert!(repo.list_cache_proofs(&[sha]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn proofs_of_unwatched_origins_are_pruned_and_unproven_entries_found() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let source = repo
+            .create_source(
+                github.id,
+                SourceInput {
+                    owner: "o".into(),
+                    repo: "watched".into(),
+                    enabled: true,
+                    private: true,
+                    rules: SelectionRules {
+                        formats: vec![PackageFormat::Deb],
+                        architectures: vec![],
+                        include_pattern: None,
+                        exclude_pattern: None,
+                        keep_releases: None,
+                        include_prereleases: false,
+                    },
+                    poll_interval_secs: 3600,
+                },
+            )
+            .await
+            .unwrap();
+        let watched = CacheOrigin {
+            forge_id: github.id,
+            owner: "o".into(),
+            repo: "watched".into(),
+        };
+        let gone = CacheOrigin {
+            repo: "gone".into(),
+            ..watched.clone()
+        };
+        let (both, alone) = ("b".repeat(64), "c".repeat(64));
+        let t0 = Utc::now();
+        for (sha, key, o) in [
+            (&both, "packages/bb/x", &watched),
+            (&both, "packages/bb/y", &gone),
+            (&alone, "packages/cc/x", &gone),
+        ] {
+            repo.commit_cache_entry(sha, 1, key, o, t0).await.unwrap();
+        }
+        assert!(repo.list_unproven_cache_entries().await.unwrap().is_empty());
+        assert!(
+            !repo
+                .delete_unproven_cache_entry(&alone, "packages/cc/x")
+                .await
+                .unwrap(),
+            "proven"
+        );
+
+        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 2);
+        let unproven: Vec<String> = repo
+            .list_unproven_cache_entries()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.sha256)
+            .collect();
+        assert_eq!(unproven, std::slice::from_ref(&alone));
+        assert!(
+            repo.find_proven_cache_entry(&both, &watched)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            repo.delete_unproven_cache_entry(&alone, "packages/cc/x")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .delete_unproven_cache_entry(&both, "packages/bb/x")
+                .await
+                .unwrap()
+        );
+
+        // Its source deleted, the last proof goes.
+        repo.delete_source(source.id).await.unwrap();
+        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 1);
+        assert_eq!(repo.list_unproven_cache_entries().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

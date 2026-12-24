@@ -11,7 +11,7 @@ use shelf_core::repository::{CacheRepository, PersistenceError, Result};
 
 use crate::SeaOrmRepository;
 use crate::db::map_db_err;
-use crate::entity::{cache_entry, cache_proof};
+use crate::entity::{cache_entry, cache_proof, source};
 
 fn from_row(row: cache_entry::Model) -> CacheEntry {
     CacheEntry {
@@ -66,6 +66,19 @@ impl CacheRepository for SeaOrmRepository {
 
     async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>> {
         Ok(cache_entry::Entity::find()
+            .order_by_asc(cache_entry::Column::LastAccessAt)
+            .order_by_asc(cache_entry::Column::Sha256)
+            .all(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(from_row)
+            .collect())
+    }
+
+    async fn list_unproven_cache_entries(&self) -> Result<Vec<CacheEntry>> {
+        Ok(cache_entry::Entity::find()
+            .filter(Expr::not_exists(proofs()))
             .order_by_asc(cache_entry::Column::LastAccessAt)
             .order_by_asc(cache_entry::Column::Sha256)
             .all(self.connection())
@@ -170,5 +183,41 @@ impl CacheRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?;
         Ok(deleted.rows_affected > 0)
+    }
+
+    async fn delete_unproven_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool> {
+        let deleted = cache_entry::Entity::delete_many()
+            .filter(cache_entry::Column::Sha256.eq(sha256))
+            .filter(cache_entry::Column::StorageKey.eq(storage_key))
+            .filter(Expr::not_exists(proofs()))
+            .exec(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        Ok(deleted.rows_affected > 0)
+    }
+
+    async fn prune_cache_proofs(&self) -> Result<u64> {
+        let watched = Query::select()
+            .expr(Expr::val(1))
+            .from(source::Entity)
+            .and_where(
+                Expr::col((source::Entity, source::Column::ForgeId))
+                    .equals((cache_proof::Entity, cache_proof::Column::ForgeId)),
+            )
+            .and_where(
+                Expr::col((source::Entity, source::Column::Owner))
+                    .equals((cache_proof::Entity, cache_proof::Column::Owner)),
+            )
+            .and_where(
+                Expr::col((source::Entity, source::Column::Repo))
+                    .equals((cache_proof::Entity, cache_proof::Column::Repo)),
+            )
+            .to_owned();
+        let deleted = cache_proof::Entity::delete_many()
+            .filter(Expr::not_exists(watched))
+            .exec(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        Ok(deleted.rows_affected)
     }
 }

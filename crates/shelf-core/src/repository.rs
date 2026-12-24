@@ -159,8 +159,8 @@ pub trait ReleaseRepository: Send + Sync {
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(crate::release::Asset, Uuid)>>;
-    /// Name and source of the assets with these hashes (the newest asset
-    /// when several share one).
+    /// Name and source of every asset with one of these hashes, oldest
+    /// first.
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
 }
 
@@ -367,6 +367,8 @@ pub trait CacheRepository: Send + Sync {
     ) -> Result<Option<CacheEntry>>;
     /// Every entry, least recently used first.
     async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>>;
+    /// The entries no origin verified, least recently used first.
+    async fn list_unproven_cache_entries(&self) -> Result<Vec<CacheEntry>>;
     /// The origins that verified each of `sha256s`.
     async fn list_cache_proofs(&self, sha256s: &[String]) -> Result<Vec<(String, CacheOrigin)>>;
     /// Record a file `origin` downloaded and verified, unless a file with
@@ -385,6 +387,10 @@ pub trait CacheRepository: Send + Sync {
     /// Forgets the entry of `sha256` if it still points at `storage_key`
     /// (it may have been replaced meanwhile), and its proofs; whether it did.
     async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
+    /// Same, only while no origin verified it.
+    async fn delete_unproven_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
+    /// Forgets the proofs of the origins no source watches any more.
+    async fn prune_cache_proofs(&self) -> Result<u64>;
 }
 
 #[async_trait]
