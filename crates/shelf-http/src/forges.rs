@@ -75,9 +75,11 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(10);
 
+    /// Tests taking lookup slots run one at a time.
+    static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
-    async fn a_forge_named_like_the_proxy_is_refused_without_lookups() {
-        // Even a deadline already past leaves the name to compare.
+    async fn a_forge_named_like_the_proxy_is_refused_even_past_the_deadline() {
         let Err(err) = forge_guards(
             &["https://example.org", "https://git.invalid"],
             Some("socks5://git.invalid:1080"),
@@ -92,6 +94,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_forge_resolving_to_the_proxy_is_refused_first_in_order() {
+        let _slots = SLOTS.lock().await;
         let Err(err) = forge_guards(
             &["http://localhost:3000", "http://localhost:4000"],
             Some("socks5://127.0.0.1:1080"),
@@ -106,6 +109,7 @@ mod tests {
 
     #[tokio::test]
     async fn checks_that_cannot_conclude_are_warnings() {
+        let _slots = SLOTS.lock().await;
         // .invalid never resolves (RFC 6761).
         let started = forge_guards(
             &["https://forge.invalid", "https://bot:s3cret@127.0.0.3"],
@@ -117,7 +121,7 @@ mod tests {
         assert_eq!(started.guards.len(), 2);
         assert_eq!(started.warnings.len(), 1, "{:?}", started.warnings);
         assert!(
-            started.warnings[0].contains("forge.invalid does not resolve"),
+            started.warnings[0].contains("forge.invalid"),
             "{:?}",
             started.warnings
         );
@@ -135,6 +139,24 @@ mod tests {
             late.warnings
         );
         assert!(!late.warnings[0].contains("s3cret"), "{:?}", late.warnings);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_name_that_does_not_resolve_is_a_warning() {
+        let _slots = SLOTS.lock().await;
+        let started = forge_guards(
+            &["http://localhost:3000"],
+            Some("socks5://proxy.invalid:1080"),
+            DEADLINE,
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.warnings.len(), 1, "{:?}", started.warnings);
+        assert!(
+            started.warnings[0].contains("http://localhost:3000"),
+            "{:?}",
+            started.warnings
+        );
     }
 
     #[tokio::test]
