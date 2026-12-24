@@ -18,23 +18,9 @@ fn fatal(message: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(message.to_string())
 }
 
-/// The guard of the forge at `base_url`, through the forge proxy if any.
-/// A forge on the proxy's own host cannot be reached through it: refused.
-async fn forge_guard(base_url: &str, proxy: Option<&str>) -> std::io::Result<shelf_forge::Guard> {
-    let guard = shelf_forge::Guard::for_forge(base_url);
-    let Some(proxy) = proxy else {
-        return Ok(guard);
-    };
-    let guard = guard
-        .through(proxy)
-        .map_err(|e| fatal(format!("FORGESHELF_FORGE_PROXY: {e}")))?;
-    match guard.check_resolved_waiting(base_url).await {
-        Err(e) if !matches!(e, shelf_forge::ForgeError::RateLimited { .. }) => Err(fatal(format!(
-            "forge {base_url} is on the host of FORGESHELF_FORGE_PROXY, which cannot reach it: {e}"
-        ))),
-        _ => Ok(guard),
-    }
-}
+/// Startup checks of the forges against the forge proxy share this
+/// deadline: a DNS server that does not answer must not hold the start.
+const FORGE_CHECKS: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Create the first administrator when the database holds no user.
 async fn ensure_initial_admin(
@@ -127,8 +113,18 @@ async fn main() -> std::io::Result<()> {
         signing.signer.fingerprint()
     );
 
-    let proxy = config.forge_proxy.as_deref();
     let github = repo.find_forge(ForgeKind::Github).await.map_err(fatal)?;
+    let base_urls: Vec<&str> = std::iter::once(github.base_url.as_str())
+        .chain(config.forges.iter().map(|f| f.url.as_str()))
+        .collect();
+    let started =
+        shelf_http::forges::forge_guards(&base_urls, config.forge_proxy.as_deref(), FORGE_CHECKS)
+            .await
+            .map_err(fatal)?;
+    for warning in &started.warnings {
+        log::warn!("{warning}");
+    }
+    let mut guards = started.guards.into_iter();
     let mut entries = vec![shelf_forge::ForgeEntry {
         id: github.id,
         name: github.name.clone(),
@@ -136,7 +132,7 @@ async fn main() -> std::io::Result<()> {
             shelf_forge::GitHub::with_guard(
                 &github.base_url,
                 config.github_token.clone(),
-                forge_guard(&github.base_url, proxy).await?,
+                guards.next().expect("one guard per forge"),
             )
             .map_err(fatal)?,
         ),
@@ -160,22 +156,15 @@ async fn main() -> std::io::Result<()> {
             }
             Err(e) => return Err(fatal(e)),
         };
+        let guard = guards.next().expect("one guard per forge");
         let client: Arc<dyn shelf_forge::Forge> = match forge.kind {
             ForgeKind::Forgejo => Arc::new(
-                shelf_forge::Forgejo::with_guard(
-                    &forge.url,
-                    forge.token.clone(),
-                    forge_guard(&forge.url, proxy).await?,
-                )
-                .map_err(fatal)?,
+                shelf_forge::Forgejo::with_guard(&forge.url, forge.token.clone(), guard)
+                    .map_err(fatal)?,
             ),
             ForgeKind::Gitlab => Arc::new(
-                shelf_forge::GitLab::with_guard(
-                    &forge.url,
-                    forge.token.clone(),
-                    forge_guard(&forge.url, proxy).await?,
-                )
-                .map_err(fatal)?,
+                shelf_forge::GitLab::with_guard(&forge.url, forge.token.clone(), guard)
+                    .map_err(fatal)?,
             ),
             ForgeKind::Github => {
                 return Err(fatal("GitHub is configured with FORGESHELF_GITHUB_TOKEN"));
@@ -185,7 +174,7 @@ async fn main() -> std::io::Result<()> {
             "forge {} ({}, {})",
             forge.name,
             forge.kind.as_str(),
-            forge.url
+            shelf_http::config::redact_url(&forge.url)
         );
         entries.push(shelf_forge::ForgeEntry {
             id: info.id,

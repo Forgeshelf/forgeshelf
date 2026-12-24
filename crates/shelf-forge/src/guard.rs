@@ -32,6 +32,14 @@ static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Those of `check_resolved_waiting`, apart: saves cannot starve deliveries.
 static WAITING_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+/// What a check that may not conclude found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    Clear,
+    /// It could not tell, for this reason.
+    Inconclusive(String),
+}
+
 /// What is exempt from the check: the forge's origin, and whole hosts.
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
@@ -248,13 +256,29 @@ impl Guard {
         self.resolved(url, true).await
     }
 
+    /// As `check_resolved_waiting`, telling a check that passed from one
+    /// that could not conclude: no lookup slot, a lookup failing or timing
+    /// out, the proxy's name not resolving.
+    pub async fn check_resolved_conclusively(&self, url: &str) -> Result<Checked, ForgeError> {
+        match self.inspect(url, true).await {
+            Err(ForgeError::RateLimited { .. }) => {
+                Ok(Checked::Inconclusive("no lookup slot was free".to_owned()))
+            }
+            other => other,
+        }
+    }
+
     async fn resolved(&self, url: &str, wait: bool) -> Result<(), ForgeError> {
+        self.inspect(url, wait).await.map(|_| ())
+    }
+
+    async fn inspect(&self, url: &str, wait: bool) -> Result<Checked, ForgeError> {
         self.check(url)?;
         let Some((parsed, host)) = Url::parse(url)
             .ok()
             .and_then(|u| u.host_str().map(normalize).map(|h| (u, h)))
         else {
-            return Ok(());
+            return Ok(Checked::Clear);
         };
         let exempt = self.is_exempt(&parsed);
         let literal = host.parse::<IpAddr>().ok();
@@ -263,7 +287,7 @@ impl Guard {
         // exempt name still has to be compared with them.
         if (exempt && ips.is_empty() && names.is_empty()) || (literal.is_some() && names.is_empty())
         {
-            return Ok(());
+            return Ok(Checked::Clear);
         }
         let permit = if wait {
             match tokio::time::timeout(RESOLVE_TIMEOUT, WAITING_LOOKUPS.acquire()).await {
@@ -283,17 +307,18 @@ impl Guard {
                             .map(|a| a.map(|a| a.ip()).collect::<Vec<IpAddr>>()),
                     }
                 },
-                proxy_addresses(ips, &names, false)
+                proxy_addresses(ips, &names)
             );
-            let proxies = proxies.unwrap_or_default();
             drop(permit);
-            addrs.map(|a| (host, a, proxies))
+            (host, addrs, proxies)
         });
-        let (host, addrs, proxies) = match tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await {
-            Ok(Ok(Ok(found))) => found,
-            _ => return Ok(()),
+        let Ok(Ok((host, addrs, (proxies, missing)))) =
+            tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await
+        else {
+            return Ok(Checked::Inconclusive("the lookup timed out".to_owned()));
         };
-        if addrs
+        let found = addrs.as_deref().unwrap_or_default();
+        if found
             .iter()
             .any(|ip| proxies.iter().any(|p| same_host(*p, *ip)))
         {
@@ -301,12 +326,16 @@ impl Guard {
                 "{host} resolves to the proxy's address"
             )));
         }
-        if !exempt && !addrs.is_empty() && addrs.iter().all(|ip| is_internal(*ip)) {
+        if !exempt && !found.is_empty() && found.iter().all(|ip| is_internal(*ip)) {
             return Err(ForgeError::Network(format!(
                 "{host} resolves to internal addresses only"
             )));
         }
-        Ok(())
+        Ok(match (addrs.is_ok(), missing) {
+            (false, _) => Checked::Inconclusive(format!("{host} does not resolve")),
+            (true, Some(missing)) => Checked::Inconclusive(missing),
+            (true, None) => Checked::Clear,
+        })
     }
 
     /// A client builder resolving and redirecting through this guard. It
@@ -396,7 +425,10 @@ impl Resolve for Resolver {
                 tokio::join!(tokio::net::lookup_host((host.as_str(), 0)), async {
                     if compare {
                         // Connecting to the proxy needs its name resolved anyway.
-                        proxy_addresses(ips, &names, true).await.map(Some)
+                        match proxy_addresses(ips, &names).await {
+                            (_, Some(missing)) => Err(missing),
+                            (proxies, None) => Ok(Some(proxies)),
+                        }
                     } else {
                         Ok(None)
                     }
@@ -421,23 +453,21 @@ impl Resolve for Resolver {
 }
 
 /// The proxy's addresses: those it is given by, and those its names
-/// resolve to now. `strict`: a name resolving to nothing is an error.
-async fn proxy_addresses(
-    mut ips: Vec<IpAddr>,
-    names: &[String],
-    strict: bool,
-) -> Result<Vec<IpAddr>, String> {
+/// resolve to now; and why it is incomplete, when a name resolves to
+/// nothing.
+async fn proxy_addresses(mut ips: Vec<IpAddr>, names: &[String]) -> (Vec<IpAddr>, Option<String>) {
+    let mut missing = None;
     for name in names {
         let found: Vec<IpAddr> = match tokio::net::lookup_host((name.as_str(), 0)).await {
             Ok(found) => found.map(|a| a.ip()).collect(),
             Err(_) => Vec::new(),
         };
-        if strict && found.is_empty() {
-            return Err(format!("the proxy's host {name} does not resolve"));
+        if found.is_empty() {
+            missing.get_or_insert_with(|| format!("the proxy's host {name} does not resolve"));
         }
         ips.extend(found);
     }
-    Ok(ips)
+    (ips, missing)
 }
 
 /// Whether `a` and `b` reach the same host, IPv4 addresses embedded in

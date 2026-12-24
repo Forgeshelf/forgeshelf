@@ -11,6 +11,7 @@ pub mod auth;
 pub mod built;
 pub mod cache;
 pub mod config;
+pub mod forges;
 pub mod github_login;
 pub mod handlers;
 pub mod icons;

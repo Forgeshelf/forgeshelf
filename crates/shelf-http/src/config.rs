@@ -65,7 +65,7 @@ fn shown(url: &str) -> bool {
 /// `scheme://user:password@host…` without the password (or the user name
 /// when alone), and without `password`/`sslpassword` query parameters;
 /// anything else holding an `@` without everything before its last one.
-pub(crate) fn redact_url(url: &str) -> String {
+pub fn redact_url(url: &str) -> String {
     let masked = || match url.rfind('@') {
         Some(at) => format!("***{}", &url[at..]),
         None => url.to_owned(),
