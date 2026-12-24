@@ -57,6 +57,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "json",
   "http2",
   "stream",
+  "socks",
 ] }
 wiremock = "0.6.5"
 # Package parsing: pure Rust decompressors, no system library.

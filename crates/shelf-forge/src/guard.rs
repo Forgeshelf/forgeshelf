@@ -39,6 +39,18 @@ pub struct Guard {
     hosts: Arc<[String]>,
     /// Resolved although internal, but refused as destinations: a proxy's.
     resolvable: Arc<[String]>,
+    proxy: Option<Socks>,
+}
+
+/// A `socks5://` proxy: destinations are resolved here, by the guard's
+/// resolver, and the proxy is handed their addresses.
+#[derive(Clone)]
+struct Socks(reqwest::Proxy);
+
+impl std::fmt::Debug for Socks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Socks(..)")
+    }
 }
 
 impl Guard {
@@ -86,6 +98,34 @@ impl Guard {
         }
     }
 
+    /// Sends every connection through `proxy`, a `socks5://` URL, whose
+    /// host may be internal. Errors never repeat the URL, which may hold
+    /// credentials.
+    pub fn through(self, proxy: &str) -> Result<Self, String> {
+        // Without `://`, what precedes a colon may be a user name.
+        let url = Url::parse(proxy)
+            .ok()
+            .filter(|_| proxy.contains("://"))
+            .ok_or_else(|| "expected socks5://host:port".to_owned())?;
+        if url.scheme() != "socks5" {
+            return Err(format!(
+                "only socks5:// proxies are supported, which leave name resolution to Forgeshelf, not {}://",
+                url.scheme()
+            ));
+        }
+        let host = url
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| "no proxy host".to_owned())?
+            .to_owned();
+        let proxy = reqwest::Proxy::all(url).map_err(|_| "not a proxy address".to_owned())?;
+        Ok(Self {
+            proxy: Some(Socks(proxy)),
+            ..self
+        }
+        .resolving(&host))
+    }
+
     /// Whether the resolver may return internal addresses for `host`.
     fn resolves_internal(&self, host: &str) -> bool {
         let host = normalize(host);
@@ -99,8 +139,8 @@ impl Guard {
     }
 
     /// Why `url` is refused: it names an internal address itself (such
-    /// hosts skip the resolver), or a host exempt at resolution on an
-    /// origin that is not.
+    /// hosts skip the resolver), a host exempt at resolution on an origin
+    /// that is not, or the proxy's host, which the resolver lets through.
     fn refusal(&self, url: &Url) -> Option<&'static str> {
         let host = url.host_str()?;
         if self.is_exempt(url) {
@@ -108,9 +148,11 @@ impl Guard {
         }
         match normalize(host).parse::<IpAddr>() {
             Ok(ip) => is_internal(ip).then_some("an internal address"),
+            Err(_) if self.resolves_internal(host) => Some("the forge's host off its own address"),
             Err(_) => self
-                .resolves_internal(host)
-                .then_some("the forge's host off its own address"),
+                .resolvable
+                .contains(&normalize(host))
+                .then_some("the proxy's host"),
         }
     }
 
@@ -176,8 +218,8 @@ impl Guard {
     }
 
     /// A client builder resolving and redirecting through this guard. It
-    /// ignores the proxy environment: a proxy would resolve destinations
-    /// itself.
+    /// ignores the proxy environment, as a proxy would resolve destinations
+    /// itself: only the one given to `through` is used.
     pub fn client(&self) -> ClientBuilder {
         self.client_following(|_, _| true)
     }
@@ -190,9 +232,13 @@ impl Guard {
         allowed: impl Fn(&Url, &Url) -> bool + Send + Sync + 'static,
     ) -> ClientBuilder {
         let guard = self.clone();
-        reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
-            .no_proxy()
+            .no_proxy();
+        if let Some(Socks(proxy)) = &self.proxy {
+            builder = builder.proxy(proxy.clone());
+        }
+        builder
             .dns_resolver(Arc::new(Resolver {
                 guard: self.clone(),
             }))
@@ -239,9 +285,17 @@ struct Resolver {
 
 impl Resolve for Resolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_owned();
+        // Through a SOCKS proxy, IPv6 literals arrive bracketed.
+        let host = name
+            .as_str()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
+        // A proxy given by address is connected to without resolution:
+        // only a destination asks for that address here.
         let exempt = self.guard.resolves_internal(&host)
-            || self.guard.resolvable.contains(&normalize(&host));
+            || (host.parse::<IpAddr>().is_err()
+                && self.guard.resolvable.contains(&normalize(&host)));
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
@@ -469,6 +523,7 @@ mod tests {
         let _slots = SLOTS.lock().await;
         let proxied = Guard::strict().resolving("localhost").resolving("10.0.0.1");
         assert!(proxied.check("http://10.0.0.1:3128/").is_err());
+        assert!(proxied.check("http://localhost:3128/").is_err());
         assert!(
             proxied
                 .check_resolved("http://10.0.0.1:3128/")
