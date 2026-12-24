@@ -258,11 +258,13 @@ impl Guard {
         };
         let exempt = self.is_exempt(&parsed);
         let literal = host.parse::<IpAddr>().ok();
-        let names = self.proxy_names();
-        if names.is_empty() && (exempt || literal.is_some()) {
+        let (ips, names) = (self.proxy_ips(), self.proxy_names());
+        // `check` compared literals with the proxy's own addresses; an
+        // exempt name still has to be compared with them.
+        if (exempt && ips.is_empty() && names.is_empty()) || (literal.is_some() && names.is_empty())
+        {
             return Ok(());
         }
-        let ips = self.proxy_ips();
         let permit = if wait {
             match tokio::time::timeout(RESOLVE_TIMEOUT, WAITING_LOOKUPS.acquire()).await {
                 Ok(Ok(permit)) => permit,
@@ -674,6 +676,27 @@ mod tests {
             .unwrap();
         let addrs = resolve(&proxied, "localhost").await.unwrap();
         assert!(addrs[0].is_ipv4(), "{addrs:?}");
+    }
+
+    #[tokio::test]
+    async fn allowed_names_resolving_to_a_proxy_given_by_address_are_refused() {
+        let _slots = SLOTS.lock().await;
+        let guard = Guard::strict()
+            .exempting("localhost")
+            .resolving("127.0.0.1")
+            .resolving("::1");
+        let err = guard
+            .check_resolved("http://localhost:8080/")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("the proxy's address"), "{err}");
+        assert!(
+            Guard::strict()
+                .exempting("localhost")
+                .check_resolved("http://localhost:8080/")
+                .await
+                .is_ok()
+        );
     }
 
     #[test]
