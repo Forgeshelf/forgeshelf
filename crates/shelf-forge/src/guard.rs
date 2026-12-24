@@ -274,15 +274,18 @@ impl Guard {
             LOOKUPS.try_acquire().map_err(|_| busy())?
         };
         let lookup = tokio::spawn(async move {
-            let addrs = match literal {
-                Some(ip) => Ok(vec![ip]),
-                None => tokio::net::lookup_host((host.as_str(), 0))
-                    .await
-                    .map(|a| a.map(|a| a.ip()).collect::<Vec<IpAddr>>()),
-            };
-            let proxies = proxy_addresses(ips, &names, false)
-                .await
-                .unwrap_or_default();
+            let (addrs, proxies) = tokio::join!(
+                async {
+                    match literal {
+                        Some(ip) => Ok(vec![ip]),
+                        None => tokio::net::lookup_host((host.as_str(), 0))
+                            .await
+                            .map(|a| a.map(|a| a.ip()).collect::<Vec<IpAddr>>()),
+                    }
+                },
+                proxy_addresses(ips, &names, false)
+            );
+            let proxies = proxies.unwrap_or_default();
             drop(permit);
             addrs.map(|a| (host, a, proxies))
         });
@@ -388,16 +391,22 @@ impl Resolve for Resolver {
         let proxied = self.guard.proxy.is_some();
         let (ips, names) = (self.guard.proxy_ips(), self.guard.proxy_names());
         Box::pin(async move {
-            let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .filter(|a| exempt || !is_internal(a.ip()))
-                .collect();
+            let compare = !own && !(ips.is_empty() && names.is_empty());
+            let (found, proxies) =
+                tokio::join!(tokio::net::lookup_host((host.as_str(), 0)), async {
+                    if compare {
+                        // Connecting to the proxy needs its name resolved anyway.
+                        proxy_addresses(ips, &names, true).await.map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                });
+            let mut addrs: Vec<SocketAddr> =
+                found?.filter(|a| exempt || !is_internal(a.ip())).collect();
             if addrs.is_empty() {
                 return Err(format!("{host} resolves to internal addresses only").into());
             }
-            if !own && !(ips.is_empty() && names.is_empty()) {
-                // Connecting to the proxy needs its name resolved anyway.
-                let proxies = proxy_addresses(ips, &names, true).await?;
+            if let Some(proxies) = proxies? {
                 addrs.retain(|a| !proxies.iter().any(|p| same_host(*p, a.ip())));
                 if addrs.is_empty() {
                     return Err(format!("{host} resolves to the proxy's address").into());
