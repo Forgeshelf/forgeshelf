@@ -61,6 +61,8 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
+Requests to forges and release downloads ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: a proxy resolves host names itself, out of reach of the check that keeps downloads off internal addresses.
+
 ## Web container
 
 The compose files read these for the web container (Caddy), see [install.md](install.md#4-put-tls-in-front):
