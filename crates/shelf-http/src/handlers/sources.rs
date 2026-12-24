@@ -282,9 +282,17 @@ pub async fn update(
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     };
+    // Made private before anything else changes: a later failure never
+    // leaves the source moved and still public.
+    let made_private = private && !existing.private;
+    if made_private {
+        repo.set_source_private(id, private).await.map_err(gone)?;
+    }
     let mut source = repo.update_source(id, input).await.map_err(gone)?;
     if private != existing.private {
-        repo.set_source_private(id, private).await.map_err(gone)?;
+        if !made_private {
+            repo.set_source_private(id, private).await.map_err(gone)?;
+        }
         source.private = private;
         log::info!(
             "source {id} made {} by {}",

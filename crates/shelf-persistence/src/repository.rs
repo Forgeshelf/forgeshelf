@@ -537,8 +537,10 @@ impl SourceRepository for SeaOrmRepository {
     }
 
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source> {
+        // The change and the proofs it voids together: a failure leaves both.
+        let txn = self.begin_write().await?;
         let existing = source::Entity::find_by_id(id)
-            .one(&self.conn)
+            .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
@@ -555,32 +557,35 @@ impl SourceRepository for SeaOrmRepository {
         // New rules may need releases the last list did not include (more
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);
-        let updated = row.update(&self.conn).await.map_err(map_db_err)?;
+        let updated = row.update(&txn).await.map_err(map_db_err)?;
         if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
-            forget_proofs(&self.conn, before.0, Some((&before.1, &before.2))).await?;
+            forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
         }
+        txn.commit().await.map_err(map_db_err)?;
         source_from_row(updated)
     }
 
     async fn delete_source(&self, id: Uuid) -> Result<()> {
+        let txn = self.begin_write().await?;
         let existing = source::Entity::find_by_id(id)
-            .one(&self.conn)
+            .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
         let result = source::Entity::delete_by_id(id)
-            .exec(&self.conn)
+            .exec(&txn)
             .await
             .map_err(map_db_err)?;
         if result.rows_affected == 0 {
             return Err(PersistenceError::NotFound);
         }
         forget_proofs(
-            &self.conn,
+            &txn,
             existing.forge_id,
             Some((&existing.owner, &existing.repo)),
         )
-        .await
+        .await?;
+        txn.commit().await.map_err(map_db_err)
     }
 
     async fn record_poll(
@@ -633,8 +638,11 @@ impl ForgeRepository for SeaOrmRepository {
     }
 
     async fn upsert_forge(&self, kind: ForgeKind, name: &str, base_url: &str) -> Result<ForgeInfo> {
+        // The change and the proofs it voids together: a failure leaves
+        // both, and the next start tries again.
+        let txn = self.begin_write().await?;
         let existing = forge::Entity::find()
-            .all(&self.conn)
+            .all(&txn)
             .await
             .map_err(map_db_err)?
             .into_iter()
@@ -648,9 +656,9 @@ impl ForgeRepository for SeaOrmRepository {
                 active.kind = Set(kind.as_str().to_owned());
                 active.base_url = Set(base_url.to_owned());
                 active.updated_at = Set(now);
-                let row = active.update(&self.conn).await.map_err(map_db_err)?;
+                let row = active.update(&txn).await.map_err(map_db_err)?;
                 // Another upstream: what its repositories proved no longer holds.
-                forget_proofs(&self.conn, id, None).await?;
+                forget_proofs(&txn, id, None).await?;
                 row
             }
             None => forge::ActiveModel {
@@ -661,17 +669,18 @@ impl ForgeRepository for SeaOrmRepository {
                 created_at: Set(now),
                 updated_at: Set(now),
             }
-            .insert(&self.conn)
+            .insert(&txn)
             .await
             .map_err(map_db_err)?,
         };
+        txn.commit().await.map_err(map_db_err)?;
         forge_from_row(row)
     }
 }
 
 /// Forgets the cache proofs of a forge's repositories, or of one of them.
-async fn forget_proofs(
-    conn: &DatabaseConnection,
+async fn forget_proofs<C: sea_orm::ConnectionTrait>(
+    conn: &C,
     forge_id: Uuid,
     repo: Option<(&str, &str)>,
 ) -> Result<()> {

@@ -1634,6 +1634,56 @@ mod cache_entries {
         assert_eq!(left().await, ["kept"]);
     }
 
+    /// A change whose proofs cannot be forgotten is not made: the next
+    /// attempt (for a forge, the next start) does both.
+    #[tokio::test]
+    async fn a_change_is_undone_when_its_proofs_cannot_be_forgotten() {
+        use sea_orm::ConnectionTrait;
+        let repo = repo().await;
+        let lab = repo
+            .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap();
+        let input = |name: &str| SourceInput {
+            owner: "o".into(),
+            repo: name.into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let source = repo.create_source(lab.id, input("app")).await.unwrap();
+        repo.connection()
+            .execute_unprepared("DROP TABLE cache_proofs")
+            .await
+            .unwrap();
+
+        assert!(
+            repo.upsert_forge(ForgeKind::Forgejo, "codeberg", "https://elsewhere.example")
+                .await
+                .is_err()
+        );
+        assert!(repo.update_source(source.id, input("moved")).await.is_err());
+        assert!(repo.delete_source(source.id).await.is_err());
+        let forge = repo
+            .list_forges()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == lab.id)
+            .unwrap();
+        assert_eq!(forge.base_url, "https://codeberg.org");
+        let kept = repo.find_source(source.id).await.unwrap().unwrap();
+        assert_eq!(kept.repo, "app");
+    }
+
     #[tokio::test]
     async fn entries_are_listed_least_recently_used_first() {
         let repo = repo().await;
