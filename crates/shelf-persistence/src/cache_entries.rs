@@ -51,17 +51,27 @@ impl CacheRepository for SeaOrmRepository {
         sha256: &str,
         origin: &CacheOrigin,
     ) -> Result<Option<CacheEntry>> {
-        let mut proven = proofs();
-        proven
-            .and_where(cache_proof::Column::ForgeId.eq(origin.forge_id))
-            .and_where(cache_proof::Column::Owner.eq(&origin.owner))
-            .and_where(cache_proof::Column::Repo.eq(&origin.repo));
-        Ok(cache_entry::Entity::find_by_id(sha256.to_owned())
-            .filter(Expr::exists(proven))
+        let id = (
+            sha256.to_owned(),
+            origin.forge_id,
+            origin.owner.clone(),
+            origin.repo.clone(),
+        );
+        let Some(proof) = cache_proof::Entity::find_by_id(id)
             .one(self.connection())
             .await
             .map_err(map_db_err)?
-            .map(from_row))
+        else {
+            return Ok(None);
+        };
+        Ok(cache_entry::Entity::find_by_id(sha256.to_owned())
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .map(|row| CacheEntry {
+                created_at: proof.created_at,
+                ..from_row(row)
+            }))
     }
 
     async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>> {

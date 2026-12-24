@@ -359,7 +359,8 @@ pub trait ApiTokenRepository: Send + Sync {
 #[async_trait]
 pub trait CacheRepository: Send + Sync {
     async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>>;
-    /// The entry of `sha256`, if `origin` verified it.
+    /// The entry of `sha256`, if `origin` verified it, dated from when it
+    /// did: another origin's date is never revealed.
     async fn find_proven_cache_entry(
         &self,
         sha256: &str,

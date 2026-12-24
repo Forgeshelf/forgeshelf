@@ -496,8 +496,10 @@ async fn a_cached_file_is_served_only_through_the_origins_that_verified_it() {
     assert_eq!(forge.downloads(), 2);
     assert!(cache.cached_at(&other, &theirs).await.unwrap().is_none());
 
-    // It does now: verified by its own download, then served from the cache.
+    // It does now: verified by its own download, then served from the cache,
+    // dated from that download.
     forge.serve(OTHER, package());
+    let before = Utc::now() - chrono::Duration::seconds(1);
     let served = cache.serve(&other, &theirs).await.unwrap();
     assert!(!served.hit);
     let (bytes, ok) = body(served).await;
@@ -512,9 +514,12 @@ async fn a_cached_file_is_served_only_through_the_origins_that_verified_it() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(proven.is_some());
+    let proven = proven.unwrap();
+    assert!(proven >= before, "{proven} {before}");
+    assert!(proven > entry.created_at);
     let served = cache.serve(&other, &theirs).await.unwrap();
     assert!(served.hit);
+    assert_eq!(served.cached_at, Some(proven));
     assert_eq!(body(served).await, (package(), true));
     assert_eq!(forge.downloads(), 3);
     for _ in 0..100 {

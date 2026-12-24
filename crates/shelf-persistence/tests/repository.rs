@@ -1450,15 +1450,20 @@ mod cache_entries {
         };
         assert!(found(elsewhere).await.is_none(), "same names, other forge");
 
-        // b verifies the same bytes: it shares the first blob.
+        // b verifies the same bytes later: it shares the first blob, dated
+        // from its own proof.
+        let t1 = t0 + Duration::hours(2);
         let shared = repo
-            .commit_cache_entry(&sha, 1234, "packages/aa/y", &origin("b"), t0)
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", &origin("b"), t1)
             .await
             .unwrap();
         assert_eq!(shared.storage_key, "packages/aa/x");
+        let theirs = found(origin("b")).await.unwrap();
+        assert_eq!(theirs.storage_key, "packages/aa/x");
+        assert_eq!(theirs.created_at.timestamp(), t1.timestamp());
         assert_eq!(
-            found(origin("b")).await.unwrap().storage_key,
-            "packages/aa/x"
+            found(origin("a")).await.unwrap().created_at.timestamp(),
+            t0.timestamp()
         );
         let proofs = repo
             .list_cache_proofs(std::slice::from_ref(&sha))
