@@ -119,10 +119,16 @@ async fn main() -> std::io::Result<()> {
         ),
     }];
     for forge in &config.forges {
-        let info = repo
-            .upsert_forge(forge.kind, &forge.name, &forge.url)
-            .await
-            .map_err(fatal)?;
+        // Its transaction may be aborted by a concurrent eviction: once more.
+        let info = match repo.upsert_forge(forge.kind, &forge.name, &forge.url).await {
+            Ok(info) => info,
+            Err(e) => {
+                log::warn!("updating forge {} failed, trying again: {e}", forge.name);
+                repo.upsert_forge(forge.kind, &forge.name, &forge.url)
+                    .await
+                    .map_err(fatal)?
+            }
+        };
         let client: Arc<dyn shelf_forge::Forge> = match forge.kind {
             ForgeKind::Forgejo => {
                 Arc::new(shelf_forge::Forgejo::new(&forge.url, forge.token.clone()).map_err(fatal)?)
