@@ -561,7 +561,11 @@ async fn pool(
         .ok_or_else(not_found)?;
     let origin = SourceOrigin::from(&source);
     let etag = format!("\"{sha}\"");
-    let cached_at = ctx.cache.cached_at(&asset).await.map_err(cache_error)?;
+    let cached_at = ctx
+        .cache
+        .cached_at(&origin, &asset)
+        .await
+        .map_err(cache_error)?;
     let headers = |resp: &mut actix_web::HttpResponseBuilder| {
         resp.insert_header((header::CONTENT_TYPE, package_content_type(format)))
             .insert_header((header::ETAG, etag.clone()))

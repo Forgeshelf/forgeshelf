@@ -447,6 +447,125 @@ async fn concurrent_copies_of_a_file_cache_one() {
     );
 }
 
+/// Another source claiming the digest of a file cached for a private one:
+/// the cache never serves it the file, which it downloads from its own
+/// upstream. Once it verified the same bytes itself, it shares the blob.
+#[actix_web::test]
+async fn a_cached_file_is_served_only_through_the_origins_that_verified_it() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged.clone());
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+    let body = |served: shelf_http::cache::Served| async move {
+        let items: Vec<_> = served.body.collect().await;
+        let ok = items.iter().all(Result::is_ok);
+        let bytes: Vec<u8> = items
+            .into_iter()
+            .filter_map(Result::ok)
+            .flat_map(|c| c.to_vec())
+            .collect();
+        (bytes, ok)
+    };
+
+    let (bytes, ok) = body(cache.serve(&origin(), &asset).await.unwrap()).await;
+    assert!(ok);
+    assert_eq!(bytes, package());
+    let entry = wait_for_entry(&repo, &digest).await;
+    assert_eq!(forge.downloads(), 1);
+    assert!(cache.cached_at(&origin(), &asset).await.unwrap().is_some());
+    assert!(cache.cached_at(&other, &theirs).await.unwrap().is_none());
+
+    // Its own upstream does not give these bytes: never the cached ones.
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(!served.hit);
+    let (bytes, ok) = body(served).await;
+    assert!(!ok, "unverified");
+    assert_ne!(bytes, package()[..bytes.len()]);
+    assert_eq!(forge.downloads(), 2);
+    assert!(cache.cached_at(&other, &theirs).await.unwrap().is_none());
+
+    // It does now: verified by its own download, then served from the cache.
+    forge.serve(OTHER, package());
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(!served.hit);
+    let (bytes, ok) = body(served).await;
+    assert!(ok);
+    assert_eq!(bytes, package());
+    assert_eq!(forge.downloads(), 3);
+    let mut proven = None;
+    for _ in 0..100 {
+        proven = cache.cached_at(&other, &theirs).await.unwrap();
+        if proven.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(proven.is_some());
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(served.hit);
+    assert_eq!(body(served).await, (package(), true));
+    assert_eq!(forge.downloads(), 3);
+    for _ in 0..100 {
+        if blobs(&store).await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(blobs(&store).await, [entry.storage_key], "one blob, shared");
+}
+
+/// A download in flight for one source is never joined by another source
+/// claiming the same digest: it downloads from its own upstream.
+#[actix_web::test]
+async fn another_source_never_joins_a_download_in_flight() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged.clone());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+
+    let ours = cache.serve(&origin(), &asset).await.unwrap();
+    assert_eq!(cache.downloads_in_flight(), 1);
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(!served.hit);
+    assert_eq!(cache.downloads_in_flight(), 2, "its own download");
+    assert_eq!(cache.counters().joined, 0);
+    let items: Vec<_> = served.body.collect().await;
+    assert!(items.last().unwrap().is_err(), "unverified");
+    let bytes: Vec<u8> = items
+        .into_iter()
+        .filter_map(Result::ok)
+        .flat_map(|c| c.to_vec())
+        .collect();
+    assert_eq!(bytes, forged[..bytes.len()]);
+    let ours: Vec<_> = ours.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(ours.concat(), package());
+    assert_eq!(forge.downloads(), 2);
+}
+
 async fn blobs(store: &shelf_storage::BlobStore) -> Vec<String> {
     let mut keys: Vec<_> = store
         .list("packages/")

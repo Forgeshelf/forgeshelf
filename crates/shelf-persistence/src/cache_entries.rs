@@ -1,16 +1,17 @@
-//! `CacheRepository`: the index of the lazy binary cache.
+//! `CacheRepository`: the index of the lazy binary cache, and the origins
+//! that verified each file.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
-use sea_orm::sea_query::{Expr, ExprTrait};
+use sea_orm::sea_query::{Expr, ExprTrait, Query, SelectStatement};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
-use shelf_core::cache::CacheEntry;
+use shelf_core::cache::{CacheEntry, CacheOrigin};
 use shelf_core::repository::{CacheRepository, PersistenceError, Result};
 
 use crate::SeaOrmRepository;
 use crate::db::map_db_err;
-use crate::entity::cache_entry;
+use crate::entity::{cache_entry, cache_proof};
 
 fn from_row(row: cache_entry::Model) -> CacheEntry {
     CacheEntry {
@@ -23,10 +24,40 @@ fn from_row(row: cache_entry::Model) -> CacheEntry {
     }
 }
 
+/// The proofs of the entry being filtered.
+fn proofs() -> SelectStatement {
+    Query::select()
+        .expr(Expr::val(1))
+        .from(cache_proof::Entity)
+        .and_where(
+            Expr::col((cache_proof::Entity, cache_proof::Column::Sha256))
+                .equals((cache_entry::Entity, cache_entry::Column::Sha256)),
+        )
+        .to_owned()
+}
+
 #[async_trait]
 impl CacheRepository for SeaOrmRepository {
     async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>> {
         Ok(cache_entry::Entity::find_by_id(sha256.to_owned())
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .map(from_row))
+    }
+
+    async fn find_proven_cache_entry(
+        &self,
+        sha256: &str,
+        origin: &CacheOrigin,
+    ) -> Result<Option<CacheEntry>> {
+        let mut proven = proofs();
+        proven
+            .and_where(cache_proof::Column::ForgeId.eq(origin.forge_id))
+            .and_where(cache_proof::Column::Owner.eq(&origin.owner))
+            .and_where(cache_proof::Column::Repo.eq(&origin.repo));
+        Ok(cache_entry::Entity::find_by_id(sha256.to_owned())
+            .filter(Expr::exists(proven))
             .one(self.connection())
             .await
             .map_err(map_db_err)?
@@ -45,13 +76,40 @@ impl CacheRepository for SeaOrmRepository {
             .collect())
     }
 
+    async fn list_cache_proofs(&self, sha256s: &[String]) -> Result<Vec<(String, CacheOrigin)>> {
+        let mut out = Vec::new();
+        for chunk in sha256s.chunks(500) {
+            let rows = cache_proof::Entity::find()
+                .filter(cache_proof::Column::Sha256.is_in(chunk.iter().cloned()))
+                .order_by_asc(cache_proof::Column::CreatedAt)
+                .all(self.connection())
+                .await
+                .map_err(map_db_err)?;
+            out.extend(rows.into_iter().map(|p| {
+                (
+                    p.sha256,
+                    CacheOrigin {
+                        forge_id: p.forge_id,
+                        owner: p.owner,
+                        repo: p.repo,
+                    },
+                )
+            }));
+        }
+        Ok(out)
+    }
+
     async fn commit_cache_entry(
         &self,
         sha256: &str,
         size: u64,
         storage_key: &str,
+        origin: &CacheOrigin,
         at: DateTime<Utc>,
     ) -> Result<CacheEntry> {
+        // The entry and its proof together: an entry is never left unproven
+        // by a download that verified it.
+        let txn = self.begin_write().await?;
         cache_entry::Entity::insert(cache_entry::ActiveModel {
             sha256: Set(sha256.to_owned()),
             size: Set(i64::try_from(size).unwrap_or(i64::MAX)),
@@ -61,12 +119,33 @@ impl CacheRepository for SeaOrmRepository {
             hit_count: Set(0),
         })
         .on_conflict_do_nothing_on([cache_entry::Column::Sha256])
-        .exec(self.connection())
+        .exec_without_returning(&txn)
         .await
         .map_err(map_db_err)?;
-        self.find_cache_entry(sha256)
-            .await?
-            .ok_or_else(|| PersistenceError::Conflict(format!("cache entry {sha256} gone")))
+        cache_proof::Entity::insert(cache_proof::ActiveModel {
+            sha256: Set(sha256.to_owned()),
+            forge_id: Set(origin.forge_id),
+            owner: Set(origin.owner.clone()),
+            repo: Set(origin.repo.clone()),
+            created_at: Set(at),
+        })
+        .on_conflict_do_nothing_on([
+            cache_proof::Column::Sha256,
+            cache_proof::Column::ForgeId,
+            cache_proof::Column::Owner,
+            cache_proof::Column::Repo,
+        ])
+        .exec_without_returning(&txn)
+        .await
+        .map_err(map_db_err)?;
+        let entry = cache_entry::Entity::find_by_id(sha256.to_owned())
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .map(from_row)
+            .ok_or_else(|| PersistenceError::Conflict(format!("cache entry {sha256} gone")))?;
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(entry)
     }
 
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()> {

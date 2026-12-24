@@ -1372,9 +1372,19 @@ mod concurrency {
 
 mod cache_entries {
     use chrono::{Duration, Utc};
+    use shelf_core::cache::CacheOrigin;
     use shelf_core::repository::CacheRepository;
+    use uuid::Uuid;
 
     use super::repo;
+
+    fn origin(repo: &str) -> CacheOrigin {
+        CacheOrigin {
+            forge_id: Uuid::nil(),
+            owner: "o".into(),
+            repo: repo.into(),
+        }
+    }
 
     #[tokio::test]
     async fn entries_are_committed_hit_and_deleted() {
@@ -1384,13 +1394,13 @@ mod cache_entries {
 
         let t0 = Utc::now();
         let entry = repo
-            .commit_cache_entry(&sha, 1234, "packages/aa/x", t0)
+            .commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
             .await
             .unwrap();
         assert_eq!((entry.size, entry.hit_count), (1234, 0));
         // A second verified copy keeps the first.
         let again = repo
-            .commit_cache_entry(&sha, 1234, "packages/aa/y", t0)
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", &origin("a"), t0)
             .await
             .unwrap();
         assert_eq!(again.storage_key, "packages/aa/x");
@@ -1419,11 +1429,54 @@ mod cache_entries {
     }
 
     #[tokio::test]
+    async fn an_entry_is_found_only_for_the_origins_that_verified_it() {
+        let repo = repo().await;
+        let sha = "a".repeat(64);
+        let t0 = Utc::now();
+        repo.commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
+            .await
+            .unwrap();
+        let found = |o: CacheOrigin| {
+            let (repo, sha) = (repo.clone(), sha.clone());
+            async move { repo.find_proven_cache_entry(&sha, &o).await.unwrap() }
+        };
+        assert!(found(origin("a")).await.is_some());
+        assert!(found(origin("b")).await.is_none());
+        let elsewhere = CacheOrigin {
+            forge_id: Uuid::now_v7(),
+            ..origin("a")
+        };
+        assert!(found(elsewhere).await.is_none(), "same names, other forge");
+
+        // b verifies the same bytes: it shares the first blob.
+        let shared = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", &origin("b"), t0)
+            .await
+            .unwrap();
+        assert_eq!(shared.storage_key, "packages/aa/x");
+        assert_eq!(
+            found(origin("b")).await.unwrap().storage_key,
+            "packages/aa/x"
+        );
+        let proofs = repo
+            .list_cache_proofs(std::slice::from_ref(&sha))
+            .await
+            .unwrap();
+        assert_eq!(proofs.len(), 2);
+
+        // The proofs go with their entry.
+        repo.delete_cache_entry(&sha, "packages/aa/x")
+            .await
+            .unwrap();
+        assert!(repo.list_cache_proofs(&[sha]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn entries_are_listed_least_recently_used_first() {
         let repo = repo().await;
         let t0 = Utc::now();
         for (sha, at) in [("b", t0), ("a", t0 - Duration::days(1)), ("c", t0)] {
-            repo.commit_cache_entry(&sha.repeat(64), 1, sha, at)
+            repo.commit_cache_entry(&sha.repeat(64), 1, sha, &origin("a"), at)
                 .await
                 .unwrap();
         }

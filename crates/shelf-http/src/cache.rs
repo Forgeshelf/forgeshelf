@@ -14,6 +14,12 @@
 //! Until verified, a download's bytes are only its origin's: another
 //! origin's request for the same digest downloads its own file, into its
 //! own blob, and the first verified one enters the cache.
+//!
+//! Once cached, a file is still only served through the origins that
+//! downloaded and verified it themselves: a digest is a claim anyone can
+//! make, not a proof of access to the file. Another origin's first request
+//! downloads the file from its own upstream; once verified, the stored blob
+//! is shared and that origin is recorded as a proof.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -806,14 +812,16 @@ impl PackageCache {
         Ok(self.store.delete(key).await?)
     }
 
-    /// When `asset` entered the cache, if it is there (no side effect).
+    /// When `asset` entered the cache, if it is there for `origin` (no
+    /// side effect).
     pub async fn cached_at(
         &self,
+        origin: &SourceOrigin,
         asset: &Asset,
     ) -> Result<Option<chrono::DateTime<Utc>>, CacheError> {
         Ok(self
             .index
-            .find_cache_entry(&asset.sha256)
+            .find_proven_cache_entry(&asset.sha256, &origin.into())
             .await?
             .map(|e| e.created_at))
     }
@@ -855,7 +863,7 @@ impl PackageCache {
                 cached_at: None,
             });
         }
-        if let Some(served) = self.cached(asset, range.clone()).await? {
+        if let Some(served) = self.cached(origin, asset, range.clone()).await? {
             self.counters.hits.fetch_add(1, Relaxed);
             return Ok(served);
         }
@@ -892,12 +900,18 @@ impl PackageCache {
         })
     }
 
+    /// The cached file of `asset`, if `origin` verified it.
     async fn cached(
         &self,
+        origin: &SourceOrigin,
         asset: &Asset,
         range: std::ops::Range<u64>,
     ) -> Result<Option<Served>, CacheError> {
-        let Some(entry) = self.index.find_cache_entry(&asset.sha256).await? else {
+        let Some(entry) = self
+            .index
+            .find_proven_cache_entry(&asset.sha256, &origin.into())
+            .await?
+        else {
             return Ok(None);
         };
         // The blob may have been removed behind our back: forget the entry.
@@ -1509,14 +1523,21 @@ impl Fill {
                 let kept = stored
                     && match self
                         .index
-                        .commit_cache_entry(&self.sha256, self.size, &self.key, Utc::now())
+                        .commit_cache_entry(
+                            &self.sha256,
+                            self.size,
+                            &self.key,
+                            &(&self.inflight_key.1).into(),
+                            Utc::now(),
+                        )
                         .await
                     {
                         Ok(entry) if entry.storage_key == self.key => {
                             log::info!("cached {} ({} bytes)", self.sha256, self.size);
                             true
                         }
-                        // Another download of these bytes was cached first.
+                        // The same bytes were cached first: this origin now
+                        // shares them.
                         Ok(_) => false,
                         Err(e) => {
                             log::error!("indexing cached {} failed: {e}", self.sha256);

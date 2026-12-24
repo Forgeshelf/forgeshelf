@@ -5,6 +5,7 @@ pub mod api_token_scope;
 pub mod asset;
 pub mod blob;
 pub mod cache_entry;
+pub mod cache_proof;
 pub mod environment;
 pub mod environment_version;
 pub mod event;
