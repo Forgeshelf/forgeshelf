@@ -467,7 +467,9 @@ async fn a_cached_file_is_served_only_through_the_origins_that_verified_it() {
         download_url: OTHER.into(),
         ..asset.clone()
     };
-    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+    // A watched source listing the same digest.
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let other = shelf_forge::SourceOrigin::from(&claiming);
     let body = |served: shelf_http::cache::Served| async move {
         let items: Vec<_> = served.body.collect().await;
         let ok = items.iter().all(Result::is_ok);
@@ -1591,6 +1593,115 @@ async fn a_shelf_prefers_the_source_that_verified_the_cached_file() {
     assert_eq!(resp.headers().get("X-Cache").unwrap(), "HIT");
     assert_eq!(test::read_body(resp).await.to_vec(), package());
     assert_eq!(forge.downloads(), 1);
+}
+
+/// A shelf holding only a source listing the digest of a private source's
+/// cached file: the request misses, reveals nothing of the cached file,
+/// and gets its bytes from that source's own upstream.
+#[actix_web::test]
+async fn a_shelf_never_gets_another_source_s_cached_file() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let private = add_source(&repo, "o", "r", URL, &digest, true).await;
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    shelf_of(&repo, "private", vec![private.id]).await;
+    shelf_of(&repo, "claiming", vec![claiming.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("private", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+    // Only the other source's upstream gives the file from now on.
+    forge.files.lock().unwrap().remove(URL);
+    forge.serve(OTHER, package());
+
+    let head = test::call_service(
+        &app,
+        test::TestRequest::default()
+            .method(Method::HEAD)
+            .uri(&shelf_pool("claiming", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(head.status(), 200);
+    assert!(head.headers().get("Last-Modified").is_none());
+    assert_ne!(
+        head.headers().get("X-Cache").map(|v| v.to_str().unwrap()),
+        Some("HIT")
+    );
+    assert_eq!(forge.downloads(), 1, "HEAD downloads nothing");
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("claiming", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("X-Cache").unwrap(), "MISS");
+    assert!(resp.headers().get("Last-Modified").is_none());
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 2, "from its own upstream");
+}
+
+/// The statistics name a cached package after a source that verified it,
+/// never after a source only listing its digest.
+#[actix_web::test]
+async fn statistics_never_name_a_source_only_listing_the_digest() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let admin =
+        common::token(&common::create_user(&repo, "admin", shelf_core::model::Role::Admin).await);
+    let verified = add_source(&repo, "o", "r", URL, &digest, true).await;
+    shelf_of(&repo, "verified", vec![verified.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("verified", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+    // Listed after it: its asset is the newest of that digest.
+    add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let stats = || async {
+        let stats: serde_json::Value = test::read_body_json(
+            test::call_service(
+                &app,
+                test::TestRequest::get()
+                    .uri("/api/v1/cache")
+                    .insert_header(("Authorization", format!("Bearer {admin}")))
+                    .to_request(),
+            )
+            .await,
+        )
+        .await;
+        stats["packages"][0].clone()
+    };
+
+    let pkg = stats().await;
+    assert_eq!(pkg["source"]["owner"], "o");
+    assert_eq!(pkg["source"]["repo"], "r");
+    // The only source verifying it gone: the other one is still not named.
+    repo.delete_source(verified.id).await.unwrap();
+    let pkg = stats().await;
+    assert_eq!(pkg["sha256"], digest.as_str());
+    assert!(pkg["source"].is_null(), "{pkg}");
+    assert!(pkg["name"].is_null(), "{pkg}");
 }
 
 fn spool_root() -> std::path::PathBuf {
