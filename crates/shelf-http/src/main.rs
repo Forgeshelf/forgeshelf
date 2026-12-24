@@ -109,13 +109,26 @@ async fn main() -> std::io::Result<()> {
         signing.signer.fingerprint()
     );
 
+    let guard = |base_url: &str| {
+        let guard = shelf_forge::Guard::for_forge(base_url);
+        match &config.forge_proxy {
+            Some(proxy) => guard
+                .through(proxy)
+                .map_err(|e| fatal(format!("FORGESHELF_FORGE_PROXY: {e}"))),
+            None => Ok(guard),
+        }
+    };
     let github = repo.find_forge(ForgeKind::Github).await.map_err(fatal)?;
     let mut entries = vec![shelf_forge::ForgeEntry {
         id: github.id,
         name: github.name.clone(),
         client: Arc::new(
-            shelf_forge::GitHub::new(&github.base_url, config.github_token.clone())
-                .map_err(fatal)?,
+            shelf_forge::GitHub::with_guard(
+                &github.base_url,
+                config.github_token.clone(),
+                guard(&github.base_url)?,
+            )
+            .map_err(fatal)?,
         ),
     }];
     for forge in &config.forges {
@@ -138,12 +151,22 @@ async fn main() -> std::io::Result<()> {
             Err(e) => return Err(fatal(e)),
         };
         let client: Arc<dyn shelf_forge::Forge> = match forge.kind {
-            ForgeKind::Forgejo => {
-                Arc::new(shelf_forge::Forgejo::new(&forge.url, forge.token.clone()).map_err(fatal)?)
-            }
-            ForgeKind::Gitlab => {
-                Arc::new(shelf_forge::GitLab::new(&forge.url, forge.token.clone()).map_err(fatal)?)
-            }
+            ForgeKind::Forgejo => Arc::new(
+                shelf_forge::Forgejo::with_guard(
+                    &forge.url,
+                    forge.token.clone(),
+                    guard(&forge.url)?,
+                )
+                .map_err(fatal)?,
+            ),
+            ForgeKind::Gitlab => Arc::new(
+                shelf_forge::GitLab::with_guard(
+                    &forge.url,
+                    forge.token.clone(),
+                    guard(&forge.url)?,
+                )
+                .map_err(fatal)?,
+            ),
             ForgeKind::Github => {
                 return Err(fatal("GitHub is configured with FORGESHELF_GITHUB_TOKEN"));
             }

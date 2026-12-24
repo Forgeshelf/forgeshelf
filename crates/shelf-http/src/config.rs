@@ -78,6 +78,7 @@ impl std::fmt::Debug for Config {
             .field("jwt_ttl_hours", &self.jwt_ttl_hours)
             .field("initial_admin", &self.initial_admin)
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
+            .field("forge_proxy", &self.forge_proxy.as_deref().map(redact_url))
             .field("forges", &self.forges)
             .field("polling", &self.polling)
             .field("allowed_origins", &self.allowed_origins)
@@ -304,6 +305,9 @@ pub struct Config {
     /// `FORGESHELF_FORGES` and `FORGESHELF_FORGE_<NAME>_*`: forges besides
     /// GitHub (Codeberg and GitLab by default).
     pub forges: Vec<ForgeConfig>,
+    /// `FORGESHELF_FORGE_PROXY`: the `socks5://` proxy forge requests and
+    /// downloads go through.
+    pub forge_proxy: Option<String>,
     /// `FORGESHELF_POLLING`: background polling of the sources, on unless
     /// set to a false value (`0`, `false`, `no`, `off`).
     pub polling: bool,
@@ -475,6 +479,20 @@ impl Config {
         let github_token = lookup("FORGESHELF_GITHUB_TOKEN")
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty());
+        let forge_proxy = match lookup("FORGESHELF_FORGE_PROXY").map(|v| v.trim().to_owned()) {
+            Some(url) if url.is_empty() => None,
+            Some(url) => match shelf_forge::Guard::strict().through(&url) {
+                Ok(_) => Some(url),
+                Err(e) if url.contains("://") => {
+                    return Err(format!(
+                        "FORGESHELF_FORGE_PROXY: {e}, got {:?}",
+                        redact_url(&url)
+                    ));
+                }
+                Err(e) => return Err(format!("FORGESHELF_FORGE_PROXY: {e}")),
+            },
+            None => None,
+        };
         let polling = lookup("FORGESHELF_POLLING").is_none_or(|raw| {
             !matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
@@ -680,6 +698,7 @@ impl Config {
             initial_admin,
             github_token,
             forges,
+            forge_proxy,
             polling,
             allowed_origins,
             signing_key_file,
@@ -1323,6 +1342,43 @@ mod tests {
         );
         assert!(!format!("{c:?}").contains("p4ss"));
         assert!(config(&[DB, JWT, ("FORGESHELF_SMTP_URL", "smtp://x")]).is_err());
+    }
+
+    #[test]
+    fn the_forge_proxy_is_socks5_only_and_hides_its_password() {
+        assert_eq!(config(&[DB, JWT]).unwrap().forge_proxy, None);
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_FORGE_PROXY", " ")])
+                .unwrap()
+                .forge_proxy,
+            None
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_FORGE_PROXY", "socks5://bot:pr0xy@socks:1080"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.forge_proxy.as_deref(),
+            Some("socks5://bot:pr0xy@socks:1080")
+        );
+        assert!(!format!("{c:?}").contains("pr0xy"));
+        for refused in [
+            "http://bot:pr0xy@squid:3128",
+            "https://bot:pr0xy@squid:3128",
+            "socks5h://bot:pr0xy@socks:1080",
+            "socks4://bot:pr0xy@socks:1080",
+            "bot:pr0xy@socks:1080",
+            "socks5://bot:pr0xy@",
+            "not a url",
+        ] {
+            let err = config(&[DB, JWT, ("FORGESHELF_FORGE_PROXY", refused)]).unwrap_err();
+            assert!(err.starts_with("FORGESHELF_FORGE_PROXY: "), "{err}");
+            assert!(!err.contains("pr0xy"), "{err}");
+        }
+        let err = config(&[DB, JWT, ("FORGESHELF_FORGE_PROXY", "http://squid:3128")]).unwrap_err();
+        assert!(err.contains("only socks5://"), "{err}");
     }
 
     #[test]

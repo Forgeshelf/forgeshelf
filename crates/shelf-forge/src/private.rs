@@ -9,6 +9,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, LOCATION, USER_AGENT};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 
+use crate::guard::Guard;
 use crate::types::ForgeError;
 
 pub(crate) struct PrivateAssets {
@@ -30,11 +31,12 @@ struct Asset {
 }
 
 impl PrivateAssets {
-    pub(crate) fn new(base_url: &str, token: &str) -> Result<Self, ForgeError> {
-        let client = Client::builder()
-            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+    /// `guard`: the forge's, so the API host resolves as it does for the
+    /// other clients, through the same proxy.
+    pub(crate) fn new(guard: &Guard, base_url: &str, token: &str) -> Result<Self, ForgeError> {
+        let client = guard
+            .client()
             .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()

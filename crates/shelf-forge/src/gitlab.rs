@@ -477,8 +477,9 @@ impl GitLab {
         Self::with_guard(base_url, token, Guard::for_forge(base_url))
     }
 
-    /// Like `new`, with the hosts exempt from the internal-address check
-    /// given: tests whose servers all listen on the loopback.
+    /// Like `new`, with the guard given: a proxy (`Guard::through`), or
+    /// hosts exempt from the internal-address check for tests whose
+    /// servers all listen on the loopback.
     pub fn with_guard(
         base_url: &str,
         token: Option<String>,
