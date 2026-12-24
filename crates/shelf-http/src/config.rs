@@ -676,16 +676,16 @@ impl Config {
                 .unwrap_or_default(),
             proxy: match lookup("FORGESHELF_NOTIFY_PROXY").map(|v| v.trim().to_owned()) {
                 Some(url) if url.is_empty() => None,
-                Some(url) if shelf_forge::Guard::strict().proxied_by(&url).is_ok() => Some(url),
-                Some(url) if shown(&url) => {
-                    return Err(format!(
-                        "FORGESHELF_NOTIFY_PROXY must be a proxy address, got {:?}",
-                        redact_url(&url)
-                    ));
-                }
-                Some(_) => {
-                    return Err("FORGESHELF_NOTIFY_PROXY must be a proxy address".to_owned());
-                }
+                Some(url) => match shelf_forge::Guard::strict().proxied_by(&url) {
+                    Ok(_) => Some(url),
+                    Err(e) if shown(&url) => {
+                        return Err(format!(
+                            "FORGESHELF_NOTIFY_PROXY: {e}, got {:?}",
+                            redact_url(&url)
+                        ));
+                    }
+                    Err(e) => return Err(format!("FORGESHELF_NOTIFY_PROXY: {e}")),
+                },
                 None => None,
             },
         };
@@ -1467,9 +1467,28 @@ mod tests {
             "http://bot:pr0xy@",
         ] {
             let err = config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", refused)]).unwrap_err();
-            assert!(err.starts_with("FORGESHELF_NOTIFY_PROXY"), "{err}");
+            assert!(err.starts_with("FORGESHELF_NOTIFY_PROXY: "), "{err}");
             assert!(!err.contains("pr0xy"), "{err}");
         }
+        let err =
+            config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", "squid.example:3128")]).unwrap_err();
+        assert!(err.contains("expected scheme://host:port"), "{err}");
+        let err = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_NOTIFY_PROXY", "http://3232235777:3128"),
+        ]);
+        assert!(
+            err.is_ok(),
+            "http:// rewrites numeric addresses itself: {err:?}"
+        );
+        let err = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_NOTIFY_PROXY", "socks5h://3232235777:1080"),
+        ])
+        .unwrap_err();
+        assert!(err.contains("dotted"), "{err}");
     }
 
     #[test]
