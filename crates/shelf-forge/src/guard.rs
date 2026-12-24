@@ -148,14 +148,19 @@ impl Guard {
 
     /// Why `url` is refused: it names an internal address itself (such
     /// hosts skip the resolver), a host exempt at resolution on an origin
-    /// that is not, or the proxy's host, which the resolver lets through.
+    /// that is not, or the proxy, by name (which the resolver lets
+    /// through) or by address.
     fn refusal(&self, url: &Url) -> Option<&'static str> {
         let host = url.host_str()?;
         if self.is_exempt(url) {
             return None;
         }
         match normalize(host).parse::<IpAddr>() {
-            Ok(ip) => is_internal(ip).then_some("an internal address"),
+            Ok(ip) if is_internal(ip) => Some("an internal address"),
+            Ok(_) => self
+                .resolvable
+                .contains(&normalize(host))
+                .then_some("the proxy's host"),
             Err(_) if self.resolves_internal(host) => Some("the forge's host off its own address"),
             Err(_) => self
                 .resolvable
@@ -566,6 +571,14 @@ mod tests {
         let proxied = Guard::strict().resolving("localhost").resolving("10.0.0.1");
         assert!(proxied.check("http://10.0.0.1:3128/").is_err());
         assert!(proxied.check("http://localhost:3128/").is_err());
+        let public = Guard::strict()
+            .resolving("1.1.1.1")
+            .resolving("[2606:4700:0::1111]");
+        for url in ["http://1.1.1.1:1080/", "https://[2606:4700::1111]/x"] {
+            let err = public.check(url).unwrap_err();
+            assert!(err.to_string().contains("the proxy's host"), "{url}: {err}");
+        }
+        assert!(public.check("http://1.0.0.1/").is_ok());
         assert!(
             proxied
                 .check_resolved("http://10.0.0.1:3128/")
