@@ -61,6 +61,17 @@ fn proxy_url(proxy: &str, expected: &str) -> Result<Url, String> {
         .ok_or_else(|| format!("expected {expected}"))
 }
 
+/// Whether `host` only reads as an IPv4 address in another form than
+/// four decimal numbers (`16843009`, `0x01010101`), which name resolution
+/// may accept although it is not an IP literal here.
+fn numeric_ipv4(host: &str) -> bool {
+    host.parse::<IpAddr>().is_err()
+        && Url::parse(&format!("http://{host}/"))
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.parse::<Ipv4Addr>().is_ok()))
+            .unwrap_or(false)
+}
+
 /// `scheme://` when `proxy` starts with it, safe to repeat.
 fn named_scheme(proxy: &str, url: &Url) -> Option<String> {
     let scheme = format!("{}://", url.scheme());
@@ -149,6 +160,9 @@ impl Guard {
             .filter(|h| !h.is_empty())
             .ok_or_else(|| "no proxy host".to_owned())?
             .to_owned();
+        if numeric_ipv4(&host) {
+            return Err("write the proxy's IPv4 address in dotted form (1.2.3.4)".to_owned());
+        }
         let proxy = reqwest::Proxy::all(url).map_err(|_| "not a proxy address".to_owned())?;
         Ok(Self {
             proxy: Some(Proxy(proxy)),
@@ -631,6 +645,21 @@ mod tests {
         for proxy in ["http://squid:3128", "socks5h://socks:1080"] {
             assert!(Guard::strict().through(proxy).is_err(), "{proxy}");
         }
+        for numeric in [
+            "socks5://16843009:1080",
+            "socks5://0x01010101:1080",
+            "socks5h://1.1.257:1080",
+            "socks5://017700000001:1080",
+        ] {
+            let err = Guard::strict().proxied_by(numeric).unwrap_err();
+            assert!(err.contains("dotted"), "{numeric}: {err}");
+        }
+        assert!(Guard::strict().through("socks5://1.1.1.1:1080").is_ok());
+        assert!(
+            Guard::strict()
+                .through("socks5://[2606:4700::1111]:1080")
+                .is_ok()
+        );
         for refused in [
             "ftp://bot:pr0xy@squid",
             "bot:pr0xy@squid:3128",
