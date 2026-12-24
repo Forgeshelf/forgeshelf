@@ -465,6 +465,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_proxy_s_host_is_resolved_but_never_a_destination() {
+        let _slots = SLOTS.lock().await;
+        let proxied = Guard::strict().resolving("localhost").resolving("10.0.0.1");
+        assert!(proxied.check("http://10.0.0.1:3128/").is_err());
+        assert!(
+            proxied
+                .check_resolved("http://10.0.0.1:3128/")
+                .await
+                .is_err()
+        );
+        assert!(
+            proxied
+                .check_resolved("http://localhost:3128/")
+                .await
+                .is_err()
+        );
+        assert!(
+            proxied
+                .check_resolved_waiting("http://LOCALHOST./")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn deliveries_wait_for_a_lookup_slot_then_give_up() {
         let _slots = SLOTS.lock().await;
         let strict = Guard::strict();
