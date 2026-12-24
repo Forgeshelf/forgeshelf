@@ -24,7 +24,9 @@ use shelf_core::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpd
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{asset, event, forge, grant, read_token, recipe, release, shelf, source, user};
+use crate::entity::{
+    asset, cache_proof, event, forge, grant, read_token, recipe, release, shelf, source, user,
+};
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
 #[derive(Clone)]
@@ -541,6 +543,11 @@ impl SourceRepository for SeaOrmRepository {
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
         let private = existing.private;
+        let before = (
+            existing.forge_id,
+            existing.owner.clone(),
+            existing.repo.clone(),
+        );
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
         // Changed with `set_source_private` only: a concurrent switch stays.
@@ -548,10 +555,19 @@ impl SourceRepository for SeaOrmRepository {
         // New rules may need releases the last list did not include (more
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);
-        source_from_row(row.update(&self.conn).await.map_err(map_db_err)?)
+        let updated = row.update(&self.conn).await.map_err(map_db_err)?;
+        if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
+            forget_proofs(&self.conn, before.0, Some((&before.1, &before.2))).await?;
+        }
+        source_from_row(updated)
     }
 
     async fn delete_source(&self, id: Uuid) -> Result<()> {
+        let existing = source::Entity::find_by_id(id)
+            .one(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
         let result = source::Entity::delete_by_id(id)
             .exec(&self.conn)
             .await
@@ -559,7 +575,12 @@ impl SourceRepository for SeaOrmRepository {
         if result.rows_affected == 0 {
             return Err(PersistenceError::NotFound);
         }
-        Ok(())
+        forget_proofs(
+            &self.conn,
+            existing.forge_id,
+            Some((&existing.owner, &existing.repo)),
+        )
+        .await
     }
 
     async fn record_poll(
@@ -622,11 +643,15 @@ impl ForgeRepository for SeaOrmRepository {
         let row = match existing {
             Some(row) if row.kind == kind.as_str() && row.base_url == base_url => row,
             Some(row) => {
+                let id = row.id;
                 let mut active: forge::ActiveModel = row.into();
                 active.kind = Set(kind.as_str().to_owned());
                 active.base_url = Set(base_url.to_owned());
                 active.updated_at = Set(now);
-                active.update(&self.conn).await.map_err(map_db_err)?
+                let row = active.update(&self.conn).await.map_err(map_db_err)?;
+                // Another upstream: what its repositories proved no longer holds.
+                forget_proofs(&self.conn, id, None).await?;
+                row
             }
             None => forge::ActiveModel {
                 id: Set(Uuid::now_v7()),
@@ -642,6 +667,23 @@ impl ForgeRepository for SeaOrmRepository {
         };
         forge_from_row(row)
     }
+}
+
+/// Forgets the cache proofs of a forge's repositories, or of one of them.
+async fn forget_proofs(
+    conn: &DatabaseConnection,
+    forge_id: Uuid,
+    repo: Option<(&str, &str)>,
+) -> Result<()> {
+    let mut delete =
+        cache_proof::Entity::delete_many().filter(cache_proof::Column::ForgeId.eq(forge_id));
+    if let Some((owner, name)) = repo {
+        delete = delete
+            .filter(cache_proof::Column::Owner.eq(owner))
+            .filter(cache_proof::Column::Repo.eq(name));
+    }
+    delete.exec(conn).await.map_err(map_db_err)?;
+    Ok(())
 }
 
 fn forge_from_row(row: forge::Model) -> Result<ForgeInfo> {

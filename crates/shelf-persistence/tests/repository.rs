@@ -1557,10 +1557,81 @@ mod cache_entries {
                 .unwrap()
         );
 
-        // Its source deleted, the last proof goes.
+        // Its source deleted, the last proof goes at once.
         repo.delete_source(source.id).await.unwrap();
-        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 1);
+        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 0);
         assert_eq!(repo.list_unproven_cache_entries().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn proofs_go_when_their_forge_or_source_points_elsewhere() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let lab = repo
+            .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap();
+        let input = |name: &str| SourceInput {
+            owner: "o".into(),
+            repo: name.into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let mut ids = Vec::new();
+        for (forge, name) in [
+            (github.id, "renamed"),
+            (github.id, "deleted"),
+            (github.id, "kept"),
+            (lab.id, "lab"),
+        ] {
+            ids.push(repo.create_source(forge, input(name)).await.unwrap().id);
+            let origin = CacheOrigin {
+                forge_id: forge,
+                owner: "o".into(),
+                repo: name.into(),
+            };
+            repo.commit_cache_entry(&"e".repeat(64), 1, "packages/ee/e", &origin, Utc::now())
+                .await
+                .unwrap();
+        }
+        let left = || {
+            let repo = repo.clone();
+            async move {
+                let mut names: Vec<String> = repo
+                    .list_cache_proofs(&["e".repeat(64)])
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(_, o)| o.repo)
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        // Nothing changed: kept.
+        repo.upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap();
+        repo.update_source(ids[2], input("kept")).await.unwrap();
+        assert_eq!(left().await, ["deleted", "kept", "lab", "renamed"]);
+
+        repo.upsert_forge(ForgeKind::Forgejo, "codeberg", "https://elsewhere.example")
+            .await
+            .unwrap();
+        assert_eq!(left().await, ["deleted", "kept", "renamed"]);
+        repo.update_source(ids[0], input("moved")).await.unwrap();
+        assert_eq!(left().await, ["deleted", "kept"]);
+        repo.delete_source(ids[1]).await.unwrap();
+        assert_eq!(left().await, ["kept"]);
     }
 
     #[tokio::test]
