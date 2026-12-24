@@ -163,27 +163,28 @@ impl Guard {
             || Origin::of(url).is_some_and(|o| self.origins.contains(&o))
     }
 
-    /// Why `url` is refused: it names an internal address itself (such
-    /// hosts skip the resolver), a host exempt at resolution on an origin
-    /// that is not, or the proxy, by name (which the resolver lets
-    /// through) or by address.
+    /// Why `url` is refused: it names the proxy, by name (which the
+    /// resolver lets through) or by address, even when exempt; or an
+    /// internal address itself (such hosts skip the resolver), or a host
+    /// exempt at resolution on an origin that is not.
     fn refusal(&self, url: &Url) -> Option<&'static str> {
-        let host = url.host_str()?;
+        let host = normalize(url.host_str()?);
+        let ip = host.parse::<IpAddr>().ok();
+        let proxy = match ip {
+            Some(ip) => self.proxy_ips().into_iter().any(|p| same_host(p, ip)),
+            None => self.resolvable.contains(&host),
+        };
+        if proxy {
+            return Some("the proxy's host");
+        }
         if self.is_exempt(url) {
             return None;
         }
-        match normalize(host).parse::<IpAddr>() {
-            Ok(ip) if is_internal(ip) => Some("an internal address"),
-            Ok(ip) => self
-                .proxy_ips()
-                .into_iter()
-                .any(|p| same_host(p, ip))
-                .then_some("the proxy's host"),
-            Err(_) if self.resolves_internal(host) => Some("the forge's host off its own address"),
-            Err(_) => self
-                .resolvable
-                .contains(&normalize(host))
-                .then_some("the proxy's host"),
+        match ip {
+            Some(ip) => is_internal(ip).then_some("an internal address"),
+            None => self
+                .resolves_internal(&host)
+                .then_some("the forge's host off its own address"),
         }
     }
 
@@ -719,6 +720,15 @@ mod tests {
             assert!(err.to_string().contains("the proxy's host"), "{url}: {err}");
         }
         assert!(public.check("http://1.0.0.1/").is_ok());
+        let allowed = Guard::strict()
+            .exempting("squid.lan")
+            .resolving("squid.lan")
+            .exempting("10.0.0.5")
+            .resolving("10.0.0.5");
+        for url in ["http://squid.lan:3128/", "http://10.0.0.5/x"] {
+            let err = allowed.check(url).unwrap_err();
+            assert!(err.to_string().contains("the proxy's host"), "{url}: {err}");
+        }
         assert!(
             proxied
                 .check_resolved("http://10.0.0.1:3128/")
