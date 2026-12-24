@@ -936,6 +936,82 @@ async fn a_store_refusing_writes_still_serves_the_file() {
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
 }
 
+/// A source whose verified copy the store refuses: it shares the copy
+/// already cached instead of downloading the file at every request.
+#[actix_web::test]
+async fn a_verified_copy_the_store_refuses_still_proves_the_cached_one() {
+    use std::os::unix::fs::PermissionsExt;
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    if !modes_enforced() {
+        return;
+    }
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    let (store, root) = fs_store();
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    wait_for_entry(&repo, &digest).await;
+
+    let dirs: Vec<_> = walkdirs(&root);
+    for dir in &dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let body: Vec<_> = cache
+        .serve(&other, &theirs)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    let mut proven = false;
+    for _ in 0..100 {
+        if cache.cached_at(&other, &theirs).await.unwrap().is_some() {
+            proven = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let again = cache.serve(&other, &theirs).await.map(|s| s.hit);
+    for dir in &dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(body.iter().all(Result::is_ok), "verified");
+    assert!(proven);
+    assert!(again.unwrap(), "served from the cache");
+    assert_eq!(forge.downloads(), 2);
+}
+
+/// `root` and every directory below it.
+fn walkdirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![root.to_owned()];
+    let mut i = 0;
+    while i < dirs.len() {
+        for entry in std::fs::read_dir(&dirs[i]).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+        i += 1;
+    }
+    dirs
+}
+
 /// An S3 endpoint accepting connections and never answering.
 async fn silent_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

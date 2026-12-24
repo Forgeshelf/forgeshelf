@@ -383,6 +383,14 @@ pub trait CacheRepository: Send + Sync {
         origin: &CacheOrigin,
         at: DateTime<Utc>,
     ) -> Result<CacheEntry>;
+    /// Records that `origin` verified the file of the entry of `sha256`,
+    /// if there is one; whether there was.
+    async fn add_cache_proof(
+        &self,
+        sha256: &str,
+        origin: &CacheOrigin,
+        at: DateTime<Utc>,
+    ) -> Result<bool>;
     /// A request served from the cache.
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
     /// Forgets the entry of `sha256` if it still points at `storage_key`

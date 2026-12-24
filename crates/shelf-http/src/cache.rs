@@ -1564,11 +1564,17 @@ impl Fill {
                             false
                         }
                     };
+                if !stored {
+                    self.prove_cached().await;
+                }
                 cached = kept;
                 // Verified: clients may trust what they got.
                 (Ok(()), (!kept).then_some(None))
             }
-            (Ok(()), None) => (Ok(()), None),
+            (Ok(()), None) => {
+                self.prove_cached().await;
+                (Ok(()), None)
+            }
             (Err(reason), writer) => {
                 log::warn!("not caching {}: {reason}", self.sha256);
                 // A writer already discarded mid-file is not discarded again.
@@ -1592,6 +1598,19 @@ impl Fill {
         drop(inflight);
         if let Some(writer) = discard {
             self.discard_later(writer);
+        }
+    }
+
+    /// Verified but not stored: this origin may still share the copy already
+    /// cached, if any.
+    async fn prove_cached(&self) {
+        let origin = (&self.inflight_key.1).into();
+        if let Err(e) = self
+            .index
+            .add_cache_proof(&self.sha256, &origin, Utc::now())
+            .await
+        {
+            log::warn!("recording the proof of {} failed: {e}", self.sha256);
         }
     }
 
