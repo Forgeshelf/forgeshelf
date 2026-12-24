@@ -304,17 +304,27 @@ impl Resolve for Resolver {
         let exempt = self.guard.resolves_internal(&host)
             || (host.parse::<IpAddr>().is_err()
                 && self.guard.resolvable.contains(&normalize(&host)));
+        let proxied = self.guard.proxy.is_some();
         Box::pin(async move {
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+            let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
                 .filter(|a| exempt || !is_internal(a.ip()))
                 .collect();
             if addrs.is_empty() {
                 return Err(format!("{host} resolves to internal addresses only").into());
             }
+            if proxied {
+                prefer_ipv4(&mut addrs);
+            }
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }
+}
+
+/// A SOCKS proxy is handed the first address only, with no fallback: IPv4
+/// first, as the network may reach out over IPv4 alone.
+fn prefer_ipv4(addrs: &mut [SocketAddr]) {
+    addrs.sort_by_key(SocketAddr::is_ipv6);
 }
 
 /// Loopback, private, link-local, shared, unspecified, multicast and other
@@ -436,6 +446,30 @@ mod tests {
         ] {
             assert!(!is_internal(public.parse().unwrap()), "{public}");
         }
+    }
+
+    #[test]
+    fn a_socks_proxy_gets_ipv4_addresses_first() {
+        let mut addrs: Vec<SocketAddr> = [
+            "[2606:4700::1]:0",
+            "1.1.1.1:0",
+            "[2001:4860::8888]:0",
+            "8.8.8.8:0",
+        ]
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+        prefer_ipv4(&mut addrs);
+        let order: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            order,
+            [
+                "1.1.1.1:0",
+                "8.8.8.8:0",
+                "[2606:4700::1]:0",
+                "[2001:4860::8888]:0"
+            ]
+        );
     }
 
     #[test]

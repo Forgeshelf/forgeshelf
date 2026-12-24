@@ -157,6 +157,12 @@ async fn allowed_destinations_go_through_the_proxy_as_addresses() {
         matches!(targets[0], Target::Addr(a) if a.ip().is_loopback() && a.port() == port),
         "resolved by the guard, not by the proxy: {targets:?}"
     );
+    // localhost resolves to ::1 as well: IPv4 goes first, as reqwest hands
+    // the proxy the first address only.
+    assert!(
+        matches!(targets[0], Target::Addr(a) if a.is_ipv4()),
+        "{targets:?}"
+    );
     assert!(server.received_requests().await.unwrap().len() == 1);
 }
 
