@@ -19,8 +19,10 @@ enum Target {
     Name(String, u16),
 }
 
-/// A SOCKS5 proxy without authentication, connecting loopback targets to
-/// 127.0.0.1 (where the mock servers listen) and recording every request.
+/// A SOCKS5 proxy without authentication, recording every request. It
+/// connects IPv4 loopback targets as given and IPv6 ones to 127.0.0.1.
+/// It listens on 127.0.0.2, away from the mock servers, unless reached by
+/// name (`localhost`, on 127.0.0.1).
 struct Socks {
     addr: SocketAddr,
     connections: Arc<Mutex<usize>>,
@@ -29,7 +31,11 @@ struct Socks {
 
 impl Socks {
     async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::on("127.0.0.2").await
+    }
+
+    async fn on(ip: &str) -> Self {
+        let listener = TcpListener::bind((ip, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let connections = Arc::new(Mutex::new(0));
         let targets = Arc::new(Mutex::new(Vec::new()));
@@ -108,6 +114,9 @@ async fn serve(mut client: TcpStream, seen: Arc<Mutex<Vec<Target>>>) -> std::io:
     };
     seen.lock().unwrap().push(target.clone());
     let upstream = match target {
+        Target::Addr(addr) if addr.is_ipv4() && addr.ip().is_loopback() => {
+            TcpStream::connect(addr).await.ok()
+        }
         Target::Addr(addr) if addr.ip().is_loopback() => {
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.ok()
         }
@@ -123,7 +132,12 @@ async fn serve(mut client: TcpStream, seen: Arc<Mutex<Vec<Target>>>) -> std::io:
 }
 
 async fn upstream() -> MockServer {
-    let server = MockServer::start().await;
+    upstream_on("127.0.0.1").await
+}
+
+async fn upstream_on(ip: &str) -> MockServer {
+    let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
+    let server = MockServer::builder().listener(listener).start().await;
     Mock::given(path("/file"))
         .respond_with(ResponseTemplate::new(200).set_body_string("file"))
         .mount(&server)
@@ -294,8 +308,8 @@ async fn redirects_to_internal_names_are_refused() {
 
 #[tokio::test]
 async fn the_proxy_s_host_is_never_a_destination() {
-    let socks = Socks::start().await;
-    let server = upstream().await;
+    let socks = Socks::on("127.0.0.1").await;
+    let server = upstream_on("127.0.0.3").await;
     let port = socks.addr.port();
     let by_name = format!("socks5://localhost:{port}");
     let guard = Guard::for_forge(&server.uri()).through(&by_name).unwrap();
@@ -345,7 +359,7 @@ async fn the_proxy_s_host_is_never_a_destination() {
 /// first, refuses it. A request skipping it reaches the proxy.
 #[tokio::test]
 async fn only_the_check_keeps_the_proxy_s_name_from_being_a_destination() {
-    let socks = Socks::start().await;
+    let socks = Socks::on("127.0.0.1").await;
     let server = upstream().await;
     let port = server.address().port();
     let guard = Guard::strict()
@@ -362,4 +376,44 @@ async fn only_the_check_keeps_the_proxy_s_name_from_being_a_destination() {
             port
         ))]
     );
+}
+
+#[tokio::test]
+async fn the_proxy_s_addresses_are_never_destinations() {
+    let by_address = Socks::start().await;
+    let client = Guard::strict()
+        .exempting("127.0.0.2")
+        .through(&by_address.url())
+        .unwrap()
+        .client()
+        .build()
+        .unwrap();
+    for url in ["http://127.0.0.2:22/", "http://[::ffff:127.0.0.2]:22/"] {
+        let err = client.get(url).send().await.unwrap_err();
+        assert!(
+            format!("{err:?}").contains("the proxy's address"),
+            "{url}: {err:?}"
+        );
+    }
+    assert_eq!(by_address.connections(), 0);
+
+    let by_name = Socks::on("127.0.0.1").await;
+    let server = upstream().await;
+    let client = Guard::strict()
+        .exempting("127.0.0.1")
+        .through(&format!("socks5://localhost:{}", by_name.addr.port()))
+        .unwrap()
+        .client()
+        .build()
+        .unwrap();
+    let err = client
+        .get(format!("{}/file", server.uri()))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("the proxy's address"),
+        "{err:?}"
+    );
+    assert_eq!(by_name.connections(), 0);
 }
