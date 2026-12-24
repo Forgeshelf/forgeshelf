@@ -12,7 +12,7 @@ use shelf_core::model::{
     TaskStatus, Visibility,
 };
 use shelf_persistence::entity::{
-    api_token, api_token_scope, asset, cache_entry, forge, grant, package_meta, read_token,
+    api_token, api_token_scope, asset, cache_entry, forge, grant, package_meta, read_token, recipe,
     release, shelf, shelf_source, snapshot, source, task, user,
 };
 use shelf_persistence::{Migrator, connect, run_migrations};
@@ -338,6 +338,70 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
     assert!(new_source(conn, "neovim").await.insert(conn).await.is_err());
 }
 
+/// Upgrading to the scripts keeping markers in a directory of root's
+/// raises the revision of every recipe in use, once.
+async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
+    // Before m0021 and m0022.
+    Migrator::down(conn, Some(2)).await.unwrap();
+    let used = insert_source(conn, "used").await;
+    let removed = insert_source(conn, "removed").await;
+    for (source, deleted_at) in [(&used, None), (&removed, Some(Utc::now()))] {
+        // No `published_from` column yet: nothing read back.
+        recipe::Entity::insert(recipe::ActiveModel {
+            source_id: Set(source.id),
+            recipe: Set(json!({})),
+            revision: Set(3),
+            updated_at: Set(Utc::now()),
+            deleted_at: Set(deleted_at),
+            published_from: sea_orm::ActiveValue::NotSet,
+        })
+        .exec_without_returning(conn)
+        .await
+        .unwrap();
+    }
+    Migrator::up(conn, None).await.unwrap();
+    Migrator::up(conn, None).await.unwrap();
+    for (source, revision) in [(&used, 4), (&removed, 3)] {
+        let row = recipe::Entity::find_by_id(source.id)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.revision, revision);
+        // m0022: nothing built before the upgrade is published again.
+        assert_eq!(row.published_from, 4);
+    }
+}
+
+/// m0022 run again with its column already there sets the floors again.
+async fn the_publication_floor_migration_runs_again(conn: &DatabaseConnection) {
+    use sea_orm::ConnectionTrait;
+    let source = insert_source(conn, "again").await;
+    recipe::ActiveModel {
+        source_id: Set(source.id),
+        recipe: Set(json!({})),
+        revision: Set(5),
+        updated_at: Set(Utc::now()),
+        deleted_at: Set(None),
+        published_from: Set(0),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+    conn.execute_unprepared(
+        "DELETE FROM seaql_migrations WHERE version = 'm0022_recipe_publish_floor'",
+    )
+    .await
+    .unwrap();
+    Migrator::up(conn, None).await.unwrap();
+    let row = recipe::Entity::find_by_id(source.id)
+        .one(conn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.published_from, 5);
+}
+
 /// The migration can be rolled back and applied again.
 async fn migrations_are_reversible(conn: &DatabaseConnection) {
     // Every migration rolls back, then applies again.
@@ -374,6 +438,16 @@ async fn sqlite_sources_are_unique_per_forge() {
 }
 
 #[tokio::test]
+async fn sqlite_recipes_get_a_revision_for_new_scripts() {
+    recipes_get_a_revision_for_new_scripts(&sqlite().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_the_publication_floor_migration_runs_again() {
+    the_publication_floor_migration_runs_again(&sqlite().await).await;
+}
+
+#[tokio::test]
 async fn sqlite_migrations_are_reversible() {
     migrations_are_reversible(&sqlite().await).await;
 }
@@ -398,5 +472,7 @@ async fn postgres_scenarios() {
     fresh!(deleting_a_source_cascades);
     fresh!(grants_are_unique_per_subject_and_object);
     fresh!(sources_are_unique_per_forge);
+    fresh!(recipes_get_a_revision_for_new_scripts);
+    fresh!(the_publication_floor_migration_runs_again);
     fresh!(migrations_are_reversible);
 }

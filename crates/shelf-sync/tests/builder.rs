@@ -720,6 +720,320 @@ async fn a_format_the_source_drops_is_pruned() {
 }
 
 #[tokio::test]
+async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
+
+    // Stored before its name was reserved: a new revision, never built.
+    let mut reserved = recipe();
+    reserved.package_name = "forgeshelf.packages".into();
+    f.repo.set_recipe(f.source, reserved).await.unwrap();
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert!(summary.built.is_empty());
+    assert_eq!(summary.failed.len(), 1, "{:?}", summary.failed);
+    assert!(
+        summary.failed[0].contains("reserved"),
+        "{:?}",
+        summary.failed
+    );
+    assert!(
+        f.builder
+            .build_pending(now)
+            .await
+            .unwrap()
+            .failed
+            .is_empty()
+    );
+    // The screen says why, rather than leave it pending.
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert_eq!(states.len(), 1);
+    assert!(
+        matches!(
+            &states[0].status,
+            shelf_sync::BuildStatus::Skipped {
+                reason: shelf_sync::SkipReason::InvalidRecipe { error }
+            } if error.contains("reserved")
+        ),
+        "{states:?}"
+    );
+
+    // What it built before is withdrawn, not deleted.
+    let built = |releases: &[shelf_core::release::Release]| {
+        releases
+            .iter()
+            .flat_map(|r| &r.assets)
+            .filter(|a| a.is_built())
+            .count()
+    };
+    assert_eq!(built(&f.repo.list_releases(f.source).await.unwrap()), 0);
+    assert!(
+        f.builder
+            .prune(&HashSet::new())
+            .await
+            .unwrap()
+            .deleted
+            .is_empty()
+    );
+    assert_eq!(f.repo.list_built_assets().await.unwrap().len(), 1);
+}
+
+/// The built packages a source publishes now.
+async fn published(f: &Fixture) -> Vec<String> {
+    f.repo
+        .list_releases(f.source)
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|r| &r.assets)
+        .filter(|a| a.is_built())
+        .map(|a| a.forge_asset_id.clone())
+        .collect()
+}
+
+async fn published_revisions(f: &Fixture) -> Vec<u32> {
+    published(f)
+        .await
+        .iter()
+        .map(|id| shelf_core::recipe::parse_built_id(id).unwrap().revision)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_recipe_set_again_after_its_invalid_one_was_removed_publishes_rebuilds_only() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    f.builder.build_pending(now).await.unwrap();
+    let mut reserved = recipe();
+    reserved.package_name = "forgeshelf.packages".into();
+    f.repo.set_recipe(f.source, reserved).await.unwrap();
+    f.repo.delete_recipe(f.source).await.unwrap();
+    let again = f.repo.set_recipe(f.source, recipe()).await.unwrap();
+    assert_eq!(published(&f).await, Vec::<String>::new());
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(published_revisions(&f).await, [again.revision]);
+}
+
+#[tokio::test]
+async fn what_a_recipe_built_while_invalid_is_never_published_again() {
+    let f = fixture(5, |forge| {
+        vec![release(
+            "v1",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    let now = Utc::now();
+    f.builder.build_pending(now).await.unwrap();
+    let old = f.repo.list_built_assets().await.unwrap().remove(0);
+
+    // Stored before its name was reserved, and built under it then.
+    let mut reserved = recipe();
+    reserved.package_name = "forgeshelf.packages".into();
+    let invalid = f.repo.set_recipe(f.source, reserved).await.unwrap();
+    let id = shelf_core::recipe::parse_built_id(&old.asset.forge_asset_id).unwrap();
+    shelf_core::repository::RecipeRepository::record_built_asset(
+        &f.repo,
+        old.release_id,
+        shelf_core::release::AssetData {
+            forge_asset_id: shelf_core::recipe::built_asset_id(
+                invalid.revision,
+                PackageFormat::Deb,
+                id.architecture,
+                id.input,
+            ),
+            name: "forgeshelf.packages_1.0-2_amd64.deb".into(),
+            size: old.asset.size,
+            sha256: "f".repeat(64),
+            sha256_claimed: false,
+            download_url: format!(
+                "{}built/ff/{}",
+                shelf_core::recipe::BUILT_PREFIX,
+                "f".repeat(64)
+            ),
+            content_type: None,
+            format: PackageFormat::Deb,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(published(&f).await, Vec::<String>::new());
+
+    // Renamed, but its build fails: nothing built before comes back.
+    let mut renamed = recipe();
+    renamed.package_name = "tool2".into();
+    renamed.binary_path = Some("nothing-here".into());
+    f.repo.set_recipe(f.source, renamed).await.unwrap();
+    assert_eq!(published(&f).await, Vec::<String>::new());
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert!(summary.built.is_empty(), "{:?}", summary.built);
+    assert_eq!(summary.failed.len(), 1, "{:?}", summary.failed);
+    assert_eq!(published(&f).await, Vec::<String>::new());
+
+    // A rebuild that works is published.
+    let fixed = f.repo.set_recipe(f.source, recipe()).await.unwrap();
+    let summary = f.builder.build_pending(now).await.unwrap();
+    assert_eq!(summary.built.len(), 1, "{:?}", summary.failed);
+    let now_published = published(&f).await;
+    assert_eq!(now_published.len(), 1);
+    assert_eq!(
+        shelf_core::recipe::parse_built_id(&now_published[0])
+            .unwrap()
+            .revision,
+        fixed.revision
+    );
+
+    // Below the floor: pruned, unless a kept snapshot lists them.
+    let listed: HashSet<String> = [old.asset.sha256.clone()].into();
+    let pruned = f.builder.prune(&listed).await.unwrap();
+    assert_eq!(pruned.deleted, ["forgeshelf.packages_1.0-2_amd64.deb"]);
+    let left: Vec<String> = f
+        .repo
+        .list_built_assets()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.asset.forge_asset_id)
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&old.asset.forge_asset_id));
+    assert!(
+        f.store
+            .keys()
+            .contains(&old.asset.built_storage_key().unwrap().to_owned())
+    );
+
+    // A valid change keeps the floor: the fixed revision stays published
+    // until the next one is built.
+    let mut described = recipe();
+    described.description = Some("Changed".into());
+    let next = f.repo.set_recipe(f.source, described).await.unwrap();
+    assert_eq!(published_revisions(&f).await, [fixed.revision]);
+    f.builder.build_pending(now).await.unwrap();
+    assert_eq!(published_revisions(&f).await, [next.revision]);
+}
+
+#[tokio::test]
+async fn every_recipe_s_newest_release_is_built_first() {
+    let mut other = Vec::new();
+    let f = fixture(5, |forge| {
+        let mut releases = |prefix: &str| -> Vec<ReleaseData> {
+            (1..=5)
+                .map(|n| {
+                    let script = format!("#!/bin/sh\necho {prefix}{n}\n");
+                    release(
+                        &format!("v{n}.0"),
+                        i64::from(n),
+                        vec![raw(
+                            forge,
+                            &format!("tool_{prefix}{n}_linux_amd64.tar.gz"),
+                            tar_gz(&[("tool", script.as_bytes())]),
+                            None,
+                        )],
+                    )
+                })
+                .collect()
+        };
+        other = releases("b");
+        releases("a")
+    })
+    .await;
+    let github = f.repo.find_forge(ForgeKind::Github).await.unwrap();
+    let second = f
+        .repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "o".into(),
+                repo: "other".into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: Some("nothing-matches".into()),
+                    exclude_pattern: None,
+                    keep_releases: Some(5),
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    f.repo.set_recipe(second, recipe()).await.unwrap();
+    f.repo.sync_releases(second, other).await.unwrap();
+
+    // Ten inputs, four a round: both newest releases come first.
+    let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(
+        summary.built.len(),
+        shelf_sync::MAX_BUILDS_PER_ROUND,
+        "{:?}",
+        summary.failed
+    );
+    assert_eq!(summary.deferred, 6);
+    for source in [f.source, second] {
+        let releases = f.repo.list_releases(source).await.unwrap();
+        assert_eq!(releases[0].tag, "v1.0");
+        assert!(releases[0].assets.iter().any(|a| a.is_built()), "{source}");
+    }
+
+    // The next rounds build the rest.
+    let mut built = summary.built;
+    for _ in 0..5 {
+        let summary = f.builder.build_pending(Utc::now()).await.unwrap();
+        assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+        built.extend(summary.built);
+        if summary.deferred == 0 {
+            break;
+        }
+    }
+    assert_eq!(built.len(), 10);
+    let ids: HashSet<String> = f
+        .repo
+        .list_built_assets()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.asset.forge_asset_id)
+        .collect();
+    assert_eq!(ids.len(), 10);
+}
+
+#[tokio::test]
 async fn build_states_show_failures_until_a_retry() {
     let f = fixture(5, |forge| {
         vec![release(

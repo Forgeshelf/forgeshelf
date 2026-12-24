@@ -114,6 +114,10 @@ describe('RecipeBuilds', () => {
     [{ code: 'noArchArchitecture' }, 'Arch Linux has no such architecture.'],
     [{ code: 'noAlpineArchitecture' }, 'Alpine has no such architecture.'],
     [{ code: 'severalAssets', assets: ['a.tar.gz', 'b.tar.gz'] }, 'Several assets match: a.tar.gz, b.tar.gz.'],
+    [
+      { code: 'invalidRecipe', error: 'packageName "forgeshelf.packages" is reserved' },
+      'The recipe no longer passes validation (packageName "forgeshelf.packages" is reserved): nothing is built until it is fixed or removed.',
+    ],
   ] as const)('explains a skipped build: %j', async (reason, expected) => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
       { ...base, format: 'rpm', input: null, status: 'skipped', reason: reason as never },
@@ -126,6 +130,7 @@ describe('RecipeBuilds', () => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
       { ...base, architecture: 'mips', format: 'arch', input: null, status: 'skipped', reason: { code: 'noArchArchitecture' } },
       { ...base, architecture: 'mips', format: 'alpine', input: null, status: 'skipped', reason: { code: 'noAlpineArchitecture' } },
+      { ...base, architecture: '', format: null, input: null, status: 'skipped', reason: { code: 'invalidRecipe', error: 'reserved' } },
     ]);
     i18n.global.locale.value = 'fr';
     try {
@@ -133,6 +138,7 @@ describe('RecipeBuilds', () => {
       const text = wrapper.get('[data-test="builds"]').text();
       expect(text).toContain("Arch Linux n'a pas cette architecture.");
       expect(text).toContain("Alpine n'a pas cette architecture.");
+      expect(text).toContain("La recette n'est plus valide (reserved) : rien n'est construit tant qu'elle n'est pas corrigée ou retirée.");
     } finally {
       i18n.global.locale.value = 'en';
     }

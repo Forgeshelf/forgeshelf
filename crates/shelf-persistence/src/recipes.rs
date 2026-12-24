@@ -113,9 +113,17 @@ impl RecipeRepository for SeaOrmRepository {
             Some(row) if row.deleted_at.is_none() && row.recipe == json => row,
             Some(row) => {
                 let built = last_built_revision(&txn, source_id).await?;
+                let revision = next_revision(row.revision, built);
+                let valid = serde_json::from_value::<Recipe>(row.recipe.clone())
+                    .is_ok_and(|r| r.validated().is_ok());
                 let mut active: recipe::ActiveModel = row.clone().into();
                 active.recipe = Set(json);
-                active.revision = Set(next_revision(row.revision, built));
+                active.revision = Set(revision);
+                if !valid {
+                    // What it built may claim a name or path since
+                    // reserved: only rebuilds are published.
+                    active.published_from = Set(revision);
+                }
                 active.updated_at = Set(Utc::now());
                 active.deleted_at = Set(None);
                 active.update(&txn).await.map_err(map_db_err)?
@@ -129,6 +137,7 @@ impl RecipeRepository for SeaOrmRepository {
                 )),
                 updated_at: Set(Utc::now()),
                 deleted_at: Set(None),
+                published_from: Set(0),
             }
             .insert(&txn)
             .await

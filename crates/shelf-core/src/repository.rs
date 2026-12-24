@@ -319,10 +319,10 @@ pub trait SnapshotRepository: Send + Sync {
     /// Delete the published snapshots of each shelf channel but the `keep`
     /// last ones, then the blobs no remaining snapshot lists.
     async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary>;
-    /// Contents of the files whose path ends with `suffix` (each blob once)
-    /// in every stored snapshot and environment version: what a client can
-    /// still be served, a rollback included.
-    async fn listed_files(&self, suffix: &str) -> Result<Vec<Vec<u8>>>;
+    /// Path and blob SHA-256 of the files whose path ends with one of
+    /// `suffixes` (each blob once) in every stored snapshot and environment
+    /// version: what a client can still be served, a rollback included.
+    async fn listed_files(&self, suffixes: &[&str]) -> Result<Vec<(String, String)>>;
 }
 
 #[async_trait]

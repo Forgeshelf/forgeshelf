@@ -492,10 +492,11 @@ const RESERVED_NAMES: &[&str] = &[
     "yum",
 ];
 
-/// System names taken whole: systemd's accounts and the directories the
-/// system reads.
+/// System names taken whole: systemd's accounts, the directories the
+/// system reads and the one of the packages' scripts.
 const RESERVED_EXACT: &[&str] = &[
     "dbus-1",
+    "forgeshelf-packages",
     "polkit-1",
     "sudoers",
     "systemd-coredump",
@@ -820,7 +821,8 @@ impl Recipe {
                 "packageName must be 2 to 100 lower case letters, digits, '+', '-' or '.', starting with a letter or digit",
             );
         }
-        if reserved_name(&self.package_name) {
+        // Paths may also be named after the stem (`.` and `+` as `-`).
+        if reserved_name(&self.package_name) || reserved_name(&self.user_stem()) {
             return Err(InvalidRecipe(format!(
                 "packageName {:?} is reserved: it names a system account or directory",
                 self.package_name
@@ -2737,6 +2739,11 @@ mod tests {
             "dbus-1",
             "docker",
             "forgeshelf",
+            "forgeshelf-packages",
+            "forgeshelf.packages",
+            "forgeshelf+packages",
+            "polkit.1",
+            "www.data",
             "default",
             "systemd-journal",
             "grub",

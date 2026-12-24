@@ -292,6 +292,14 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     encoder.finish().expect("writing to memory")
 }
 
+/// The SHA-256 of every package a `packages.json` lists; None if it cannot
+/// be read.
+pub fn listed_hashes(packages_json: &[u8]) -> Option<Vec<String>> {
+    serde_json::from_slice::<BTreeMap<String, String>>(packages_json)
+        .ok()
+        .map(|map| map.into_values().collect())
+}
+
 /// `<arch>/APKINDEX.tar.gz` for each architecture, signed with `sign`
 /// under `key_name` (the client's `/etc/apk/keys/<key_name>.rsa.pub`;
 /// unsigned without one, for `apk --allow-untrusted`), and
@@ -475,6 +483,11 @@ mod tests {
         assert!(text.contains("D:so:libc.musl-x86_64.so.1 busybox\n"));
         let map: BTreeMap<String, String> = serde_json::from_slice(&files[1].bytes).unwrap();
         assert_eq!(map["hello-2.12-r0.apk"], "a".repeat(64));
+        let mut listed = listed_hashes(&files[1].bytes).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["a".repeat(64), "b".repeat(64)]);
+        assert_eq!(listed_hashes(b"not json"), None);
+        assert_eq!(listed_hashes(b"{\"a.apk\": 1}"), None);
     }
 
     #[test]

@@ -276,7 +276,7 @@ impl SnapshotRepository for SeaOrmRepository {
         Ok(summary)
     }
 
-    async fn listed_files(&self, suffix: &str) -> Result<Vec<Vec<u8>>> {
+    async fn listed_files(&self, suffixes: &[&str]) -> Result<Vec<(String, String)>> {
         let db = self.connection();
         let mut manifests: Vec<Value> = snapshot::Entity::find()
             .select_only()
@@ -294,27 +294,15 @@ impl SnapshotRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?,
         );
-        let wanted: HashSet<String> = manifests
+        let mut seen = HashSet::new();
+        Ok(manifests
             .iter()
             .filter_map(|m| m["files"].as_object())
             .flat_map(|files| files.iter())
-            .filter(|(path, _)| path.ends_with(suffix))
-            .filter_map(|(_, sha)| sha.as_str().map(str::to_owned))
-            .collect();
-        let mut contents = Vec::with_capacity(wanted.len());
-        let wanted: Vec<String> = wanted.into_iter().collect();
-        for shas in wanted.chunks(100) {
-            contents.extend(
-                blob::Entity::find()
-                    .filter(blob::Column::Sha256.is_in(shas.iter().cloned()))
-                    .all(db)
-                    .await
-                    .map_err(map_db_err)?
-                    .into_iter()
-                    .map(|b| b.data),
-            );
-        }
-        Ok(contents)
+            .filter(|(path, _)| suffixes.iter().any(|s| path.ends_with(s)))
+            .filter_map(|(path, sha)| Some((path.clone(), sha.as_str()?.to_owned())))
+            .filter(|(_, sha)| seen.insert(sha.clone()))
+            .collect())
     }
 
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
