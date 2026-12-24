@@ -1704,6 +1704,42 @@ async fn statistics_never_name_a_source_only_listing_the_digest() {
     assert!(pkg["name"].is_null(), "{pkg}");
 }
 
+/// The source that verified the cached file has no asset with that digest
+/// in the shelf any more: the shelf's other sources still serve it.
+#[actix_web::test]
+async fn a_shelf_falls_back_when_the_verifying_source_lists_no_such_file() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let verified = add_source(&repo, "o", "r", URL, &"1".repeat(64), false).await;
+    let listing = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    shelf_of(&repo, "both", vec![verified.id, listing.id]).await;
+    repo.commit_cache_entry(
+        &digest,
+        25_000,
+        "packages/xx/elsewhere",
+        &(&verified).into(),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(OTHER, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("both", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("X-Cache").unwrap(), "MISS");
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 1);
+}
+
 fn spool_root() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("forgeshelf-test-{}", uuid::Uuid::now_v7().simple()))
 }
