@@ -11,11 +11,12 @@
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
+use shelf_core::cache::CacheOrigin;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
 use shelf_core::release::Asset;
 use shelf_core::repository::{
-    EnvironmentRepository, ReleaseRepository, ShelfRepository, SigningKeyRepository,
-    SnapshotRepository, SourceRepository,
+    CacheRepository, EnvironmentRepository, ReleaseRepository, ShelfRepository,
+    SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::Shelf;
 use shelf_core::source::Source;
@@ -530,7 +531,28 @@ async fn shelf_asset(
 ) -> Result<Option<(Asset, Source)>, ApiError> {
     let sources = shelf_core::shelf::shelf_sources(shelf, &**ctx.repo, &**ctx.repo).await?;
     let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
-    let Some((asset, source_id)) = ctx.repo.find_asset_by_sha256(format, sha, &ids).await? else {
+    // A source that verified the cached file first: another one listing
+    // the same digest may not give that file.
+    let proofs: std::collections::HashSet<CacheOrigin> = ctx
+        .repo
+        .list_cache_proofs(&[sha.to_owned()])
+        .await?
+        .into_iter()
+        .map(|(_, origin)| origin)
+        .collect();
+    let proven: Vec<_> = sources
+        .iter()
+        .filter(|s| proofs.contains(&CacheOrigin::from(*s)))
+        .map(|s| s.id)
+        .collect();
+    let mut found = None;
+    if !proven.is_empty() {
+        found = ctx.repo.find_asset_by_sha256(format, sha, &proven).await?;
+    }
+    if found.is_none() {
+        found = ctx.repo.find_asset_by_sha256(format, sha, &ids).await?;
+    }
+    let Some((asset, source_id)) = found else {
         return Ok(None);
     };
     Ok(sources

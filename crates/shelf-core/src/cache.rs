@@ -29,6 +29,16 @@ pub struct CacheOrigin {
     pub repo: String,
 }
 
+impl From<&crate::source::Source> for CacheOrigin {
+    fn from(source: &crate::source::Source) -> Self {
+        Self {
+            forge_id: source.forge_id,
+            owner: source.owner.clone(),
+            repo: source.repo.clone(),
+        }
+    }
+}
+
 /// Limits of the binary cache, enforced by the janitor. No limit by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CachePolicy {

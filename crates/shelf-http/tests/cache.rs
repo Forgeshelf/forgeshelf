@@ -1390,6 +1390,133 @@ async fn a_shelf_serves_only_the_files_of_its_own_sources() {
     assert_eq!(test::read_body(resp).await.to_vec(), package());
 }
 
+/// Another source `owner/name` with one .deb asset of `package()`'s size,
+/// the given hash and download URL.
+async fn add_source(
+    repo: &SeaOrmRepository,
+    owner: &str,
+    name: &str,
+    url: &str,
+    sha256: &str,
+    private: bool,
+) -> shelf_core::source::Source {
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: owner.into(),
+                repo: name.into(),
+                enabled: true,
+                private,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    repo.sync_releases(
+        source.id,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: format!("{owner}-{name}"),
+                name: "tool_1_amd64.deb".into(),
+                size: package().len() as u64,
+                sha256: sha256.to_owned(),
+                sha256_claimed: false,
+                download_url: url.into(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    source
+}
+
+/// A shelf `slug` of apt, public, listing exactly `sources`.
+async fn shelf_of(repo: &SeaOrmRepository, slug: &str, sources: Vec<uuid::Uuid>) {
+    use shelf_core::model::{ShelfFormat, Visibility};
+    use shelf_core::repository::ShelfRepository;
+    use shelf_core::shelf::ShelfInput;
+    repo.create_shelf(
+        ShelfFormat::Apt,
+        slug,
+        ShelfInput {
+            name: slug.into(),
+            visibility: Visibility::Public,
+            auto_include: false,
+            source_ids: sources,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn shelf_pool(slug: &str, sha256: &str) -> String {
+    format!(
+        "/s/{slug}/apt/pool/{}/{sha256}/tool_1_amd64.deb",
+        &sha256[..2]
+    )
+}
+
+/// A shelf holding a source that verified the cached file and another one
+/// listing the same digest whose upstream does not give it: the file is
+/// served through the first, whatever their order.
+#[actix_web::test]
+async fn a_shelf_prefers_the_source_that_verified_the_cached_file() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    // Listed first: picked before the other one without a proof.
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let verified = add_source(&repo, "o", "r", URL, &digest, true).await;
+    shelf_of(&repo, "verified", vec![verified.id]).await;
+    shelf_of(&repo, "both", vec![claiming.id, verified.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged);
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("verified", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("both", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("X-Cache").unwrap(), "HIT");
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 1);
+}
+
 fn spool_root() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("forgeshelf-test-{}", uuid::Uuid::now_v7().simple()))
 }
