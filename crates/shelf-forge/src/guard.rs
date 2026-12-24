@@ -39,18 +39,35 @@ pub struct Guard {
     hosts: Arc<[String]>,
     /// Resolved although internal, but refused as destinations: a proxy's.
     resolvable: Arc<[String]>,
-    proxy: Option<Socks>,
+    proxy: Option<Proxy>,
 }
 
-/// A `socks5://` proxy: destinations are resolved here, by the guard's
-/// resolver, and the proxy is handed their addresses.
+/// The proxy every connection goes through; its URL may hold credentials.
 #[derive(Clone)]
-struct Socks(reqwest::Proxy);
+struct Proxy(reqwest::Proxy);
 
-impl std::fmt::Debug for Socks {
+impl std::fmt::Debug for Proxy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Socks(..)")
+        f.write_str("Proxy(..)")
     }
+}
+
+/// `proxy` as a URL. Without `://`, what precedes a colon may be a user
+/// name: such values are refused without being parsed further.
+fn proxy_url(proxy: &str, expected: &str) -> Result<Url, String> {
+    Url::parse(proxy)
+        .ok()
+        .filter(|_| proxy.contains("://"))
+        .ok_or_else(|| format!("expected {expected}"))
+}
+
+/// `scheme://` when `proxy` starts with it, safe to repeat.
+fn named_scheme(proxy: &str, url: &Url) -> Option<String> {
+    let scheme = format!("{}://", url.scheme());
+    proxy
+        .get(..scheme.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(&scheme))
+        .then_some(scheme)
 }
 
 impl Guard {
@@ -102,23 +119,29 @@ impl Guard {
     /// host may be internal. Errors never repeat the URL, which may hold
     /// credentials.
     pub fn through(self, proxy: &str) -> Result<Self, String> {
-        // Without `://`, what precedes a colon may be a user name.
-        let url = Url::parse(proxy)
-            .ok()
-            .filter(|_| proxy.contains("://"))
-            .ok_or_else(|| "expected socks5://host:port".to_owned())?;
+        const ONLY: &str =
+            "only socks5:// proxies are supported, which leave name resolution to Forgeshelf";
+        let url = proxy_url(proxy, "socks5://host:port")?;
         if url.scheme() != "socks5" {
-            let scheme = format!("{}://", url.scheme());
-            let named = proxy
-                .get(..scheme.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(&scheme));
-            return Err(if named {
-                format!(
-                    "only socks5:// proxies are supported, which leave name resolution to Forgeshelf, not {scheme}"
-                )
-            } else {
-                "only socks5:// proxies are supported, which leave name resolution to Forgeshelf"
-                    .to_owned()
+            return Err(match named_scheme(proxy, &url) {
+                Some(scheme) => format!("{ONLY}, not {scheme}"),
+                None => ONLY.to_owned(),
+            });
+        }
+        self.proxied_by(proxy)
+    }
+
+    /// Sends every connection through `proxy`: `http://`, `https://`,
+    /// `socks5://` or `socks5h://`, whose host may be internal. Only
+    /// `socks5://` leaves destinations to the guard's resolver; through
+    /// the others, use `check_resolved` first. Errors never repeat the URL.
+    pub fn proxied_by(self, proxy: &str) -> Result<Self, String> {
+        let url = proxy_url(proxy, "scheme://host:port")?;
+        if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") {
+            let supported = "http://, https://, socks5:// and socks5h:// proxies are supported";
+            return Err(match named_scheme(proxy, &url) {
+                Some(scheme) => format!("{supported}, not {scheme}"),
+                None => supported.to_owned(),
             });
         }
         let host = url
@@ -128,7 +151,7 @@ impl Guard {
             .to_owned();
         let proxy = reqwest::Proxy::all(url).map_err(|_| "not a proxy address".to_owned())?;
         Ok(Self {
-            proxy: Some(Socks(proxy)),
+            proxy: Some(Proxy(proxy)),
             ..self
         }
         .resolving(&host))
@@ -267,7 +290,7 @@ impl Guard {
 
     /// A client builder resolving and redirecting through this guard. It
     /// ignores the proxy environment, as a proxy would resolve destinations
-    /// itself: only the one given to `through` is used.
+    /// itself: only the one given to `through` or `proxied_by` is used.
     pub fn client(&self) -> ClientBuilder {
         self.client_following(|_, _| true)
     }
@@ -283,7 +306,7 @@ impl Guard {
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
             .no_proxy();
-        if let Some(Socks(proxy)) = &self.proxy {
+        if let Some(Proxy(proxy)) = &self.proxy {
             builder = builder.proxy(proxy.clone());
         }
         builder
@@ -592,6 +615,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("the proxy's address"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn any_proxy_is_reached_over_ipv4_first_but_only_socks5_resolves_here() {
+        for proxy in [
+            "http://squid:3128",
+            "https://squid:3128",
+            "socks5h://socks:1080",
+            "socks5://socks:1080",
+        ] {
+            assert!(Guard::strict().proxied_by(proxy).is_ok(), "{proxy}");
+        }
+        assert!(Guard::strict().through("socks5://socks:1080").is_ok());
+        for proxy in ["http://squid:3128", "socks5h://socks:1080"] {
+            assert!(Guard::strict().through(proxy).is_err(), "{proxy}");
+        }
+        for refused in [
+            "ftp://bot:pr0xy@squid",
+            "bot:pr0xy@squid:3128",
+            "socks4://socks:1080",
+        ] {
+            let err = Guard::strict().proxied_by(refused).unwrap_err();
+            assert!(!err.contains("pr0xy"), "{err}");
+        }
+        let proxied = Guard::strict()
+            .exempting("localhost")
+            .proxied_by("http://127.0.0.2:3128")
+            .unwrap();
+        let addrs = resolve(&proxied, "localhost").await.unwrap();
+        assert!(addrs[0].is_ipv4(), "{addrs:?}");
     }
 
     #[test]

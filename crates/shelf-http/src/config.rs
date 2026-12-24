@@ -617,7 +617,7 @@ impl Config {
                 .unwrap_or_default(),
             proxy: match lookup("FORGESHELF_NOTIFY_PROXY").map(|v| v.trim().to_owned()) {
                 Some(url) if url.is_empty() => None,
-                Some(url) if reqwest::Proxy::all(url.as_str()).is_ok() => Some(url),
+                Some(url) if shelf_forge::Guard::strict().proxied_by(&url).is_ok() => Some(url),
                 Some(url) if shown(&url) => {
                     return Err(format!(
                         "FORGESHELF_NOTIFY_PROXY must be a proxy address, got {:?}",
