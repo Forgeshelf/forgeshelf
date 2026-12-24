@@ -282,18 +282,17 @@ pub async fn update(
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     };
-    // Made private before anything else changes: a later failure never
-    // leaves the source moved and still public.
-    let made_private = private && !existing.private;
-    if made_private {
-        repo.set_source_private(id, private).await.map_err(gone)?;
-    }
-    let mut source = repo.update_source(id, input).await.map_err(gone)?;
-    if private != existing.private {
-        if !made_private {
-            repo.set_source_private(id, private).await.map_err(gone)?;
-        }
-        source.private = private;
+    // Updated and switched together, or not at all: a source switched
+    // since `existing` was read is a conflict, never switched back.
+    let privacy = shelf_persistence::PrivacySwitch {
+        expected: existing.private,
+        private,
+    };
+    let (source, switched) = repo
+        .update_source_with_privacy(id, input, Some(privacy))
+        .await
+        .map_err(gone)?;
+    if let Some(private) = switched {
         log::info!(
             "source {id} made {} by {}",
             if private { "private" } else { "public" },

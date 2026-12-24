@@ -716,3 +716,41 @@ async fn sources_are_created_on_a_configured_forge() {
     let source: serde_json::Value = actix_web::test::read_body_json(resp).await;
     assert_eq!(source["forgeId"], forges[0]["id"]);
 }
+
+/// A move onto a repository already watched, asking to make the source
+/// private, is refused and changes nothing: the source stays public.
+#[actix_web::test]
+async fn a_refused_move_leaves_the_source_public() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+    let t = Some(token.as_str());
+    let mut body = neovim();
+    body["private"] = json!(false);
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(body.clone())),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let created: Value = test::read_body_json(resp).await;
+    assert_eq!(created["private"], false);
+    let uri = format!("/api/v1/sources/{}", created["id"].as_str().unwrap());
+    let mut other = body.clone();
+    other["repo"] = json!("taken");
+    let resp = test::call_service(&app, req(Method::POST, "/api/v1/sources", t, Some(other))).await;
+    assert_eq!(resp.status(), 201);
+
+    let mut moved = body;
+    moved["repo"] = json!("taken");
+    moved["private"] = json!(true);
+    let resp = test::call_service(&app, req(Method::PUT, &uri, t, Some(moved))).await;
+    assert_eq!(resp.status(), 409);
+    let resp = test::call_service(&app, req(Method::GET, &uri, t, None)).await;
+    let kept: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        (kept["repo"].clone(), kept["private"].clone()),
+        (json!("neovim"), json!(false))
+    );
+}

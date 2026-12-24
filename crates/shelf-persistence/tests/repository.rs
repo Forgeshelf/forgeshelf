@@ -77,9 +77,11 @@ async fn seeded_shelves_have_no_stored_grant() {
 }
 
 mod sources {
+    use shelf_core::cache::CacheOrigin;
     use shelf_core::model::{ForgeKind, PackageFormat};
-    use shelf_core::repository::{PersistenceError, SourceRepository};
+    use shelf_core::repository::{CacheRepository, PersistenceError, SourceRepository};
     use shelf_core::source::{SelectionRules, SourceInput};
+    use shelf_persistence::{PrivacySwitch, SeaOrmRepository};
     use uuid::Uuid;
 
     use super::repo;
@@ -150,6 +152,201 @@ mod sources {
             repo.update_source(Uuid::now_v7(), input("x")).await,
             Err(PersistenceError::NotFound)
         );
+    }
+
+    fn switch(expected: bool, private: bool) -> Option<PrivacySwitch> {
+        Some(PrivacySwitch { expected, private })
+    }
+
+    async fn republish(repo: &SeaOrmRepository, id: Uuid) -> (bool, i64) {
+        use sea_orm::EntityTrait;
+        use shelf_persistence::entity::source;
+        let row = source::Entity::find_by_id(id)
+            .one(repo.connection())
+            .await
+            .unwrap()
+            .unwrap();
+        (row.republish_pending, row.republish_generation)
+    }
+
+    /// A move refused (onto a repository already watched) is not made
+    /// private either; an accepted one is, marked for republication, and
+    /// forgets the old origin's proofs.
+    #[tokio::test]
+    async fn a_refused_move_is_not_made_private() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let moving = repo.create_source(github, input("moving")).await.unwrap();
+        repo.create_source(github, input("taken")).await.unwrap();
+
+        let refused = repo
+            .update_source_with_privacy(moving.id, input("taken"), switch(false, true))
+            .await;
+        assert!(matches!(refused, Err(PersistenceError::UniqueViolation(_))));
+        let kept = repo.find_source(moving.id).await.unwrap().unwrap();
+        assert_eq!((kept.repo.as_str(), kept.private), ("moving", false));
+        assert!(!republish(&repo, moving.id).await.0);
+
+        let old = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "moving".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &old,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let (moved, switched) = repo
+            .update_source_with_privacy(moving.id, input("moved"), switch(false, true))
+            .await
+            .unwrap();
+        assert_eq!((moved.repo.as_str(), moved.private), ("moved", true));
+        assert_eq!(switched, Some(true));
+        assert!(repo.find_source(moving.id).await.unwrap().unwrap().private);
+        assert!(
+            republish(&repo, moving.id).await.0,
+            "its shelves are republished"
+        );
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &old)
+                .await
+                .unwrap()
+                .is_none(),
+            "the old origin's proofs are forgotten"
+        );
+    }
+
+    /// A source switched since the caller read it: a conflict, and nothing
+    /// changes, neither the move, nor its privacy, nor the proofs.
+    #[tokio::test]
+    async fn a_stale_privacy_decision_is_a_conflict() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("moving")).await.unwrap();
+        let old = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "moving".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &old,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        // Read private, made public meanwhile.
+        let stale = repo
+            .update_source_with_privacy(source.id, input("moved"), switch(true, true))
+            .await;
+        assert!(
+            matches!(stale, Err(PersistenceError::Conflict(_))),
+            "{stale:?}"
+        );
+        let kept = repo.find_source(source.id).await.unwrap().unwrap();
+        assert_eq!((kept.repo.as_str(), kept.private), ("moving", false));
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &old)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// Already private: no switch, and no new republication generation.
+    #[tokio::test]
+    async fn keeping_a_source_private_is_no_switch() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        repo.set_source_private(source.id, true).await.unwrap();
+        let before = republish(&repo, source.id).await;
+        let (kept, switched) = repo
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, true))
+            .await
+            .unwrap();
+        assert!(kept.private);
+        assert_eq!(switched, None);
+        assert_eq!(republish(&repo, source.id).await, before);
+    }
+
+    /// Made public: switched, without a new republication mark.
+    #[tokio::test]
+    async fn making_a_source_public_sets_no_republication_mark() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        repo.set_source_private(source.id, true).await.unwrap();
+        let before = republish(&repo, source.id).await;
+        let (public, switched) = repo
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, false))
+            .await
+            .unwrap();
+        assert_eq!(switched, Some(false));
+        assert!(!public.private);
+        let stored = repo.find_source(source.id).await.unwrap().unwrap();
+        assert!(!stored.private);
+        assert_eq!(
+            stored.updated_at.timestamp_micros(),
+            public.updated_at.timestamp_micros()
+        );
+        assert_eq!(republish(&repo, source.id).await, before);
+    }
+
+    /// Not moved: the origin's proofs stay.
+    #[tokio::test]
+    async fn an_update_in_place_keeps_the_proofs() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        let origin = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "neovim".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &origin,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let mut changed = input("neovim");
+        changed.enabled = false;
+        repo.update_source_with_privacy(source.id, changed, switch(false, true))
+            .await
+            .unwrap();
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &origin)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// An update not asking to change privacy leaves it as stored.
+    #[tokio::test]
+    async fn an_update_without_privacy_leaves_it_as_stored() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        repo.set_source_private(source.id, true).await.unwrap();
+        let (updated, switched) = repo
+            .update_source_with_privacy(source.id, input("neovim"), None)
+            .await
+            .unwrap();
+        assert!(updated.private);
+        assert_eq!(switched, None);
+        assert!(repo.find_source(source.id).await.unwrap().unwrap().private);
     }
 
     #[tokio::test]

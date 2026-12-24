@@ -358,18 +358,59 @@ impl SeaOrmRepository {
     /// Sets whether a source is private, and nothing else: a concurrent
     /// edit of its other fields is kept.
     pub async fn set_source_private(&self, id: Uuid, private: bool) -> Result<()> {
-        let mut update = source::Entity::update_many()
-            .col_expr(source::Column::Private, Expr::value(private))
-            .col_expr(source::Column::UpdatedAt, Expr::value(Utc::now()))
-            .filter(source::Column::Id.eq(id));
-        if private {
-            update = mark_republish(update);
+        set_private(&self.conn, id, private, Utc::now()).await
+    }
+
+    /// `update_source`, and with `privacy`, whether it is private, in one
+    /// transaction with the cache proofs the change voids: a failure leaves
+    /// all of them as they were. A source no longer as private as
+    /// `privacy.expected` (switched meanwhile) is a `Conflict`, and nothing
+    /// changes. Returns the source and the switch made, if any.
+    pub async fn update_source_with_privacy(
+        &self,
+        id: Uuid,
+        input: SourceInput,
+        privacy: Option<PrivacySwitch>,
+    ) -> Result<(Source, Option<bool>)> {
+        let txn = self.begin_write().await?;
+        let existing = source::Entity::find_by_id(id)
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let was_private = existing.private;
+        if privacy.is_some_and(|p| p.expected != was_private) {
+            return Err(PersistenceError::Conflict(
+                "the source was made private or public meanwhile, reload and retry".into(),
+            ));
         }
-        let done = update.exec(&self.conn).await.map_err(map_db_err)?;
-        if done.rows_affected == 0 {
-            return Err(PersistenceError::NotFound);
+        let before = (
+            existing.forge_id,
+            existing.owner.clone(),
+            existing.repo.clone(),
+        );
+        let mut row: source::ActiveModel = existing.into();
+        apply_input(&mut row, input);
+        // Changed below, by `set_private` (`set_source_private` too) or by
+        // `record_visibility_check` only.
+        row.private = sea_orm::ActiveValue::Unchanged(was_private);
+        // New rules may need releases the last list did not include (more
+        // kept releases, another repository): fetch the full list again.
+        row.etag = Set(None);
+        let mut updated = row.update(&txn).await.map_err(map_db_err)?;
+        if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
+            forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
         }
-        Ok(())
+        let switched = privacy
+            .map(|p| p.private)
+            .filter(|private| *private != was_private);
+        if let Some(private) = switched {
+            set_private(&txn, id, private, updated.updated_at).await?;
+            updated.private = private;
+        }
+        txn.commit().await.map_err(map_db_err)?;
+        Ok((source_from_row(updated)?, switched))
     }
 
     /// Sources whose forge was never asked whether they are private.
@@ -431,11 +472,40 @@ impl SeaOrmRepository {
     }
 }
 
+/// Whether an update makes a source private or public, from what the
+/// caller read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrivacySwitch {
+    /// Whether the source was private when the caller decided.
+    pub expected: bool,
+    pub private: bool,
+}
+
 /// A source made private, as read before a publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepublishMark {
     pub id: Uuid,
     pub generation: i64,
+}
+
+async fn set_private<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    id: Uuid,
+    private: bool,
+    at: chrono::DateTime<Utc>,
+) -> Result<()> {
+    let mut update = source::Entity::update_many()
+        .col_expr(source::Column::Private, Expr::value(private))
+        .col_expr(source::Column::UpdatedAt, Expr::value(at))
+        .filter(source::Column::Id.eq(id));
+    if private {
+        update = mark_republish(update);
+    }
+    let done = update.exec(conn).await.map_err(map_db_err)?;
+    if done.rows_affected == 0 {
+        return Err(PersistenceError::NotFound);
+    }
+    Ok(())
 }
 
 /// Sets the republication mark, as a new generation.
@@ -552,32 +622,7 @@ impl SourceRepository for SeaOrmRepository {
     }
 
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source> {
-        // The change and the proofs it voids together: a failure leaves both.
-        let txn = self.begin_write().await?;
-        let existing = source::Entity::find_by_id(id)
-            .one(&txn)
-            .await
-            .map_err(map_db_err)?
-            .ok_or(PersistenceError::NotFound)?;
-        let private = existing.private;
-        let before = (
-            existing.forge_id,
-            existing.owner.clone(),
-            existing.repo.clone(),
-        );
-        let mut row: source::ActiveModel = existing.into();
-        apply_input(&mut row, input);
-        // Changed with `set_source_private` only: a concurrent switch stays.
-        row.private = sea_orm::ActiveValue::Unchanged(private);
-        // New rules may need releases the last list did not include (more
-        // kept releases, another repository): fetch the full list again.
-        row.etag = Set(None);
-        let updated = row.update(&txn).await.map_err(map_db_err)?;
-        if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
-            forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
-        }
-        txn.commit().await.map_err(map_db_err)?;
-        source_from_row(updated)
+        Ok(self.update_source_with_privacy(id, input, None).await?.0)
     }
 
     async fn delete_source(&self, id: Uuid) -> Result<()> {
