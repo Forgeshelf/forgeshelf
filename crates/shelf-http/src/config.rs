@@ -1433,9 +1433,7 @@ mod tests {
             "ftp://bot:pr0xy@squid:3128",
             "http://bot:pr0xy@",
         ] {
-            let Err(err) = config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", refused)]) else {
-                continue;
-            };
+            let err = config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", refused)]).unwrap_err();
             assert!(err.starts_with("FORGESHELF_NOTIFY_PROXY"), "{err}");
             assert!(!err.contains("pr0xy"), "{err}");
         }
