@@ -27,7 +27,9 @@ const MAX_REDIRECTS: usize = 10;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Up-front lookups run on blocking threads, which a timeout does not
-/// free: a name that never answers must not tie them all up.
+/// free: a name that never answers must not tie them all up. A slot
+/// covers a destination's lookup and, with a proxy given by name, the
+/// proxy's, run together.
 static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Those of `check_resolved_waiting`, apart: saves cannot starve deliveries.
 static WAITING_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
