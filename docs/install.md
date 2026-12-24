@@ -134,6 +134,8 @@ Database migrations run at startup. Back up first.
 
 Upgrading from 0.5.1 or earlier builds every recipe's packages again, with new maintainer scripts. Until a recipe's packages are built again, its repositories list none of them; the packages already installed stay as they are. Builds take at most 4 archives a minute (one per architecture, every format at once), the newest release of each recipe first. Before promoting environments, wait until the "build" task no longer reports "left for the next rounds", and check that no build fails (see each source's builds): promoting earlier pins a snapshot without those packages. Each round publishes a new snapshot, so the snapshots from before the upgrade are pruned sooner: a client holding older metadata may get 404 until it refreshes it.
 
+Upgrading from 0.6.0 or earlier empties the binary cache once: which source downloaded each cached file was not recorded, so none is trusted. Each file is downloaded again from the forge on its next request (once per source serving it), and the janitor deletes the files no source has downloaded again. Expect that bandwidth after the upgrade.
+
 ## Monitoring
 
 The server answers on port 8080 inside the compose network:
