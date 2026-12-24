@@ -280,7 +280,9 @@ impl Guard {
                     .await
                     .map(|a| a.map(|a| a.ip()).collect::<Vec<IpAddr>>()),
             };
-            let proxies = proxy_addresses(ips, &names).await;
+            let proxies = proxy_addresses(ips, &names, false)
+                .await
+                .unwrap_or_default();
             drop(permit);
             addrs.map(|a| (host, a, proxies))
         });
@@ -394,7 +396,8 @@ impl Resolve for Resolver {
                 return Err(format!("{host} resolves to internal addresses only").into());
             }
             if !own && !(ips.is_empty() && names.is_empty()) {
-                let proxies = proxy_addresses(ips, &names).await;
+                // Connecting to the proxy needs its name resolved anyway.
+                let proxies = proxy_addresses(ips, &names, true).await?;
                 addrs.retain(|a| !proxies.iter().any(|p| same_host(*p, a.ip())));
                 if addrs.is_empty() {
                     return Err(format!("{host} resolves to the proxy's address").into());
@@ -409,14 +412,23 @@ impl Resolve for Resolver {
 }
 
 /// The proxy's addresses: those it is given by, and those its names
-/// resolve to now.
-async fn proxy_addresses(mut ips: Vec<IpAddr>, names: &[String]) -> Vec<IpAddr> {
+/// resolve to now. `strict`: a name resolving to nothing is an error.
+async fn proxy_addresses(
+    mut ips: Vec<IpAddr>,
+    names: &[String],
+    strict: bool,
+) -> Result<Vec<IpAddr>, String> {
     for name in names {
-        if let Ok(found) = tokio::net::lookup_host((name.as_str(), 0)).await {
-            ips.extend(found.map(|a| a.ip()));
+        let found: Vec<IpAddr> = match tokio::net::lookup_host((name.as_str(), 0)).await {
+            Ok(found) => found.map(|a| a.ip()).collect(),
+            Err(_) => Vec::new(),
+        };
+        if strict && found.is_empty() {
+            return Err(format!("the proxy's host {name} does not resolve"));
         }
+        ips.extend(found);
     }
-    ips
+    Ok(ips)
 }
 
 /// Whether `a` and `b` reach the same host, IPv4 addresses embedded in
@@ -697,6 +709,16 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn destinations_fail_when_the_proxy_s_name_does_not_resolve() {
+        // .invalid never resolves (RFC 6761).
+        let guard = Guard::strict()
+            .exempting("localhost")
+            .resolving("proxy.invalid");
+        let err = resolve(&guard, "localhost").await.unwrap_err();
+        assert!(err.contains("does not resolve"), "{err}");
     }
 
     #[test]
