@@ -162,7 +162,7 @@ impl CacheRepository for SeaOrmRepository {
         // before its proof is added: an eviction of the unproven entry
         // either waits and sees the proof, or deletes it first, and the
         // entry is then gone.
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
         cache_entry::Entity::insert(cache_entry::ActiveModel {
             sha256: Set(sha256.to_owned()),
             size: Set(i64::try_from(size).unwrap_or(i64::MAX)),
@@ -193,7 +193,7 @@ impl CacheRepository for SeaOrmRepository {
         origin: &CacheOrigin,
         at: DateTime<Utc>,
     ) -> Result<bool> {
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
         let exists = cache_entry::Entity::find_by_id(sha256.to_owned())
             .lock_shared()
             .one(&txn)
@@ -233,9 +233,9 @@ impl CacheRepository for SeaOrmRepository {
 
     async fn delete_unproven_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool> {
         // The entry locked, then its proofs read in a statement of their own:
-        // a proof committed meanwhile is seen (PostgreSQL reads each
-        // statement afresh), and one being committed waits for the lock.
-        let txn = self.begin_write().await?;
+        // a proof committed meanwhile is seen (read committed), and one being
+        // committed waits for the lock.
+        let txn = self.begin_write_read_committed().await?;
         let locked = cache_entry::Entity::find_by_id(sha256.to_owned())
             .filter(cache_entry::Column::StorageKey.eq(storage_key))
             .lock_exclusive()

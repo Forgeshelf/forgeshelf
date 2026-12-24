@@ -57,6 +57,21 @@ impl SeaOrmRepository {
             .await
             .map_err(map_db_err)
     }
+
+    /// Same, at read committed on PostgreSQL: each statement reads the
+    /// rows committed before it, which the cache's row locks rely on.
+    pub(crate) async fn begin_write_read_committed(&self) -> Result<sea_orm::DatabaseTransaction> {
+        let postgres = sea_orm::ConnectionTrait::get_database_backend(&self.conn)
+            == sea_orm::DbBackend::Postgres;
+        self.conn
+            .begin_with_options(sea_orm::TransactionOptions {
+                isolation_level: postgres.then_some(sea_orm::IsolationLevel::ReadCommitted),
+                access_mode: None,
+                sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+            })
+            .await
+            .map_err(map_db_err)
+    }
 }
 
 pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
