@@ -15,6 +15,7 @@ use sha2::Sha256;
 use shelf_core::event::{EventPayload, ReleasePublished};
 use shelf_core::notify::{NotificationChannel, NotifyTarget};
 use shelf_core::repository::NotificationRepository;
+use shelf_forge::Guard;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -142,20 +143,152 @@ impl EmailSender for SmtpSender {
     }
 }
 
+/// Where webhook and ntfy deliveries may go.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Egress {
+    /// `FORGESHELF_NOTIFY_ALLOWED_HOSTS`: hosts allowed although they are,
+    /// or resolve to, internal addresses.
+    pub allowed_hosts: Vec<String>,
+    /// `FORGESHELF_NOTIFY_PROXY`: the proxy deliveries go through. The
+    /// `HTTP_PROXY`/`HTTPS_PROXY` variables are ignored: the proxy would
+    /// resolve the destination, out of the guard's reach.
+    pub proxy: Option<String>,
+}
+
+impl std::fmt::Debug for Egress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Egress")
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field(
+                "proxy",
+                &self.proxy.as_deref().map(crate::config::redact_url),
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DestinationError {
+    Internal(String),
+    /// Too many destinations being checked at once.
+    Busy,
+}
+
+impl std::fmt::Display for DestinationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Internal(e) => f.write_str(e),
+            Self::Busy => f.write_str("too many destination checks at once"),
+        }
+    }
+}
+
+enum Failure {
+    /// No lookup slot free.
+    Busy,
+    Failed(String),
+}
+
+/// What a failed delivery reports: the details only go to the logs, so
+/// that deliveries do not probe the network for whoever sets channels.
+const UNREACHABLE: &str = "the destination could not be reached (details in the server logs)";
+
 pub struct Notifier {
     repo: Arc<dyn NotificationRepository>,
     http: reqwest::Client,
+    guard: Guard,
+    /// Through a proxy, which resolves destinations itself.
+    proxied: bool,
     email: Option<Arc<dyn EmailSender>>,
 }
 
 impl Notifier {
     pub fn new(repo: Arc<dyn NotificationRepository>, email: Option<Arc<dyn EmailSender>>) -> Self {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("forgeshelf/", env!("CARGO_PKG_VERSION")))
+        Self::with_egress(repo, email, &Egress::default()).expect("HTTP client")
+    }
+
+    pub fn with_egress(
+        repo: Arc<dyn NotificationRepository>,
+        email: Option<Arc<dyn EmailSender>>,
+        egress: &Egress,
+    ) -> Result<Self, String> {
+        let proxy = egress
+            .proxy
+            .as_deref()
+            .map(reqwest::Url::parse)
+            .transpose()
+            .map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?;
+        let mut guard = Guard::strict();
+        for host in &egress.allowed_hosts {
+            guard = guard.exempting(host);
+        }
+        if let Some(host) = proxy.as_ref().and_then(|p| p.host_str()) {
+            guard = guard.resolving(host);
+        }
+        let mut builder = guard
+            .client()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(TIMEOUT)
+            .no_proxy();
+        if let Some(proxy) = proxy {
+            builder = builder.proxy(
+                reqwest::Proxy::all(proxy).map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?,
+            );
+        }
+        let http = builder
             .build()
-            .expect("HTTP client");
-        Self { repo, http, email }
+            .map_err(|e| format!("notification HTTP client: {e}"))?;
+        Ok(Self {
+            repo,
+            http,
+            guard,
+            proxied: egress.proxy.is_some(),
+            email,
+        })
+    }
+
+    /// Refuses `url` when it is, or only resolves to, an internal address
+    /// not in `FORGESHELF_NOTIFY_ALLOWED_HOSTS`.
+    pub async fn check_destination(&self, url: &str) -> Result<(), DestinationError> {
+        match self.guard.check_resolved(url).await {
+            Ok(()) => Ok(()),
+            Err(shelf_forge::ForgeError::RateLimited { .. }) => Err(DestinationError::Busy),
+            Err(e) => Err(DestinationError::Internal(e.to_string())),
+        }
+    }
+
+    async fn post(
+        &self,
+        channel: &NotificationChannel,
+        url: &str,
+        req: reqwest::RequestBuilder,
+        wait: bool,
+    ) -> Result<(), Failure> {
+        // Without a proxy, the client's resolver refuses internal addresses:
+        // only literal ones need a check. Through one, the destination is
+        // looked up first, failing when no lookup slot frees up; a name
+        // that does not resolve here goes to the proxy, which must filter it.
+        let checked = match (self.proxied, wait) {
+            (false, _) => self.guard.check(url),
+            (true, true) => self.guard.check_resolved_waiting(url).await,
+            (true, false) => self.guard.check_resolved(url).await,
+        };
+        match checked {
+            Ok(()) => {}
+            Err(shelf_forge::ForgeError::RateLimited { .. }) if !wait => return Err(Failure::Busy),
+            Err(e) => {
+                log::warn!("notification channel {}: {e}", channel.id);
+                return Err(Failure::Failed(UNREACHABLE.to_owned()));
+            }
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) => Err(Failure::Failed(format!("HTTP {}", resp.status().as_u16()))),
+            Err(e) => {
+                log::warn!("notification channel {}: {}", channel.id, e.without_url());
+                Err(Failure::Failed(UNREACHABLE.to_owned()))
+            }
+        }
     }
 
     /// Whether email channels can deliver.
@@ -169,6 +302,33 @@ impl Notifier {
         channel: &NotificationChannel,
         a: &Announcement,
     ) -> Result<(), String> {
+        self.send(channel, a, true).await.map_err(|f| match f {
+            Failure::Busy => UNREACHABLE.to_owned(),
+            Failure::Failed(e) => e,
+        })
+    }
+
+    /// Sends `a` to `channel` now, on the lookup slots of channel saves:
+    /// `Err(Busy)` when none is free, so that tests never hold up
+    /// deliveries.
+    pub async fn try_deliver(
+        &self,
+        channel: &NotificationChannel,
+        a: &Announcement,
+    ) -> Result<Result<(), String>, DestinationError> {
+        match self.send(channel, a, false).await {
+            Ok(()) => Ok(Ok(())),
+            Err(Failure::Busy) => Err(DestinationError::Busy),
+            Err(Failure::Failed(e)) => Ok(Err(e)),
+        }
+    }
+
+    async fn send(
+        &self,
+        channel: &NotificationChannel,
+        a: &Announcement,
+        wait: bool,
+    ) -> Result<(), Failure> {
         match &channel.input.target {
             NotifyTarget::Webhook { url, secret } => {
                 let body = serde_json::to_vec(&json!({
@@ -192,30 +352,36 @@ impl Notifier {
                 if let Some(secret) = secret {
                     req = req.header("X-Forgeshelf-Signature", signature(secret, &body));
                 }
-                check(req.body(body).send().await).await
+                self.post(channel, url, req.body(body), wait).await
             }
             NotifyTarget::Ntfy {
                 server,
                 topic,
                 token,
             } => {
+                let url = format!("{}/{topic}", server.trim_end_matches('/'));
                 let mut req = self
                     .http
-                    .post(format!("{}/{topic}", server.trim_end_matches('/')))
+                    .post(&url)
                     .header("Title", a.title())
                     .header("Click", a.url())
                     .header("Tags", "package");
                 if let Some(token) = token {
                     req = req.bearer_auth(token);
                 }
-                check(req.body(a.text()).send().await).await
+                self.post(channel, &url, req.body(a.text()), wait).await
             }
             NotifyTarget::Email { to } => {
-                let sender = self
-                    .email
-                    .as_ref()
-                    .ok_or("email is not configured (FORGESHELF_SMTP_URL, FORGESHELF_SMTP_FROM)")?;
-                sender.send(to, &a.title(), &a.text()).await
+                let sender = self.email.as_ref().ok_or_else(|| {
+                    Failure::Failed(
+                        "email is not configured (FORGESHELF_SMTP_URL, FORGESHELF_SMTP_FROM)"
+                            .into(),
+                    )
+                })?;
+                sender
+                    .send(to, &a.title(), &a.text())
+                    .await
+                    .map_err(Failure::Failed)
             }
         }
     }
@@ -299,13 +465,4 @@ pub fn signature(secret: &str, body: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect();
     format!("sha256={hex}")
-}
-
-async fn check(resp: Result<reqwest::Response, reqwest::Error>) -> Result<(), String> {
-    let resp = resp.map_err(|e| e.without_url().to_string())?;
-    if resp.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("HTTP {}", resp.status().as_u16()))
-    }
 }

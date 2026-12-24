@@ -32,8 +32,32 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// One `FORGESHELF_NOTIFY_ALLOWED_HOSTS` entry: an IP address, or a host
+/// name in its ASCII (punycode) form.
+fn allowed_host(entry: &str) -> Result<String, String> {
+    let bare = entry.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    let refused = || {
+        format!(
+            "FORGESHELF_NOTIFY_ALLOWED_HOSTS: {entry:?} is not a host name or an IP address (no port, range or wildcard)"
+        )
+    };
+    if entry.contains(['/', '\\', '%', '*', ':', '@', '?', '#', '[', ']'])
+        || entry.contains(char::is_whitespace)
+    {
+        return Err(refused());
+    }
+    reqwest::Url::parse(&format!("http://{entry}/"))
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_end_matches('.').to_owned()))
+        .filter(|h| !h.is_empty())
+        .ok_or_else(refused)
+}
+
 /// `scheme://user:password@host…` without the password.
-fn redact_url(url: &str) -> String {
+pub(crate) fn redact_url(url: &str) -> String {
     match (url.find("://"), url.rfind('@')) {
         (Some(scheme), Some(at)) if at > scheme => {
             let userinfo = &url[scheme + 3..at];
@@ -65,6 +89,7 @@ impl std::fmt::Debug for Config {
             .field("spool", &self.spool)
             .field("public_url", &self.public_url)
             .field("smtp", &self.smtp)
+            .field("notify_egress", &self.notify_egress)
             .field("source_shelves", &self.source_shelves)
             .field("oidc", &self.oidc)
             .field("local_login_admins_only", &self.local_login_admins_only)
@@ -318,6 +343,9 @@ pub struct Config {
     /// `FORGESHELF_SMTP_URL` (`smtp://user:pass@host:587`, `smtps://…`)
     /// and `FORGESHELF_SMTP_FROM`: email notifications; off without them.
     pub smtp: Option<SmtpConfig>,
+    /// `FORGESHELF_NOTIFY_ALLOWED_HOSTS` (comma-separated) and
+    /// `FORGESHELF_NOTIFY_PROXY`: where webhook and ntfy deliveries may go.
+    pub notify_egress: crate::notify::Egress,
     /// `FORGESHELF_SOURCE_SHELVES`: one shelf per source at
     /// `/gh/{owner}/{repo}/…` (on by default; `0` turns them off).
     pub source_shelves: bool,
@@ -547,6 +575,29 @@ impl Config {
         {
             return Err("FORGESHELF_METRICS_TOKEN_FILE names an empty file".to_owned());
         }
+        let notify_egress = crate::notify::Egress {
+            allowed_hosts: lookup("FORGESHELF_NOTIFY_ALLOWED_HOSTS")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|h| !h.is_empty())
+                        .map(allowed_host)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default(),
+            proxy: match lookup("FORGESHELF_NOTIFY_PROXY").map(|v| v.trim().to_owned()) {
+                Some(url) if url.is_empty() => None,
+                Some(url) if reqwest::Proxy::all(url.as_str()).is_ok() => Some(url),
+                Some(url) => {
+                    return Err(format!(
+                        "FORGESHELF_NOTIFY_PROXY must be a proxy address, got {:?}",
+                        redact_url(&url)
+                    ));
+                }
+                None => None,
+            },
+        };
 
         let source_shelves = lookup("FORGESHELF_SOURCE_SHELVES").is_none_or(|raw| {
             !matches!(
@@ -639,6 +690,7 @@ impl Config {
             spool,
             public_url,
             smtp,
+            notify_egress,
             source_shelves,
             oidc,
             local_login_admins_only,
@@ -1271,6 +1323,55 @@ mod tests {
         );
         assert!(!format!("{c:?}").contains("p4ss"));
         assert!(config(&[DB, JWT, ("FORGESHELF_SMTP_URL", "smtp://x")]).is_err());
+    }
+
+    #[test]
+    fn notification_egress_is_read_and_hides_the_proxy_password() {
+        assert_eq!(
+            config(&[DB, JWT]).unwrap().notify_egress,
+            crate::notify::Egress::default()
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_NOTIFY_ALLOWED_HOSTS", " Hooks.LAN, 10.0.0.5 ,"),
+            ("FORGESHELF_NOTIFY_PROXY", "http://bot:pr0xy@squid:3128"),
+        ])
+        .unwrap();
+        assert_eq!(c.notify_egress.allowed_hosts, ["hooks.lan", "10.0.0.5"]);
+        assert_eq!(
+            c.notify_egress.proxy.as_deref(),
+            Some("http://bot:pr0xy@squid:3128")
+        );
+        assert!(!format!("{c:?}").contains("pr0xy"));
+        assert!(config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", "not a url")]).is_err());
+        let c = config(&[
+            DB,
+            JWT,
+            (
+                "FORGESHELF_NOTIFY_ALLOWED_HOSTS",
+                "Bücher.LAN.,[FD00:0::1],fd00::2",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.notify_egress.allowed_hosts,
+            ["xn--bcher-kva.lan", "fd00::1", "fd00::2"]
+        );
+        for bad in [
+            "*.lan",
+            "10.0.0.0/8",
+            "ntfy:80",
+            "http://ntfy",
+            "a b",
+            "hooks\\evil",
+            "hooks%2eevil",
+        ] {
+            assert!(
+                config(&[DB, JWT, ("FORGESHELF_NOTIFY_ALLOWED_HOSTS", bad)]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

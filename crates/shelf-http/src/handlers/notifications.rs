@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::handlers::error::ApiError;
-use crate::notify::{Announcement, Notifier};
+use crate::notify::{Announcement, DestinationError, Notifier};
 use crate::rbac::Rbac;
 
 const MAX_RECIPIENTS: usize = 20;
@@ -29,10 +29,13 @@ pub enum TargetView {
         url: String,
         has_secret: bool,
     },
+    /// No topic: on a public server, whoever knows it reads the topic.
     Ntfy {
         server: String,
-        topic: String,
         has_token: bool,
+        /// The stored server is more than `server` (credentials, path):
+        /// saving the channel changes it, so the topic must be sent again.
+        server_needs_topic: bool,
     },
     Email {
         to: Vec<String>,
@@ -57,16 +60,12 @@ impl From<NotificationChannel> for ChannelView {
     fn from(c: NotificationChannel) -> Self {
         let target = match c.input.target {
             NotifyTarget::Webhook { url, secret } => TargetView::Webhook {
-                url,
+                url: masked(&url),
                 has_secret: secret.is_some(),
             },
-            NotifyTarget::Ntfy {
-                server,
-                topic,
-                token,
-            } => TargetView::Ntfy {
-                server,
-                topic,
+            NotifyTarget::Ntfy { server, token, .. } => TargetView::Ntfy {
+                server_needs_topic: !same_server(&server, &origin(&server)),
+                server: origin(&server),
                 has_token: token.is_some(),
             },
             NotifyTarget::Email { to } => TargetView::Email { to },
@@ -85,6 +84,24 @@ impl From<NotificationChannel> for ChannelView {
     }
 }
 
+/// `scheme://host[:port]`: ntfy servers saved by earlier versions may
+/// carry credentials.
+fn origin(url: &str) -> String {
+    reqwest::Url::parse(url).map_or_else(|_| "…".to_owned(), |u| u.origin().ascii_serialization())
+}
+
+/// A webhook URL without its path and query: chat webhooks (Slack,
+/// Discord, Teams) carry their credential there.
+fn masked(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) if u.path() == "/" && u.query().is_none() => {
+            format!("{}/", u.origin().ascii_serialization())
+        }
+        Ok(u) => format!("{}/…", u.origin().ascii_serialization()),
+        Err(_) => "…".to_owned(),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelsView {
@@ -93,17 +110,19 @@ pub struct ChannelsView {
     channels: Vec<ChannelView>,
 }
 
-/// A secret field: absent keeps the stored value, `""` removes it.
+/// A secret field: absent keeps the stored value while the destination
+/// stays the same, `""` removes it. A webhook URL or an ntfy topic, never
+/// read back, is kept when absent from an update.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum TargetInput {
     Webhook {
-        url: String,
+        url: Option<String>,
         secret: Option<String>,
     },
     Ntfy {
         server: String,
-        topic: String,
+        topic: Option<String>,
         token: Option<String>,
     },
     Email {
@@ -133,15 +152,52 @@ async fn require_maintain(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> 
         .await
 }
 
-fn http_url(url: &str, field: &str) -> Result<String, ApiError> {
+async fn http_url(notifier: &Notifier, url: &str, field: &str) -> Result<String, ApiError> {
     let url = url.trim();
-    if (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 2048 {
-        Ok(url.to_owned())
-    } else {
-        Err(ApiError::bad_request(format!(
+    // Stored as parsed, so that what is checked, listed and delivered match.
+    let Some(parsed) = reqwest::Url::parse(url).ok().filter(|u| {
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.as_str().len() <= 2048
+    }) else {
+        return Err(ApiError::bad_request(format!(
             "{field} must be an http(s) address"
-        )))
+        )));
+    };
+    let url = parsed.as_str();
+    match notifier.check_destination(url).await {
+        Ok(()) => {}
+        Err(DestinationError::Busy) => {
+            return Err(ApiError::Busy(
+                "too many addresses being checked: try again in a moment".into(),
+                5,
+            ));
+        }
+        Err(DestinationError::Internal(_)) => {
+            return Err(ApiError::bad_request(format!(
+                "{field} must not be an internal address (see FORGESHELF_NOTIFY_ALLOWED_HOSTS)"
+            )));
+        }
     }
+    Ok(url.to_owned())
+}
+
+fn normalized(url: &str) -> String {
+    reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), String::from)
+}
+
+/// Whether the stored ntfy server `old` is `new`, written another way.
+fn same_server(old: &str, new: &str) -> bool {
+    normalized(old).trim_end_matches('/') == new
+}
+
+/// The ntfy server is listed: nothing secret may hide in it.
+fn bare_origin(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|u| {
+        u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
+            && u.query().is_none()
+            && u.fragment().is_none()
+    })
 }
 
 /// `new` replaces, `""` removes, absent keeps `old`.
@@ -155,6 +211,7 @@ fn merge_secret(new: Option<String>, old: Option<String>) -> Option<String> {
 
 async fn validate(
     repo: &SeaOrmRepository,
+    notifier: &Notifier,
     body: ChannelRequest,
     existing: Option<&NotifyTarget>,
 ) -> Result<ChannelInput, ApiError> {
@@ -164,12 +221,21 @@ async fn validate(
     }
     let target = match body.target {
         TargetInput::Webhook { url, secret } => {
+            let url = match (url, existing) {
+                (Some(url), _) => url,
+                (None, Some(NotifyTarget::Webhook { url, .. })) => url.clone(),
+                (None, _) => return Err(ApiError::bad_request("url is required")),
+            };
+            let url = http_url(notifier, &url, "url").await?;
             let old = match existing {
-                Some(NotifyTarget::Webhook { secret, .. }) => secret.clone(),
+                Some(NotifyTarget::Webhook {
+                    url: old_url,
+                    secret,
+                }) if normalized(old_url) == url => secret.clone(),
                 _ => None,
             };
             NotifyTarget::Webhook {
-                url: http_url(&url, "url")?,
+                url,
                 secret: merge_secret(secret, old),
             }
         }
@@ -178,7 +244,35 @@ async fn validate(
             topic,
             token,
         } => {
-            let topic = topic.trim().to_owned();
+            // Trailing slashes are dropped, as the Notifications page does.
+            let server = server.trim().trim_end_matches('/');
+            if !bare_origin(server) {
+                return Err(ApiError::bad_request(
+                    "server must be a scheme, host and port only, without credentials, path or query",
+                ));
+            }
+            let server = http_url(notifier, server, "server")
+                .await?
+                .trim_end_matches('/')
+                .to_owned();
+            // A kept topic never leaves for another server.
+            let topic = match (topic, existing) {
+                (Some(topic), _) => topic.trim().to_owned(),
+                (
+                    None,
+                    Some(NotifyTarget::Ntfy {
+                        server: old_server,
+                        topic,
+                        ..
+                    }),
+                ) if same_server(old_server, &server) => topic.clone(),
+                (None, Some(NotifyTarget::Ntfy { .. })) => {
+                    return Err(ApiError::bad_request(
+                        "topic is required when the server changes",
+                    ));
+                }
+                (None, _) => return Err(ApiError::bad_request("topic is required")),
+            };
             let valid = (1..=64).contains(&topic.len())
                 && topic
                     .chars()
@@ -189,13 +283,15 @@ async fn validate(
                 ));
             }
             let old = match existing {
-                Some(NotifyTarget::Ntfy { token, .. }) => token.clone(),
+                Some(NotifyTarget::Ntfy {
+                    server: old_server,
+                    topic: old_topic,
+                    token,
+                }) if same_server(old_server, &server) && *old_topic == topic => token.clone(),
                 _ => None,
             };
             NotifyTarget::Ntfy {
-                server: http_url(&server, "server")?
-                    .trim_end_matches('/')
-                    .to_owned(),
+                server,
                 topic,
                 token: merge_secret(token, old),
             }
@@ -257,10 +353,11 @@ pub async fn create(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    notifier: web::Data<Notifier>,
     body: web::Json<ChannelRequest>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    let input = validate(&repo, body.into_inner(), None).await?;
+    let input = validate(&repo, &notifier, body.into_inner(), None).await?;
     let channel = repo.create_channel(input).await?;
     log::info!(
         "notification channel {} created by {}",
@@ -275,6 +372,7 @@ pub async fn update(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    notifier: web::Data<Notifier>,
     id: web::Path<Uuid>,
     body: web::Json<ChannelRequest>,
 ) -> Result<web::Json<ChannelView>, ApiError> {
@@ -284,7 +382,13 @@ pub async fn update(
         .find_channel(id)
         .await?
         .ok_or_else(|| ApiError::not_found("channel not found"))?;
-    let input = validate(&repo, body.into_inner(), Some(&existing.input.target)).await?;
+    let input = validate(
+        &repo,
+        &notifier,
+        body.into_inner(),
+        Some(&existing.input.target),
+    )
+    .await?;
     let channel = repo.update_channel(id, input).await?;
     log::info!("notification channel {id} updated by {}", auth.actor());
     Ok(web::Json(channel.into()))
@@ -325,7 +429,15 @@ pub async fn test(
         .find_channel(id.into_inner())
         .await?
         .ok_or_else(|| ApiError::not_found("channel not found"))?;
-    let outcome = notifier.deliver(&channel, &Announcement::sample()).await;
+    let Ok(outcome) = notifier
+        .try_deliver(&channel, &Announcement::sample())
+        .await
+    else {
+        return Err(ApiError::Busy(
+            "too many addresses being checked: try again in a moment".into(),
+            5,
+        ));
+    };
     repo.record_delivery(channel.id, Utc::now(), outcome.clone().err())
         .await?;
     Ok(web::Json(TestView {

@@ -457,8 +457,11 @@ export interface CacheStats {
 
 /** Where a notification channel delivers, as the API shows it. */
 export type NotificationTarget =
+  /** `url`: scheme and host only, the path being a credential for many webhooks. */
   | { kind: 'webhook'; url: string; hasSecret: boolean }
-  | { kind: 'ntfy'; server: string; topic: string; hasToken: boolean }
+  /** No topic: on a public server, it is the only access control. */
+  /** `serverNeedsTopic`: the stored server has more than `server` (credentials, path); saving it changes it. */
+  | { kind: 'ntfy'; server: string; hasToken: boolean; serverNeedsTopic: boolean }
   | { kind: 'email'; to: string[] };
 
 /** A notification channel (`/api/v1/notifications`). */
@@ -476,10 +479,10 @@ export interface NotificationChannel {
   lastError: string | null;
 }
 
-/** Secrets: absent keeps the stored one, `''` removes it. */
+/** Secrets: absent keeps the stored one while the destination stays the same, `''` removes it. A webhook `url` or ntfy `topic` absent from an update is kept. */
 export type NotificationTargetInput =
-  | { kind: 'webhook'; url: string; secret?: string }
-  | { kind: 'ntfy'; server: string; topic: string; token?: string }
+  | { kind: 'webhook'; url?: string; secret?: string }
+  | { kind: 'ntfy'; server: string; topic?: string; token?: string }
   | { kind: 'email'; to: string[] };
 
 export interface NotificationChannelInput {

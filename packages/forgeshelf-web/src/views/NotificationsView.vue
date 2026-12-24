@@ -68,6 +68,41 @@ const hasStoredSecret = computed(() => {
   return target.kind === 'webhook' ? target.hasSecret : target.kind === 'ntfy' ? target.hasToken : false;
 });
 
+/** The stored webhook URL and ntfy topic are never read back: an empty field keeps them. */
+const keepsUrl = computed(() => editing.value?.target.kind === 'webhook' && form.value.kind === 'webhook');
+const serverChanged = computed(() => {
+  const target = editing.value?.target;
+  return (
+    target?.kind === 'ntfy' &&
+    form.value.kind === 'ntfy' &&
+    (target.serverNeedsTopic || form.value.server.trim().replace(/\/+$/, '') !== target.server)
+  );
+});
+/** A kept topic would leave for the new server: it must be typed again. */
+const keepsTopic = computed(() => editing.value?.target.kind === 'ntfy' && form.value.kind === 'ntfy' && !serverChanged.value);
+
+const urlPlaceholder = computed(() => {
+  const target = editing.value?.target;
+  return keepsUrl.value && target?.kind === 'webhook' ? target.url : 'https://ci.example.org/hooks/forgeshelf';
+});
+
+/** A stored secret is not carried to a new destination: it must be typed again. */
+const destinationChanged = computed(() => {
+  const target = editing.value?.target;
+  const f = form.value;
+  if (!target || target.kind !== f.kind) return false;
+  if (target.kind === 'webhook') return f.url.trim() !== '';
+  if (target.kind === 'ntfy') return serverChanged.value || f.topic.trim() !== '';
+  return false;
+});
+
+const secretRequired = computed(() => hasStoredSecret.value && destinationChanged.value && !form.value.clearSecret);
+
+function secretHint(fallback: string): string {
+  if (secretRequired.value) return t('notifications.secretAgain');
+  return hasStoredSecret.value ? t('notifications.secretKept') : t(fallback);
+}
+
 function openCreate() {
   editing.value = null;
   form.value = {
@@ -93,9 +128,9 @@ function openEdit(channel: NotificationChannel) {
   form.value = {
     name: channel.name,
     kind: tg.kind,
-    url: tg.kind === 'webhook' ? tg.url : '',
+    url: '',
     server: tg.kind === 'ntfy' ? tg.server : 'https://ntfy.sh',
-    topic: tg.kind === 'ntfy' ? tg.topic : '',
+    topic: '',
     to: tg.kind === 'email' ? tg.to.join(', ') : '',
     secret: '',
     clearSecret: false,
@@ -116,8 +151,8 @@ function secretField(): string | undefined {
 function input(): NotificationChannelInput {
   const f = form.value;
   let target: NotificationTargetInput;
-  if (f.kind === 'webhook') target = { kind: 'webhook', url: f.url.trim(), secret: secretField() };
-  else if (f.kind === 'ntfy') target = { kind: 'ntfy', server: f.server.trim(), topic: f.topic.trim(), token: secretField() };
+  if (f.kind === 'webhook') target = { kind: 'webhook', url: f.url.trim() || undefined, secret: secretField() };
+  else if (f.kind === 'ntfy') target = { kind: 'ntfy', server: f.server.trim(), topic: f.topic.trim() || undefined, token: secretField() };
   else target = { kind: 'email', to: f.to.split(/[\s,;]+/).filter(Boolean) };
   return {
     name: f.name.trim(),
@@ -131,8 +166,12 @@ function input(): NotificationChannelInput {
 const valid = computed(() => {
   const f = form.value;
   if (!f.name.trim()) return false;
-  if (f.kind === 'webhook') return /^https?:\/\//.test(f.url.trim());
-  if (f.kind === 'ntfy') return /^https?:\/\//.test(f.server.trim()) && /^[A-Za-z0-9_-]{1,64}$/.test(f.topic.trim());
+  if (secretRequired.value && !f.secret.trim()) return false;
+  if (f.kind === 'webhook') return (keepsUrl.value && !f.url.trim()) || /^https?:\/\//.test(f.url.trim());
+  if (f.kind === 'ntfy') {
+    const topic = f.topic.trim();
+    return /^https?:\/\//.test(f.server.trim()) && ((keepsTopic.value && !topic) || /^[A-Za-z0-9_-]{1,64}$/.test(topic));
+  }
   return f.to.trim().length > 0;
 });
 
@@ -189,7 +228,7 @@ async function remove() {
 function destination(channel: NotificationChannel): string {
   const tg = channel.target;
   if (tg.kind === 'webhook') return tg.url;
-  if (tg.kind === 'ntfy') return `${tg.server}/${tg.topic}`;
+  if (tg.kind === 'ntfy') return `${tg.server}/…`;
   return tg.to.join(', ');
 }
 
@@ -290,13 +329,23 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
           </v-btn-toggle>
 
           <template v-if="form.kind === 'webhook'">
-            <v-text-field v-model="form.url" label="URL" placeholder="https://ci.example.org/hooks/forgeshelf" data-test="channel-url" class="mb-2" />
+            <v-text-field
+              v-model="form.url"
+              label="URL"
+              :placeholder="urlPlaceholder"
+              :hint="keepsUrl ? t('notifications.urlKept') : undefined"
+              :persistent-hint="keepsUrl"
+              persistent-placeholder
+              data-test="channel-url"
+              class="mb-2"
+            />
             <v-text-field
               v-model="form.secret"
               type="password"
               autocomplete="new-password"
               :label="t('notifications.secret')"
-              :hint="hasStoredSecret ? t('notifications.secretKept') : t('notifications.secretHint')"
+              :hint="secretHint('notifications.secretHint')"
+              :error="secretRequired && !form.secret.trim()"
               persistent-hint
               :disabled="form.clearSecret"
               data-test="channel-secret"
@@ -305,14 +354,24 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
           <template v-else-if="form.kind === 'ntfy'">
             <v-row dense>
               <v-col cols="12" sm="7"><v-text-field v-model="form.server" :label="t('notifications.server')" data-test="channel-server" /></v-col>
-              <v-col cols="12" sm="5"><v-text-field v-model="form.topic" :label="t('notifications.topic')" data-test="channel-topic" /></v-col>
+              <v-col cols="12" sm="5"><v-text-field
+                  v-model="form.topic"
+                  :label="t('notifications.topic')"
+                  :placeholder="keepsTopic ? '…' : undefined"
+                  :hint="keepsTopic ? t('notifications.topicKept') : serverChanged ? t('notifications.topicAgain') : undefined"
+                  :persistent-hint="keepsTopic || serverChanged"
+                  :error="serverChanged && !form.topic.trim()"
+                  persistent-placeholder
+                  data-test="channel-topic"
+                /></v-col>
             </v-row>
             <v-text-field
               v-model="form.secret"
               type="password"
               autocomplete="new-password"
               :label="t('notifications.token')"
-              :hint="hasStoredSecret ? t('notifications.secretKept') : t('notifications.tokenHint')"
+              :hint="secretHint('notifications.tokenHint')"
+              :error="secretRequired && !form.secret.trim()"
               persistent-hint
               :disabled="form.clearSecret"
               data-test="channel-token"

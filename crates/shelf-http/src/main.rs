@@ -306,10 +306,14 @@ async fn main() -> std::io::Result<()> {
         )),
         None => None,
     };
-    let notifier = Arc::new(shelf_http::notify::Notifier::new(
-        Arc::new(repo.clone()),
-        email,
-    ));
+    let notifier = Arc::new(
+        shelf_http::notify::Notifier::with_egress(
+            Arc::new(repo.clone()),
+            email,
+            &config.notify_egress,
+        )
+        .map_err(fatal)?,
+    );
     notifier.clone().spawn(&events, hub.clone());
     let notifier = web::Data::from(notifier);
     let trigger = if config.polling {

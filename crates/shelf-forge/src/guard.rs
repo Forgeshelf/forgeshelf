@@ -13,6 +13,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Url};
@@ -23,11 +24,21 @@ use crate::types::ForgeError;
 /// Redirects followed per request, as reqwest's default policy.
 const MAX_REDIRECTS: usize = 10;
 
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Up-front lookups run on blocking threads, which a timeout does not
+/// free: a name that never answers must not tie them all up.
+static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// Those of `check_resolved_waiting`, apart: saves cannot starve deliveries.
+static WAITING_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// What is exempt from the check: the forge's origin, and whole hosts.
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
     origins: Arc<[Origin]>,
     hosts: Arc<[String]>,
+    /// Resolved although internal, but refused as destinations: a proxy's.
+    resolvable: Arc<[String]>,
 }
 
 impl Guard {
@@ -40,7 +51,7 @@ impl Guard {
     pub fn for_forge(base_url: &str) -> Self {
         Self {
             origins: Origin::parse(base_url).into_iter().collect(),
-            hosts: Arc::default(),
+            ..Self::default()
         }
     }
 
@@ -48,7 +59,7 @@ impl Guard {
     pub(crate) fn without_forge(&self) -> Self {
         Self {
             origins: Arc::default(),
-            hosts: self.hosts.clone(),
+            ..self.clone()
         }
     }
 
@@ -59,6 +70,18 @@ impl Guard {
         hosts.push(normalize(host));
         Self {
             hosts: hosts.into(),
+            ..self
+        }
+    }
+
+    /// Lets the client resolve `host`, a proxy's, without allowing it as a
+    /// destination.
+    #[must_use]
+    pub fn resolving(self, host: &str) -> Self {
+        let mut resolvable = self.resolvable.to_vec();
+        resolvable.push(normalize(host));
+        Self {
+            resolvable: resolvable.into(),
             ..self
         }
     }
@@ -101,6 +124,57 @@ impl Guard {
         }
     }
 
+    /// Refuses `url` when its host is, or only resolves to, internal
+    /// addresses. A name that does not resolve passes: the client's
+    /// resolver checks it again when it is used. Busy (`RateLimited`) when
+    /// too many lookups are under way.
+    pub async fn check_resolved(&self, url: &str) -> Result<(), ForgeError> {
+        self.resolved(url, false).await
+    }
+
+    /// As `check_resolved`, waiting up to 5 s for a lookup slot of its own.
+    pub async fn check_resolved_waiting(&self, url: &str) -> Result<(), ForgeError> {
+        self.resolved(url, true).await
+    }
+
+    async fn resolved(&self, url: &str, wait: bool) -> Result<(), ForgeError> {
+        self.check(url)?;
+        let Some((parsed, host)) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(normalize).map(|h| (u, h)))
+        else {
+            return Ok(());
+        };
+        if self.is_exempt(&parsed) || host.parse::<IpAddr>().is_ok() {
+            return Ok(());
+        }
+        let permit = if wait {
+            match tokio::time::timeout(RESOLVE_TIMEOUT, WAITING_LOOKUPS.acquire()).await {
+                Ok(Ok(permit)) => permit,
+                _ => return Err(busy()),
+            }
+        } else {
+            LOOKUPS.try_acquire().map_err(|_| busy())?
+        };
+        let lookup = tokio::spawn(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map(|a| a.collect::<Vec<SocketAddr>>());
+            drop(permit);
+            addrs.map(|a| (host, a))
+        });
+        let (host, addrs) = match tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await {
+            Ok(Ok(Ok(found))) => found,
+            _ => return Ok(()),
+        };
+        if !addrs.is_empty() && addrs.iter().all(|a| is_internal(a.ip())) {
+            return Err(ForgeError::Network(format!(
+                "{host} resolves to internal addresses only"
+            )));
+        }
+        Ok(())
+    }
+
     /// A client builder resolving and redirecting through this guard.
     pub fn client(&self) -> ClientBuilder {
         self.client_following(|_, _| true)
@@ -137,11 +211,23 @@ impl Guard {
     }
 }
 
+/// Too many lookups under way: retry shortly.
+fn busy() -> ForgeError {
+    ForgeError::RateLimited {
+        reset_at: chrono::Utc::now() + RESOLVE_TIMEOUT,
+    }
+}
+
 fn normalize(host: &str) -> String {
-    host.trim_start_matches('[')
+    let host = host
+        .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => host,
+    }
 }
 
 struct Resolver {
@@ -151,7 +237,8 @@ struct Resolver {
 impl Resolve for Resolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
-        let exempt = self.guard.resolves_internal(&host);
+        let exempt = self.guard.resolves_internal(&host)
+            || self.guard.resolvable.contains(&normalize(&host));
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
@@ -201,11 +288,39 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         // fc00::/7 unique local, fe80::/10 link-local, 2001:db8::/32
-        // documentation, 64:ff9b::/96 NAT64 (an IPv4 address behind it).
+        // documentation, 64:ff9b::/32 NAT64: the IPv4 address behind
+        // 64:ff9b::/96 decides, the rest (64:ff9b:1::/48 local use) is
+        // internal.
         || (first & 0xfe00) == 0xfc00
         || (first & 0xffc0) == 0xfe80
         || (first == 0x2001 && ip.segments()[1] == 0x0db8)
-        || (first == 0x0064 && ip.segments()[1] == 0xff9b)
+        || (first == 0x0064 && ip.segments()[1] == 0xff9b && nat64_internal(ip))
+        // ::/96 IPv4-compatible, fec0::/10 site-local, 2002::/16 6to4 (an
+        // IPv4 address in the next 32 bits).
+        || ip.segments()[..6] == [0; 6]
+        || (first & 0xffc0) == 0xfec0
+        || (first == 0x2002 && {
+            let o = ip.octets();
+            internal_v4(Ipv4Addr::new(o[2], o[3], o[4], o[5]))
+        })
+        // ::ffff:0:0:0/96 SIIT, 2001::/32 Teredo, 100::/64 discard-only.
+        || ip.segments()[..6] == [0, 0, 0, 0, 0xffff, 0]
+        || (first == 0x2001 && ip.segments()[1] == 0)
+        || ip.segments()[..4] == [0x0100, 0, 0, 0]
+        // 2001:2::/48 benchmarking, 2001:10::/28 ORCHID, 3fff::/20
+        // documentation, 5f00::/16 SRv6 segment identifiers.
+        || ip.segments()[..3] == [0x2001, 0x0002, 0]
+        || (first == 0x2001 && ip.segments()[1] & 0xfff0 == 0x0010)
+        || (first == 0x3fff && ip.segments()[1] & 0xf000 == 0)
+        || first == 0x5f00
+}
+
+fn nat64_internal(ip: Ipv6Addr) -> bool {
+    if ip.segments()[2..6] != [0; 4] {
+        return true;
+    }
+    let o = ip.octets();
+    internal_v4(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
 }
 
 #[cfg(test)]
@@ -227,6 +342,21 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:10.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "::10.0.0.1",
+            "::1.1.1.1",
+            "fec0::1",
+            "2002:a00:1::1",
+            "2002:c0a8:101::",
+            "::ffff:0:101:101",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "100::1",
+            "64:ff9b:0:1::101:101",
+            "2001:2::1",
+            "2001:1f::1",
+            "3fff:fff::1",
+            "5f00::1",
         ] {
             assert!(is_internal(internal.parse().unwrap()), "{internal}");
         }
@@ -235,6 +365,9 @@ mod tests {
             "1.1.1.1",
             "2606:4700::1111",
             "::ffff:1.1.1.1",
+            "2002:101:101::1",
+            "64:ff9b::101:101",
+            "2001:4860::8888",
         ] {
             assert!(!is_internal(public.parse().unwrap()), "{public}");
         }
@@ -270,6 +403,90 @@ mod tests {
         assert!(err.to_string().contains("off its own address"), "{err}");
         let any_port = Guard::strict().exempting("git.lan");
         assert!(any_port.check("http://git.lan:6379/x").is_ok());
+    }
+
+    #[test]
+    fn exemptions_match_hosts_whatever_their_spelling() {
+        let guard = Guard::strict()
+            .exempting("Hooks.LAN.")
+            .exempting("[FD00:0:0::0001]");
+        assert!(guard.is_exempt(&Url::parse("http://hooks.lan:6379/").unwrap()));
+        assert!(!guard.is_exempt(&Url::parse("http://ci.hooks.lan/").unwrap()));
+        assert!(guard.check("http://[fd00::1]:9000/x").is_ok());
+        assert!(guard.check("http://[fd00::2]/x").is_err());
+    }
+
+    /// Tests taking lookup slots run one at a time.
+    static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn free(slots: &tokio::sync::Semaphore, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while slots.available_permits() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("lookup slots freed within 10 s");
+    }
+
+    #[tokio::test]
+    async fn names_resolving_to_internal_addresses_are_refused_up_front() {
+        let _slots = SLOTS.lock().await;
+        let strict = Guard::strict();
+        assert!(
+            strict
+                .check_resolved("http://localhost:6379/")
+                .await
+                .is_err()
+        );
+        assert!(strict.check_resolved("http://10.0.0.5/").await.is_err());
+        let allowed = Guard::strict().exempting("localhost");
+        assert!(
+            allowed
+                .check_resolved("http://localhost:6379/")
+                .await
+                .is_ok()
+        );
+
+        free(&LOOKUPS, 4).await;
+        let held: Vec<_> = (0..4).map(|_| LOOKUPS.try_acquire().unwrap()).collect();
+        assert!(matches!(
+            strict.check_resolved("http://localhost/").await,
+            Err(ForgeError::RateLimited { .. })
+        ));
+        assert!(matches!(
+            strict.check_resolved_waiting("http://localhost/").await,
+            Err(ForgeError::Network(_))
+        ));
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn deliveries_wait_for_a_lookup_slot_then_give_up() {
+        let _slots = SLOTS.lock().await;
+        let strict = Guard::strict();
+        free(&WAITING_LOOKUPS, 2).await;
+        let held: Vec<_> = (0..2)
+            .map(|_| WAITING_LOOKUPS.try_acquire().unwrap())
+            .collect();
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            strict.check_resolved_waiting("http://localhost/").await,
+            Err(ForgeError::RateLimited { .. })
+        ));
+        assert!(started.elapsed() >= RESOLVE_TIMEOUT);
+
+        let mut held = held.into_iter();
+        let one = held.next().unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(one);
+        });
+        assert!(matches!(
+            strict.check_resolved_waiting("http://localhost/").await,
+            Err(ForgeError::Network(_))
+        ));
+        drop(held);
     }
 
     #[tokio::test]
