@@ -24,3 +24,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 wiremock.workspace = true
+
+[[test]]
+name = "env_proxy"
+harness = false

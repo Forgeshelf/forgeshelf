@@ -61,8 +61,15 @@ impl Socks {
         *self.connections.lock().unwrap()
     }
 
+    /// What the proxy was asked for: addresses only, never a name left
+    /// for it to resolve.
     fn targets(&self) -> Vec<Target> {
-        self.targets.lock().unwrap().clone()
+        let targets = self.targets.lock().unwrap().clone();
+        assert!(
+            targets.iter().all(|t| matches!(t, Target::Addr(_))),
+            "{targets:?}"
+        );
+        targets
     }
 }
 
@@ -167,6 +174,72 @@ async fn allowed_destinations_go_through_the_proxy_as_addresses() {
 }
 
 #[tokio::test]
+async fn ipv6_destinations_go_through_the_proxy() {
+    let socks = Socks::start().await;
+    let server = upstream().await;
+    let port = server.address().port();
+    let client = Guard::strict()
+        .exempting("::1")
+        .through(&socks.url())
+        .unwrap()
+        .client()
+        .build()
+        .unwrap();
+    let body = client
+        .get(format!("http://[::1]:{port}/file"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "file");
+    assert_eq!(
+        socks.targets(),
+        [Target::Addr(SocketAddr::new(
+            Ipv6Addr::LOCALHOST.into(),
+            port
+        ))]
+    );
+}
+
+#[tokio::test]
+async fn redirects_to_allowed_hosts_go_through_the_proxy() {
+    let socks = Socks::start().await;
+    let first = MockServer::start().await;
+    let second = upstream().await;
+    Mock::given(path("/hop"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("Location", format!("{}/file", second.uri())),
+        )
+        .mount(&first)
+        .await;
+    let client = Guard::strict()
+        .exempting("127.0.0.1")
+        .through(&socks.url())
+        .unwrap()
+        .client()
+        .build()
+        .unwrap();
+    let body = client
+        .get(format!("{}/hop", first.uri()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "file");
+    assert_eq!(
+        socks.targets(),
+        [
+            Target::Addr(*first.address()),
+            Target::Addr(*second.address())
+        ]
+    );
+}
+
+#[tokio::test]
 async fn internal_destinations_never_reach_the_proxy() {
     let socks = Socks::start().await;
     let client = Guard::strict()
@@ -190,6 +263,7 @@ async fn internal_destinations_never_reach_the_proxy() {
         );
     }
     assert_eq!(socks.connections(), 0);
+    assert!(socks.targets().is_empty());
 }
 
 #[tokio::test]
@@ -264,4 +338,28 @@ async fn the_proxy_s_host_is_never_a_destination() {
         .unwrap_err();
     assert!(err.is_redirect(), "{err:?}");
     assert_eq!(socks.targets().len(), 2, "{:?}", socks.targets());
+}
+
+/// The resolver cannot tell the proxy's name as a destination from the
+/// proxy itself: only `Guard::check`, which every request path calls
+/// first, refuses it. A request skipping it reaches the proxy.
+#[tokio::test]
+async fn only_the_check_keeps_the_proxy_s_name_from_being_a_destination() {
+    let socks = Socks::start().await;
+    let server = upstream().await;
+    let port = server.address().port();
+    let guard = Guard::strict()
+        .through(&format!("socks5://localhost:{}", socks.addr.port()))
+        .unwrap();
+    let url = format!("http://localhost:{port}/file");
+    assert!(guard.check(&url).is_err());
+    let unchecked = guard.client().build().unwrap().get(&url).send().await;
+    assert!(unchecked.is_ok(), "{unchecked:?}");
+    assert_eq!(
+        socks.targets(),
+        [Target::Addr(SocketAddr::new(
+            Ipv4Addr::LOCALHOST.into(),
+            port
+        ))]
+    );
 }

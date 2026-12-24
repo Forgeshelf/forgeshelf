@@ -1,18 +1,16 @@
-//! Forge clients ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: a
-//! proxy resolves destinations out of the guard's reach. Alone in its
-//! binary, as it sets the environment.
+//! Forge clients ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
+//! Without the test harness (`harness = false`): it sets the environment,
+//! which no other thread may read meanwhile.
 
 use futures_util::TryStreamExt;
 use shelf_forge::{Forge, GitHub, Guard, SourceOrigin};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[test]
-fn forge_clients_ignore_the_proxy_environment() {
+fn main() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_uri = format!("http://{}", listener.local_addr().unwrap());
-    // SAFETY: the only test of this binary, and no runtime runs yet: no
-    // other thread reads the environment.
+    // SAFETY: single-threaded so far: no runtime, no test harness.
     unsafe {
         for var in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
             std::env::set_var(var, &proxy_uri);
@@ -27,6 +25,7 @@ fn forge_clients_ignore_the_proxy_environment() {
         .build()
         .unwrap()
         .block_on(check(listener));
+    println!("forge clients ignore the proxy environment: ok");
 }
 
 async fn check(listener: std::net::TcpListener) {
