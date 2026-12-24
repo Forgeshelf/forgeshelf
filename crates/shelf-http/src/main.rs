@@ -119,15 +119,23 @@ async fn main() -> std::io::Result<()> {
         ),
     }];
     for forge in &config.forges {
-        // Its transaction may be aborted by a concurrent eviction: once more.
+        // Lost to a concurrent write (deadlock, serialization failure, locked
+        // database), or another instance inserted the forge first: once more.
         let info = match repo.upsert_forge(forge.kind, &forge.name, &forge.url).await {
             Ok(info) => info,
-            Err(e) => {
-                log::warn!("updating forge {} failed, trying again: {e}", forge.name);
+            Err(
+                e @ (shelf_core::repository::PersistenceError::Conflict(_)
+                | shelf_core::repository::PersistenceError::UniqueViolation(_)),
+            ) => {
+                log::warn!(
+                    "updating forge {} lost a race, trying again: {e}",
+                    forge.name
+                );
                 repo.upsert_forge(forge.kind, &forge.name, &forge.url)
                     .await
                     .map_err(fatal)?
             }
+            Err(e) => return Err(fatal(e)),
         };
         let client: Arc<dyn shelf_forge::Forge> = match forge.kind {
             ForgeKind::Forgejo => {
