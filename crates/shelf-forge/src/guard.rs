@@ -712,6 +712,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn embedded_forms_of_the_proxy_s_address_are_dropped_by_the_resolver() {
+        let nat64 = "64:ff9b::7f00:2";
+        let six_to_four = "2002:7f00:2::1";
+        let guard = Guard::strict()
+            .exempting(nat64)
+            .exempting(six_to_four)
+            .resolving("127.0.0.2");
+        for literal in [nat64, six_to_four] {
+            let err = resolve(&guard, literal).await.unwrap_err();
+            assert!(err.contains("the proxy's address"), "{literal}: {err}");
+        }
+        let elsewhere = Guard::strict().exempting(nat64).resolving("127.0.0.3");
+        assert!(resolve(&elsewhere, nat64).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn destinations_fail_when_the_proxy_s_name_does_not_resolve() {
         // .invalid never resolves (RFC 6761).
         let guard = Guard::strict()
