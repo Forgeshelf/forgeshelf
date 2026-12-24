@@ -62,21 +62,55 @@ fn shown(url: &str) -> bool {
     url.contains("://") && reqwest::Url::parse(url).is_ok_and(|u| u.has_host())
 }
 
-/// `scheme://user:password@host…` without the password; anything else
-/// holding an `@` without everything before its last one.
+/// `scheme://user:password@host…` without the password (or the user name
+/// when alone), and without `password`/`sslpassword` query parameters;
+/// anything else holding an `@` without everything before its last one.
 pub(crate) fn redact_url(url: &str) -> String {
-    match reqwest::Url::parse(url) {
-        Ok(mut parsed)
-            if url.contains("://") && parsed.has_host() && parsed.password().is_some() =>
-        {
-            let _ = parsed.set_password(Some("***"));
-            parsed.to_string()
-        }
-        _ => match url.rfind('@') {
-            Some(at) => format!("***{}", &url[at..]),
-            None => url.to_owned(),
-        },
+    let masked = || match url.rfind('@') {
+        Some(at) => format!("***{}", &url[at..]),
+        None => url.to_owned(),
+    };
+    let Some(mut parsed) = reqwest::Url::parse(url)
+        .ok()
+        .filter(|u| url.contains("://") && u.has_host())
+    else {
+        return mask_params(&masked());
+    };
+    let redacted = if parsed.password().is_some() {
+        parsed.set_password(Some("***")).is_ok()
+    } else if !parsed.username().is_empty() {
+        parsed.set_username("***").is_ok()
+    } else {
+        !url.contains('@')
+    };
+    if redacted {
+        mask_params(parsed.as_str())
+    } else {
+        mask_params(&masked())
     }
+}
+
+/// `url` with the values of its `password` and `sslpassword` parameters
+/// masked.
+fn mask_params(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(i) = rest.find(['?', '&']) {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        let key_end = rest.find(['=', '&', '#']).unwrap_or(rest.len());
+        let key = &rest[..key_end];
+        if rest[key_end..].starts_with('=')
+            && (key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword"))
+        {
+            out.push_str(key);
+            out.push_str("=***");
+            let value = &rest[key_end + 1..];
+            rest = &value[value.find(['&', '#']).unwrap_or(value.len())..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl std::fmt::Debug for Config {
@@ -1368,6 +1402,15 @@ mod tests {
         assert_eq!(
             redact_url("sqlite://forgeshelf.db?mode=rwc"),
             "sqlite://forgeshelf.db?mode=rwc"
+        );
+        assert_eq!(redact_url("smtp://bot@mail:25"), "smtp://***@mail:25");
+        assert_eq!(
+            redact_url("postgres://db/forgeshelf?user=bot&password=s3cret&sslpassword=k3y#x"),
+            "postgres://db/forgeshelf?user=bot&password=***&sslpassword=***#x"
+        );
+        assert_eq!(
+            redact_url("postgres:forgeshelf?Password=s3cret"),
+            "postgres:forgeshelf?Password=***"
         );
         for (url, secret) in [
             ("bot:s3cret@socks:1080", "s3cret"),
