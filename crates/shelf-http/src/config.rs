@@ -56,16 +56,86 @@ fn allowed_host(entry: &str) -> Result<String, String> {
         .ok_or_else(refused)
 }
 
-/// `scheme://user:password@host…` without the password.
-pub(crate) fn redact_url(url: &str) -> String {
-    match (url.find("://"), url.rfind('@')) {
-        (Some(scheme), Some(at)) if at > scheme => {
-            let userinfo = &url[scheme + 3..at];
-            let user = userinfo.split(':').next().unwrap_or("");
-            format!("{}{user}:***{}", &url[..scheme + 3], &url[at..])
-        }
-        _ => url.to_owned(),
+/// Only values reading as `scheme://host…` are repeated in errors, and
+/// redacted: anything else may be credentials in the wrong place.
+fn shown(url: &str) -> bool {
+    url.contains("://") && reqwest::Url::parse(url).is_ok_and(|u| u.has_host())
+}
+
+/// `scheme://user:password@host…` without the password (or the user name
+/// when alone), and without `password`/`sslpassword` query parameters;
+/// anything else holding an `@` without everything before its last one.
+pub fn redact_url(url: &str) -> String {
+    let masked = || match url.rfind('@') {
+        Some(at) => format!("***{}", &url[at..]),
+        None => url.to_owned(),
+    };
+    let Some(mut parsed) = reqwest::Url::parse(url)
+        .ok()
+        .filter(|u| url.contains("://") && u.has_host())
+    else {
+        return mask_params(&masked());
+    };
+    let redacted = if parsed.password().is_some() {
+        parsed.set_password(Some("***")).is_ok()
+    } else if !parsed.username().is_empty() {
+        parsed.set_username("***").is_ok()
+    } else {
+        !url.contains('@')
+    };
+    if redacted {
+        mask_params(parsed.as_str())
+    } else {
+        mask_params(&masked())
     }
+}
+
+/// `url` with the values of its `password` and `sslpassword` parameters
+/// masked, however their names are encoded, up to the next `&`: a `#`
+/// may belong to the password.
+fn mask_params(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(i) = rest.find(['?', '&']) {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        let key_end = rest.find(['=', '&', '#']).unwrap_or(rest.len());
+        let key = percent_decoded(&rest[..key_end]);
+        if rest[key_end..].starts_with('=')
+            && (key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword"))
+        {
+            out.push_str(&rest[..key_end]);
+            out.push_str("=***");
+            let value = &rest[key_end + 1..];
+            rest = &value[value.find('&').unwrap_or(value.len())..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b'+', _, _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 impl std::fmt::Debug for Config {
@@ -78,6 +148,7 @@ impl std::fmt::Debug for Config {
             .field("jwt_ttl_hours", &self.jwt_ttl_hours)
             .field("initial_admin", &self.initial_admin)
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
+            .field("forge_proxy", &self.forge_proxy.as_deref().map(redact_url))
             .field("forges", &self.forges)
             .field("polling", &self.polling)
             .field("allowed_origins", &self.allowed_origins)
@@ -304,6 +375,9 @@ pub struct Config {
     /// `FORGESHELF_FORGES` and `FORGESHELF_FORGE_<NAME>_*`: forges besides
     /// GitHub (Codeberg and GitLab by default).
     pub forges: Vec<ForgeConfig>,
+    /// `FORGESHELF_FORGE_PROXY`: the `socks5://` proxy forge requests and
+    /// downloads go through.
+    pub forge_proxy: Option<String>,
     /// `FORGESHELF_POLLING`: background polling of the sources, on unless
     /// set to a false value (`0`, `false`, `no`, `off`).
     pub polling: bool,
@@ -475,6 +549,20 @@ impl Config {
         let github_token = lookup("FORGESHELF_GITHUB_TOKEN")
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty());
+        let forge_proxy = match lookup("FORGESHELF_FORGE_PROXY").map(|v| v.trim().to_owned()) {
+            Some(url) if url.is_empty() => None,
+            Some(url) => match shelf_forge::Guard::strict().through(&url) {
+                Ok(_) => Some(url),
+                Err(e) if shown(&url) => {
+                    return Err(format!(
+                        "FORGESHELF_FORGE_PROXY: {e}, got {:?}",
+                        redact_url(&url)
+                    ));
+                }
+                Err(e) => return Err(format!("FORGESHELF_FORGE_PROXY: {e}")),
+            },
+            None => None,
+        };
         let polling = lookup("FORGESHELF_POLLING").is_none_or(|raw| {
             !matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
@@ -588,13 +676,16 @@ impl Config {
                 .unwrap_or_default(),
             proxy: match lookup("FORGESHELF_NOTIFY_PROXY").map(|v| v.trim().to_owned()) {
                 Some(url) if url.is_empty() => None,
-                Some(url) if reqwest::Proxy::all(url.as_str()).is_ok() => Some(url),
-                Some(url) => {
-                    return Err(format!(
-                        "FORGESHELF_NOTIFY_PROXY must be a proxy address, got {:?}",
-                        redact_url(&url)
-                    ));
-                }
+                Some(url) => match shelf_forge::Guard::strict().proxied_by(&url) {
+                    Ok(_) => Some(url),
+                    Err(e) if shown(&url) => {
+                        return Err(format!(
+                            "FORGESHELF_NOTIFY_PROXY: {e}, got {:?}",
+                            redact_url(&url)
+                        ));
+                    }
+                    Err(e) => return Err(format!("FORGESHELF_NOTIFY_PROXY: {e}")),
+                },
                 None => None,
             },
         };
@@ -680,6 +771,7 @@ impl Config {
             initial_admin,
             github_token,
             forges,
+            forge_proxy,
             polling,
             allowed_origins,
             signing_key_file,
@@ -1323,6 +1415,119 @@ mod tests {
         );
         assert!(!format!("{c:?}").contains("p4ss"));
         assert!(config(&[DB, JWT, ("FORGESHELF_SMTP_URL", "smtp://x")]).is_err());
+    }
+
+    #[test]
+    fn redacted_urls_never_show_a_password() {
+        use super::redact_url;
+        assert_eq!(
+            redact_url("postgres://forgeshelf:s3cret@db:5432/forgeshelf"),
+            "postgres://forgeshelf:***@db:5432/forgeshelf"
+        );
+        assert_eq!(
+            redact_url("sqlite://forgeshelf.db?mode=rwc"),
+            "sqlite://forgeshelf.db?mode=rwc"
+        );
+        assert_eq!(redact_url("smtp://bot@mail:25"), "smtp://***@mail:25");
+        assert_eq!(
+            redact_url("postgres://db/forgeshelf?user=bot&password=s3cret&sslpassword=k3y#x"),
+            "postgres://db/forgeshelf?user=bot&password=***&sslpassword=***"
+        );
+        assert_eq!(
+            redact_url("postgres:forgeshelf?Password=s3cret"),
+            "postgres:forgeshelf?Password=***"
+        );
+        assert_eq!(
+            redact_url("postgres://db/x?pass%77ord=s3cret&ssl%50assword=k3y"),
+            "postgres://db/x?pass%77ord=***&ssl%50assword=***"
+        );
+        assert_eq!(
+            redact_url("postgres://db/x?password=s3#cr3t&user=bot"),
+            "postgres://db/x?password=***&user=bot"
+        );
+        for (url, secret) in [
+            ("bot:s3cret@socks:1080", "s3cret"),
+            ("socks5://bot:a://s3cret@socks:1080", "s3cret"),
+            ("http://bot:12/s3cret@squid:3128", "s3cret"),
+            ("http://bot:p@ss:s3cret@squid:3128", "s3cret"),
+            ("smtp://bot:s3cret@mail:587", "s3cret"),
+        ] {
+            let redacted = redact_url(url);
+            assert!(!redacted.contains(secret), "{url}: {redacted}");
+            assert!(redacted.contains('@'), "{url}: {redacted}");
+        }
+    }
+
+    #[test]
+    fn invalid_notification_proxies_never_show_a_password() {
+        for refused in [
+            "bot:pr0xy@squid:3128",
+            "bot:pr0xy://squid",
+            "ftp://bot:pr0xy@squid:3128",
+            "http://bot:pr0xy@",
+        ] {
+            let err = config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", refused)]).unwrap_err();
+            assert!(err.starts_with("FORGESHELF_NOTIFY_PROXY: "), "{err}");
+            assert!(!err.contains("pr0xy"), "{err}");
+        }
+        let err =
+            config(&[DB, JWT, ("FORGESHELF_NOTIFY_PROXY", "squid.example:3128")]).unwrap_err();
+        assert!(err.contains("expected scheme://host:port"), "{err}");
+        let err = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_NOTIFY_PROXY", "http://3232235777:3128"),
+        ]);
+        assert!(
+            err.is_ok(),
+            "http:// rewrites numeric addresses itself: {err:?}"
+        );
+        let err = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_NOTIFY_PROXY", "socks5h://3232235777:1080"),
+        ])
+        .unwrap_err();
+        assert!(err.contains("dotted"), "{err}");
+    }
+
+    #[test]
+    fn the_forge_proxy_is_socks5_only_and_hides_its_password() {
+        assert_eq!(config(&[DB, JWT]).unwrap().forge_proxy, None);
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_FORGE_PROXY", " ")])
+                .unwrap()
+                .forge_proxy,
+            None
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_FORGE_PROXY", "socks5://bot:pr0xy@socks:1080"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.forge_proxy.as_deref(),
+            Some("socks5://bot:pr0xy@socks:1080")
+        );
+        assert!(!format!("{c:?}").contains("pr0xy"));
+        for refused in [
+            "http://bot:pr0xy@squid:3128",
+            "https://bot:pr0xy@squid:3128",
+            "socks5h://bot:pr0xy@socks:1080",
+            "socks4://bot:pr0xy@socks:1080",
+            "bot:pr0xy@socks:1080",
+            "bot:pr0xy://socks:1080",
+            "socks5://bot:a://pr0xy@socks:1080",
+            "socks5://bot:pr0xy@",
+            "not a url",
+        ] {
+            let err = config(&[DB, JWT, ("FORGESHELF_FORGE_PROXY", refused)]).unwrap_err();
+            assert!(err.starts_with("FORGESHELF_FORGE_PROXY: "), "{err}");
+            assert!(!err.contains("pr0xy"), "{err}");
+        }
+        let err = config(&[DB, JWT, ("FORGESHELF_FORGE_PROXY", "http://squid:3128")]).unwrap_err();
+        assert!(err.contains("only socks5://"), "{err}");
     }
 
     #[test]

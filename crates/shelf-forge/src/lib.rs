@@ -19,7 +19,7 @@ pub use anonymous::Anonymous;
 pub use forgejo::Forgejo;
 pub use github::GitHub;
 pub use gitlab::{GitLab, is_prerelease_tag};
-pub use guard::{Guard, is_internal};
+pub use guard::{Checked, Guard, is_internal};
 pub use range::HttpRangeReader;
 pub use set::{ForgeEntry, ForgeSet};
 pub use types::{

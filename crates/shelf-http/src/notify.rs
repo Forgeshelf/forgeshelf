@@ -149,9 +149,9 @@ pub struct Egress {
     /// `FORGESHELF_NOTIFY_ALLOWED_HOSTS`: hosts allowed although they are,
     /// or resolve to, internal addresses.
     pub allowed_hosts: Vec<String>,
-    /// `FORGESHELF_NOTIFY_PROXY`: the proxy deliveries go through. The
-    /// `HTTP_PROXY`/`HTTPS_PROXY` variables are ignored: the proxy would
-    /// resolve the destination, out of the guard's reach.
+    /// `FORGESHELF_NOTIFY_PROXY`: the proxy deliveries go through
+    /// (`http://`, `https://`, `socks5://` or `socks5h://`). The
+    /// `HTTP_PROXY`/`HTTPS_PROXY` variables are ignored.
     pub proxy: Option<String>,
 }
 
@@ -212,29 +212,19 @@ impl Notifier {
         email: Option<Arc<dyn EmailSender>>,
         egress: &Egress,
     ) -> Result<Self, String> {
-        let proxy = egress
-            .proxy
-            .as_deref()
-            .map(reqwest::Url::parse)
-            .transpose()
-            .map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?;
         let mut guard = Guard::strict();
         for host in &egress.allowed_hosts {
             guard = guard.exempting(host);
         }
-        if let Some(host) = proxy.as_ref().and_then(|p| p.host_str()) {
-            guard = guard.resolving(host);
+        if let Some(proxy) = &egress.proxy {
+            guard = guard
+                .proxied_by(proxy)
+                .map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?;
         }
-        let mut builder = guard
+        let builder = guard
             .client()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(TIMEOUT)
-            .no_proxy();
-        if let Some(proxy) = proxy {
-            builder = builder.proxy(
-                reqwest::Proxy::all(proxy).map_err(|e| format!("FORGESHELF_NOTIFY_PROXY: {e}"))?,
-            );
-        }
+            .timeout(TIMEOUT);
         let http = builder
             .build()
             .map_err(|e| format!("notification HTTP client: {e}"))?;

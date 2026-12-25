@@ -16,7 +16,10 @@ pub struct Anonymous {
 
 impl Anonymous {
     pub fn new() -> Result<Self, ForgeError> {
-        let guard = Guard::strict();
+        Self::with_guard(Guard::strict())
+    }
+
+    pub fn with_guard(guard: Guard) -> Result<Self, ForgeError> {
         Ok(Self {
             client: guard
                 .client()

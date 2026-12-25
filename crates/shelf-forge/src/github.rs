@@ -53,8 +53,9 @@ impl GitHub {
         Self::with_guard(base_url, token, Guard::for_forge(base_url))
     }
 
-    /// Like `new`, with the hosts exempt from the internal-address check
-    /// given: tests whose servers all listen on the loopback.
+    /// Like `new`, with the guard given: a proxy (`Guard::through`), or
+    /// hosts exempt from the internal-address check for tests whose
+    /// servers all listen on the loopback.
     pub fn with_guard(
         base_url: &str,
         token: Option<String>,
@@ -75,7 +76,9 @@ impl GitHub {
         let token = token.filter(|t| !t.is_empty());
         let private = token
             .as_deref()
-            .map(|t| crate::private::PrivateAssets::new(base_url, t).map(std::sync::Arc::new))
+            .map(|t| {
+                crate::private::PrivateAssets::new(&guard, base_url, t).map(std::sync::Arc::new)
+            })
             .transpose()?;
         Ok(Self {
             client,
@@ -88,6 +91,7 @@ impl GitHub {
     }
 
     async fn get(&self, url: &str, etag: Option<&str>) -> Result<reqwest::Response, ForgeError> {
+        self.guard.check(url)?;
         let mut req = self
             .client
             .get(url)
