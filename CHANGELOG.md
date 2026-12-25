@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.7.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **http:** FORGESHELF_NOTIFY_PROXY must now include its scheme (http://, https://, socks5:// or socks5h://): a bare host:port such as
+* **http:** HTTP_PROXY, HTTPS_PROXY and ALL_PROXY are no longer honoured for forge traffic; set FORGESHELF_FORGE_PROXY to a socks5:// proxy if forges are only reachable through one.
+* **cache:** after the upgrade, every cached package file is downloaded again from its forge on its first request, once per origin (forge and repository) serving it.
+
+### Features
+
+* **forge:** send guarded clients through an optional SOCKS5 proxy ([7454e4a](https://github.com/Forgeshelf/forgeshelf/commit/7454e4ab2e71513f38b85fb6e541caa9962c17de))
+* **http:** add FORGESHELF_FORGE_PROXY for forge traffic ([459c58d](https://github.com/Forgeshelf/forgeshelf/commit/459c58ded558d29cfc95da8cd8f215724b5752ed))
+
+
+### Bug Fixes
+
+* **cache:** date a cached file from the requesting origin's verification ([bb76be1](https://github.com/Forgeshelf/forgeshelf/commit/bb76be1f13e5bc35dc8f42303cb9f3bf41ee71a3))
+* **cache:** evict files no watched source verified ([252731e](https://github.com/Forgeshelf/forgeshelf/commit/252731e100c748868d0227a05954799e2abc877e))
+* **cache:** forget proofs in the same transaction as the change voiding them ([7d58d67](https://github.com/Forgeshelf/forgeshelf/commit/7d58d673ba6eda7b9e96b77e4866a3cf7ca72adb))
+* **cache:** forget proofs when a forge or source changes upstream ([64078ee](https://github.com/Forgeshelf/forgeshelf/commit/64078ee564f2389f13bef4b206e82dcc382dcc4f))
+* **cache:** lock the entry while evicting an unproven file ([935f6b6](https://github.com/Forgeshelf/forgeshelf/commit/935f6b66608602d43e44df78c9a43818795d903c))
+* **cache:** record the proof of a verified copy that could not be stored ([b757cc3](https://github.com/Forgeshelf/forgeshelf/commit/b757cc39a438b6983a20d1e2e68ec02b1a4da686))
+* **cache:** run the proof transactions at read committed explicitly ([67a9f1f](https://github.com/Forgeshelf/forgeshelf/commit/67a9f1f6a448071ddd9ce3fbd29f4a55d71bbcd8))
+* **cache:** serve a cached file only through the origins that verified it ([2d2df9f](https://github.com/Forgeshelf/forgeshelf/commit/2d2df9fc5855d4e223947d155756a9b23556a0ed))
+* **cache:** serve a cached file only through the origins that verified it ([e78f1a6](https://github.com/Forgeshelf/forgeshelf/commit/e78f1a689bafd6d7d100d1a1ed51704aeb9fb184))
+* **deps:** Update Rust crate rustix (1.1.6 → 1.1.7) ([3aacb94](https://github.com/Forgeshelf/forgeshelf/commit/3aacb944be0816e060e03de602c0d8281d8280c8))
+* **deps:** Update Rust crate rustix (1.1.6 → 1.1.7) ([f03cc59](https://github.com/Forgeshelf/forgeshelf/commit/f03cc596d84c010f2bbea91d9c2b07913fe8dabc))
+* **forge:** compare allowed hosts with a proxy given by address ([b1c900c](https://github.com/Forgeshelf/forgeshelf/commit/b1c900c03d983503b2be93140080758d6899cb30))
+* **forge:** compare destinations with the proxy's addresses ([66858f6](https://github.com/Forgeshelf/forgeshelf/commit/66858f6d41e6b8e9eae1e5aba3d8ba9fbcbc0026))
+* **forge:** fail a connection when the proxy's name does not resolve ([78f45f9](https://github.com/Forgeshelf/forgeshelf/commit/78f45f919cf7b4f4446731507381653e72dfb299))
+* **forge:** hand a SOCKS proxy IPv4 addresses first ([417a431](https://github.com/Forgeshelf/forgeshelf/commit/417a431e2834ed933b7165f3d8e8ab441cc83ba1))
+* **forge:** ignore the proxy environment in forge clients ([48db936](https://github.com/Forgeshelf/forgeshelf/commit/48db9369a47c078f18175b11d3d8ffa32d4566a1))
+* **forge:** keep forge traffic off the proxy environment, with an optional SOCKS5 proxy ([4934dfd](https://github.com/Forgeshelf/forgeshelf/commit/4934dfda5ba257a6dbd98d45a0f1f9ae7c3570c7))
+* **forge:** never let an exemption allow the proxy as a destination ([eede7a0](https://github.com/Forgeshelf/forgeshelf/commit/eede7a0b39fb608f18822e6372b2683285294124))
+* **forge:** refuse a proxy given by address as a destination ([02df3dd](https://github.com/Forgeshelf/forgeshelf/commit/02df3dd9e950bd113a08f172fbc93c28d560cf7d))
+* **forge:** refuse numeric spellings of a proxy's IPv4 address ([5455c04](https://github.com/Forgeshelf/forgeshelf/commit/5455c0477f66f0613f689404ca03ee454e0afeee))
+* **forges:** retry a forge update at startup only after a lost race ([4a94fb7](https://github.com/Forgeshelf/forgeshelf/commit/4a94fb718d596cec398dd5d5658548f36aed033c))
+* **forges:** retry a forge update once at startup ([aca8f7a](https://github.com/Forgeshelf/forgeshelf/commit/aca8f7a33b3714bdd27b4a27739b595ae04493c2))
+* **http:** check the forges against the forge proxy reliably at startup ([2098e0a](https://github.com/Forgeshelf/forgeshelf/commit/2098e0af9b194d706baa36176620794f51a341b7))
+* **http:** explain why a notification proxy setting is refused ([1985379](https://github.com/Forgeshelf/forgeshelf/commit/1985379e5b619117abda7f84cef913d4dc92ae66))
+* **http:** mask encoded password parameter names and values up to the next & ([353c85e](https://github.com/Forgeshelf/forgeshelf/commit/353c85e590246f8736c63a77d9bedf755115fb9b))
+* **http:** never show credentials of a malformed URL ([5b423fd](https://github.com/Forgeshelf/forgeshelf/commit/5b423fd8aaef54b7328c6e4ec09d2047f6625ff8))
+* **http:** redact URLs without over-masking or leaking ([89a3f2a](https://github.com/Forgeshelf/forgeshelf/commit/89a3f2a1beaa5d796efad304b9ea5ad423ac1f19))
+* **http:** refuse to start with a forge on the forge proxy's own host ([3e0753f](https://github.com/Forgeshelf/forgeshelf/commit/3e0753fb7f06815ecfbb205ceb2b401c98582a05))
+* **http:** send notifications through the guard's proxy setting ([01ce169](https://github.com/Forgeshelf/forgeshelf/commit/01ce1695c1d6532580690939e9bab92972e09e66))
+* **repos:** keep the source order for icons ([5ffa5d0](https://github.com/Forgeshelf/forgeshelf/commit/5ffa5d0177ace355692476302a22bc79e811d4a4))
+* **repos:** prefer the shelf asset whose origin verified the cached file ([4c3359b](https://github.com/Forgeshelf/forgeshelf/commit/4c3359b459cc9e4ee2da15698ada60a3daa3aff5))
+* **sources:** change privacy in the same transaction as the update ([97cc28e](https://github.com/Forgeshelf/forgeshelf/commit/97cc28e65acfcdcc84276e217f5852bee59b04bd))
+
+
+### Performance
+
+* **forge:** look the proxy's name and the destination up together ([9ce62c1](https://github.com/Forgeshelf/forgeshelf/commit/9ce62c1db217f93b1c2eeff76d300b978ebde2f3))
+
 ## [0.6.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.5.1...v0.6.0) (2026-12-24)
 
 
