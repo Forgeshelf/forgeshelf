@@ -77,9 +77,11 @@ async fn seeded_shelves_have_no_stored_grant() {
 }
 
 mod sources {
+    use shelf_core::cache::CacheOrigin;
     use shelf_core::model::{ForgeKind, PackageFormat};
-    use shelf_core::repository::{PersistenceError, SourceRepository};
+    use shelf_core::repository::{CacheRepository, PersistenceError, SourceRepository};
     use shelf_core::source::{SelectionRules, SourceInput};
+    use shelf_persistence::{PrivacySwitch, SeaOrmRepository};
     use uuid::Uuid;
 
     use super::repo;
@@ -150,6 +152,201 @@ mod sources {
             repo.update_source(Uuid::now_v7(), input("x")).await,
             Err(PersistenceError::NotFound)
         );
+    }
+
+    fn switch(expected: bool, private: bool) -> Option<PrivacySwitch> {
+        Some(PrivacySwitch { expected, private })
+    }
+
+    async fn republish(repo: &SeaOrmRepository, id: Uuid) -> (bool, i64) {
+        use sea_orm::EntityTrait;
+        use shelf_persistence::entity::source;
+        let row = source::Entity::find_by_id(id)
+            .one(repo.connection())
+            .await
+            .unwrap()
+            .unwrap();
+        (row.republish_pending, row.republish_generation)
+    }
+
+    /// A move refused (onto a repository already watched) is not made
+    /// private either; an accepted one is, marked for republication, and
+    /// forgets the old origin's proofs.
+    #[tokio::test]
+    async fn a_refused_move_is_not_made_private() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let moving = repo.create_source(github, input("moving")).await.unwrap();
+        repo.create_source(github, input("taken")).await.unwrap();
+
+        let refused = repo
+            .update_source_with_privacy(moving.id, input("taken"), switch(false, true))
+            .await;
+        assert!(matches!(refused, Err(PersistenceError::UniqueViolation(_))));
+        let kept = repo.find_source(moving.id).await.unwrap().unwrap();
+        assert_eq!((kept.repo.as_str(), kept.private), ("moving", false));
+        assert!(!republish(&repo, moving.id).await.0);
+
+        let old = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "moving".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &old,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let (moved, switched) = repo
+            .update_source_with_privacy(moving.id, input("moved"), switch(false, true))
+            .await
+            .unwrap();
+        assert_eq!((moved.repo.as_str(), moved.private), ("moved", true));
+        assert_eq!(switched, Some(true));
+        assert!(repo.find_source(moving.id).await.unwrap().unwrap().private);
+        assert!(
+            republish(&repo, moving.id).await.0,
+            "its shelves are republished"
+        );
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &old)
+                .await
+                .unwrap()
+                .is_none(),
+            "the old origin's proofs are forgotten"
+        );
+    }
+
+    /// A source switched since the caller read it: a conflict, and nothing
+    /// changes, neither the move, nor its privacy, nor the proofs.
+    #[tokio::test]
+    async fn a_stale_privacy_decision_is_a_conflict() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("moving")).await.unwrap();
+        let old = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "moving".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &old,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        // Read private, made public meanwhile.
+        let stale = repo
+            .update_source_with_privacy(source.id, input("moved"), switch(true, true))
+            .await;
+        assert!(
+            matches!(stale, Err(PersistenceError::Conflict(_))),
+            "{stale:?}"
+        );
+        let kept = repo.find_source(source.id).await.unwrap().unwrap();
+        assert_eq!((kept.repo.as_str(), kept.private), ("moving", false));
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &old)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// Already private: no switch, and no new republication generation.
+    #[tokio::test]
+    async fn keeping_a_source_private_is_no_switch() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        repo.set_source_private(source.id, true).await.unwrap();
+        let before = republish(&repo, source.id).await;
+        let (kept, switched) = repo
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, true))
+            .await
+            .unwrap();
+        assert!(kept.private);
+        assert_eq!(switched, None);
+        assert_eq!(republish(&repo, source.id).await, before);
+    }
+
+    /// Made public: switched, without a new republication mark.
+    #[tokio::test]
+    async fn making_a_source_public_sets_no_republication_mark() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        repo.set_source_private(source.id, true).await.unwrap();
+        let before = republish(&repo, source.id).await;
+        let (public, switched) = repo
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, false))
+            .await
+            .unwrap();
+        assert_eq!(switched, Some(false));
+        assert!(!public.private);
+        let stored = repo.find_source(source.id).await.unwrap().unwrap();
+        assert!(!stored.private);
+        assert_eq!(
+            stored.updated_at.timestamp_micros(),
+            public.updated_at.timestamp_micros()
+        );
+        assert_eq!(republish(&repo, source.id).await, before);
+    }
+
+    /// Not moved: the origin's proofs stay.
+    #[tokio::test]
+    async fn an_update_in_place_keeps_the_proofs() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        let origin = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "neovim".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &origin,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let mut changed = input("neovim");
+        changed.enabled = false;
+        repo.update_source_with_privacy(source.id, changed, switch(false, true))
+            .await
+            .unwrap();
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &origin)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// An update not asking to change privacy leaves it as stored.
+    #[tokio::test]
+    async fn an_update_without_privacy_leaves_it_as_stored() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        repo.set_source_private(source.id, true).await.unwrap();
+        let (updated, switched) = repo
+            .update_source_with_privacy(source.id, input("neovim"), None)
+            .await
+            .unwrap();
+        assert!(updated.private);
+        assert_eq!(switched, None);
+        assert!(repo.find_source(source.id).await.unwrap().unwrap().private);
     }
 
     #[tokio::test]
@@ -1372,9 +1569,21 @@ mod concurrency {
 
 mod cache_entries {
     use chrono::{Duration, Utc};
-    use shelf_core::repository::CacheRepository;
+    use shelf_core::cache::CacheOrigin;
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::repository::{CacheRepository, ForgeRepository, SourceRepository};
+    use shelf_core::source::{SelectionRules, SourceInput};
+    use uuid::Uuid;
 
     use super::repo;
+
+    fn origin(repo: &str) -> CacheOrigin {
+        CacheOrigin {
+            forge_id: Uuid::nil(),
+            owner: "o".into(),
+            repo: repo.into(),
+        }
+    }
 
     #[tokio::test]
     async fn entries_are_committed_hit_and_deleted() {
@@ -1384,13 +1593,13 @@ mod cache_entries {
 
         let t0 = Utc::now();
         let entry = repo
-            .commit_cache_entry(&sha, 1234, "packages/aa/x", t0)
+            .commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
             .await
             .unwrap();
         assert_eq!((entry.size, entry.hit_count), (1234, 0));
         // A second verified copy keeps the first.
         let again = repo
-            .commit_cache_entry(&sha, 1234, "packages/aa/y", t0)
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", &origin("a"), t0)
             .await
             .unwrap();
         assert_eq!(again.storage_key, "packages/aa/x");
@@ -1419,11 +1628,265 @@ mod cache_entries {
     }
 
     #[tokio::test]
+    async fn an_entry_is_found_only_for_the_origins_that_verified_it() {
+        let repo = repo().await;
+        let sha = "a".repeat(64);
+        let t0 = Utc::now();
+        repo.commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
+            .await
+            .unwrap();
+        let found = |o: CacheOrigin| {
+            let (repo, sha) = (repo.clone(), sha.clone());
+            async move { repo.find_proven_cache_entry(&sha, &o).await.unwrap() }
+        };
+        assert!(found(origin("a")).await.is_some());
+        assert!(found(origin("b")).await.is_none());
+        let elsewhere = CacheOrigin {
+            forge_id: Uuid::now_v7(),
+            ..origin("a")
+        };
+        assert!(found(elsewhere).await.is_none(), "same names, other forge");
+
+        // b verifies the same bytes later: it shares the first blob, dated
+        // from its own proof.
+        let t1 = t0 + Duration::hours(2);
+        let shared = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/y", &origin("b"), t1)
+            .await
+            .unwrap();
+        assert_eq!(shared.storage_key, "packages/aa/x");
+        let theirs = found(origin("b")).await.unwrap();
+        assert_eq!(theirs.storage_key, "packages/aa/x");
+        assert_eq!(theirs.created_at.timestamp(), t1.timestamp());
+        assert_eq!(
+            found(origin("a")).await.unwrap().created_at.timestamp(),
+            t0.timestamp()
+        );
+        let proofs = repo
+            .list_cache_proofs(std::slice::from_ref(&sha))
+            .await
+            .unwrap();
+        assert_eq!(proofs.len(), 2);
+
+        // The proofs go with their entry.
+        repo.delete_cache_entry(&sha, "packages/aa/x")
+            .await
+            .unwrap();
+        assert!(repo.list_cache_proofs(&[sha]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn proofs_of_unwatched_origins_are_pruned_and_unproven_entries_found() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let source = repo
+            .create_source(
+                github.id,
+                SourceInput {
+                    owner: "o".into(),
+                    repo: "watched".into(),
+                    enabled: true,
+                    private: true,
+                    rules: SelectionRules {
+                        formats: vec![PackageFormat::Deb],
+                        architectures: vec![],
+                        include_pattern: None,
+                        exclude_pattern: None,
+                        keep_releases: None,
+                        include_prereleases: false,
+                    },
+                    poll_interval_secs: 3600,
+                },
+            )
+            .await
+            .unwrap();
+        let watched = CacheOrigin {
+            forge_id: github.id,
+            owner: "o".into(),
+            repo: "watched".into(),
+        };
+        let gone = CacheOrigin {
+            repo: "gone".into(),
+            ..watched.clone()
+        };
+        let (both, alone) = ("b".repeat(64), "c".repeat(64));
+        let t0 = Utc::now();
+        for (sha, key, o) in [
+            (&both, "packages/bb/x", &watched),
+            (&both, "packages/bb/y", &gone),
+            (&alone, "packages/cc/x", &gone),
+        ] {
+            repo.commit_cache_entry(sha, 1, key, o, t0).await.unwrap();
+        }
+        assert!(repo.list_unproven_cache_entries().await.unwrap().is_empty());
+        assert!(
+            !repo
+                .delete_unproven_cache_entry(&alone, "packages/cc/x")
+                .await
+                .unwrap(),
+            "proven"
+        );
+
+        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 2);
+        let unproven: Vec<String> = repo
+            .list_unproven_cache_entries()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.sha256)
+            .collect();
+        assert_eq!(unproven, std::slice::from_ref(&alone));
+        assert!(
+            repo.find_proven_cache_entry(&both, &watched)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            repo.delete_unproven_cache_entry(&alone, "packages/cc/x")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .delete_unproven_cache_entry(&both, "packages/bb/x")
+                .await
+                .unwrap()
+        );
+
+        // Its source deleted, the last proof goes at once.
+        repo.delete_source(source.id).await.unwrap();
+        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 0);
+        assert_eq!(repo.list_unproven_cache_entries().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn proofs_go_when_their_forge_or_source_points_elsewhere() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let lab = repo
+            .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap();
+        let input = |name: &str| SourceInput {
+            owner: "o".into(),
+            repo: name.into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let mut ids = Vec::new();
+        for (forge, name) in [
+            (github.id, "renamed"),
+            (github.id, "deleted"),
+            (github.id, "kept"),
+            (lab.id, "lab"),
+        ] {
+            ids.push(repo.create_source(forge, input(name)).await.unwrap().id);
+            let origin = CacheOrigin {
+                forge_id: forge,
+                owner: "o".into(),
+                repo: name.into(),
+            };
+            repo.commit_cache_entry(&"e".repeat(64), 1, "packages/ee/e", &origin, Utc::now())
+                .await
+                .unwrap();
+        }
+        let left = || {
+            let repo = repo.clone();
+            async move {
+                let mut names: Vec<String> = repo
+                    .list_cache_proofs(&["e".repeat(64)])
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(_, o)| o.repo)
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        // Nothing changed: kept.
+        repo.upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap();
+        repo.update_source(ids[2], input("kept")).await.unwrap();
+        assert_eq!(left().await, ["deleted", "kept", "lab", "renamed"]);
+
+        repo.upsert_forge(ForgeKind::Forgejo, "codeberg", "https://elsewhere.example")
+            .await
+            .unwrap();
+        assert_eq!(left().await, ["deleted", "kept", "renamed"]);
+        repo.update_source(ids[0], input("moved")).await.unwrap();
+        assert_eq!(left().await, ["deleted", "kept"]);
+        repo.delete_source(ids[1]).await.unwrap();
+        assert_eq!(left().await, ["kept"]);
+    }
+
+    /// A change whose proofs cannot be forgotten is not made: the next
+    /// attempt (for a forge, the next start) does both.
+    #[tokio::test]
+    async fn a_change_is_undone_when_its_proofs_cannot_be_forgotten() {
+        use sea_orm::ConnectionTrait;
+        let repo = repo().await;
+        let lab = repo
+            .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+            .await
+            .unwrap();
+        let input = |name: &str| SourceInput {
+            owner: "o".into(),
+            repo: name.into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let source = repo.create_source(lab.id, input("app")).await.unwrap();
+        repo.connection()
+            .execute_unprepared("DROP TABLE cache_proofs")
+            .await
+            .unwrap();
+
+        assert!(
+            repo.upsert_forge(ForgeKind::Forgejo, "codeberg", "https://elsewhere.example")
+                .await
+                .is_err()
+        );
+        assert!(repo.update_source(source.id, input("moved")).await.is_err());
+        assert!(repo.delete_source(source.id).await.is_err());
+        let forge = repo
+            .list_forges()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == lab.id)
+            .unwrap();
+        assert_eq!(forge.base_url, "https://codeberg.org");
+        let kept = repo.find_source(source.id).await.unwrap().unwrap();
+        assert_eq!(kept.repo, "app");
+    }
+
+    #[tokio::test]
     async fn entries_are_listed_least_recently_used_first() {
         let repo = repo().await;
         let t0 = Utc::now();
         for (sha, at) in [("b", t0), ("a", t0 - Duration::days(1)), ("c", t0)] {
-            repo.commit_cache_entry(&sha.repeat(64), 1, sha, at)
+            repo.commit_cache_entry(&sha.repeat(64), 1, sha, &origin("a"), at)
                 .await
                 .unwrap();
         }

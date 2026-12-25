@@ -447,6 +447,215 @@ async fn concurrent_copies_of_a_file_cache_one() {
     );
 }
 
+/// Another source claiming the digest of a file cached for a private one:
+/// the cache never serves it the file, which it downloads from its own
+/// upstream. Once it verified the same bytes itself, it shares the blob.
+#[actix_web::test]
+async fn a_cached_file_is_served_only_through_the_origins_that_verified_it() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged.clone());
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    // A watched source listing the same digest.
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let other = shelf_forge::SourceOrigin::from(&claiming);
+    let body = |served: shelf_http::cache::Served| async move {
+        let items: Vec<_> = served.body.collect().await;
+        let ok = items.iter().all(Result::is_ok);
+        let bytes: Vec<u8> = items
+            .into_iter()
+            .filter_map(Result::ok)
+            .flat_map(|c| c.to_vec())
+            .collect();
+        (bytes, ok)
+    };
+
+    let (bytes, ok) = body(cache.serve(&origin(), &asset).await.unwrap()).await;
+    assert!(ok);
+    assert_eq!(bytes, package());
+    let entry = wait_for_entry(&repo, &digest).await;
+    assert_eq!(forge.downloads(), 1);
+    assert!(cache.cached_at(&origin(), &asset).await.unwrap().is_some());
+    assert!(cache.cached_at(&other, &theirs).await.unwrap().is_none());
+
+    // Its own upstream does not give these bytes: never the cached ones.
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(!served.hit);
+    let (bytes, ok) = body(served).await;
+    assert!(!ok, "unverified");
+    assert_ne!(bytes, package()[..bytes.len()]);
+    assert_eq!(forge.downloads(), 2);
+    assert!(cache.cached_at(&other, &theirs).await.unwrap().is_none());
+
+    // It does now: verified by its own download, then served from the cache,
+    // dated from that download.
+    forge.serve(OTHER, package());
+    let before = Utc::now() - chrono::Duration::seconds(1);
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(!served.hit);
+    let (bytes, ok) = body(served).await;
+    assert!(ok);
+    assert_eq!(bytes, package());
+    assert_eq!(forge.downloads(), 3);
+    let mut proven = None;
+    for _ in 0..100 {
+        proven = cache.cached_at(&other, &theirs).await.unwrap();
+        if proven.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let proven = proven.unwrap();
+    assert!(proven >= before, "{proven} {before}");
+    assert!(proven > entry.created_at);
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(served.hit);
+    assert_eq!(served.cached_at, Some(proven));
+    assert_eq!(body(served).await, (package(), true));
+    assert_eq!(forge.downloads(), 3);
+    for _ in 0..100 {
+        if blobs(&store).await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(blobs(&store).await, [entry.storage_key], "one blob, shared");
+}
+
+/// A download in flight for one source is never joined by another source
+/// claiming the same digest: it downloads from its own upstream.
+#[actix_web::test]
+async fn another_source_never_joins_a_download_in_flight() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged.clone());
+    *forge.chunk_delay.lock().unwrap() = Some(Duration::from_millis(5));
+    let cache = Arc::new(common::test_cache(&repo, forge.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+
+    let ours = cache.serve(&origin(), &asset).await.unwrap();
+    assert_eq!(cache.downloads_in_flight(), 1);
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(!served.hit);
+    assert_eq!(cache.downloads_in_flight(), 2, "its own download");
+    assert_eq!(cache.counters().joined, 0);
+    let items: Vec<_> = served.body.collect().await;
+    assert!(items.last().unwrap().is_err(), "unverified");
+    let bytes: Vec<u8> = items
+        .into_iter()
+        .filter_map(Result::ok)
+        .flat_map(|c| c.to_vec())
+        .collect();
+    assert_eq!(bytes, forged[..bytes.len()]);
+    let ours: Vec<_> = ours.body.map(|c| c.unwrap()).collect().await;
+    assert_eq!(ours.concat(), package());
+    assert_eq!(forge.downloads(), 2);
+}
+
+/// A blob stays while any source still proves it, and goes with the last
+/// proof; a file no source proves is evicted whatever the limits.
+#[actix_web::test]
+async fn eviction_keeps_a_file_while_a_source_still_proves_it() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let other_source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "a".into(),
+                repo: "b".into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let ours = shelf_forge::SourceOrigin::new(github.id, "o", "r");
+    let other = shelf_forge::SourceOrigin::new(github.id, "a", "b");
+    for (o, a) in [(&ours, &asset), (&other, &theirs)] {
+        let _: Vec<_> = cache.serve(o, a).await.unwrap().body.collect().await;
+        for _ in 0..100 {
+            if cache.cached_at(o, a).await.unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let entry = repo.find_cache_entry(&digest).await.unwrap().unwrap();
+    assert_eq!(
+        repo.list_cache_proofs(std::slice::from_ref(&digest))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let unlimited = shelf_core::cache::CachePolicy::default();
+
+    let first = repo
+        .list_sources()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.repo == "r")
+        .unwrap();
+    repo.delete_source(first.id).await.unwrap();
+    assert_eq!(cache.evict(&unlimited, Utc::now()).await.unwrap(), (0, 0));
+    assert_eq!(store.size(&entry.storage_key).await.unwrap(), Some(25_000));
+    assert!(cache.cached_at(&ours, &asset).await.unwrap().is_none());
+    let served = cache.serve(&other, &theirs).await.unwrap();
+    assert!(served.hit);
+
+    repo.delete_source(other_source.id).await.unwrap();
+    assert_eq!(
+        cache.evict(&unlimited, Utc::now()).await.unwrap(),
+        (1, 25_000)
+    );
+    assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+    assert_eq!(store.size(&entry.storage_key).await.unwrap(), None);
+}
+
 async fn blobs(store: &shelf_storage::BlobStore) -> Vec<String> {
     let mut keys: Vec<_> = store
         .list("packages/")
@@ -727,6 +936,82 @@ async fn a_store_refusing_writes_still_serves_the_file() {
     assert_eq!(status, 200);
     assert_eq!(body.to_vec(), package());
     assert!(repo.find_cache_entry(&digest).await.unwrap().is_none());
+}
+
+/// A source whose verified copy the store refuses: it shares the copy
+/// already cached instead of downloading the file at every request.
+#[actix_web::test]
+async fn a_verified_copy_the_store_refuses_still_proves_the_cached_one() {
+    use std::os::unix::fs::PermissionsExt;
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    if !modes_enforced() {
+        return;
+    }
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    forge.serve(OTHER, package());
+    let (store, root) = fs_store();
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()));
+    let asset = stored(&repo, &digest).await;
+    let theirs = shelf_core::release::Asset {
+        download_url: OTHER.into(),
+        ..asset.clone()
+    };
+    let other = shelf_forge::SourceOrigin::new(Default::default(), "a", "b");
+    let _: Vec<_> = cache
+        .serve(&origin(), &asset)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    wait_for_entry(&repo, &digest).await;
+
+    let dirs: Vec<_> = walkdirs(&root);
+    for dir in &dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let body: Vec<_> = cache
+        .serve(&other, &theirs)
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await;
+    let mut proven = false;
+    for _ in 0..100 {
+        if cache.cached_at(&other, &theirs).await.unwrap().is_some() {
+            proven = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let again = cache.serve(&other, &theirs).await.map(|s| s.hit);
+    for dir in &dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(body.iter().all(Result::is_ok), "verified");
+    assert!(proven);
+    assert!(again.unwrap(), "served from the cache");
+    assert_eq!(forge.downloads(), 2);
+}
+
+/// `root` and every directory below it.
+fn walkdirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![root.to_owned()];
+    let mut i = 0;
+    while i < dirs.len() {
+        for entry in std::fs::read_dir(&dirs[i]).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+        i += 1;
+    }
+    dirs
 }
 
 /// An S3 endpoint accepting connections and never answering.
@@ -1035,6 +1320,9 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     forge.serve(URL, package());
     let cache = Arc::new(common::test_cache(&repo, forge.clone()));
     let asset = stored(&repo, &digest).await;
+    // The source's own origin: the janitor forgets those no source watches.
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let origin = || shelf_forge::SourceOrigin::new(github.id, "o", "r");
     let _: Vec<_> = cache
         .serve(&origin(), &asset)
         .await
@@ -1178,6 +1466,278 @@ async fn a_shelf_serves_only_the_files_of_its_own_sources() {
     let resp = test::call_service(&app, test::TestRequest::get().uri(&team).to_request()).await;
     assert_eq!(resp.status(), 200);
     assert_eq!(test::read_body(resp).await.to_vec(), package());
+}
+
+/// Another source `owner/name` with one .deb asset of `package()`'s size,
+/// the given hash and download URL.
+async fn add_source(
+    repo: &SeaOrmRepository,
+    owner: &str,
+    name: &str,
+    url: &str,
+    sha256: &str,
+    private: bool,
+) -> shelf_core::source::Source {
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let source = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: owner.into(),
+                repo: name.into(),
+                enabled: true,
+                private,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    repo.sync_releases(
+        source.id,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: format!("{owner}-{name}"),
+                name: "tool_1_amd64.deb".into(),
+                size: package().len() as u64,
+                sha256: sha256.to_owned(),
+                sha256_claimed: false,
+                download_url: url.into(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    source
+}
+
+/// A shelf `slug` of apt, public, listing exactly `sources`.
+async fn shelf_of(repo: &SeaOrmRepository, slug: &str, sources: Vec<uuid::Uuid>) {
+    use shelf_core::model::{ShelfFormat, Visibility};
+    use shelf_core::repository::ShelfRepository;
+    use shelf_core::shelf::ShelfInput;
+    repo.create_shelf(
+        ShelfFormat::Apt,
+        slug,
+        ShelfInput {
+            name: slug.into(),
+            visibility: Visibility::Public,
+            auto_include: false,
+            source_ids: sources,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn shelf_pool(slug: &str, sha256: &str) -> String {
+    format!(
+        "/s/{slug}/apt/pool/{}/{sha256}/tool_1_amd64.deb",
+        &sha256[..2]
+    )
+}
+
+/// A shelf holding a source that verified the cached file and another one
+/// listing the same digest whose upstream does not give it: the file is
+/// served through the first, whatever their order.
+#[actix_web::test]
+async fn a_shelf_prefers_the_source_that_verified_the_cached_file() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    // Listed first: picked before the other one without a proof.
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let verified = add_source(&repo, "o", "r", URL, &digest, true).await;
+    shelf_of(&repo, "verified", vec![verified.id]).await;
+    shelf_of(&repo, "both", vec![claiming.id, verified.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged);
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("verified", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("both", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("X-Cache").unwrap(), "HIT");
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 1);
+}
+
+/// A shelf holding only a source listing the digest of a private source's
+/// cached file: the request misses, reveals nothing of the cached file,
+/// and gets its bytes from that source's own upstream.
+#[actix_web::test]
+async fn a_shelf_never_gets_another_source_s_cached_file() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let private = add_source(&repo, "o", "r", URL, &digest, true).await;
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    shelf_of(&repo, "private", vec![private.id]).await;
+    shelf_of(&repo, "claiming", vec![claiming.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("private", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+    // Only the other source's upstream gives the file from now on.
+    forge.files.lock().unwrap().remove(URL);
+    forge.serve(OTHER, package());
+
+    let head = test::call_service(
+        &app,
+        test::TestRequest::default()
+            .method(Method::HEAD)
+            .uri(&shelf_pool("claiming", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(head.status(), 200);
+    assert!(head.headers().get("Last-Modified").is_none());
+    assert_ne!(
+        head.headers().get("X-Cache").map(|v| v.to_str().unwrap()),
+        Some("HIT")
+    );
+    assert_eq!(forge.downloads(), 1, "HEAD downloads nothing");
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("claiming", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("X-Cache").unwrap(), "MISS");
+    assert!(resp.headers().get("Last-Modified").is_none());
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 2, "from its own upstream");
+}
+
+/// The statistics name a cached package after a source that verified it,
+/// never after a source only listing its digest.
+#[actix_web::test]
+async fn statistics_never_name_a_source_only_listing_the_digest() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let admin =
+        common::token(&common::create_user(&repo, "admin", shelf_core::model::Role::Admin).await);
+    let verified = add_source(&repo, "o", "r", URL, &digest, true).await;
+    shelf_of(&repo, "verified", vec![verified.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("verified", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+    // Listed after it: its asset is the newest of that digest.
+    add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let stats = || async {
+        let stats: serde_json::Value = test::read_body_json(
+            test::call_service(
+                &app,
+                test::TestRequest::get()
+                    .uri("/api/v1/cache")
+                    .insert_header(("Authorization", format!("Bearer {admin}")))
+                    .to_request(),
+            )
+            .await,
+        )
+        .await;
+        stats["packages"][0].clone()
+    };
+
+    let pkg = stats().await;
+    assert_eq!(pkg["source"]["owner"], "o");
+    assert_eq!(pkg["source"]["repo"], "r");
+    // The only source verifying it gone: the other one is still not named.
+    repo.delete_source(verified.id).await.unwrap();
+    let pkg = stats().await;
+    assert_eq!(pkg["sha256"], digest.as_str());
+    assert!(pkg["source"].is_null(), "{pkg}");
+    assert!(pkg["name"].is_null(), "{pkg}");
+}
+
+/// The source that verified the cached file has no asset with that digest
+/// in the shelf any more: the shelf's other sources still serve it.
+#[actix_web::test]
+async fn a_shelf_falls_back_when_the_verifying_source_lists_no_such_file() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let verified = add_source(&repo, "o", "r", URL, &"1".repeat(64), false).await;
+    let listing = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    shelf_of(&repo, "both", vec![verified.id, listing.id]).await;
+    repo.commit_cache_entry(
+        &digest,
+        25_000,
+        "packages/xx/elsewhere",
+        &(&verified).into(),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(OTHER, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&shelf_pool("both", &digest))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("X-Cache").unwrap(), "MISS");
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    assert_eq!(forge.downloads(), 1);
 }
 
 fn spool_root() -> std::path::PathBuf {

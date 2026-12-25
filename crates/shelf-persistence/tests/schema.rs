@@ -12,8 +12,8 @@ use shelf_core::model::{
     TaskStatus, Visibility,
 };
 use shelf_persistence::entity::{
-    api_token, api_token_scope, asset, cache_entry, forge, grant, package_meta, read_token, recipe,
-    release, shelf, shelf_source, snapshot, source, task, user,
+    api_token, api_token_scope, asset, cache_entry, cache_proof, forge, grant, package_meta,
+    read_token, recipe, release, shelf, shelf_source, snapshot, source, task, user,
 };
 use shelf_persistence::{Migrator, connect, run_migrations};
 use uuid::Uuid;
@@ -199,12 +199,22 @@ async fn every_entity_round_trips(conn: &DatabaseConnection) {
     .unwrap();
 
     cache_entry::ActiveModel {
-        sha256: Set(sha),
+        sha256: Set(sha.clone()),
         size: Set(12_345_678_901),
         storage_key: Set("aa/aaaa".into()),
         created_at: Set(now),
         last_access_at: Set(now),
         hit_count: Set(1),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+    cache_proof::ActiveModel {
+        sha256: Set(sha),
+        forge_id: Set(src.forge_id),
+        owner: Set(src.owner.clone()),
+        repo: Set(src.repo.clone()),
+        created_at: Set(now),
     }
     .insert(conn)
     .await
@@ -341,8 +351,8 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
 /// Upgrading to the scripts keeping markers in a directory of root's
 /// raises the revision of every recipe in use, once.
 async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
-    // Before m0021 and m0022.
-    Migrator::down(conn, Some(2)).await.unwrap();
+    // Before m0021, m0022 and m0023.
+    Migrator::down(conn, Some(3)).await.unwrap();
     let used = insert_source(conn, "used").await;
     let removed = insert_source(conn, "removed").await;
     for (source, deleted_at) in [(&used, None), (&removed, Some(Utc::now()))] {
@@ -402,6 +412,62 @@ async fn the_publication_floor_migration_runs_again(conn: &DatabaseConnection) {
     assert_eq!(row.published_from, 5);
 }
 
+/// Who downloaded the files cached before the proofs is unknown: none is
+/// proven, each origin verifies its own on its next request. A proof goes
+/// with its entry.
+async fn files_cached_before_the_proofs_are_proven_by_no_origin(conn: &DatabaseConnection) {
+    Migrator::down(conn, Some(1)).await.unwrap();
+    let source = insert_source(conn, "before").await;
+    let sha = "d".repeat(64);
+    let now = Utc::now();
+    cache_entry::ActiveModel {
+        sha256: Set(sha.clone()),
+        size: Set(10),
+        storage_key: Set("packages/dd/d".into()),
+        created_at: Set(now),
+        last_access_at: Set(now),
+        hit_count: Set(4),
+    }
+    .insert(conn)
+    .await
+    .unwrap();
+    Migrator::up(conn, None).await.unwrap();
+    assert_eq!(
+        cache_entry::Entity::find().all(conn).await.unwrap().len(),
+        1
+    );
+    assert!(
+        cache_proof::Entity::find()
+            .all(conn)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let proof = || cache_proof::ActiveModel {
+        sha256: Set(sha.clone()),
+        forge_id: Set(source.forge_id),
+        owner: Set(source.owner.clone()),
+        repo: Set(source.repo.clone()),
+        created_at: Set(now),
+    };
+    proof().insert(conn).await.unwrap();
+    assert!(proof().insert(conn).await.is_err(), "one proof per origin");
+    cache_entry::Entity::delete_by_id(sha.clone())
+        .exec(conn)
+        .await
+        .unwrap();
+    assert!(
+        cache_proof::Entity::find()
+            .all(conn)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // No proof without its entry.
+    assert!(proof().insert(conn).await.is_err());
+}
+
 /// The migration can be rolled back and applied again.
 async fn migrations_are_reversible(conn: &DatabaseConnection) {
     // Every migration rolls back, then applies again.
@@ -448,6 +514,11 @@ async fn sqlite_the_publication_floor_migration_runs_again() {
 }
 
 #[tokio::test]
+async fn sqlite_files_cached_before_the_proofs_are_proven_by_no_origin() {
+    files_cached_before_the_proofs_are_proven_by_no_origin(&sqlite().await).await;
+}
+
+#[tokio::test]
 async fn sqlite_migrations_are_reversible() {
     migrations_are_reversible(&sqlite().await).await;
 }
@@ -474,5 +545,6 @@ async fn postgres_scenarios() {
     fresh!(sources_are_unique_per_forge);
     fresh!(recipes_get_a_revision_for_new_scripts);
     fresh!(the_publication_floor_migration_runs_again);
+    fresh!(files_cached_before_the_proofs_are_proven_by_no_origin);
     fresh!(migrations_are_reversible);
 }

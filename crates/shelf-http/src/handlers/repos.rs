@@ -11,11 +11,12 @@
 use actix_web::http::header::{self, HeaderValue};
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use shelf_core::access::Object;
+use shelf_core::cache::CacheOrigin;
 use shelf_core::model::{Channel, GrantLevel, PackageFormat, ShelfFormat};
 use shelf_core::release::Asset;
 use shelf_core::repository::{
-    EnvironmentRepository, ReleaseRepository, ShelfRepository, SigningKeyRepository,
-    SnapshotRepository, SourceRepository,
+    CacheRepository, EnvironmentRepository, ReleaseRepository, ShelfRepository,
+    SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::shelf::Shelf;
 use shelf_core::source::Source;
@@ -457,7 +458,9 @@ async fn icon(ctx: &RepoContext, shelf: &Shelf, name: &str) -> Result<HttpRespon
     if !is_sha256(sha) {
         return Err(not_found());
     }
-    let (asset, source) = shelf_asset(ctx, shelf, PackageFormat::Apk, sha)
+    // Read from the chosen source's own file and remembered per source:
+    // the usual order, never a source chosen for having verified the APK.
+    let (asset, source) = shelf_asset(ctx, shelf, PackageFormat::Apk, sha, false)
         .await?
         .ok_or_else(not_found)?;
     match ctx.icons.icon(&source, &asset).await {
@@ -527,10 +530,35 @@ async fn shelf_asset(
     shelf: &Shelf,
     format: PackageFormat,
     sha: &str,
+    prefer_proven: bool,
 ) -> Result<Option<(Asset, Source)>, ApiError> {
     let sources = shelf_core::shelf::shelf_sources(shelf, &**ctx.repo, &**ctx.repo).await?;
     let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
-    let Some((asset, source_id)) = ctx.repo.find_asset_by_sha256(format, sha, &ids).await? else {
+    // With `prefer_proven`, a source that verified the cached file first:
+    // another one listing the same digest may not give that file.
+    let mut proven = Vec::new();
+    if prefer_proven {
+        let proofs: std::collections::HashSet<CacheOrigin> = ctx
+            .repo
+            .list_cache_proofs(&[sha.to_owned()])
+            .await?
+            .into_iter()
+            .map(|(_, origin)| origin)
+            .collect();
+        proven = sources
+            .iter()
+            .filter(|s| proofs.contains(&CacheOrigin::from(*s)))
+            .map(|s| s.id)
+            .collect();
+    }
+    let mut found = None;
+    if !proven.is_empty() {
+        found = ctx.repo.find_asset_by_sha256(format, sha, &proven).await?;
+    }
+    if found.is_none() {
+        found = ctx.repo.find_asset_by_sha256(format, sha, &ids).await?;
+    }
+    let Some((asset, source_id)) = found else {
         return Ok(None);
     };
     Ok(sources
@@ -556,12 +584,16 @@ async fn pool(
         return Err(not_found());
     }
     // Authorized for this shelf: serve only the files of its sources.
-    let (asset, source) = shelf_asset(ctx, shelf, format.package_format(), sha)
+    let (asset, source) = shelf_asset(ctx, shelf, format.package_format(), sha, true)
         .await?
         .ok_or_else(not_found)?;
     let origin = SourceOrigin::from(&source);
     let etag = format!("\"{sha}\"");
-    let cached_at = ctx.cache.cached_at(&asset).await.map_err(cache_error)?;
+    let cached_at = ctx
+        .cache
+        .cached_at(&origin, &asset)
+        .await
+        .map_err(cache_error)?;
     let headers = |resp: &mut actix_web::HttpResponseBuilder| {
         resp.insert_header((header::CONTENT_TYPE, package_content_type(format)))
             .insert_header((header::ETAG, etag.clone()))

@@ -54,6 +54,16 @@ impl From<&shelf_core::source::Source> for SourceOrigin {
     }
 }
 
+impl From<&SourceOrigin> for shelf_core::cache::CacheOrigin {
+    fn from(origin: &SourceOrigin) -> Self {
+        Self {
+            forge_id: origin.forge_id,
+            owner: origin.repo.owner.clone(),
+            repo: origin.repo.repo.clone(),
+        }
+    }
+}
+
 /// A published release. Drafts are never returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeRelease {

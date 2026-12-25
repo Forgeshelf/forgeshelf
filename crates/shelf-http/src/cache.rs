@@ -14,6 +14,12 @@
 //! Until verified, a download's bytes are only its origin's: another
 //! origin's request for the same digest downloads its own file, into its
 //! own blob, and the first verified one enters the cache.
+//!
+//! Once cached, a file is still only served through the origins that
+//! downloaded and verified it themselves: a digest is a claim anyone can
+//! make, not a proof of access to the file. Another origin's first request
+//! downloads the file from its own upstream; once verified, the stored blob
+//! is shared and that origin is recorded as a proof.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -667,25 +673,45 @@ impl PackageCache {
         self
     }
 
-    /// Evicts what `policy` rejects, least recently used first. Returns the
-    /// files and bytes removed.
+    /// Forgets the proofs of the origins no source watches any more, then
+    /// evicts the files no origin proves (nothing can serve them), and what
+    /// `policy` rejects, least recently used first. Returns the files and
+    /// bytes removed.
     pub async fn evict(
         &self,
         policy: &shelf_core::cache::CachePolicy,
         now: chrono::DateTime<Utc>,
     ) -> Result<(u64, u64), CacheError> {
+        self.index.prune_cache_proofs().await?;
+        let unproven = self.index.list_unproven_cache_entries().await?;
         let entries = self.index.list_cache_entries().await?;
+        let unproven_keys: std::collections::HashSet<&str> =
+            unproven.iter().map(|e| e.storage_key.as_str()).collect();
+        let rest: Vec<_> = entries
+            .iter()
+            .filter(|e| !unproven_keys.contains(e.storage_key.as_str()))
+            .cloned()
+            .collect();
+        let selected = unproven
+            .iter()
+            .map(|e| (e, true))
+            .chain(policy.select(&rest, now).into_iter().map(|e| (e, false)));
         let (mut files, mut bytes) = (0, 0);
         let mut refused = Vec::new();
-        for entry in policy.select(&entries, now) {
+        for (entry, unproven) in selected {
             // The index first: a request that misses the entry downloads
             // again rather than reading a blob being deleted. An entry
-            // replaced meanwhile is left alone.
-            if !self
-                .index
-                .delete_cache_entry(&entry.sha256, &entry.storage_key)
-                .await?
-            {
+            // replaced meanwhile, or proven meanwhile, is left alone.
+            let deleted = if unproven {
+                self.index
+                    .delete_unproven_cache_entry(&entry.sha256, &entry.storage_key)
+                    .await?
+            } else {
+                self.index
+                    .delete_cache_entry(&entry.sha256, &entry.storage_key)
+                    .await?
+            };
+            if !deleted {
                 continue;
             }
             // No longer served: a blob the store refuses to delete still
@@ -806,14 +832,16 @@ impl PackageCache {
         Ok(self.store.delete(key).await?)
     }
 
-    /// When `asset` entered the cache, if it is there (no side effect).
+    /// When `asset` entered the cache, if it is there for `origin` (no
+    /// side effect).
     pub async fn cached_at(
         &self,
+        origin: &SourceOrigin,
         asset: &Asset,
     ) -> Result<Option<chrono::DateTime<Utc>>, CacheError> {
         Ok(self
             .index
-            .find_cache_entry(&asset.sha256)
+            .find_proven_cache_entry(&asset.sha256, &origin.into())
             .await?
             .map(|e| e.created_at))
     }
@@ -855,7 +883,7 @@ impl PackageCache {
                 cached_at: None,
             });
         }
-        if let Some(served) = self.cached(asset, range.clone()).await? {
+        if let Some(served) = self.cached(origin, asset, range.clone()).await? {
             self.counters.hits.fetch_add(1, Relaxed);
             return Ok(served);
         }
@@ -892,12 +920,18 @@ impl PackageCache {
         })
     }
 
+    /// The cached file of `asset`, if `origin` verified it.
     async fn cached(
         &self,
+        origin: &SourceOrigin,
         asset: &Asset,
         range: std::ops::Range<u64>,
     ) -> Result<Option<Served>, CacheError> {
-        let Some(entry) = self.index.find_cache_entry(&asset.sha256).await? else {
+        let Some(entry) = self
+            .index
+            .find_proven_cache_entry(&asset.sha256, &origin.into())
+            .await?
+        else {
             return Ok(None);
         };
         // The blob may have been removed behind our back: forget the entry.
@@ -1509,25 +1543,38 @@ impl Fill {
                 let kept = stored
                     && match self
                         .index
-                        .commit_cache_entry(&self.sha256, self.size, &self.key, Utc::now())
+                        .commit_cache_entry(
+                            &self.sha256,
+                            self.size,
+                            &self.key,
+                            &(&self.inflight_key.1).into(),
+                            Utc::now(),
+                        )
                         .await
                     {
                         Ok(entry) if entry.storage_key == self.key => {
                             log::info!("cached {} ({} bytes)", self.sha256, self.size);
                             true
                         }
-                        // Another download of these bytes was cached first.
+                        // The same bytes were cached first: this origin now
+                        // shares them.
                         Ok(_) => false,
                         Err(e) => {
                             log::error!("indexing cached {} failed: {e}", self.sha256);
                             false
                         }
                     };
+                if !stored {
+                    self.prove_cached().await;
+                }
                 cached = kept;
                 // Verified: clients may trust what they got.
                 (Ok(()), (!kept).then_some(None))
             }
-            (Ok(()), None) => (Ok(()), None),
+            (Ok(()), None) => {
+                self.prove_cached().await;
+                (Ok(()), None)
+            }
             (Err(reason), writer) => {
                 log::warn!("not caching {}: {reason}", self.sha256);
                 // A writer already discarded mid-file is not discarded again.
@@ -1551,6 +1598,19 @@ impl Fill {
         drop(inflight);
         if let Some(writer) = discard {
             self.discard_later(writer);
+        }
+    }
+
+    /// Verified but not stored: this origin may still share the copy already
+    /// cached, if any.
+    async fn prove_cached(&self) {
+        let origin = (&self.inflight_key.1).into();
+        if let Err(e) = self
+            .index
+            .add_cache_proof(&self.sha256, &origin, Utc::now())
+            .await
+        {
+            log::warn!("recording the proof of {} failed: {e}", self.sha256);
         }
     }
 

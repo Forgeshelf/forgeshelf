@@ -2,9 +2,11 @@
 //! and how they are used.
 
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 /// A package file in the cache. It exists only once the stored bytes
-/// matched the forge's SHA-256: an entry is the proof a file is servable.
+/// matched the forge's SHA-256. It is served only through the origins that
+/// downloaded and verified it themselves (see [`CacheOrigin`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntry {
     pub sha256: String,
@@ -15,6 +17,26 @@ pub struct CacheEntry {
     pub last_access_at: DateTime<Utc>,
     /// Requests served from the cache.
     pub hit_count: u64,
+}
+
+/// A forge and repository a cached file was downloaded from and verified
+/// against: proof that the file is theirs to serve. A digest another source
+/// only claims proves nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CacheOrigin {
+    pub forge_id: Uuid,
+    pub owner: String,
+    pub repo: String,
+}
+
+impl From<&crate::source::Source> for CacheOrigin {
+    fn from(source: &crate::source::Source) -> Self {
+        Self {
+            forge_id: source.forge_id,
+            owner: source.owner.clone(),
+            repo: source.repo.clone(),
+        }
+    }
 }
 
 /// Limits of the binary cache, enforced by the janitor. No limit by default.

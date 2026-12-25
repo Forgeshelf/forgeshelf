@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::access::{Grant, Object, ShelfAccess, TokenCreator};
 use crate::api_token::{ApiToken, NewApiToken};
-use crate::cache::CacheEntry;
+use crate::cache::{CacheEntry, CacheOrigin};
 use crate::environment::{Environment, EnvironmentVersion, NewEnvironmentVersion};
 use crate::event::{Event, NewEvent};
 use crate::model::{Channel, ForgeKind, GrantLevel, ShelfFormat, Visibility};
@@ -159,8 +159,8 @@ pub trait ReleaseRepository: Send + Sync {
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(crate::release::Asset, Uuid)>>;
-    /// Name and source of the assets with these hashes (the newest asset
-    /// when several share one).
+    /// Name and source of every asset with one of these hashes, oldest
+    /// first.
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
 }
 
@@ -359,22 +359,47 @@ pub trait ApiTokenRepository: Send + Sync {
 #[async_trait]
 pub trait CacheRepository: Send + Sync {
     async fn find_cache_entry(&self, sha256: &str) -> Result<Option<CacheEntry>>;
+    /// The entry of `sha256`, if `origin` verified it, dated from when it
+    /// did: another origin's date is never revealed.
+    async fn find_proven_cache_entry(
+        &self,
+        sha256: &str,
+        origin: &CacheOrigin,
+    ) -> Result<Option<CacheEntry>>;
     /// Every entry, least recently used first.
     async fn list_cache_entries(&self) -> Result<Vec<CacheEntry>>;
-    /// Record a verified file, unless a file with the same hash is
-    /// recorded already: returns the recorded entry.
+    /// The entries no origin verified, least recently used first.
+    async fn list_unproven_cache_entries(&self) -> Result<Vec<CacheEntry>>;
+    /// The origins that verified each of `sha256s`.
+    async fn list_cache_proofs(&self, sha256s: &[String]) -> Result<Vec<(String, CacheOrigin)>>;
+    /// Record a file `origin` downloaded and verified, unless a file with
+    /// the same hash is recorded already, and that `origin` verified it:
+    /// returns the recorded entry.
     async fn commit_cache_entry(
         &self,
         sha256: &str,
         size: u64,
         storage_key: &str,
+        origin: &CacheOrigin,
         at: DateTime<Utc>,
     ) -> Result<CacheEntry>;
+    /// Records that `origin` verified the file of the entry of `sha256`,
+    /// if there is one; whether there was.
+    async fn add_cache_proof(
+        &self,
+        sha256: &str,
+        origin: &CacheOrigin,
+        at: DateTime<Utc>,
+    ) -> Result<bool>;
     /// A request served from the cache.
     async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
     /// Forgets the entry of `sha256` if it still points at `storage_key`
-    /// (it may have been replaced meanwhile); whether it did.
+    /// (it may have been replaced meanwhile), and its proofs; whether it did.
     async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
+    /// Same, only while no origin verified it.
+    async fn delete_unproven_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
+    /// Forgets the proofs of the origins no source watches any more.
+    async fn prune_cache_proofs(&self) -> Result<u64>;
 }
 
 #[async_trait]

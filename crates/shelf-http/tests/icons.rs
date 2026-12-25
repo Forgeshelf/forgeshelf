@@ -408,3 +408,120 @@ async fn a_busy_icon_answers_service_unavailable_with_retry_after() {
         .unwrap();
     assert!((250..=300).contains(&secs), "{secs}");
 }
+
+/// Icons keep the usual source order: a source listed later is never
+/// preferred for having verified the APK in the cache.
+#[actix_web::test]
+async fn icons_ignore_which_source_verified_the_apk() {
+    use shelf_core::cache::CacheOrigin;
+    use shelf_core::model::{ShelfFormat, Visibility};
+    use shelf_core::repository::{CacheRepository, ShelfRepository};
+    use shelf_core::shelf::ShelfInput;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
+    let repo = common::repo().await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let mut ids = Vec::new();
+    for name in ["first", "verified"] {
+        let source = repo
+            .create_source(
+                github.id,
+                SourceInput {
+                    owner: "o".into(),
+                    repo: name.into(),
+                    enabled: true,
+                    private: false,
+                    rules: SelectionRules {
+                        formats: vec![PackageFormat::Apk],
+                        architectures: vec![],
+                        include_pattern: None,
+                        exclude_pattern: None,
+                        keep_releases: None,
+                        include_prereleases: false,
+                    },
+                    poll_interval_secs: 3600,
+                },
+            )
+            .await
+            .unwrap();
+        repo.sync_releases(
+            source.id,
+            vec![ReleaseData {
+                forge_release_id: "1".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                assets: vec![AssetData {
+                    forge_asset_id: name.into(),
+                    name: "app.apk".into(),
+                    size: 4096,
+                    sha256: SHA.into(),
+                    sha256_claimed: false,
+                    download_url: format!("https://example.invalid/{name}.apk"),
+                    content_type: None,
+                    format: PackageFormat::Apk,
+                }],
+            }],
+        )
+        .await
+        .unwrap();
+        ids.push(source.id);
+    }
+    // Only the first one is indexed with an icon, which its file breaks.
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Apk, SHA, ids[0])
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "org.example.app".into(),
+                version: "1".into(),
+                arch: "all".into(),
+            },
+            data: r#"{"iconResource":2130771968,"iconSha256":"ab","iconSize":1}"#.into(),
+        },
+    )
+    .await
+    .unwrap();
+    repo.commit_cache_entry(
+        SHA,
+        4096,
+        "packages/ab/x",
+        &CacheOrigin {
+            forge_id: github.id,
+            owner: "o".into(),
+            repo: "verified".into(),
+        },
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    repo.create_shelf(
+        ShelfFormat::Fdroid,
+        "both",
+        ShelfInput {
+            name: "both".into(),
+            visibility: Visibility::Public,
+            auto_include: false,
+            source_ids: ids,
+        },
+    )
+    .await
+    .unwrap();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve("https://example.invalid/first.apk", vec![7u8; 4096]);
+    let cache = common::test_cache(&repo, forge.clone());
+    let app = common::app_full(repo.clone(), None, cache, forge.clone()).await;
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/s/both/fdroid/repo/icons/{SHA}.png"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 404);
+    assert_eq!(forge.range_reads.load(SeqCst), 1, "the first source's file");
+}

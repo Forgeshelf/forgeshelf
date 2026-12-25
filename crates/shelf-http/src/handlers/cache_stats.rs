@@ -1,13 +1,15 @@
 //! Binary cache statistics: usage against its limits, hit rate since the
-//! start, and the cached packages by number of hits.
+//! start, and the cached packages by number of hits. A package is named
+//! after a source that verified it, never after one only claiming its
+//! digest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use actix_web::web;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use shelf_core::access::Object;
-use shelf_core::cache::CachePolicy;
+use shelf_core::cache::{CacheOrigin, CachePolicy};
 use shelf_core::model::GrantLevel;
 use shelf_core::repository::{CacheRepository, ReleaseRepository, SourceRepository};
 use shelf_persistence::SeaOrmRepository;
@@ -33,7 +35,8 @@ pub struct SourceRef {
 #[serde(rename_all = "camelCase")]
 pub struct CachedPackage {
     sha256: String,
-    /// File name, when an asset still points at these bytes.
+    /// File name, when an asset of a source that verified these bytes
+    /// still points at them.
     name: Option<String>,
     source: Option<SourceRef>,
     size: u64,
@@ -86,15 +89,25 @@ pub async fn get(
     entries.truncate(TOP);
 
     let shas: Vec<String> = entries.iter().map(|e| e.sha256.clone()).collect();
-    let origins: HashMap<String, (String, Uuid)> = repo
-        .asset_origins(&shas)
-        .await?
-        .into_iter()
-        .map(|o| (o.sha256, (o.name, o.source_id)))
-        .collect();
-    let sources: HashMap<Uuid, (String, String)> = repo
-        .list_sources()
-        .await?
+    let sources = repo.list_sources().await?;
+    let proven: HashSet<(String, Uuid)> = {
+        // One source per origin (unique forge, owner and repository).
+        let by_origin: HashMap<CacheOrigin, Uuid> =
+            sources.iter().map(|s| (s.into(), s.id)).collect();
+        repo.list_cache_proofs(&shas)
+            .await?
+            .into_iter()
+            .filter_map(|(sha, origin)| by_origin.get(&origin).map(|id| (sha, *id)))
+            .collect()
+    };
+    // Oldest first: the newest asset of a hash wins.
+    let mut origins: HashMap<String, (String, Uuid)> = HashMap::new();
+    for o in repo.asset_origins(&shas).await? {
+        if proven.contains(&(o.sha256.clone(), o.source_id)) {
+            origins.insert(o.sha256, (o.name, o.source_id));
+        }
+    }
+    let sources: HashMap<Uuid, (String, String)> = sources
         .into_iter()
         .map(|s| (s.id, (s.owner, s.repo)))
         .collect();
