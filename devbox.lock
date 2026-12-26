@@ -319,42 +319,42 @@
         }
       }
     },
-    "nodejs@26.15.0": {
-      "last_modified": "2026-12-14T13:55:37Z",
+    "nodejs@26.15.1": {
+      "last_modified": "2026-12-24T13:03:40Z",
       "plugin_version": "0.0.6",
-      "resolved": "github:NixOS/nixpkgs/898d20eb25585b8c1943adfe41b3da52a14f4575#nodejs_26",
+      "resolved": "github:NixOS/nixpkgs/c6886d43ba48ee635b6fdd0959ce725b4d72efd2#nodejs",
       "source": "devbox-search",
-      "version": "26.15.0",
+      "version": "26.15.1",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/xa8g9xk4p1nzij19d8a4hpic9g67fgds-nodejs-26.15.0",
+              "path": "/nix/store/38zxpgf3xgsgr3hayqaaf983zx3hipg7-nodejs-26.15.1",
               "default": true
             }
           ],
-          "store_path": "/nix/store/xa8g9xk4p1nzij19d8a4hpic9g67fgds-nodejs-26.15.0"
+          "store_path": "/nix/store/38zxpgf3xgsgr3hayqaaf983zx3hipg7-nodejs-26.15.1"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/vrycba3shd4arcgmjg5g5qgn2xv7rrmv-nodejs-26.15.0",
+              "path": "/nix/store/8r6ppkrkv9q5pdfh69fns6rr5kf7r7vf-nodejs-26.15.1",
               "default": true
             }
           ],
-          "store_path": "/nix/store/vrycba3shd4arcgmjg5g5qgn2xv7rrmv-nodejs-26.15.0"
+          "store_path": "/nix/store/8r6ppkrkv9q5pdfh69fns6rr5kf7r7vf-nodejs-26.15.1"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/h82k55bmmmma5nzfnm73hahl209ypx90-nodejs-26.15.0",
+              "path": "/nix/store/qf5ycki3zv1d7w8irfwjz6jps6cwnvh9-nodejs-26.15.1",
               "default": true
             }
           ],
-          "store_path": "/nix/store/h82k55bmmmma5nzfnm73hahl209ypx90-nodejs-26.15.0"
+          "store_path": "/nix/store/qf5ycki3zv1d7w8irfwjz6jps6cwnvh9-nodejs-26.15.1"
         }
       }
     },

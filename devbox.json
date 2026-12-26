@@ -12,7 +12,7 @@
     "cargo-audit":   "0.23.0",
     "taplo":         "0.10.0",
     "prek":          "0.6.1",
-    "nodejs":        "26.15.0",
+    "nodejs":        "26.15.1",
     "bun":           "1.4.5",
     "go-task":       "3.53.1",
     "podman-compose": "1.6.0",
