@@ -1472,6 +1472,75 @@ mod snapshots {
         // Nothing more to do.
         assert_eq!(repo.prune_snapshots(2).await.unwrap(), Default::default());
     }
+
+    /// On PostgreSQL, the pruning waits for publications in flight and they
+    /// wait for it: a reused blob is never deleted under a new manifest.
+    #[tokio::test]
+    async fn pruning_and_publishing_exclude_each_other_on_postgres() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        use std::time::Duration;
+        let repo = repo().await;
+        if repo.connection().get_database_backend() != sea_orm::DbBackend::Postgres {
+            return;
+        }
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let hold = |function: &'static str| {
+            let conn = repo.connection().clone();
+            async move {
+                let txn = conn.begin().await.unwrap();
+                txn.execute_unprepared(&format!(
+                    "SELECT {function}({})",
+                    shelf_persistence::BLOB_LOCK
+                ))
+                .await
+                .unwrap();
+                txn
+            }
+        };
+        let blocked = |task: &tokio::task::JoinHandle<()>| !task.is_finished();
+
+        let publication = hold("pg_advisory_xact_lock_shared").await;
+        let pruning = {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                repo.prune_snapshots(1).await.unwrap();
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(blocked(&pruning), "the pruning waits for the publication");
+        publication.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), pruning)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let pruning = hold("pg_advisory_xact_lock").await;
+        let publish = {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                repo.publish_snapshot(NewSnapshot {
+                    shelf_id: apt.id,
+                    channel: Channel::Stable,
+                    fingerprint: "f".into(),
+                    packages: 0,
+                    files: vec![("Release".into(), b"r".to_vec())],
+                })
+                .await
+                .unwrap();
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(blocked(&publish), "the publication waits for the pruning");
+        pruning.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), publish)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 mod read_tokens {

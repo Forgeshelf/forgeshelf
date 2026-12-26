@@ -116,8 +116,8 @@ impl Janitor {
         self
     }
 
-    /// One round. Run it where snapshots are published, never alongside a
-    /// publication: a blob an ongoing publication reuses must not go.
+    /// One round. Pruning snapshots waits for publications in flight (a lock
+    /// they share), so a blob one reuses never goes.
     pub async fn run(&self, now: DateTime<Utc>) -> Result<JanitorSummary, CacheError> {
         let (evicted_files, evicted_bytes) = self.cache.evict(&self.policy, now).await?;
         // A store that cannot list (an S3 policy without s3:ListBucket)
