@@ -160,8 +160,9 @@ pub trait ReleaseRepository: Send + Sync {
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(crate::release::Asset, Uuid)>>;
-    /// Name and source of every asset with one of these hashes, those of
-    /// live releases first, then the oldest.
+    /// Name and source of every asset with one of these hashes: those of
+    /// removed releases first, then live ones, oldest first in each (the
+    /// last of a hash is the one to show).
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
     /// Delete the forge assets of releases removed before `removed_before`
     /// whose SHA-256 is not in `listed`, or that a live release of the same

@@ -972,19 +972,21 @@ pub(crate) fn asset_from_row(row: asset::Model) -> Result<Asset> {
     })
 }
 
-/// (source, SHA-256) of the assets with one of `shas` in releases still on
-/// the forge.
+/// (source, SHA-256, format) of the assets with one of `shas` in releases
+/// still on the forge, with whether each digest is only claimed.
 async fn live_copies<C: sea_orm::ConnectionTrait>(
     db: &C,
     shas: impl Iterator<Item = String>,
-) -> Result<HashSet<(Uuid, String)>> {
+) -> Result<HashMap<(Uuid, String, Option<String>), bool>> {
     let shas: Vec<String> = shas.collect::<HashSet<_>>().into_iter().collect();
-    let mut live = HashSet::new();
+    let mut live: HashMap<(Uuid, String, Option<String>), bool> = HashMap::new();
     for chunk in shas.chunks(500) {
-        let copies: Vec<(Uuid, Option<String>)> = asset::Entity::find()
+        let copies: Vec<(Uuid, Option<String>, Option<String>, bool)> = asset::Entity::find()
             .select_only()
             .column(asset::Column::ReleaseId)
             .column(asset::Column::Sha256)
+            .column(asset::Column::Format)
+            .column(asset::Column::Sha256Claimed)
             .filter(asset::Column::Sha256.is_in(chunk.iter().cloned()))
             .into_tuple()
             .all(db)
@@ -1006,11 +1008,12 @@ async fn live_copies<C: sea_orm::ConnectionTrait>(
                     .map_err(map_db_err)?,
             );
         }
-        live.extend(
-            copies
-                .into_iter()
-                .filter_map(|(release, sha)| Some((*sources.get(&release)?, sha?))),
-        );
+        for (release, sha, format, claimed) in copies {
+            if let (Some(source), Some(sha)) = (sources.get(&release), sha) {
+                let only_claimed = live.entry((*source, sha, format)).or_insert(claimed);
+                *only_claimed &= claimed;
+            }
+        }
     }
     Ok(live)
 }
@@ -1140,8 +1143,9 @@ impl ReleaseRepository for SeaOrmRepository {
             .into_iter()
             .map(|r| (r.id, (r.source_id, r.removed_at.is_some())))
             .collect();
-        // A release gone from the forge only when no live one has the file:
-        // its download address is likely dead.
+        // A digest the forge computed first, then a release still on the
+        // forge (one gone from its list may have a dead address, or only
+        // have fallen out of the list), then the oldest.
         let mut found: Vec<(bool, Uuid, asset::Model)> = rows
             .into_iter()
             .filter_map(|row| {
@@ -1150,7 +1154,7 @@ impl ReleaseRepository for SeaOrmRepository {
                     .map(|&(source, removed)| (removed, source, row))
             })
             .collect();
-        found.sort_by_key(|(removed, ..)| *removed);
+        found.sort_by_key(|(removed, _, row)| (row.sha256_claimed, *removed));
         found
             .into_iter()
             .next()
@@ -1189,7 +1193,7 @@ impl ReleaseRepository for SeaOrmRepository {
                 .into_iter()
                 .map(|(id, source, removed)| (id, (source, removed.is_some())))
                 .collect();
-            // Live releases first, then the oldest.
+            // Removed releases first, then live ones, oldest first in each.
             let mut assets: Vec<_> = assets
                 .into_iter()
                 .filter_map(|(sha, name, release)| {
@@ -1197,7 +1201,7 @@ impl ReleaseRepository for SeaOrmRepository {
                     Some((removed, sha, name, source))
                 })
                 .collect();
-            assets.sort_by_key(|a| a.0);
+            assets.sort_by_key(|a| !a.0);
             for (_, sha, name, source_id) in assets {
                 if let Some(sha) = sha {
                     origins.push(shelf_core::release::AssetOrigin {
@@ -1243,25 +1247,32 @@ impl ReleaseRepository for SeaOrmRepository {
         let removed_ids: Vec<Uuid> = removed.keys().copied().collect();
         let mut deleted = 0;
         for ids in removed_ids.chunks(500) {
-            let rows: Vec<(Uuid, Uuid, String, Option<String>)> = asset::Entity::find()
-                .select_only()
-                .column(asset::Column::Id)
-                .column(asset::Column::ReleaseId)
-                .column(asset::Column::ForgeAssetId)
-                .column(asset::Column::Sha256)
-                .filter(asset::Column::ReleaseId.is_in(ids.iter().copied()))
-                .into_tuple()
-                .all(&txn)
-                .await
-                .map_err(map_db_err)?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(Uuid, Uuid, String, Option<String>, Option<String>, bool)> =
+                asset::Entity::find()
+                    .select_only()
+                    .column(asset::Column::Id)
+                    .column(asset::Column::ReleaseId)
+                    .column(asset::Column::ForgeAssetId)
+                    .column(asset::Column::Sha256)
+                    .column(asset::Column::Format)
+                    .column(asset::Column::Sha256Claimed)
+                    .filter(asset::Column::ReleaseId.is_in(ids.iter().copied()))
+                    .into_tuple()
+                    .all(&txn)
+                    .await
+                    .map_err(map_db_err)?;
             let live = live_copies(&txn, rows.iter().filter_map(|r| r.3.clone())).await?;
             let gone: Vec<Uuid> = rows
                 .iter()
-                .filter(|(_, release, forge_id, sha)| {
-                    // A live release of the source with the file serves it.
-                    let duplicate = sha
-                        .as_ref()
-                        .is_some_and(|s| live.contains(&(removed[release], s.clone())));
+                .filter(|(_, release, forge_id, sha, format, claimed)| {
+                    // A live release of the source with the file in the same
+                    // format serves it, unless its digest is only claimed
+                    // where this one's is the forge's.
+                    let duplicate = sha.as_ref().is_some_and(|s| {
+                        live.get(&(removed[release], s.clone(), format.clone()))
+                            .is_some_and(|&only_claimed| !only_claimed || *claimed)
+                    });
                     !forge_id.starts_with(BUILT_PREFIX)
                         && (duplicate || !sha.as_ref().is_some_and(|s| listed.contains(s)))
                 })

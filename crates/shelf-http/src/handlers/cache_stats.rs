@@ -100,7 +100,7 @@ pub async fn get(
             .filter_map(|(sha, origin)| by_origin.get(&origin).map(|id| (sha, *id)))
             .collect()
     };
-    // Oldest first: the newest asset of a hash wins.
+    // The newest asset of a hash wins, a live release's over a removed one.
     let mut origins: HashMap<String, (String, Uuid)> = HashMap::new();
     for o in repo.asset_origins(&shas).await? {
         if proven.contains(&(o.sha256.clone(), o.source_id)) {

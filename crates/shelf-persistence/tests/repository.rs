@@ -659,7 +659,7 @@ mod releases {
             .unwrap();
         assert_eq!(found.download_url, "https://example.test/b1.deb");
         let origins = repo.asset_origins(&["a".repeat(64)]).await.unwrap();
-        assert_eq!(origins[0].name, "tool-b1_amd64.deb");
+        assert_eq!(origins.last().unwrap().name, "tool-b1_amd64.deb");
 
         // Listed or not, the removed copy goes: the live one serves it.
         let listed = std::collections::HashSet::from(["a".repeat(64)]);
@@ -959,6 +959,66 @@ mod package_index {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A digest the forge computed comes first, even from a release gone
+    /// from the forge list (its address may still work), before a live
+    /// release that only claims it.
+    #[tokio::test]
+    async fn a_computed_digest_beats_a_live_claim() {
+        let repo = repo().await;
+        let verified = source_with(
+            &repo,
+            "verified",
+            true,
+            vec![asset("verified-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        repo.sync_releases(verified, Vec::new()).await.unwrap();
+        let mut claimed = asset("claimer-deb", 'a', PackageFormat::Deb);
+        claimed.sha256_claimed = true;
+        let claimer = source_with(&repo, "claimer", true, vec![claimed]).await;
+        let (picked, source) = repo
+            .find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[claimer, verified])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((source, picked.sha256_claimed), (verified, false));
+        // Its copy stays: the live one only claims the digest.
+        let later = Utc::now() + chrono::Duration::seconds(1);
+        let listed = std::collections::HashSet::from(["a".repeat(64)]);
+        assert_eq!(repo.prune_removed_assets(&listed, later).await.unwrap(), 0);
+
+        // Within one source: a live copy only claiming the digest leaves the
+        // removed computed copy; a live computed copy replaces a removed
+        // claimed one.
+        for (removed_claimed, live_claimed, deleted) in [(false, true, 0), (true, false, 1)] {
+            let mut first = asset("first", 'b', PackageFormat::Deb);
+            first.sha256_claimed = removed_claimed;
+            let src = source_with(&repo, &format!("one-{deleted}"), true, vec![first]).await;
+            let mut second = asset("second", 'b', PackageFormat::Deb);
+            second.sha256_claimed = live_claimed;
+            repo.sync_releases(
+                src,
+                vec![ReleaseData {
+                    forge_release_id: format!("one-{deleted}-2"),
+                    tag: "v2".into(),
+                    name: None,
+                    prerelease: false,
+                    published_at: Utc::now(),
+                    assets: vec![second],
+                }],
+            )
+            .await
+            .unwrap();
+            let later = Utc::now() + chrono::Duration::seconds(1);
+            let listed = std::collections::HashSet::from(["a".repeat(64), "b".repeat(64)]);
+            assert_eq!(
+                repo.prune_removed_assets(&listed, later).await.unwrap(),
+                deleted,
+                "removed claimed {removed_claimed}, live claimed {live_claimed}"
+            );
+        }
     }
 
     /// The recipe warning names the sources whose own files carry the
