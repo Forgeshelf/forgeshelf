@@ -105,7 +105,7 @@ jobs:
           name: "digest-${{ matrix.image }}-${{ matrix.arch }}"
           path: "/tmp/digests/*"
           if-no-files-found: "error"
-          retention-days: 1
+          retention-days: 7
 
   publish:
     name: "Publish ${{ matrix.image }}"
@@ -253,7 +253,7 @@ jobs:
           name: "packages-${{ matrix.arch }}"
           path: "dist/packages/*"
           if-no-files-found: "error"
-          retention-days: 1
+          retention-days: 7
 
   attest-packages:
     name: "Attest and sign the packages"
@@ -314,7 +314,7 @@ jobs:
           name: "release-files"
           path: "dist/*"
           if-no-files-found: "error"
-          retention-days: 1
+          retention-days: 7
 
   release-assets:
     name: "Attach the packages to the release"
