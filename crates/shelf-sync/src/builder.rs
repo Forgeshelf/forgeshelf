@@ -1446,7 +1446,8 @@ impl Builder {
     /// Delete the source `id` with its built files, under the lock builds
     /// store files with: a build of the source cannot record a file the
     /// deletion misses, and another source storing the same bytes keeps
-    /// its file. Returns the files whose deletion failed, with why.
+    /// its file. Once the source is deleted, returns the files left
+    /// behind, with why, rather than an error.
     pub async fn delete_source(
         &self,
         id: Uuid,
@@ -1461,7 +1462,14 @@ impl Builder {
         };
         let keys = built_keys(self.repo.list_built_assets().await?, Some(id));
         self.repo.delete_source(id).await?;
-        let used = built_keys(self.repo.list_built_assets().await?, None);
+        // The source is gone: what follows can only leave files behind.
+        let used = match self.repo.list_built_assets().await {
+            Ok(built) => built_keys(built, None),
+            Err(e) => {
+                let why = format!("left behind, the built assets could not be read: {e}");
+                return Ok(keys.into_iter().map(|k| (k, why.clone())).collect());
+            }
+        };
         let mut failed = Vec::new();
         for key in keys.iter().filter(|k| !used.contains(*k)) {
             if let Err(e) = self.store.delete(key).await {
