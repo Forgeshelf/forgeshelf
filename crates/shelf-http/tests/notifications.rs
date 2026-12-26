@@ -879,50 +879,94 @@ async fn deliveries_stay_off_internal_addresses_and_report_no_details() {
     assert_eq!(allowed.deliver(&c, &a).await, Err(unreachable.into()));
 }
 
+/// Lookups through the proxy take turns, 2 at a time, and a lookup that
+/// hangs past the check's 5 s keeps its turn until it ends: a delivery
+/// waits for a turn instead of finding no slot free.
 #[actix_web::test]
-async fn proxied_deliveries_take_turns_for_lookups_not_for_sends() {
+async fn proxied_lookups_take_turns_and_hold_them_until_they_end() {
+    use shelf_forge::test_hooks::{FakeLookup, fake_lookup};
+    let public: std::net::IpAddr = "8.8.8.8".parse().unwrap();
     let proxy = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(400)))
         .mount(&proxy)
         .await;
     let repo = common::repo().await;
-    let notifier = Notifier::with_egress(
-        Arc::new(repo.clone()),
-        None,
-        &Egress {
-            allowed_hosts: vec![],
-            proxy: Some(proxy.uri()),
-        },
-    )
-    .unwrap();
-    let mut channels = Vec::new();
-    for i in 0..6 {
-        channels.push(
+    let notifier = Arc::new(
+        Notifier::with_egress(
+            Arc::new(repo.clone()),
+            None,
+            &Egress {
+                allowed_hosts: vec![],
+                proxy: Some(proxy.uri()),
+            },
+        )
+        .unwrap(),
+    );
+    let channel = |name: String, host: String| {
+        let repo = repo.clone();
+        async move {
             repo.create_channel(input(
-                &format!("c{i}"),
-                webhook(format!("http://8.8.4.{i}/hook")),
+                &name,
+                webhook(format!("http://{host}/hook")),
                 vec![],
                 false,
             ))
             .await
-            .unwrap(),
-        );
-    }
+            .unwrap()
+        }
+    };
     let a = Announcement::sample();
+
+    // Six lookups of 200 ms, 2 at a time; the slow sends overlap.
+    let quick = FakeLookup::new(Duration::from_millis(200), vec![public]);
+    let mut channels = Vec::new();
+    for i in 0..6 {
+        let host = format!("c{i}.turns.test");
+        fake_lookup(&host, quick.clone());
+        channels.push(channel(format!("c{i}"), host).await);
+    }
     let started = std::time::Instant::now();
     let mut deliveries = Vec::new();
     for c in &channels {
-        deliveries.push(notifier.deliver_with_retries(c, &a));
+        deliveries.push(notifier.deliver(c, &a));
     }
     let outcomes = futures_util::future::join_all(deliveries).await;
     assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
-    // The proxy answering slowly holds no lookup turn: the sends overlap.
+    assert_eq!(quick.most_at_once(), 2, "lookups two at a time");
     assert!(
-        started.elapsed() < Duration::from_millis(1100),
-        "sends one turn at a time: {:?}",
+        started.elapsed() < Duration::from_millis(1500),
+        "sends took turns too: {:?}",
         started.elapsed()
     );
+
+    // Two lookups hanging 12 s hold both slots well past the check's 5 s.
+    fake_lookup(
+        "hung.turns.test",
+        FakeLookup::new(Duration::from_secs(12), vec![public]),
+    );
+    fake_lookup(
+        "ok.turns.test",
+        FakeLookup::new(Duration::ZERO, vec![public]),
+    );
+    let hung = channel("hung".into(), "hung.turns.test".into()).await;
+    let ok = channel("ok".into(), "ok.turns.test".into()).await;
+    let mut hanging = Vec::new();
+    for _ in 0..2 {
+        let (notifier, hung, a) = (notifier.clone(), hung.clone(), a.clone());
+        hanging.push(tokio::spawn(
+            async move { notifier.deliver(&hung, &a).await },
+        ));
+    }
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    assert_eq!(
+        notifier.deliver(&ok, &a).await,
+        Ok(()),
+        "waited for a turn, not refused for want of a slot"
+    );
+    for h in hanging {
+        assert_eq!(h.await.unwrap(), Ok(()));
+    }
 }
 
 #[actix_web::test]

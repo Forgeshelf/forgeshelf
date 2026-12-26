@@ -28,3 +28,7 @@ wiremock.workspace = true
 [[test]]
 name = "env_proxy"
 harness = false
+
+[features]
+# Lookups the tests answer themselves (see guard::test_hooks).
+test-hooks = []

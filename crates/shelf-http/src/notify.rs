@@ -34,6 +34,10 @@ const MAX_PENDING: usize = 1024;
 /// Releases waiting for their deliveries to start at most; past that, new
 /// ones are dropped (and logged).
 const QUEUE: usize = 256;
+/// Through a proxy, the lookups of deliveries in flight, all notifiers
+/// together: no more than the slots they wait for.
+static PROXIED_TURNS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(shelf_forge::WAITING_LOOKUP_SLOTS);
 /// Waits before each new attempt of a delivery that failed for a reason
 /// that may pass (no answer, HTTP 408, 429 or 5xx, SMTP error).
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
@@ -241,9 +245,6 @@ pub struct Notifier {
     email: Option<Arc<dyn EmailSender>>,
     retry_delays: Vec<Duration>,
     attempts: tokio::sync::Semaphore,
-    /// Through a proxy, the lookups of deliveries in flight: no more than
-    /// the slots they wait for, so that none is refused for want of one.
-    proxied_turns: tokio::sync::Semaphore,
     per_channel: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Semaphore>>>,
 }
 
@@ -281,7 +282,6 @@ impl Notifier {
             email,
             retry_delays: RETRY_DELAYS.to_vec(),
             attempts: tokio::sync::Semaphore::new(ATTEMPTS_AT_ONCE),
-            proxied_turns: tokio::sync::Semaphore::new(shelf_forge::WAITING_LOOKUP_SLOTS),
             per_channel: std::sync::Mutex::default(),
         })
     }
@@ -316,9 +316,11 @@ impl Notifier {
         let checked = match (self.proxied, wait) {
             (false, _) => self.guard.check(url),
             (true, true) => {
-                // Only the lookup takes turns: the send may take long.
-                let _lookup = self.proxied_turns.acquire().await.expect("never closed");
-                self.guard.check_resolved_waiting(url).await
+                // A turn per lookup slot, given back with the slot when the
+                // lookup really ends: a delivery waits for its turn rather
+                // than being refused for want of a slot. The send takes none.
+                let turn = PROXIED_TURNS.acquire().await.expect("never closed");
+                self.guard.check_resolved_in_turn(url, turn).await
             }
             (true, false) => self.guard.check_resolved(url).await,
         };
