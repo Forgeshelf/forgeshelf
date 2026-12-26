@@ -269,7 +269,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ### Images
 
-With `FORGESHELF_VERSION` set to the image tag from `.env` (`vX.Y.Z`):
+With `FORGESHELF_VERSION` set to the image tag from `.env` (`vX.Y.Z`, or `latest`):
 
 ```bash
 gh attestation verify "oci://ghcr.io/forgeshelf/forgeshelf-http:${FORGESHELF_VERSION}" -R Forgeshelf/forgeshelf \
