@@ -279,6 +279,11 @@ test('a maintainer of one source sees it without reading the instance', async ({
   await page.getByTestId('user-menu').click();
   await page.getByText('Sign out').click();
   await logIn(page, username, password);
+  // Read on the instance used to be needed for the forges: the link below
+  // would then fall back to github.com whatever the forge.
+  const forges = await page.request.get('/api/v1/forges');
+  expect(forges.status()).toBe(200);
+  expect(((await forges.json()) as { kind: string }[]).map((f) => f.kind)).toEqual(['github']);
   await expect(page.getByTestId('kpi-sources')).toContainText('1');
   await expect(page.getByRole('alert')).toHaveCount(0);
 

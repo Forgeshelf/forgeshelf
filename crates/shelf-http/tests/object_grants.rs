@@ -10,7 +10,10 @@ use serde_json::Value;
 use shelf_core::access::{Object, Subject};
 use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
 use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat, Role, Visibility};
-use shelf_core::repository::{EventRepository, ForgeRepository, ShelfRepository, SourceRepository};
+use shelf_core::release::{AssetData, ReleaseData};
+use shelf_core::repository::{
+    EventRepository, ForgeRepository, ReleaseRepository, ShelfRepository, SourceRepository,
+};
 use shelf_core::shelf::source_shelves;
 use shelf_core::source::{SelectionRules, Source, SourceInput};
 use shelf_persistence::SeaOrmRepository;
@@ -36,13 +39,17 @@ async fn give(repo: &SeaOrmRepository, user: Uuid, object: Object, level: GrantL
 
 async fn source(repo: &SeaOrmRepository, name: &str) -> Source {
     let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    source_on(repo, github.id, name, false).await
+}
+
+async fn source_on(repo: &SeaOrmRepository, forge: Uuid, name: &str, private: bool) -> Source {
     repo.create_source(
-        github.id,
+        forge,
         SourceInput {
             owner: "sharkdp".into(),
             repo: name.into(),
             enabled: true,
-            private: false,
+            private,
             rules: SelectionRules {
                 formats: vec![PackageFormat::Deb],
                 architectures: vec![],
@@ -271,4 +278,194 @@ async fn a_moved_source_keeps_its_former_history_from_its_readers() {
         field(&get_json(&app, "/api/v1/events", &admin).await, "tag"),
         ["former"]
     );
+}
+
+/// An APK release of `source`, whose package has `sha` as digest.
+async fn apk(repo: &SeaOrmRepository, source: Uuid, sha: char) -> String {
+    let sha = sha.to_string().repeat(64);
+    repo.sync_releases(
+        source,
+        vec![ReleaseData {
+            forge_release_id: "1".into(),
+            tag: "v1".into(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: format!("{source}"),
+                name: "app.apk".into(),
+                size: 1000,
+                sha256: sha.clone(),
+                sha256_claimed: false,
+                download_url: "https://example.invalid/app.apk".into(),
+                content_type: None,
+                format: PackageFormat::Apk,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    sha
+}
+
+#[actix_web::test]
+async fn forges_private_sources_shelf_readers_and_scoped_tokens() {
+    let repo = common::repo().await;
+    let codeberg = repo
+        .upsert_forge(ForgeKind::Forgejo, "codeberg", "https://codeberg.org")
+        .await
+        .unwrap();
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let bat = source(&repo, "bat").await;
+    let fd = source_on(&repo, codeberg.id, "fd", false).await;
+    let secret = source_on(&repo, github.id, "secret", true).await;
+    let bat_apk = apk(&repo, bat.id, 'a').await;
+    let fd_apk = apk(&repo, fd.id, 'b').await;
+    repo.record_events(vec![
+        published(Some(bat.id), "bat"),
+        published(Some(fd.id), "fd"),
+        published(Some(secret.id), "secret"),
+    ])
+    .await
+    .unwrap();
+    let apt = repo
+        .list_shelves()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.slug == "default" && s.source_id.is_none())
+        .unwrap();
+
+    let fd_maintainer = common::create_user(&repo, "fd-maintainer", Role::User).await;
+    give(
+        &repo,
+        fd_maintainer.id,
+        Object::Source(fd.id),
+        GrantLevel::Maintain,
+    )
+    .await;
+    let secret_reader = common::create_user(&repo, "secret-reader", Role::User).await;
+    give(
+        &repo,
+        secret_reader.id,
+        Object::Source(secret.id),
+        GrantLevel::Read,
+    )
+    .await;
+    let shelf_reader = common::create_user(&repo, "shelf-reader", Role::User).await;
+    give(
+        &repo,
+        shelf_reader.id,
+        Object::Shelf(apt.id),
+        GrantLevel::Read,
+    )
+    .await;
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+    let (fd_maintainer, secret_reader, shelf_reader) = (
+        common::token(&fd_maintainer),
+        common::token(&secret_reader),
+        common::token(&shelf_reader),
+    );
+
+    // Each forge is shown to the readers of its sources only.
+    assert_eq!(
+        field(&get_json(&app, "/api/v1/forges", &admin).await, "name"),
+        ["GitHub", "codeberg"]
+    );
+    assert_eq!(
+        field(
+            &get_json(&app, "/api/v1/forges", &fd_maintainer).await,
+            "name"
+        ),
+        ["codeberg"]
+    );
+
+    // A private source: its readers see it, nobody else.
+    assert_eq!(
+        field(
+            &get_json(&app, "/api/v1/sources", &secret_reader).await,
+            "repo"
+        ),
+        ["secret"]
+    );
+    assert_eq!(
+        field(
+            &get_json(&app, "/api/v1/events", &secret_reader).await,
+            "tag"
+        ),
+        ["secret"]
+    );
+    assert_eq!(
+        field(
+            &get_json(&app, "/api/v1/sources", &fd_maintainer).await,
+            "repo"
+        ),
+        ["fd"]
+    );
+
+    // A shelf reader sees the shelf, not the sources it gathers.
+    let apt_id = apt.id.to_string();
+    assert_eq!(
+        field(
+            &get_json(&app, "/api/v1/shelves", &shelf_reader).await,
+            "id"
+        ),
+        [apt_id.as_str()]
+    );
+    for uri in ["/api/v1/sources", "/api/v1/events", "/api/v1/forges"] {
+        assert_eq!(
+            get_json(&app, uri, &shelf_reader).await,
+            Value::Array(vec![]),
+            "{uri}"
+        );
+    }
+
+    // An admin's API token reads what its scope reaches, and no more.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/api-tokens")
+            .insert_header(("Authorization", format!("Bearer {admin}")))
+            .set_json(serde_json::json!({
+                "name": "ci",
+                "scopes": [{"object": "source", "id": fd.id, "level": "read"}]
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let scoped = test::read_body_json::<Value, _>(resp).await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        field(&get_json(&app, "/api/v1/sources", &scoped).await, "repo"),
+        ["fd"]
+    );
+    assert_eq!(
+        field(&get_json(&app, "/api/v1/events", &scoped).await, "tag"),
+        ["fd"]
+    );
+    assert_eq!(
+        field(&get_json(&app, "/api/v1/forges", &scoped).await, "name"),
+        ["codeberg"]
+    );
+    assert_eq!(
+        get_json(&app, "/api/v1/shelves", &scoped).await,
+        Value::Array(vec![])
+    );
+    let icon = |sha: &str| {
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/assets/{sha}/icon"))
+            .insert_header(("Authorization", format!("Bearer {scoped}")))
+            .to_request();
+        let app = &app;
+        async move {
+            let body: Value = test::read_body_json(test::call_service(app, req).await).await;
+            body.to_string()
+        }
+    };
+    assert!(icon(&fd_apk).await.contains("not indexed yet"));
+    assert!(icon(&bat_apk).await.contains("no such Android package"));
 }

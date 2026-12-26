@@ -141,12 +141,20 @@ async fn build_with(
     builder: Option<Arc<shelf_sync::Builder>>,
 ) -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error> {
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
-    let github_id = {
+    // Every forge of the database, GitHub first, served by the test forge.
+    let forges = {
         use shelf_core::repository::ForgeRepository;
-        repo.find_forge(shelf_core::model::ForgeKind::Github)
-            .await
-            .unwrap()
-            .id
+        let mut known = repo.list_forges().await.unwrap();
+        known.sort_by_key(|f| f.kind != shelf_core::model::ForgeKind::Github);
+        let entries = known
+            .into_iter()
+            .map(|f| shelf_forge::ForgeEntry {
+                id: f.id,
+                name: f.name,
+                client: forge.clone() as Arc<dyn shelf_forge::Forge>,
+            })
+            .collect();
+        shelf_forge::ForgeSet::new(entries).unwrap()
     };
     let repo_notify = repo.clone();
     let repo_publish = repo.clone();
@@ -185,11 +193,7 @@ async fn build_with(
                 max_bytes: Some(1 << 30),
                 max_idle: Some(chrono::Duration::days(90)),
             }))
-            .app_data(web::Data::new(shelf_forge::ForgeSet::single(
-                github_id,
-                "GitHub",
-                forge.clone() as Arc<dyn shelf_forge::Forge>,
-            )))
+            .app_data(web::Data::new(forges))
             .app_data(web::Data::from(forge as Arc<dyn shelf_forge::Forge>))
             .app_data(web::Data::new(
                 shelf_http::throttle::LoginThrottle::default(),
