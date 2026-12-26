@@ -2458,6 +2458,22 @@ mod notifications {
                 .last_error
                 .is_none()
         );
+        // An outcome older than the recorded one is ignored.
+        repo.record_delivery(
+            hook.id,
+            Utc::now() - chrono::Duration::minutes(5),
+            Some("HTTP 503".into()),
+        )
+        .await
+        .unwrap();
+        assert!(
+            repo.find_channel(hook.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
 
         repo.delete_channel(hook.id).await.unwrap();
         assert!(repo.find_channel(hook.id).await.unwrap().is_none());

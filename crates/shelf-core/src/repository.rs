@@ -478,7 +478,9 @@ pub trait NotificationRepository: Send + Sync {
     async fn update_channel(&self, id: Uuid, input: ChannelInput) -> Result<NotificationChannel>;
     /// `NotFound` if the channel is gone.
     async fn delete_channel(&self, id: Uuid) -> Result<()>;
-    /// The outcome of a delivery: `error` None for a success.
+    /// The outcome of a delivery: `error` None for a success. Ignored when
+    /// the channel already holds one recorded later (deliveries finish in
+    /// any order).
     async fn record_delivery(
         &self,
         id: Uuid,
