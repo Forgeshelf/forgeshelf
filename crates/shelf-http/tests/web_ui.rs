@@ -89,3 +89,30 @@ async fn a_directory_without_index_is_refused() {
     std::fs::remove_file(dir.join("index.html")).unwrap();
     assert!(web_ui::check_dir(&dir).is_err());
 }
+
+#[actix_web::test]
+async fn built_files_are_cached_for_good_and_the_index_never() {
+    let dir = web_dir();
+    let app = app!(dir);
+    let cache_control = |uri: &'static str| {
+        let app = &app;
+        async move {
+            let resp =
+                test::call_service(app, test::TestRequest::get().uri(uri).to_request()).await;
+            let status = resp.status().as_u16();
+            let value = resp
+                .headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_owned());
+            (status, value)
+        }
+    };
+    let immutable = Some("public, max-age=31536000, immutable".to_owned());
+    let no_cache = Some("no-cache".to_owned());
+    assert_eq!(cache_control("/assets/app.js").await, (200, immutable));
+    for uri in ["/", "/index.html", "/sources/42"] {
+        assert_eq!(cache_control(uri).await, (200, no_cache.clone()), "{uri}");
+    }
+    // A chunk of an older build: a plain 404, not the index as a script.
+    assert_eq!(cache_control("/assets/gone.js").await, (404, no_cache));
+}
