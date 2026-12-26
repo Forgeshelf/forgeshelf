@@ -70,11 +70,16 @@ function connect() {
   stream.addEventListener('lagged', () => load());
 }
 
+let unmounted = false;
 onMounted(async () => {
   await load();
-  connect();
+  // Left during the first load: a stream opened now would never be closed.
+  if (!unmounted) connect();
 });
-onBeforeUnmount(() => stream?.close());
+onBeforeUnmount(() => {
+  unmounted = true;
+  stream?.close();
+});
 
 async function open(task: Task) {
   selected.value = task;

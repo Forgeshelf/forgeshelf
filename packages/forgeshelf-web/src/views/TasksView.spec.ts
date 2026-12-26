@@ -110,4 +110,18 @@ describe('TasksView', () => {
     wrapper.unmount();
     expect(stream.closed).toBe(true);
   });
+
+  it('opens no stream when left during the first load', async () => {
+    let answer: (tasks: { running: Task[]; recent: Task[] }) => void = () => {};
+    vi.spyOn(client, 'listTasks').mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.spyOn(client, 'listSources').mockResolvedValue([]);
+    const taskEvents = vi.spyOn(client, 'taskEvents');
+    const router = createRouter({ history: createMemoryHistory(), routes });
+    await router.push('/tasks');
+    const wrapper = mount(TasksView, { global: { plugins: [createVuetify(), i18n, router] } });
+    wrapper.unmount();
+    answer({ running: [], recent: [] });
+    await flushPromises();
+    expect(taskEvents).not.toHaveBeenCalled();
+  });
 });
