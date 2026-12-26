@@ -706,6 +706,7 @@ impl Forge for GitLab {
         let mut api_releases = Vec::new();
         let mut stable = 0;
         let mut rate_limit = None;
+        let mut complete = false;
         for page in 1..=MAX_PAGES {
             let resp = self
                 .get(&self.api_url(&format!(
@@ -732,8 +733,12 @@ impl Forge for GitLab {
                 }
             }
             if last || stable >= max_releases.max(1) || api_releases.len() >= MAX_RELEASES {
+                complete = true;
                 break;
             }
+        }
+        if !complete {
+            return Err(crate::body::too_many_pages(repo, MAX_PAGES));
         }
         api_releases.truncate(MAX_RELEASES);
 

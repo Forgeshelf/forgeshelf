@@ -88,14 +88,11 @@ async fn listing_stops_on_endless_pages_of_drafts_and_oversized_answers() {
         .mount(&server)
         .await;
     let forge = Forgejo::new(&server.uri(), None).unwrap();
-    let list = forge
+    let err = forge
         .list_releases(&RepoRef::new("acme", "tool"), None, 5)
         .await
-        .unwrap();
-    let Changed::Modified { value, .. } = list.releases else {
-        panic!("modified")
-    };
-    assert!(value.is_empty());
+        .unwrap_err();
+    assert!(err.to_string().contains("pages"), "{err}");
     let pages = server.received_requests().await.unwrap().len();
     assert_eq!(pages, 40, "twice the pages the release cap needs, at most");
 

@@ -42,6 +42,15 @@ pub(crate) async fn json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|e| ForgeError::Decode(e.to_string()))
 }
 
+/// A listing cut at `pages`: failing it keeps the releases already
+/// stored, which a truncated list would have dropped.
+pub(crate) fn too_many_pages(repo: &crate::types::RepoRef, pages: usize) -> ForgeError {
+    log::warn!("{repo}: release listing stopped after {pages} pages");
+    ForgeError::Decode(format!(
+        "more than {pages} pages of releases without reaching the end"
+    ))
+}
+
 /// Memo of a repository's files, by repository and file key.
 pub(crate) type Memo<V> = HashMap<(String, String), V>;
 

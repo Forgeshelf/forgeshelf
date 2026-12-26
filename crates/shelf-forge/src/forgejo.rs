@@ -262,6 +262,7 @@ impl Forge for Forgejo {
     ) -> Result<ReleaseList, ForgeError> {
         let mut api_releases: Vec<ApiRelease> = Vec::new();
         let mut stable = 0;
+        let mut complete = false;
         for page in 1..=MAX_PAGES {
             let url = format!(
                 "{}/api/v1/repos/{}/{}/releases?draft=false&limit={PAGE}&page={page}",
@@ -282,8 +283,12 @@ impl Forge for Forgejo {
                 }
             }
             if last || stable >= max_releases.max(1) || api_releases.len() >= MAX_RELEASES {
+                complete = true;
                 break;
             }
+        }
+        if !complete {
+            return Err(crate::body::too_many_pages(repo, MAX_PAGES));
         }
         api_releases.truncate(MAX_RELEASES);
         let listed: std::collections::HashSet<String> = api_releases
