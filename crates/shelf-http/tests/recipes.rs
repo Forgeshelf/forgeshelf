@@ -303,6 +303,7 @@ async fn built_packages_are_published_served_and_pruned() {
         )),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         shelf_core::cache::CachePolicy {
             max_bytes: None,
             max_idle: None,
@@ -415,13 +416,17 @@ async fn the_janitor_keeps_what_any_format_s_snapshot_lists() {
         )),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         shelf_core::cache::CachePolicy {
             max_bytes: None,
             max_idle: None,
         },
     )
     .with_builder(builder.clone());
-    assert_eq!(janitor.run(Utc::now()).await.unwrap().built, 1);
+    // The release leaves the forge: its raw input, listed nowhere, goes.
+    repo.sync_releases(id, Vec::new()).await.unwrap();
+    let summary = janitor.run(Utc::now()).await.unwrap();
+    assert_eq!((summary.built, summary.removed_assets), (1, 1));
     assert_eq!(repo.list_built_assets().await.unwrap().len(), 4);
     assert_eq!(
         builder.prune(&HashSet::new()).await.unwrap().deleted.len(),

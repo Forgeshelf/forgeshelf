@@ -140,7 +140,7 @@ pub trait ForgeRepository: Send + Sync {
 pub trait ReleaseRepository: Send + Sync {
     /// Make the stored releases of `source_id` match `releases` (the full
     /// list fetched from the forge), in one transaction: insert new ones,
-    /// update changed ones, delete the others with their assets.
+    /// update changed ones, mark the others removed (hidden, assets kept).
     async fn sync_releases(
         &self,
         source_id: Uuid,
@@ -162,6 +162,11 @@ pub trait ReleaseRepository: Send + Sync {
     /// Name and source of every asset with one of these hashes, oldest
     /// first.
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
+    /// Delete the forge assets of removed releases whose SHA-256 is not in
+    /// `listed`, then the removed releases left without assets. Built
+    /// packages are the builder's. Returns the number of assets deleted.
+    async fn prune_removed_assets(&self, listed: &std::collections::HashSet<String>)
+    -> Result<u64>;
 }
 
 /// A package built from a recipe, with where it belongs.

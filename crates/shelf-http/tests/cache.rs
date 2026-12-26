@@ -1294,6 +1294,7 @@ async fn the_janitor_goes_on_when_the_store_refuses() {
         cache.clone(),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         shelf_core::cache::CachePolicy {
             max_bytes: Some(10_000),
             max_idle: None,
@@ -1341,6 +1342,7 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
         cache.clone(),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         roomy,
     );
     assert_eq!(janitor.run(Utc::now()).await.unwrap().evicted_files, 0);
@@ -1352,6 +1354,7 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     };
     let janitor = shelf_http::janitor::Janitor::new(
         cache.clone(),
+        Arc::new(repo.clone()),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
         tight,

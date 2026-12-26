@@ -1019,44 +1019,14 @@ impl ReleaseRepository for SeaOrmRepository {
             .collect();
         if !gone.is_empty() {
             report.removed = gone.len();
-            let ids: Vec<Uuid> = gone.iter().map(|r| r.id).collect();
-            // Releases holding built packages stay, marked, with only those:
-            // the janitor deletes them once no snapshot lists the packages.
-            let holding: HashSet<Uuid> = asset::Entity::find()
-                .select_only()
-                .column(asset::Column::ReleaseId)
-                .filter(asset::Column::ReleaseId.is_in(ids.clone()))
-                .filter(asset::Column::ForgeAssetId.starts_with(BUILT_PREFIX))
-                .into_tuple::<Uuid>()
-                .all(&txn)
+            // Kept, hidden, with their assets: a kept snapshot or environment
+            // version may still list them. The janitor deletes them after.
+            release::Entity::update_many()
+                .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
+                .filter(release::Column::Id.is_in(gone.iter().map(|r| r.id)))
+                .exec(&txn)
                 .await
-                .map_err(map_db_err)?
-                .into_iter()
-                .collect();
-            let (kept, deleted): (Vec<Uuid>, Vec<Uuid>) =
-                ids.into_iter().partition(|id| holding.contains(id));
-            if !kept.is_empty() {
-                asset::Entity::delete_many()
-                    .filter(asset::Column::ReleaseId.is_in(kept.clone()))
-                    .filter(asset::Column::ForgeAssetId.not_like(format!("{BUILT_PREFIX}%")))
-                    .exec(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-                release::Entity::update_many()
-                    .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
-                    .filter(release::Column::Id.is_in(kept))
-                    .exec(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-            }
-            if !deleted.is_empty() {
-                // Assets go with their release (ON DELETE CASCADE).
-                release::Entity::delete_many()
-                    .filter(release::Column::Id.is_in(deleted))
-                    .exec(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-            }
+                .map_err(map_db_err)?;
         }
 
         txn.commit().await.map_err(map_db_err)?;
@@ -1138,6 +1108,69 @@ impl ReleaseRepository for SeaOrmRepository {
             }
         }
         Ok(origins)
+    }
+
+    async fn prune_removed_assets(&self, listed: &HashSet<String>) -> Result<u64> {
+        let txn = self.begin_write().await?;
+        let removed: Vec<Uuid> = release::Entity::find()
+            .select_only()
+            .column(release::Column::Id)
+            .filter(release::Column::RemovedAt.is_not_null())
+            .into_tuple()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let mut deleted = 0;
+        for ids in removed.chunks(500) {
+            let rows: Vec<(Uuid, Uuid, String, Option<String>)> = asset::Entity::find()
+                .select_only()
+                .column(asset::Column::Id)
+                .column(asset::Column::ReleaseId)
+                .column(asset::Column::ForgeAssetId)
+                .column(asset::Column::Sha256)
+                .filter(asset::Column::ReleaseId.is_in(ids.iter().copied()))
+                .into_tuple()
+                .all(&txn)
+                .await
+                .map_err(map_db_err)?;
+            let gone: Vec<Uuid> = rows
+                .iter()
+                .filter(|(_, _, forge_id, sha)| {
+                    !forge_id.starts_with(BUILT_PREFIX)
+                        && !sha.as_ref().is_some_and(|s| listed.contains(s))
+                })
+                .map(|(id, ..)| *id)
+                .collect();
+            let holding: HashSet<Uuid> = {
+                let gone: HashSet<&Uuid> = gone.iter().collect();
+                rows.iter()
+                    .filter(|(id, ..)| !gone.contains(id))
+                    .map(|(_, release, ..)| *release)
+                    .collect()
+            };
+            for chunk in gone.chunks(500) {
+                deleted += asset::Entity::delete_many()
+                    .filter(asset::Column::Id.is_in(chunk.iter().copied()))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?
+                    .rows_affected;
+            }
+            let empty: Vec<Uuid> = ids
+                .iter()
+                .copied()
+                .filter(|id| !holding.contains(id))
+                .collect();
+            if !empty.is_empty() {
+                release::Entity::delete_many()
+                    .filter(release::Column::Id.is_in(empty))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+            }
+        }
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(deleted)
     }
 
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {

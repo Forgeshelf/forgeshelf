@@ -569,6 +569,57 @@ mod releases {
     }
 
     #[tokio::test]
+    async fn assets_of_a_release_gone_from_the_forge_stay_while_listed() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let v1 = release("1", 2, vec![asset("a1", 'a'), asset("a2", 'b')]);
+        let v2 = release("2", 1, vec![asset("a3", 'c')]);
+        repo.sync_releases(src, vec![v2.clone(), v1.clone()])
+            .await
+            .unwrap();
+
+        // v1 leaves the forge: hidden, its files still served.
+        let report = repo.sync_releases(src, vec![v2.clone()]).await.unwrap();
+        assert_eq!(report.removed, 1);
+        let tags: Vec<String> = repo
+            .list_releases(src)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.tag)
+            .collect();
+        assert_eq!(tags, ["v2"]);
+        let find = |sha: char| {
+            let repo = repo.clone();
+            async move {
+                repo.find_asset_by_sha256(PackageFormat::Deb, &sha.to_string().repeat(64), &[src])
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(find('a').await.is_some());
+
+        // A kept snapshot lists only one of them: the other goes.
+        let listed = std::collections::HashSet::from(["a".repeat(64), "c".repeat(64)]);
+        assert_eq!(repo.prune_removed_assets(&listed).await.unwrap(), 1);
+        assert!(find('a').await.is_some());
+        assert!(find('b').await.is_none());
+        // Releases still on the forge are never pruned.
+        assert_eq!(
+            repo.prune_removed_assets(&std::collections::HashSet::new())
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(find('a').await.is_none());
+        assert!(find('c').await.is_some());
+
+        // The release went with its last asset: back on the forge, it is new.
+        let report = repo.sync_releases(src, vec![v2, v1]).await.unwrap();
+        assert_eq!(report.added, ["v1"]);
+    }
+
+    #[tokio::test]
     async fn releases_belong_to_their_source() {
         let repo = repo().await;
         let src = source(&repo).await;
@@ -2576,6 +2627,8 @@ mod api_tokens {
 }
 
 mod recipes {
+    use std::collections::HashSet;
+
     use chrono::{Duration, Utc};
     use shelf_core::model::{ForgeKind, PackageFormat};
     use shelf_core::recipe::{BUILT_PREFIX, Recipe, RecipeAsset, built_asset_id};
@@ -2985,7 +3038,10 @@ mod recipes {
         let report = repo.sync_releases(src, vec![v2.clone()]).await.unwrap();
         assert_eq!(report.removed, 0);
 
-        // Deleting its last package deletes the release.
+        // Its forge assets go once no snapshot lists them, the release with
+        // its last package.
+        assert_eq!(repo.prune_removed_assets(&HashSet::new()).await.unwrap(), 1);
+        assert_eq!(repo.list_built_assets().await.unwrap().len(), 1);
         repo.delete_built_asset(pkg.id).await.unwrap();
         assert!(repo.list_built_assets().await.unwrap().is_empty());
         let report = repo

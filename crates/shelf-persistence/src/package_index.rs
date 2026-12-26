@@ -147,6 +147,7 @@ impl PackageMetaRepository for SeaOrmRepository {
             owners.extend(
                 release::Entity::find()
                     .filter(release::Column::SourceId.is_in(chunk.iter().copied()))
+                    .filter(release::Column::RemovedAt.is_null())
                     .all(self.connection())
                     .await
                     .map_err(map_db_err)?

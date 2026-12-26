@@ -258,6 +258,19 @@ fn index_v1(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Value {
     })
 }
 
+/// The SHA-256 of every APK an `index-v2.json` lists; None if it cannot be
+/// read.
+pub fn listed_hashes(index_v2: &[u8]) -> Option<Vec<String>> {
+    let index: Value = serde_json::from_slice(index_v2).ok()?;
+    let mut hashes = Vec::new();
+    for app in index["packages"].as_object()?.values() {
+        for version in app["versions"].as_object()?.values() {
+            hashes.push(version["file"]["sha256"].as_str()?.to_owned());
+        }
+    }
+    Some(hashes)
+}
+
 /// `index-v2.json`, `entry.json` and `index-v1.json`, paths from the
 /// repository root.
 pub fn build_index(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Vec<File> {
@@ -289,4 +302,63 @@ pub fn build_index(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Vec<File> {
             bytes: v1,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_apk_hash_is_read_back() {
+        let package = |id: &str, code: u64, sha: char| FdroidPackage {
+            manifest: ApkManifest {
+                package_name: id.into(),
+                version_code: code,
+                version_name: None,
+                min_sdk: None,
+                target_sdk: None,
+                max_sdk: None,
+                label: None,
+                icon_resource: None,
+                permissions: Vec::new(),
+                native_code: Vec::new(),
+                signer_sha256: None,
+                icon_sha256: None,
+                icon_size: None,
+            },
+            path: apk_path(&sha.to_string().repeat(64), "app.apk"),
+            size: 1,
+            sha256: sha.to_string().repeat(64),
+            repo: "acme/app".into(),
+            source_url: "https://codeberg.org/acme/app".into(),
+            published_at: DateTime::UNIX_EPOCH,
+        };
+        let repo = FdroidRepo {
+            name: "n".into(),
+            description: "d".into(),
+            address: "https://pkg.example/fdroid/repo".into(),
+            timestamp: DateTime::UNIX_EPOCH,
+        };
+        let files = build_index(
+            &repo,
+            &[
+                package("a.b", 1, 'a'),
+                package("a.b", 2, 'b'),
+                package("c.d", 1, 'c'),
+            ],
+        );
+        let v2 = &files
+            .iter()
+            .find(|f| f.path == "index-v2.json")
+            .unwrap()
+            .bytes;
+        let mut listed = listed_hashes(v2).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["a".repeat(64), "b".repeat(64), "c".repeat(64)]);
+        assert_eq!(listed_hashes(b"not json"), None);
+        assert_eq!(
+            listed_hashes(br#"{"packages": {"a": {"versions": {"x": {}}}}}"#),
+            None
+        );
+    }
 }
