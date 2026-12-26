@@ -203,7 +203,7 @@ The installation:
 
 - creates the `forgeshelf` system account;
 - installs `/usr/bin/forgeshelf`, the interface in `/usr/share/forgeshelf/web`, and the `forgeshelf` systemd service, hardened (read-only system, no privileges);
-- writes the configuration to `/etc/forgeshelf/forgeshelf.env` (readable by root and the service only), with a generated `JWT_SECRET` and a generated password for the first administrator, `admin`, printed once;
+- writes the configuration to `/etc/forgeshelf/forgeshelf.env` (readable by root and the service only), with a generated `JWT_SECRET` and a generated password for the first administrator, `admin`, in `FORGESHELF_ADMIN_PASSWORD` (read it there: it is never printed, so it stays out of the apt and dnf logs);
 - starts the service on `127.0.0.1:8080`, with SQLite and the cache in `/var/lib/forgeshelf`.
 
 ### Configure
