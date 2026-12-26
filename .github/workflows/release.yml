@@ -116,6 +116,10 @@ jobs:
       packages: "write"
       id-token: "write"
       attestations: "write"
+    env:
+      # Kept: ghcr.io cannot delete a tag alone, and deleting the version
+      # would take the release tags with it.
+      STAGING_TAG: "run-${{ github.run_id }}"
     strategy:
       matrix:
         image: ["http", "web"]
@@ -150,17 +154,15 @@ jobs:
           IMAGE: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
         run: |
           # shellcheck disable=SC2046
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+          docker buildx imagetools create -t "${IMAGE}:${STAGING_TAG}" \
             $(printf "${IMAGE}@sha256:%s " *)
       - name: "Inspect"
         id: "manifest"
         env:
           IMAGE: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
-          VERSION: "${{ steps.meta.outputs.version }}"
         run: |
-          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
-          digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          docker buildx imagetools inspect "${IMAGE}:${STAGING_TAG}"
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${STAGING_TAG}" --format '{{json .Manifest}}' | jq -r '.digest')"
           [[ "$digest" == sha256:* ]]
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
@@ -187,6 +189,18 @@ jobs:
           gh attestation verify "oci://${IMAGE}@${DIGEST}" -R Forgeshelf/forgeshelf \
             --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
             --source-ref refs/heads/main
+      - name: "Release tags"
+        env:
+          IMAGE: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
+          DIGEST: "${{ steps.manifest.outputs.digest }}"
+          VERSION: "${{ steps.meta.outputs.version }}"
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            "${IMAGE}@${DIGEST}"
+          tagged="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          [[ "$tagged" == "$DIGEST" ]] || { echo "::error::${IMAGE}:${VERSION} is ${tagged}, not the verified ${DIGEST}"; exit 1; }
 
   packages:
     name: "Packages (${{ matrix.arch }})"
