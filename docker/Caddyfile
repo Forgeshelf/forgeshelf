@@ -22,8 +22,8 @@
 		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
 		-Server
 	}
-	# HSTS=0 when the TLS proxy in front sends it.
-	@hsts expression "{$HSTS:1}" != "0"
+	# HSTS=0 (false, no, off) when the TLS proxy in front sends it.
+	@hsts expression !("{$HSTS:1}".trim().lowerAscii() in ["0", "false", "no", "off"])
 	header @hsts Strict-Transport-Security "max-age=31536000"
 
 	handle /healthz {
