@@ -6,6 +6,7 @@ use shelf_core::group_rule::RuleGives;
 use shelf_core::model::Role;
 use shelf_core::repository::UserRepository;
 use shelf_core::user::{ExternalIdentity, NewExternalUser, User};
+use shelf_http::handlers::error::ApiError;
 use shelf_http::handlers::ldap::{Directory, check_accounts_with};
 use shelf_http::oidc::ProviderIdentity;
 use shelf_http::rbac::Rbac;
@@ -105,7 +106,7 @@ async fn a_check_losing_most_accounts_changes_nothing() {
     }
     let rbac = Rbac::bootstrap(&repo).await.unwrap();
     let refused = check_accounts_with(&repo, &rbac, None, &Known(&["a"])).await;
-    assert!(refused.is_err());
+    assert!(matches!(refused, Err(ApiError::Conflict(_))), "{refused:?}");
     assert!(
         repo.list_users()
             .await
