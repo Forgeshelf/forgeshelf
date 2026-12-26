@@ -11,13 +11,15 @@ use sea_orm::{
 };
 use shelf_core::recipe::{BUILT_PREFIX, Recipe, SourceRecipe, parse_built_id};
 use shelf_core::release::{Asset, AssetData};
-use shelf_core::repository::{BuiltAsset, PersistenceError, RecipeRepository, Result};
+use shelf_core::repository::{
+    BuiltAsset, PersistenceError, RecipeRepository, Result, VersionClaim,
+};
 use uuid::Uuid;
 
 use crate::SeaOrmRepository;
 use crate::db::map_db_err;
 use crate::entity::{asset, package_meta, recipe, release, source};
-use crate::repository::{asset_from_row, new_asset_row};
+use crate::repository::{asset_from_row, new_asset_row, version_claims};
 
 fn from_row(row: recipe::Model) -> Result<SourceRecipe> {
     Ok(SourceRecipe {
@@ -187,6 +189,44 @@ impl RecipeRepository for SeaOrmRepository {
         asset_from_row(row)
     }
 
+    async fn version_claims(&self, source_id: Uuid) -> Result<Vec<VersionClaim>> {
+        let db = self.connection();
+        let releases: Vec<(Uuid, String)> = release::Entity::find()
+            .select_only()
+            .column(release::Column::Id)
+            .column(release::Column::Tag)
+            .filter(release::Column::SourceId.eq(source_id))
+            .into_tuple()
+            .all(db)
+            .await
+            .map_err(map_db_err)?;
+        let tags: HashMap<Uuid, &str> = releases.iter().map(|(id, t)| (*id, t.as_str())).collect();
+        let mut assets = Vec::new();
+        for ids in releases.chunks(500) {
+            assets.extend(
+                asset::Entity::find()
+                    .filter(asset::Column::ReleaseId.is_in(ids.iter().map(|(id, _)| *id)))
+                    .all(db)
+                    .await
+                    .map_err(map_db_err)?,
+            );
+        }
+        Ok(version_claims(&tags, &assets)
+            .into_iter()
+            .map(
+                |((format, architecture, version, revision), claim)| VersionClaim {
+                    format,
+                    architecture,
+                    version,
+                    revision,
+                    release_id: claim.release_id,
+                    asset_id: claim.asset_id,
+                    tag: tags[&claim.release_id].to_owned(),
+                },
+            )
+            .collect())
+    }
+
     async fn list_built_assets(&self) -> Result<Vec<BuiltAsset>> {
         let db = self.connection();
         // LIKE ignores case on SQLite: check the prefix exactly.
@@ -295,6 +335,7 @@ impl RecipeRepository for SeaOrmRepository {
                 .select_only()
                 .column(release::Column::Id)
                 .filter(release::Column::SourceId.eq(source_id))
+                .filter(release::Column::RemovedAt.is_null())
                 .into_tuple()
                 .all(db)
                 .await

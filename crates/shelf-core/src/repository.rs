@@ -140,7 +140,7 @@ pub trait ForgeRepository: Send + Sync {
 pub trait ReleaseRepository: Send + Sync {
     /// Make the stored releases of `source_id` match `releases` (the full
     /// list fetched from the forge), in one transaction: insert new ones,
-    /// update changed ones, delete the others with their assets.
+    /// update changed ones, mark the others removed (hidden, assets kept).
     async fn sync_releases(
         &self,
         source_id: Uuid,
@@ -151,17 +151,43 @@ pub trait ReleaseRepository: Send + Sync {
     /// recipe.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
     /// A stored package asset with these bytes published by one of
-    /// `sources`, with the id of its source: one whose digest the forge
-    /// computed first, then the oldest.
+    /// `sources`, with the id of its source: one of a release still on the
+    /// forge first, then one whose digest the forge computed, then the
+    /// oldest.
     async fn find_asset_by_sha256(
         &self,
         format: crate::model::PackageFormat,
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(crate::release::Asset, Uuid)>>;
-    /// Name and source of every asset with one of these hashes, oldest
-    /// first.
+    /// Name and source of every asset with one of these hashes: those of
+    /// removed releases first, then live ones, oldest first in each (the
+    /// last of a hash is the one to show).
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
+    /// Delete the forge assets of releases removed before `removed_before`
+    /// whose SHA-256 is not in `listed`, or that a live release of the same
+    /// source also holds, then those releases left without assets. Built
+    /// packages are the builder's. Returns the number of assets deleted.
+    async fn prune_removed_assets(
+        &self,
+        listed: &std::collections::HashSet<String>,
+        removed_before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64>;
+}
+
+/// The release that first built a version of a source's package: no other
+/// release publishes a package under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionClaim {
+    pub format: crate::model::PackageFormat,
+    pub architecture: String,
+    /// As [`crate::recipe::format_version`] gives it.
+    pub version: String,
+    pub revision: u32,
+    pub release_id: Uuid,
+    /// The built package holding the version.
+    pub asset_id: Uuid,
+    pub tag: String,
 }
 
 /// A package built from a recipe, with where it belongs.
@@ -192,6 +218,9 @@ pub trait RecipeRepository: Send + Sync {
     async fn record_built_asset(&self, release_id: Uuid, asset: AssetData) -> Result<Asset>;
     /// Every built package, whatever its revision.
     async fn list_built_assets(&self) -> Result<Vec<BuiltAsset>>;
+    /// The versions the source's built packages hold, removed releases
+    /// included, with the release that built each first.
+    async fn version_claims(&self, source_id: Uuid) -> Result<Vec<VersionClaim>>;
     /// Forget a built package (its stored file is the caller's to delete).
     async fn delete_built_asset(&self, asset_id: Uuid) -> Result<()>;
     /// The other sources (id, `owner/repo`) publishing a Debian or RPM

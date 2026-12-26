@@ -524,6 +524,381 @@ async fn rounds_build_a_few_packages_and_report_colliding_versions_once() {
 }
 
 #[tokio::test]
+async fn a_published_version_keeps_its_bytes_when_a_newer_tag_repeats_it() {
+    let mut forge_files = FileForge::default();
+    let old = release(
+        "v1.0",
+        9,
+        vec![raw(
+            &mut forge_files,
+            "tool_old_linux_amd64.tar.gz",
+            tar_gz(&[("tool", b"#!/bin/sh\necho old\n")]),
+            None,
+        )],
+    );
+    let new = release(
+        "1.0",
+        1,
+        vec![raw(
+            &mut forge_files,
+            "tool_new_linux_amd64.tar.gz",
+            tar_gz(&[("tool", b"#!/bin/sh\necho new\n")]),
+            None,
+        )],
+    );
+    let files = forge_files.files.clone();
+    let first = old.clone();
+    let f = fixture(10, move |forge| {
+        forge.files = files;
+        vec![first]
+    })
+    .await;
+    let now = Utc::now();
+    assert_eq!(f.builder.build_pending(now).await.unwrap().built.len(), 1);
+    let published = f.repo.list_built_assets().await.unwrap()[0].asset.clone();
+
+    f.repo
+        .sync_releases(f.source, vec![new.clone(), old])
+        .await
+        .unwrap();
+    let round = f.builder.build_pending(now).await.unwrap();
+    assert!(round.built.is_empty(), "{:?}", round.built);
+    assert!(
+        round
+            .failed
+            .iter()
+            .any(|n| n.contains("1.0 (amd64, deb): version 1.0 already published by v1.0")),
+        "{:?}",
+        round.failed
+    );
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let built: Vec<_> = releases[1].assets.iter().filter(|a| a.is_built()).collect();
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].sha256, published.sha256);
+
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert!(
+        states.iter().any(|s| s.tag == "1.0"
+            && s.status
+                == shelf_sync::BuildStatus::Skipped {
+                    reason: shelf_sync::SkipReason::VersionPublished {
+                        version: "1.0".into(),
+                        by: "v1.0".into(),
+                    }
+                }),
+        "{states:?}"
+    );
+
+    // v1.0 deleted upstream: its package still holds the version.
+    f.repo.sync_releases(f.source, vec![new]).await.unwrap();
+    let round = f.builder.build_pending(now).await.unwrap();
+    assert!(round.built.is_empty(), "{:?}", round.built);
+}
+
+/// Two tags of one version: the older one built first (`old`), then the
+/// newer one synchronized with it.
+struct Retag {
+    f: Fixture,
+    old: ReleaseData,
+}
+
+async fn retag(
+    formats: Vec<PackageFormat>,
+    keep: u32,
+    (old_tag, old_files): (&str, &[&str]),
+    (new_tag, new_files): (&str, &[&str]),
+) -> Retag {
+    let mut forge_files = FileForge::default();
+    let mut make = |tag: &str, age: i64, files: &[&str]| {
+        let assets = files
+            .iter()
+            .map(|name| {
+                raw(
+                    &mut forge_files,
+                    &format!("{tag}_{name}"),
+                    tar_gz(&[("tool", format!("#!/bin/sh\necho {tag}\n").as_bytes())]),
+                    None,
+                )
+            })
+            .collect();
+        release(tag, age, assets)
+    };
+    let old = make(old_tag, 9, old_files);
+    let new = make(new_tag, 1, new_files);
+    let files = forge_files.files.clone();
+    let first = old.clone();
+    let f = fixture_with(formats, recipe(), keep, move |forge| {
+        forge.files = files;
+        vec![first]
+    })
+    .await;
+    let built = f.builder.build_pending(Utc::now()).await.unwrap();
+    assert!(built.failed.is_empty(), "{:?}", built.failed);
+    f.repo
+        .sync_releases(f.source, vec![new.clone(), old.clone()])
+        .await
+        .unwrap();
+    Retag { f, old }
+}
+
+const AMD64: &str = "linux_amd64.tar.gz";
+const ARM64: &str = "linux_arm64.tar.gz";
+
+fn state<'a>(
+    states: &'a [shelf_sync::BuildState],
+    tag: &str,
+    arch: &str,
+    format: Option<PackageFormat>,
+) -> &'a shelf_sync::BuildStatus {
+    &states
+        .iter()
+        .find(|s| s.tag == tag && s.architecture == arch && s.format == format)
+        .unwrap_or_else(|| panic!("{tag} {arch} {format:?}: {states:?}"))
+        .status
+}
+
+#[tokio::test]
+async fn a_newer_tag_builds_the_architectures_the_first_one_lacked() {
+    let Retag { f, .. } = retag(
+        vec![PackageFormat::Deb],
+        10,
+        ("v1.0", &[AMD64]),
+        ("1.0", &[AMD64, ARM64]),
+    )
+    .await;
+    let now = Utc::now();
+    assert_eq!(
+        f.builder.build_pending(now).await.unwrap().built,
+        ["tool_1.0-1_arm64.deb"]
+    );
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert_eq!(
+        state(&states, "1.0", "amd64", None),
+        &shelf_sync::BuildStatus::Skipped {
+            reason: shelf_sync::SkipReason::VersionPublished {
+                version: "1.0".into(),
+                by: "v1.0".into(),
+            }
+        }
+    );
+    assert!(matches!(
+        state(&states, "1.0", "arm64", Some(PackageFormat::Deb)),
+        shelf_sync::BuildStatus::Built { .. }
+    ));
+}
+
+#[tokio::test]
+async fn an_alpine_only_collision_keeps_the_first_alpine_package() {
+    let Retag { f, .. } = retag(
+        vec![PackageFormat::Deb, PackageFormat::Alpine],
+        10,
+        ("1.0-rc1", &[AMD64]),
+        ("1.0-RC1", &[AMD64]),
+    )
+    .await;
+    let now = Utc::now();
+    assert_eq!(
+        f.builder.build_pending(now).await.unwrap().built,
+        ["tool_1.0~RC1-1_amd64.deb"]
+    );
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert!(matches!(
+        state(&states, "1.0-RC1", "amd64", Some(PackageFormat::Deb)),
+        shelf_sync::BuildStatus::Built { .. }
+    ));
+    assert_eq!(
+        state(&states, "1.0-RC1", "amd64", Some(PackageFormat::Alpine)),
+        &shelf_sync::BuildStatus::Skipped {
+            reason: shelf_sync::SkipReason::VersionPublished {
+                version: "1.0_rc1".into(),
+                by: "1.0-rc1".into(),
+            }
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_new_recipe_revision_frees_the_version() {
+    let Retag { f, .. } = retag(
+        vec![PackageFormat::Deb],
+        10,
+        ("v1.0", &[AMD64]),
+        ("1.0", &[AMD64]),
+    )
+    .await;
+    let now = Utc::now();
+    assert!(f.builder.build_pending(now).await.unwrap().built.is_empty());
+    let mut changed = recipe();
+    changed.description = Some("new".into());
+    f.repo.set_recipe(f.source, changed).await.unwrap();
+    assert_eq!(
+        f.builder.build_pending(now).await.unwrap().built,
+        ["tool_1.0-2_amd64.deb"]
+    );
+    let new = f.repo.list_releases(f.source).await.unwrap()[0].clone();
+    assert_eq!(new.tag, "1.0");
+    assert!(
+        new.assets
+            .iter()
+            .any(|a| a.built_from().is_some_and(|b| b.revision == 2))
+    );
+}
+
+#[tokio::test]
+async fn the_next_release_builds_a_version_once_its_package_is_gone() {
+    let Retag { f, .. } = retag(
+        vec![PackageFormat::Deb],
+        10,
+        ("v1.0", &[AMD64]),
+        ("1.0", &[AMD64]),
+    )
+    .await;
+    let now = Utc::now();
+    assert!(f.builder.build_pending(now).await.unwrap().built.is_empty());
+    let first = f.repo.list_built_assets().await.unwrap().remove(0);
+    f.repo.delete_built_asset(first.asset.id).await.unwrap();
+    assert_eq!(
+        f.builder.build_pending(now).await.unwrap().built,
+        ["tool_1.0-1_amd64.deb"]
+    );
+}
+
+#[tokio::test]
+async fn a_version_past_the_kept_releases_stays_published() {
+    let Retag { f, old, .. } = retag(
+        vec![PackageFormat::Deb],
+        1,
+        ("v1.0", &[AMD64]),
+        ("1.0", &[AMD64]),
+    )
+    .await;
+    let now = Utc::now();
+    assert!(f.builder.build_pending(now).await.unwrap().built.is_empty());
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let first = f.repo.list_built_assets().await.unwrap().remove(0);
+    assert_eq!(releases[0].tag, "1.0");
+    assert!(releases[0].assets.iter().any(|a| a.id == first.asset.id));
+    assert!(!releases[1].assets.iter().any(|a| a.is_built()), "moved");
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert_eq!(
+        state(&states, "1.0", "amd64", None),
+        &shelf_sync::BuildStatus::Skipped {
+            reason: shelf_sync::SkipReason::VersionKept {
+                version: "1.0".into(),
+                from: old.tag.clone(),
+            }
+        }
+    );
+    // Published, so kept.
+    assert!(
+        f.builder
+            .prune(&HashSet::new())
+            .await
+            .unwrap()
+            .deleted
+            .is_empty()
+    );
+}
+
+/// A package recorded as built from `input` at `revision`.
+fn built_from(input: &AssetData, revision: u32, byte: char) -> AssetData {
+    let sha256 = byte.to_string().repeat(64);
+    AssetData {
+        forge_asset_id: shelf_core::recipe::built_asset_id(
+            revision,
+            PackageFormat::Deb,
+            "amd64",
+            &input.sha256,
+        ),
+        name: format!("tool_1.0-{revision}_amd64.deb"),
+        size: 1,
+        download_url: format!(
+            "{}built/{}/{sha256}",
+            shelf_core::recipe::BUILT_PREFIX,
+            &sha256[..2]
+        ),
+        sha256,
+        sha256_claimed: false,
+        content_type: None,
+        format: PackageFormat::Deb,
+    }
+}
+
+/// `1.0` (kept, built at `own`) and `v1.0` (built at 3, then gone from the
+/// forge), the recipe at `revision`.
+async fn moved_over(own: u32, revision: u32) -> Fixture {
+    let mut forge_files = FileForge::default();
+    let mut make = |tag: &str, age: i64| {
+        let input = raw(
+            &mut forge_files,
+            &format!("{tag}_{AMD64}"),
+            tar_gz(&[("tool", ELF)]),
+            None,
+        );
+        release(tag, age, vec![input])
+    };
+    let kept = make("1.0", 1);
+    let gone = make("v1.0", 9);
+    let files = forge_files.files.clone();
+    let both = vec![kept.clone(), gone.clone()];
+    let f = fixture(10, move |forge| {
+        forge.files = files;
+        both
+    })
+    .await;
+    for n in 2..=revision {
+        let mut changed = recipe();
+        changed.description = Some(format!("revision {n}"));
+        f.repo.set_recipe(f.source, changed).await.unwrap();
+    }
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let id = |tag: &str| releases.iter().find(|r| r.tag == tag).unwrap().id;
+    f.repo
+        .record_built_asset(id("1.0"), built_from(&kept.assets[0], own, 't'))
+        .await
+        .unwrap();
+    f.repo
+        .record_built_asset(id("v1.0"), built_from(&gone.assets[0], 3, 'r'))
+        .await
+        .unwrap();
+    f.repo.sync_releases(f.source, vec![kept]).await.unwrap();
+    f
+}
+
+fn built_shas(release: &shelf_core::release::Release) -> Vec<String> {
+    release
+        .assets
+        .iter()
+        .filter(|a| a.is_built())
+        .map(|a| a.sha256.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_newer_revision_of_a_gone_release_replaces_the_kept_one_s_older() {
+    let f = moved_over(2, 3).await;
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    assert_eq!(built_shas(&releases[0]), ["r".repeat(64)]);
+    let states = f.builder.build_states(f.source, Utc::now()).await.unwrap();
+    assert_eq!(
+        state(&states, "1.0", "amd64", None),
+        &shelf_sync::BuildStatus::Skipped {
+            reason: shelf_sync::SkipReason::VersionKept {
+                version: "1.0".into(),
+                from: "v1.0".into(),
+            }
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_older_revision_of_a_gone_release_never_replaces_a_newer_one() {
+    let f = moved_over(4, 4).await;
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    assert_eq!(built_shas(&releases[0]), ["t".repeat(64)]);
+}
+
+#[tokio::test]
 async fn the_same_script_for_two_architectures_gives_two_packages() {
     let script: &[u8] = b"#!/bin/sh\necho tool\n";
     let f = fixture(1, |forge| {

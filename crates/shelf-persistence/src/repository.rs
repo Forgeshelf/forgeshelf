@@ -830,6 +830,86 @@ fn published_built(
         .collect()
 }
 
+/// Format, architecture, version (as `format_version` gives it) and
+/// recipe revision of a built package of release `tag`.
+pub(crate) type VersionKey = (PackageFormat, String, String, u32);
+
+pub(crate) fn version_key(a: &asset::Model, tag: &str) -> Option<VersionKey> {
+    let id = parse_built_id(&a.forge_asset_id)?;
+    let format: PackageFormat = a.format.as_deref()?.parse().ok()?;
+    Some((
+        format,
+        id.architecture.to_owned(),
+        shelf_core::recipe::format_version(format, tag),
+        id.revision,
+    ))
+}
+
+/// The claim of a version: the release and its built package.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Claim {
+    pub release_id: Uuid,
+    pub asset_id: Uuid,
+    created_at: chrono::DateTime<Utc>,
+}
+
+/// The release that first built each version, removed releases included:
+/// two tags giving one version (`v1.0` and `1.0`, or `1.0-rc1` and
+/// `1.0-RC1` for Alpine) never publish two packages under it. The package
+/// is that release's build of the input it holds now, else its newest
+/// build of the version (an input uploaded again is built again under it).
+pub(crate) fn version_claims(
+    tags: &HashMap<Uuid, &str>,
+    assets: &[asset::Model],
+) -> HashMap<VersionKey, Claim> {
+    let keyed: Vec<(VersionKey, &asset::Model)> = assets
+        .iter()
+        .filter_map(|a| {
+            let key = tags
+                .get(&a.release_id)
+                .and_then(|tag| version_key(a, tag))?;
+            Some((key, a))
+        })
+        .collect();
+    let mut claims: HashMap<VersionKey, Claim> = HashMap::new();
+    for (key, a) in &keyed {
+        let new = Claim {
+            release_id: a.release_id,
+            asset_id: a.id,
+            created_at: a.created_at,
+        };
+        let claim = claims.entry(key.clone()).or_insert(new);
+        if (new.created_at, new.asset_id) < (claim.created_at, claim.asset_id) {
+            *claim = new;
+        }
+    }
+    let inputs: HashSet<(Uuid, &str)> = assets
+        .iter()
+        .filter(|a| a.format.as_deref() == Some(PackageFormat::Raw.as_str()))
+        .filter_map(|a| Some((a.release_id, a.sha256.as_deref()?)))
+        .collect();
+    let current = |a: &asset::Model| {
+        parse_built_id(&a.forge_asset_id)
+            .is_some_and(|id| inputs.contains(&(a.release_id, id.input)))
+    };
+    let mut newest: HashMap<&VersionKey, &asset::Model> = HashMap::new();
+    for (key, a) in &keyed {
+        if claims[key].release_id != a.release_id {
+            continue;
+        }
+        let best = newest.entry(key).or_insert(a);
+        if (current(a), a.created_at, a.id) > (current(best), best.created_at, best.id) {
+            *best = a;
+        }
+    }
+    for (key, a) in newest {
+        if let Some(claim) = claims.get_mut(key) {
+            claim.asset_id = a.id;
+        }
+    }
+    claims
+}
+
 pub(crate) fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::ActiveModel {
     asset::ActiveModel {
         id: Set(Uuid::now_v7()),
@@ -937,6 +1017,52 @@ pub(crate) fn asset_from_row(row: asset::Model) -> Result<Asset> {
     })
 }
 
+/// (source, SHA-256, format) of the assets with one of `shas` in releases
+/// still on the forge, with whether each digest is only claimed.
+async fn live_copies<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    shas: impl Iterator<Item = String>,
+) -> Result<HashMap<(Uuid, String, Option<String>), bool>> {
+    let shas: Vec<String> = shas.collect::<HashSet<_>>().into_iter().collect();
+    let mut live: HashMap<(Uuid, String, Option<String>), bool> = HashMap::new();
+    for chunk in shas.chunks(500) {
+        let copies: Vec<(Uuid, Option<String>, Option<String>, bool)> = asset::Entity::find()
+            .select_only()
+            .column(asset::Column::ReleaseId)
+            .column(asset::Column::Sha256)
+            .column(asset::Column::Format)
+            .column(asset::Column::Sha256Claimed)
+            .filter(asset::Column::Sha256.is_in(chunk.iter().cloned()))
+            .into_tuple()
+            .all(db)
+            .await
+            .map_err(map_db_err)?;
+        let releases: Vec<Uuid> = copies.iter().map(|c| c.0).collect();
+        let mut sources: HashMap<Uuid, Uuid> = HashMap::new();
+        for ids in releases.chunks(500) {
+            sources.extend(
+                release::Entity::find()
+                    .select_only()
+                    .column(release::Column::Id)
+                    .column(release::Column::SourceId)
+                    .filter(release::Column::Id.is_in(ids.iter().copied()))
+                    .filter(release::Column::RemovedAt.is_null())
+                    .into_tuple::<(Uuid, Uuid)>()
+                    .all(db)
+                    .await
+                    .map_err(map_db_err)?,
+            );
+        }
+        for (release, sha, format, claimed) in copies {
+            if let (Some(source), Some(sha)) = (sources.get(&release), sha) {
+                let only_claimed = live.entry((*source, sha, format)).or_insert(claimed);
+                *only_claimed &= claimed;
+            }
+        }
+    }
+    Ok(live)
+}
+
 #[async_trait]
 impl ReleaseRepository for SeaOrmRepository {
     async fn sync_releases(
@@ -1019,44 +1145,14 @@ impl ReleaseRepository for SeaOrmRepository {
             .collect();
         if !gone.is_empty() {
             report.removed = gone.len();
-            let ids: Vec<Uuid> = gone.iter().map(|r| r.id).collect();
-            // Releases holding built packages stay, marked, with only those:
-            // the janitor deletes them once no snapshot lists the packages.
-            let holding: HashSet<Uuid> = asset::Entity::find()
-                .select_only()
-                .column(asset::Column::ReleaseId)
-                .filter(asset::Column::ReleaseId.is_in(ids.clone()))
-                .filter(asset::Column::ForgeAssetId.starts_with(BUILT_PREFIX))
-                .into_tuple::<Uuid>()
-                .all(&txn)
+            // Kept, hidden, with their assets: a kept snapshot or environment
+            // version may still list them. The janitor deletes them after.
+            release::Entity::update_many()
+                .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
+                .filter(release::Column::Id.is_in(gone.iter().map(|r| r.id)))
+                .exec(&txn)
                 .await
-                .map_err(map_db_err)?
-                .into_iter()
-                .collect();
-            let (kept, deleted): (Vec<Uuid>, Vec<Uuid>) =
-                ids.into_iter().partition(|id| holding.contains(id));
-            if !kept.is_empty() {
-                asset::Entity::delete_many()
-                    .filter(asset::Column::ReleaseId.is_in(kept.clone()))
-                    .filter(asset::Column::ForgeAssetId.not_like(format!("{BUILT_PREFIX}%")))
-                    .exec(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-                release::Entity::update_many()
-                    .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
-                    .filter(release::Column::Id.is_in(kept))
-                    .exec(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-            }
-            if !deleted.is_empty() {
-                // Assets go with their release (ON DELETE CASCADE).
-                release::Entity::delete_many()
-                    .filter(release::Column::Id.is_in(deleted))
-                    .exec(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-            }
+                .map_err(map_db_err)?;
         }
 
         txn.commit().await.map_err(map_db_err)?;
@@ -1083,18 +1179,31 @@ impl ReleaseRepository for SeaOrmRepository {
             return Ok(None);
         }
         let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
-        let owners: HashMap<Uuid, Uuid> = release::Entity::find()
+        let owners: HashMap<Uuid, (Uuid, bool)> = release::Entity::find()
             .filter(release::Column::Id.is_in(release_ids))
             .filter(release::Column::SourceId.is_in(sources.iter().copied()))
             .all(&self.conn)
             .await
             .map_err(map_db_err)?
             .into_iter()
-            .map(|r| (r.id, r.source_id))
+            .map(|r| (r.id, (r.source_id, r.removed_at.is_some())))
             .collect();
-        rows.into_iter()
-            .find_map(|row| owners.get(&row.release_id).map(|s| (*s, row)))
-            .map(|(source, row)| asset_from_row(row).map(|a| (a, source)))
+        // A digest the forge computed first, then a release still on the
+        // forge (one gone from its list may have a dead address, or only
+        // have fallen out of the list), then the oldest.
+        let mut found: Vec<(bool, Uuid, asset::Model)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                owners
+                    .get(&row.release_id)
+                    .map(|&(source, removed)| (removed, source, row))
+            })
+            .collect();
+        found.sort_by_key(|(removed, _, row)| (row.sha256_claimed, *removed));
+        found
+            .into_iter()
+            .next()
+            .map(|(_, source, row)| asset_from_row(row).map(|a| (a, source)))
             .transpose()
     }
 
@@ -1116,23 +1225,34 @@ impl ReleaseRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?;
             let release_ids: Vec<Uuid> = assets.iter().map(|a| a.2).collect();
-            let sources: std::collections::HashMap<Uuid, Uuid> = release::Entity::find()
+            let sources: HashMap<Uuid, (Uuid, bool)> = release::Entity::find()
                 .select_only()
                 .column(release::Column::Id)
                 .column(release::Column::SourceId)
+                .column(release::Column::RemovedAt)
                 .filter(release::Column::Id.is_in(release_ids))
-                .into_tuple::<(Uuid, Uuid)>()
+                .into_tuple::<(Uuid, Uuid, Option<chrono::DateTime<Utc>>)>()
                 .all(&self.conn)
                 .await
                 .map_err(map_db_err)?
                 .into_iter()
+                .map(|(id, source, removed)| (id, (source, removed.is_some())))
                 .collect();
-            for (sha, name, release_id) in assets {
-                if let (Some(sha), Some(source_id)) = (sha, sources.get(&release_id)) {
+            // Removed releases first, then live ones, oldest first in each.
+            let mut assets: Vec<_> = assets
+                .into_iter()
+                .filter_map(|(sha, name, release)| {
+                    let &(source, removed) = sources.get(&release)?;
+                    Some((removed, sha, name, source))
+                })
+                .collect();
+            assets.sort_by_key(|a| !a.0);
+            for (_, sha, name, source_id) in assets {
+                if let Some(sha) = sha {
                     origins.push(shelf_core::release::AssetOrigin {
                         sha256: sha,
                         name,
-                        source_id: *source_id,
+                        source_id,
                     });
                 }
             }
@@ -1140,15 +1260,119 @@ impl ReleaseRepository for SeaOrmRepository {
         Ok(origins)
     }
 
+    async fn prune_removed_assets(
+        &self,
+        listed: &HashSet<String>,
+        removed_before: chrono::DateTime<Utc>,
+    ) -> Result<u64> {
+        use sea_orm::QueryTrait;
+        let txn = self.begin_write_read_committed().await?;
+        crate::snapshots::lock_blobs(&txn, true).await?;
+        let gone_releases = || {
+            release::Entity::find()
+                .filter(release::Column::RemovedAt.is_not_null())
+                .filter(release::Column::RemovedAt.lt(removed_before))
+        };
+        let mut query = gone_releases()
+            .select_only()
+            .column(release::Column::Id)
+            .column(release::Column::SourceId);
+        // A release back on the forge meanwhile waits for its sync to
+        // commit, and is then left out.
+        if sea_orm::ConnectionTrait::get_database_backend(&txn) == sea_orm::DbBackend::Postgres {
+            query = query.lock_exclusive();
+        }
+        let removed: HashMap<Uuid, Uuid> = query
+            .into_tuple()
+            .all(&txn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .collect();
+        let removed_ids: Vec<Uuid> = removed.keys().copied().collect();
+        let mut deleted = 0;
+        for ids in removed_ids.chunks(500) {
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(Uuid, Uuid, String, Option<String>, Option<String>, bool)> =
+                asset::Entity::find()
+                    .select_only()
+                    .column(asset::Column::Id)
+                    .column(asset::Column::ReleaseId)
+                    .column(asset::Column::ForgeAssetId)
+                    .column(asset::Column::Sha256)
+                    .column(asset::Column::Format)
+                    .column(asset::Column::Sha256Claimed)
+                    .filter(asset::Column::ReleaseId.is_in(ids.iter().copied()))
+                    .into_tuple()
+                    .all(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+            let live = live_copies(&txn, rows.iter().filter_map(|r| r.3.clone())).await?;
+            let gone: Vec<Uuid> = rows
+                .iter()
+                .filter(|(_, release, forge_id, sha, format, claimed)| {
+                    // A live release of the source with the file in the same
+                    // format serves it, unless its digest is only claimed
+                    // where this one's is the forge's.
+                    let duplicate = sha.as_ref().is_some_and(|s| {
+                        live.get(&(removed[release], s.clone(), format.clone()))
+                            .is_some_and(|&only_claimed| !only_claimed || *claimed)
+                    });
+                    !forge_id.starts_with(BUILT_PREFIX)
+                        && (duplicate || !sha.as_ref().is_some_and(|s| listed.contains(s)))
+                })
+                .map(|(id, ..)| *id)
+                .collect();
+            let holding: HashSet<Uuid> = {
+                let gone: HashSet<&Uuid> = gone.iter().collect();
+                rows.iter()
+                    .filter(|(id, ..)| !gone.contains(id))
+                    .map(|(_, release, ..)| *release)
+                    .collect()
+            };
+            for chunk in gone.chunks(500) {
+                deleted += asset::Entity::delete_many()
+                    .filter(asset::Column::Id.is_in(chunk.iter().copied()))
+                    .filter(
+                        asset::Column::ReleaseId.in_subquery(
+                            gone_releases()
+                                .select_only()
+                                .column(release::Column::Id)
+                                .into_query(),
+                        ),
+                    )
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?
+                    .rows_affected;
+            }
+            let empty: Vec<Uuid> = ids
+                .iter()
+                .copied()
+                .filter(|id| !holding.contains(id))
+                .collect();
+            if !empty.is_empty() {
+                release::Entity::delete_many()
+                    .filter(release::Column::Id.is_in(empty))
+                    .filter(release::Column::RemovedAt.is_not_null())
+                    .filter(release::Column::RemovedAt.lt(removed_before))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+            }
+        }
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(deleted)
+    }
+
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
-        let rows = release::Entity::find()
+        let all = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))
-            .filter(release::Column::RemovedAt.is_null())
             .order_by_desc(release::Column::PublishedAt)
             .all(&self.conn)
             .await
             .map_err(map_db_err)?;
-        let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+        let ids: Vec<Uuid> = all.iter().map(|r| r.id).collect();
         let current = recipe::Entity::find_by_id(source_id)
             .filter(recipe::Column::DeletedAt.is_null())
             .one(&self.conn)
@@ -1171,25 +1395,46 @@ impl ReleaseRepository for SeaOrmRepository {
             .all(&self.conn)
             .await
             .map_err(map_db_err)?;
-        let mut assets = published_built(assets, current);
-        // Two tags giving one version (`v1.0`, `1.0`): only the newest
-        // release publishes a built package under it.
-        let mut versions: HashSet<String> = HashSet::new();
+        let tags: HashMap<Uuid, &str> = all.iter().map(|r| (r.id, r.tag.as_str())).collect();
+        let claims = version_claims(&tags, &assets);
+        let range = current
+            .as_ref()
+            .map(|(revision, floor, _)| (*floor, *revision));
+        let claimed: HashSet<Uuid> = claims.values().map(|c| c.asset_id).collect();
+        let mut built_rows: HashMap<Uuid, asset::Model> = assets
+            .iter()
+            .filter(|a| claimed.contains(&a.id))
+            .map(|a| (a.id, a.clone()))
+            .collect();
+        let prerelease: HashMap<Uuid, bool> = all.iter().map(|r| (r.id, r.prerelease)).collect();
+        let live: HashSet<Uuid> = all
+            .iter()
+            .filter(|r| r.removed_at.is_none())
+            .map(|r| r.id)
+            .collect();
+        let mut assets = published_built(
+            assets
+                .into_iter()
+                .filter(|a| live.contains(&a.release_id))
+                .collect(),
+            current,
+        );
+        let rows: Vec<release::Model> = all
+            .iter()
+            .filter(|r| r.removed_at.is_none())
+            .cloned()
+            .collect();
 
-        rows.into_iter()
+        let mut releases: Vec<Release> = rows
+            .into_iter()
             .map(|row| {
                 let (mut mine, rest): (Vec<_>, Vec<_>) =
                     assets.drain(..).partition(|a| a.release_id == row.id);
                 assets = rest;
-                // A version goes to the newest release that publishes a
-                // built package under it.
-                if mine
-                    .iter()
-                    .any(|a| a.forge_asset_id.starts_with(BUILT_PREFIX))
-                    && !versions.insert(shelf_core::recipe::deb_version(&row.tag, 0))
-                {
-                    mine.retain(|a| !a.forge_asset_id.starts_with(BUILT_PREFIX));
-                }
+                mine.retain(|a| match version_key(a, &row.tag) {
+                    Some(key) => claims.get(&key).map(|c| c.release_id) == Some(row.id),
+                    None => true,
+                });
                 Ok(Release {
                     id: row.id,
                     source_id: row.source_id,
@@ -1204,7 +1449,83 @@ impl ReleaseRepository for SeaOrmRepository {
                         .collect::<Result<_>>()?,
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+
+        // A version whose release is gone from the forge, or past the kept
+        // releases, stays published: its package moves to the newest kept
+        // release giving the same version (a release deleted and published
+        // again under its tag, say).
+        let Some((floor, revision)) = range else {
+            return Ok(releases);
+        };
+        let in_range = |rev: &u32| (floor..=revision).contains(rev);
+        if !claims.keys().any(|(_, _, _, rev)| in_range(rev)) {
+            return Ok(releases);
+        }
+        let Some(source) = self.find_source(source_id).await? else {
+            return Ok(releases);
+        };
+        let kept: HashSet<Uuid> =
+            shelf_core::shelf::kept_releases(&source, &releases, source.rules.include_prereleases)
+                .map(|r| r.id)
+                .collect();
+        let mut orphans: Vec<(&VersionKey, &Claim)> = claims
+            .iter()
+            .filter(|((_, _, _, rev), c)| in_range(rev) && !kept.contains(&c.release_id))
+            .collect();
+        // The newest revision of a version first; an older one never goes
+        // where a kept release of its channel already has that version at
+        // least as new.
+        orphans.sort_by(|a, b| {
+            b.0.3
+                .cmp(&a.0.3)
+                .then_with(|| a.1.asset_id.cmp(&b.1.asset_id))
+        });
+        for ((format, arch, version, rev), claim) in orphans {
+            let same = |a: &Asset| {
+                a.format == *format
+                    && a.built_from()
+                        .is_some_and(|b| b.architecture == arch.as_str())
+            };
+            let current = |r: &Release| {
+                r.assets
+                    .iter()
+                    .any(|a| same(a) && a.built_from().is_some_and(|b| b.revision >= *rev))
+            };
+            let gives = |r: &Release| {
+                kept.contains(&r.id)
+                    && shelf_core::recipe::format_version(*format, &r.tag) == *version
+            };
+            // A stable version stays in the stable channel when it can.
+            let stable = !prerelease.get(&claim.release_id).copied().unwrap_or(false);
+            if releases
+                .iter()
+                .any(|r| gives(r) && current(r) && (!stable || !r.prerelease))
+            {
+                continue;
+            }
+            let candidates: Vec<usize> = (0..releases.len())
+                .filter(|&i| gives(&releases[i]))
+                .collect();
+            let Some(target) = candidates
+                .iter()
+                .copied()
+                .find(|&i| stable && !releases[i].prerelease)
+                .or_else(|| candidates.first().copied())
+            else {
+                continue;
+            };
+            let Some(row) = built_rows.remove(&claim.asset_id) else {
+                continue;
+            };
+            for r in &mut releases {
+                r.assets.retain(|a| a.id != claim.asset_id);
+            }
+            // An older revision of the target gives way.
+            releases[target].assets.retain(|a| !same(a));
+            releases[target].assets.push(asset_from_row(row)?);
+        }
+        Ok(releases)
     }
 }
 

@@ -55,6 +55,33 @@ fn from_row(row: snapshot::Model) -> Result<Snapshot> {
     })
 }
 
+/// PostgreSQL advisory lock key: publications hold it shared while they
+/// store blobs and their manifest, the pruning exclusively, so a blob a
+/// publication reuses is never deleted before its manifest is committed.
+pub const BLOB_LOCK: i64 = 0x666f_7267_6573_6862;
+
+/// Take [`BLOB_LOCK`] until the transaction ends (SQLite write
+/// transactions are serialized already). The transaction must read
+/// committed rows, so that what it reads after the lock is current.
+pub(crate) async fn lock_blobs(txn: &sea_orm::DatabaseTransaction, exclusive: bool) -> Result<()> {
+    use sea_orm::ConnectionTrait;
+    if txn.get_database_backend() != sea_orm::DbBackend::Postgres {
+        return Ok(());
+    }
+    let function = if exclusive {
+        "pg_advisory_xact_lock"
+    } else {
+        "pg_advisory_xact_lock_shared"
+    };
+    txn.query_one_raw(sea_orm::Statement::from_string(
+        sea_orm::DbBackend::Postgres,
+        format!("SELECT {function}({BLOB_LOCK})"),
+    ))
+    .await
+    .map_err(map_db_err)?;
+    Ok(())
+}
+
 /// Stores the files' contents as blobs (each once; those already stored
 /// are kept) and returns the served path to blob SHA-256 map.
 pub(crate) async fn store_blobs(
@@ -62,6 +89,7 @@ pub(crate) async fn store_blobs(
     files: Vec<(String, Vec<u8>)>,
     now: chrono::DateTime<Utc>,
 ) -> Result<BTreeMap<String, String>> {
+    lock_blobs(txn, false).await?;
     let mut paths = BTreeMap::new();
     let mut blobs = Vec::new();
     let mut seen = HashSet::new();
@@ -117,7 +145,7 @@ impl SnapshotRepository for SeaOrmRepository {
 
     async fn publish_snapshot(&self, new: NewSnapshot) -> Result<Snapshot> {
         let now = Utc::now();
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
         let files = store_blobs(&txn, new.files, now).await?;
         let manifest: Value = json!({
             "fingerprint": new.fingerprint,
@@ -167,7 +195,8 @@ impl SnapshotRepository for SeaOrmRepository {
     }
 
     async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary> {
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
+        lock_blobs(&txn, true).await?;
         let rows: Vec<(Uuid, Uuid, String)> = snapshot::Entity::find()
             .select_only()
             .column(snapshot::Column::Id)
