@@ -1652,6 +1652,18 @@ pub fn deb_version(tag: &str, revision: u32) -> String {
     format!("{}-{revision}", upstream_version(tag))
 }
 
+/// The version, revision aside, of a package of `format` built from
+/// release `tag`: two tags with the same one would publish one name and
+/// version twice.
+pub fn format_version(format: PackageFormat, tag: &str) -> String {
+    let upstream = upstream_version(tag);
+    match format {
+        PackageFormat::Alpine => alpine_version(&upstream),
+        PackageFormat::Arch => arch_version(&upstream),
+        _ => upstream,
+    }
+}
+
 /// The RPM architecture of a Debian one, if RPM has it.
 pub fn rpm_arch(debian: &str) -> Option<&'static str> {
     Some(match debian {
@@ -1763,28 +1775,34 @@ pub fn arch_version(upstream: &str) -> String {
 
 /// An Alpine suffix for a pre- or post-release text: the suffix it names
 /// (`rc.1` → `_rc1`, `beta2` → `_beta2`, `preview3` → `_pre3`), else
-/// `fallback` (`_pre` before the release, `_p` after it), with the first
-/// number found.
+/// `fallback` (`_pre` before the release, `_p` after it).
 fn alpine_suffix(text: &str, fallback: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let name = ["alpha", "beta", "pre", "rc"]
         .into_iter()
         .find(|n| lower.starts_with(n))
         .unwrap_or(fallback);
-    format!("_{name}{}", first_number(&lower))
+    alpine_numbered(name, &lower)
 }
 
-fn first_number(text: &str) -> String {
-    text.chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .collect()
+/// `_<name>` with the first number of `text`, then `_p` with each other
+/// one (`release.1.2.3` → `_pre1_p2_p3`): no number is lost, and a longer
+/// list sorts after its prefix, as for Debian.
+fn alpine_numbered(name: &str, text: &str) -> String {
+    let mut numbers = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty());
+    let mut out = format!("_{name}{}", numbers.next().unwrap_or(""));
+    for n in numbers {
+        out.push_str(&format!("_p{n}"));
+    }
+    out
 }
 
 /// The Alpine `pkgver` of `upstream` (without `-r<N>`), valid for apk:
 /// numbers separated by dots, an optional letter, then suffixes. A
-/// pre-release becomes `_alpha`, `_beta`, `_pre` or `_rc` with its first
-/// number (`1.2.3~rc.1` → `1.2.3_rc1`), a post-release `_p`
+/// pre-release becomes `_alpha`, `_beta`, `_pre` or `_rc` with its
+/// numbers (`1.2.3~rc.1` → `1.2.3_rc1`), a post-release `_p`
 /// (`1.2.3+build5` → `1.2.3_p5`), like text the release part cannot hold
 /// (`1.2.3.post7` → `1.2.3_p7`), which Debian also sorts after the
 /// release.
@@ -1827,7 +1845,7 @@ pub fn alpine_version(upstream: &str) -> String {
         out.push_str(&alpine_suffix(pre, "pre"));
     }
     if let Some(rest) = &rest {
-        out.push_str(&format!("_p{}", first_number(rest)));
+        out.push_str(&alpine_numbered("p", rest));
     }
     if let Some(post) = post {
         out.push_str(&alpine_suffix(post, "p"));
@@ -1930,6 +1948,48 @@ mod tests {
         ("1.2.3a", "1.2.3a", "1.2.3a"),
         ("1.2.3a.post7", "1.2.3a.0post7", "1.2.3a_p7"),
     ];
+
+    /// Tags differing only after their first number keep distinct Alpine
+    /// versions, in Debian order.
+    #[test]
+    fn alpine_versions_keep_every_number() {
+        for (tag, alpine) in [
+            ("release-1.2.3", "0_pre1_p2_p3"),
+            ("release-1.2.4", "0_pre1_p2_p4"),
+            ("nightly-2024-01-05", "0_pre2024_p01_p05"),
+            ("nightly-2024-01-06", "0_pre2024_p01_p06"),
+            ("v1.2.3-rc.1.2", "1.2.3_rc1_p2"),
+            ("v1.2.3+build5.6", "1.2.3_p5_p6"),
+            ("1.2.3.post7.1", "1.2.3_p7_p1"),
+        ] {
+            assert_eq!(alpine_version(&upstream_version(tag)), alpine, "{tag}");
+        }
+    }
+
+    #[test]
+    fn format_versions_follow_the_format() {
+        assert_eq!(
+            format_version(PackageFormat::Deb, "v1.2.3-rc1"),
+            "1.2.3~rc1"
+        );
+        assert_eq!(
+            format_version(PackageFormat::Rpm, "v1.2.3-rc1"),
+            "1.2.3~rc1"
+        );
+        assert_eq!(
+            format_version(PackageFormat::Arch, "v1.2.3-rc1"),
+            "1.2.3rc1"
+        );
+        assert_eq!(
+            format_version(PackageFormat::Alpine, "v1.2.3-rc1"),
+            "1.2.3_rc1"
+        );
+        // Distinct for Debian, one version for Alpine.
+        assert_eq!(
+            format_version(PackageFormat::Alpine, "1.2.3-RC1"),
+            format_version(PackageFormat::Alpine, "1.2.3-rc1")
+        );
+    }
 
     #[test]
     fn arch_and_alpine_versions_keep_debian_order() {

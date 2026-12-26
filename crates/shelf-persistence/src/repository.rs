@@ -1205,24 +1205,31 @@ impl ReleaseRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?;
         let mut assets = published_built(assets, current);
-        // Two tags giving one version (`v1.0`, `1.0`): only the newest
-        // release publishes a built package under it.
-        let mut versions: HashSet<String> = HashSet::new();
+        // Two tags giving one version of a format (`v1.0` and `1.0`, or
+        // `1.0-rc1` and `1.0-RC1` for Alpine): only the newest release
+        // publishes a built package of that format and architecture under it.
+        let mut versions: HashSet<(String, String, String)> = HashSet::new();
 
         rows.into_iter()
             .map(|row| {
                 let (mut mine, rest): (Vec<_>, Vec<_>) =
                     assets.drain(..).partition(|a| a.release_id == row.id);
                 assets = rest;
-                // A version goes to the newest release that publishes a
-                // built package under it.
-                if mine
-                    .iter()
-                    .any(|a| a.forge_asset_id.starts_with(BUILT_PREFIX))
-                    && !versions.insert(shelf_core::recipe::deb_version(&row.tag, 0))
-                {
-                    mine.retain(|a| !a.forge_asset_id.starts_with(BUILT_PREFIX));
-                }
+                mine.retain(|a| {
+                    let (Some(id), Some(format)) = (
+                        parse_built_id(&a.forge_asset_id),
+                        a.format
+                            .as_deref()
+                            .and_then(|f| f.parse::<PackageFormat>().ok()),
+                    ) else {
+                        return true;
+                    };
+                    versions.insert((
+                        format.as_str().to_owned(),
+                        id.architecture.to_owned(),
+                        shelf_core::recipe::format_version(format, &row.tag),
+                    ))
+                });
                 Ok(Release {
                     id: row.id,
                     source_id: row.source_id,

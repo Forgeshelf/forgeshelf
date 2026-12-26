@@ -3132,4 +3132,49 @@ mod recipes {
         let releases = repo.list_releases(src).await.unwrap();
         assert_eq!((count(&releases, 0), count(&releases, 1)), (1, 0));
     }
+
+    #[tokio::test]
+    async fn versions_collide_per_format() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let tagged = |id: &str, tag: &str, age: i64| {
+            let mut r = release(id, age, vec![raw(id)]);
+            r.tag = tag.into();
+            r
+        };
+        // One version for Alpine, two for Debian.
+        repo.sync_releases(
+            src,
+            vec![tagged("new", "1.0-RC1", 1), tagged("old", "1.0-rc1", 9)],
+        )
+        .await
+        .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        for (release, input, sha) in [(releases[0].id, "new", 'n'), (releases[1].id, "old", 'o')] {
+            repo.record_built_asset(release, built(1, input, sha))
+                .await
+                .unwrap();
+            let mut apk = built(1, input, sha.to_ascii_uppercase());
+            apk.forge_asset_id = built_asset_id(1, PackageFormat::Alpine, "amd64", &raw_sha(input));
+            apk.format = PackageFormat::Alpine;
+            repo.record_built_asset(release, apk).await.unwrap();
+        }
+        let formats = |r: &shelf_core::release::Release| {
+            let mut f: Vec<PackageFormat> = r
+                .assets
+                .iter()
+                .filter(|a| a.is_built())
+                .map(|a| a.format)
+                .collect();
+            f.sort_by_key(|f| f.as_str());
+            f
+        };
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(
+            formats(&releases[0]),
+            [PackageFormat::Alpine, PackageFormat::Deb]
+        );
+        assert_eq!(formats(&releases[1]), [PackageFormat::Deb]);
+    }
 }
