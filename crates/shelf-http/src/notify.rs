@@ -395,6 +395,9 @@ impl Notifier {
         if Arc::strong_count(&mine) == 2 {
             per_channel.remove(&channel.id);
         }
+        // Under the lock too, so that the last attempt to finish sees 2.
+        drop(mine);
+        drop(per_channel);
         outcome
     }
 
