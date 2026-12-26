@@ -1,5 +1,6 @@
 //! Rules from an identity provider's groups to a role or grants:
-//! instance administrators only. They apply at the next sign-in.
+//! instance administrators only. A new rule applies at the next sign-in;
+//! a deleted one is taken back at once.
 
 use actix_web::{HttpResponse, web};
 use chrono::{DateTime, Utc};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::handlers::error::ApiError;
+use crate::handlers::tokens::reload;
 use crate::rbac::Rbac;
 
 /// Providers rules may name.
@@ -169,7 +171,8 @@ pub async fn create(
     Ok(HttpResponse::Created().json(view(rule)))
 }
 
-/// `DELETE /api/v1/group-rules/{id}`: 204.
+/// `DELETE /api/v1/group-rules/{id}`: 204. What the rule gave is taken
+/// back at once (`delete_group_rule`).
 pub async fn delete(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -178,10 +181,19 @@ pub async fn delete(
 ) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
     let id = id.into_inner();
-    if repo.delete_group_rule(id).await? {
-        log::info!("group rule {id} deleted by {}", auth.actor());
-        Ok(HttpResponse::NoContent().finish())
-    } else {
-        Err(ApiError::not_found("rule not found"))
+    let removal = repo
+        .delete_group_rule(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("rule not found"))?;
+    log::info!(
+        "group rule {id} deleted by {}: {} grants taken back, demoted: {:?}",
+        auth.actor(),
+        removal.grants,
+        removal.demoted
+    );
+    if let Some(kept) = &removal.kept {
+        log::warn!("group rule {id}: {kept} stays administrator, the last one");
     }
+    reload(&rbac, &repo).await?;
+    Ok(HttpResponse::NoContent().finish())
 }

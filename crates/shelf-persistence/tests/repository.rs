@@ -2919,9 +2919,139 @@ mod group_rules {
             rules[1].gives,
             RuleGives::Grant(Object::Instance, GrantLevel::Read)
         );
-        assert!(repo.delete_group_rule(admin_rule.id).await.unwrap());
-        assert!(!repo.delete_group_rule(admin_rule.id).await.unwrap());
+        assert!(
+            repo.delete_group_rule(admin_rule.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            repo.delete_group_rule(admin_rule.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(repo.list_group_rules().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_rule_takes_back_what_it_gave() {
+        use shelf_core::access::Subject;
+        use shelf_core::repository::ShelfRepository;
+        use shelf_core::user::{ExternalIdentity, NewExternalUser};
+        let repo = repo().await;
+        let local = repo.create_user(admin()).await.unwrap();
+        let external = |name: &str, provider: &str| NewExternalUser {
+            username: name.into(),
+            display_name: name.into(),
+            role: Role::User,
+            identity: ExternalIdentity {
+                provider: provider.into(),
+                subject: name.into(),
+            },
+        };
+        let alice = repo
+            .create_external_user(external("alice", "oidc"))
+            .await
+            .unwrap();
+        let bob = repo
+            .create_external_user(external("bob", "github"))
+            .await
+            .unwrap();
+        let shelf = Object::Shelf(repo.list_shelves().await.unwrap()[0].id);
+        let read = repo
+            .create_group_rule(
+                "oidc",
+                "dev",
+                RuleGives::Grant(Object::Instance, GrantLevel::Read),
+            )
+            .await
+            .unwrap();
+        let admins = repo
+            .create_group_rule("oidc", "admins", RuleGives::Admin)
+            .await
+            .unwrap();
+        let access = ProviderAccess {
+            role: Role::Admin,
+            grants: vec![
+                (Object::Instance, GrantLevel::Read),
+                (shelf, GrantLevel::Admin),
+            ],
+        };
+        repo.apply_provider_access(alice.id, "oidc", &access)
+            .await
+            .unwrap();
+        repo.apply_provider_access(bob.id, "github", &access)
+            .await
+            .unwrap();
+        let grants_of = |grants: Vec<(shelf_core::access::Grant, String)>, id| {
+            grants
+                .into_iter()
+                .filter(|(g, _)| g.subject == Subject::User(id))
+                .count()
+        };
+
+        let removal = repo.delete_group_rule(read.id).await.unwrap().unwrap();
+        assert_eq!(removal.grants, 1);
+        let grants = repo.list_grants_with_origin().await.unwrap();
+        assert_eq!(
+            grants_of(grants.clone(), alice.id),
+            1,
+            "the shelf grant stays"
+        );
+        assert_eq!(
+            grants_of(grants, bob.id),
+            2,
+            "another provider's grants stay"
+        );
+
+        let removal = repo.delete_group_rule(admins.id).await.unwrap().unwrap();
+        assert_eq!(removal.demoted, ["alice"]);
+        assert_eq!(removal.kept, None);
+        for (id, role) in [
+            (alice.id, Role::User),
+            (bob.id, Role::Admin),
+            (local.id, Role::Admin),
+        ] {
+            assert_eq!(repo.find_user(id).await.unwrap().unwrap().role, role);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_an_admin_rule_keeps_the_last_active_administrator() {
+        use shelf_core::user::{ExternalIdentity, NewExternalUser};
+        let repo = repo().await;
+        let mut ids = Vec::new();
+        for name in ["first", "second"] {
+            let user = repo
+                .create_external_user(NewExternalUser {
+                    username: name.into(),
+                    display_name: name.into(),
+                    role: Role::User,
+                    identity: ExternalIdentity {
+                        provider: "ldap".into(),
+                        subject: name.into(),
+                    },
+                })
+                .await
+                .unwrap();
+            let access = ProviderAccess {
+                role: Role::Admin,
+                grants: vec![],
+            };
+            repo.apply_provider_access(user.id, "ldap", &access)
+                .await
+                .unwrap();
+            ids.push(user.id);
+        }
+        let rule = repo
+            .create_group_rule("ldap", "admins", RuleGives::Admin)
+            .await
+            .unwrap();
+        let removal = repo.delete_group_rule(rule.id).await.unwrap().unwrap();
+        assert_eq!(removal.kept.as_deref(), Some("first"));
+        assert_eq!(removal.demoted, ["second"]);
+        assert!(repo.find_user(ids[0]).await.unwrap().unwrap().is_admin());
     }
 
     #[tokio::test]

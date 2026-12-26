@@ -83,6 +83,8 @@ At each sign-in, Forgeshelf:
 4. keeps the local grants;
 5. reloads the permissions.
 
+Removing a rule takes back at once, from every account of its provider, the grant it gives (on its object, at its level) or the `admin` role (unless pinned by hand, and never from the last active administrator). Accounts that another rule also covers get it back at their next sign-in, or at the daily LDAP check.
+
 The provider stays the authority for group-based access; local grants add to it.
 
 ## Removal and sessions

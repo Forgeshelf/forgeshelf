@@ -23,6 +23,17 @@ pub struct GroupRule {
     pub created_at: DateTime<Utc>,
 }
 
+/// What deleting a rule took back from the accounts of its provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleRemoval {
+    /// Grants from the provider on the rule's object, at the rule's level.
+    pub grants: u64,
+    /// Accounts of the provider that lost the `admin` role.
+    pub demoted: Vec<String>,
+    /// The one kept as administrator, all the others being demoted.
+    pub kept: Option<String>,
+}
+
 /// The access a set of rules gives to someone in `groups`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderAccess {

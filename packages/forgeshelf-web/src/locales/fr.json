@@ -408,7 +408,7 @@
     "created": "Règle pour {group} ajoutée",
     "deleted": "Règle pour {group} supprimée",
     "deleteTitle": "Supprimer cette règle ?",
-    "deleteMessage": "Les membres de {group} perdent ce qu’elle donne à leur prochaine connexion.",
+    "deleteMessage": "Les comptes de ce fournisseur perdent dès maintenant ce qu’elle donne ; ceux qu’une autre règle couvre le retrouvent à leur prochaine connexion.",
     "providers": {
       "oidc": "OpenID Connect",
       "github": "GitHub",

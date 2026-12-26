@@ -165,3 +165,46 @@ async fn grants_from_a_provider_show_their_origin_and_survive_editing_by_hand() 
     let user: Value = test::read_body_json(resp).await;
     assert_eq!(user["rolePinned"], true);
 }
+
+#[actix_web::test]
+async fn deleting_a_rule_takes_its_grant_back_at_once() {
+    use shelf_core::access::Object;
+    use shelf_core::group_rule::{ProviderAccess, RuleGives};
+    use shelf_core::model::GrantLevel;
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let viewer = common::create_user(&repo, "viewer", Role::User).await;
+    let rule = repo
+        .create_group_rule(
+            "oidc",
+            "ops",
+            RuleGives::Grant(Object::Instance, GrantLevel::Maintain),
+        )
+        .await
+        .unwrap();
+    repo.apply_provider_access(
+        viewer.id,
+        "oidc",
+        &ProviderAccess {
+            role: Role::User,
+            grants: vec![(Object::Instance, GrantLevel::Maintain)],
+        },
+    )
+    .await
+    .unwrap();
+    let (admin_t, viewer_t) = (common::token(&admin), common::token(&viewer));
+    let app = common::app(repo).await;
+    let me = || req(Method::GET, "/api/v1/auth/me", &viewer_t, None);
+    let instance = |body: Value| body["permissions"]["instance"].clone();
+
+    let tasks = || req(Method::GET, "/api/v1/tasks", &viewer_t, None);
+    let body: Value = test::read_body_json(test::call_service(&app, me()).await).await;
+    assert_eq!(instance(body), "maintain");
+    assert_eq!(test::call_service(&app, tasks()).await.status(), 200);
+    let uri = format!("/api/v1/group-rules/{}", rule.id);
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
+    assert_eq!(resp.status(), 204);
+    let body: Value = test::read_body_json(test::call_service(&app, me()).await).await;
+    assert_eq!(instance(body), Value::Null);
+    assert_eq!(test::call_service(&app, tasks()).await.status(), 403);
+}

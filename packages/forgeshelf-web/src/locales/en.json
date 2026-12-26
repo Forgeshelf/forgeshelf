@@ -408,7 +408,7 @@
     "created": "Rule for {group} added",
     "deleted": "Rule for {group} deleted",
     "deleteTitle": "Delete this rule?",
-    "deleteMessage": "Members of {group} lose what it gives at their next sign-in.",
+    "deleteMessage": "Accounts of this provider lose what it gives now; those another rule covers get it back at their next sign-in.",
     "providers": {
       "oidc": "OpenID Connect",
       "github": "GitHub",
