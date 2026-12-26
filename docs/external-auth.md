@@ -117,6 +117,7 @@ Removing someone at the provider does not reach Forgeshelf by itself:
   - empty passwords refused before binding, because an empty password makes an unauthenticated bind, which many servers accept;
   - timeouts on every operation;
   - the same sign-in throttling as local accounts.
+  - a known leak: with LDAP configured, the time a sign-in takes tells whether a local account of that name exists. A local name is checked against its password hash (argon2) on the server, while any other name is looked up in the directory over the network, which takes a different time. Equalizing would make every local sign-in wait for the directory, including an administrator's when the directory is down, so it is left as is. The sign-in throttling limits how many names one address can try (20 failures per 15 minutes); keep local accounts few (an administrator for when the directory is unavailable) and their names unguessable if that matters.
 - **Everywhere**:
   - client secrets and the LDAP service password are secret settings, never logged;
   - a failed external sign-in tells the user nothing more than a local one does.
