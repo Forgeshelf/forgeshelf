@@ -277,6 +277,13 @@ pub fn user_filter(template: &str, username: &str) -> String {
     template.replace("{username}", &ldap_escape(username))
 }
 
+/// Whether a group as named in a rule or `FORGESHELF_LDAP_REQUIRED_GROUP` is
+/// a DN (`cn=ops,ou=groups,…`) rather than a short name, which matches the
+/// first RDN of a group in any branch of the directory.
+pub fn is_dn(group: &str) -> bool {
+    first_rdn_value(group).is_some()
+}
+
 /// Each group as its full DN and as the value of its first RDN
 /// (`cn=ops,ou=groups,…` gives `ops` too), for rules to name either.
 pub fn groups(dns: &[String]) -> Vec<String> {
@@ -346,6 +353,8 @@ mod tests {
             ]
         );
         assert_eq!(first_rdn_value("noequals"), None);
+        assert!(is_dn("cn=ops,ou=groups,dc=example,dc=org"));
+        assert!(!is_dn("ops"));
     }
 
     #[test]

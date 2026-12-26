@@ -155,10 +155,20 @@ try {
   const providers = await (await fetch(`${API}/api/v1/auth/providers`)).json();
   check(providers.directory === 'Example LDAP', `providers: ${JSON.stringify(providers)}`);
 
-  log('group rule: lldap_admin gives the administrator role');
+  log('group rule: lldap_admin, by its DN, gives the administrator role');
   const root = await signIn('root', ROOT_PASSWORD);
   check(root.status === 200, `root sign-in: ${root.status}`);
-  await api(root.cookie, 'POST', '/api/v1/group-rules', { provider: 'ldap', group: 'lldap_admin', role: 'admin' });
+  const short = await fetch(`${API}/api/v1/group-rules`, {
+    method: 'POST',
+    headers: { Cookie: root.cookie, 'X-Forgeshelf-Csrf': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'ldap', group: 'lldap_admin', role: 'admin' }),
+  });
+  check(short.status === 400, `rule on a short name: ${short.status}`);
+  await api(root.cookie, 'POST', '/api/v1/group-rules', {
+    provider: 'ldap',
+    group: `cn=lldap_admin,ou=groups,${BASE_DN}`,
+    role: 'admin',
+  });
 
   log('the directory administrator signs in');
   const admin = await signIn('admin', LDAP_ADMIN_PASSWORD);

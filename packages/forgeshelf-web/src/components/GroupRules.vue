@@ -141,7 +141,20 @@ async function remove() {
         </tr>
         <tr v-for="rule in rules" :key="rule.id" :data-test="`rule-${rule.group}`">
           <td>{{ t(`groupRules.providers.${rule.provider}`) }}</td>
-          <td><code>{{ rule.group }}</code></td>
+          <td>
+            <code>{{ rule.group }}</code>
+            <v-chip
+              v-if="rule.deprecated"
+              size="small"
+              variant="tonal"
+              color="warning"
+              class="ms-2"
+              :title="t('groupRules.deprecatedHint')"
+              data-test="rule-deprecated"
+            >
+              {{ t('groupRules.deprecated') }}
+            </v-chip>
+          </td>
           <td class="text-body-2" data-test="rule-gives">{{ gives(rule) }}</td>
           <td class="text-end">
             <v-btn

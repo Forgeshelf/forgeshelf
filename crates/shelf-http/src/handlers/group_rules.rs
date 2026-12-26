@@ -53,10 +53,19 @@ pub struct RuleView {
     object_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<&'static str>,
+    /// An LDAP rule naming a group by its short name: it matches that name
+    /// in any branch of the directory. New rules name the full DN.
+    deprecated: bool,
     created_at: DateTime<Utc>,
 }
 
+/// An LDAP rule naming its group by short name.
+pub fn is_deprecated(rule: &GroupRule) -> bool {
+    rule.provider == crate::ldap::PROVIDER && !crate::ldap::is_dn(&rule.group)
+}
+
 fn view(rule: GroupRule) -> RuleView {
+    let deprecated = is_deprecated(&rule);
     let (role, object, object_id, level) = match rule.gives {
         RuleGives::Admin => (Some("admin"), None, None, None),
         RuleGives::Grant(object, level) => (
@@ -74,6 +83,7 @@ fn view(rule: GroupRule) -> RuleView {
         object,
         object_id,
         level,
+        deprecated,
         created_at: rule.created_at,
     }
 }
@@ -116,6 +126,11 @@ pub async fn create(
     let group = body.group.trim();
     if !(1..=200).contains(&group.chars().count()) {
         return Err(ApiError::bad_request("group must be 1 to 200 characters"));
+    }
+    if body.provider == crate::ldap::PROVIDER && !crate::ldap::is_dn(group) {
+        return Err(ApiError::bad_request(
+            "an LDAP rule names the group's full DN (cn=…,ou=…,dc=…)",
+        ));
     }
     let gives = match (
         body.role.as_deref(),

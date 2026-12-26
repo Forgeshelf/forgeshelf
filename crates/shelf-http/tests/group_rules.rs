@@ -253,3 +253,62 @@ async fn deleting_an_admin_rule_demotes_the_provider_s_administrators() {
     );
     assert_eq!(test::call_service(&app, users()).await.status(), 403);
 }
+
+#[actix_web::test]
+async fn ldap_rules_name_a_full_dn_and_short_names_are_deprecated() {
+    use shelf_core::group_rule::RuleGives;
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    repo.create_group_rule("ldap", "admins", RuleGives::Admin)
+        .await
+        .unwrap();
+    let admin_t = common::token(&admin);
+    let app = common::app(repo).await;
+    let post = |group: &str| {
+        req(
+            Method::POST,
+            "/api/v1/group-rules",
+            &admin_t,
+            Some(json!({"provider": "ldap", "group": group, "role": "admin"})),
+        )
+    };
+    assert_eq!(test::call_service(&app, post("ops")).await.status(), 400);
+    let dn = "cn=ops,ou=groups,dc=example,dc=org";
+    assert_eq!(test::call_service(&app, post(dn)).await.status(), 201);
+    let oidc = req(
+        Method::POST,
+        "/api/v1/group-rules",
+        &admin_t,
+        Some(json!({"provider": "oidc", "group": "ops", "role": "admin"})),
+    );
+    assert_eq!(test::call_service(&app, oidc).await.status(), 201);
+
+    let resp = test::call_service(
+        &app,
+        req(Method::GET, "/api/v1/group-rules", &admin_t, None),
+    )
+    .await;
+    let rules: Vec<Value> = test::read_body_json(resp).await;
+    let mut deprecated: Vec<(String, bool)> = rules
+        .iter()
+        .map(|r| {
+            (
+                format!(
+                    "{}:{}",
+                    r["provider"].as_str().unwrap(),
+                    r["group"].as_str().unwrap()
+                ),
+                r["deprecated"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    deprecated.sort();
+    assert_eq!(
+        deprecated,
+        [
+            ("ldap:admins".to_owned(), true),
+            (format!("ldap:{dn}"), false),
+            ("oidc:ops".to_owned(), false),
+        ]
+    );
+}

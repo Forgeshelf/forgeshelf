@@ -14,7 +14,7 @@ const Inline = defineComponent({
 });
 
 function rule(group: string, overrides: Partial<GroupRule> = {}): GroupRule {
-  return { id: `r-${group}`, provider: 'oidc', group, createdAt: new Date().toISOString(), ...overrides };
+  return { id: `r-${group}`, provider: 'oidc', group, deprecated: false, createdAt: new Date().toISOString(), ...overrides };
 }
 
 const targets = [{ value: 'shelf:sh1', title: 'Repository apt/default' }];
@@ -46,6 +46,15 @@ describe('GroupRules', () => {
     expect(wrapper.get('[data-test="rule-admins"] [data-test="rule-gives"]').text()).toBe('Administrator role');
     expect(wrapper.get('[data-test="rule-mobile"] [data-test="rule-gives"]').text()).toContain('apt/default');
     expect(wrapper.get('[data-test="rule-acme/ops"]').text()).toContain('GitHub');
+  });
+
+  it('marks LDAP rules on a short name as deprecated', async () => {
+    const wrapper = await mountRules([
+      rule('admins', { provider: 'ldap', role: 'admin', deprecated: true }),
+      rule('cn=ops,ou=groups,dc=example,dc=org', { provider: 'ldap', role: 'admin' }),
+    ]);
+    expect(wrapper.findAll('[data-test="rule-deprecated"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="rule-admins"]').text()).toContain('Short name');
   });
 
   it('says when there is no rule', async () => {
