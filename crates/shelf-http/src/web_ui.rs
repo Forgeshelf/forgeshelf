@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use actix_files::{Files, NamedFile};
 use actix_web::body::MessageBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse, fn_service};
+use actix_web::http::StatusCode;
 use actix_web::http::header::{CACHE_CONTROL, HeaderValue};
 use actix_web::middleware::{DefaultHeaders, Next, from_fn};
 use actix_web::{Error, HttpResponse, web};
@@ -58,7 +59,8 @@ async fn cache_control(
 ) -> Result<ServiceResponse<impl MessageBody>, Error> {
     let asset = req.path().starts_with(ASSETS);
     let mut res = next.call(req).await?;
-    let value = if asset && res.status().is_success() {
+    let status = res.status();
+    let value = if asset && (status.is_success() || status == StatusCode::NOT_MODIFIED) {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"

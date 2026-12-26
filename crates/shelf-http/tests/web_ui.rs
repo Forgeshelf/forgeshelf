@@ -123,6 +123,26 @@ async fn built_files_are_cached_for_good_and_the_index_never() {
     for uri in ["/", "/index.html", "/sources/42"] {
         assert_eq!(cache_control(uri).await, (200, no_cache.clone()), "{uri}");
     }
+    // Revalidated: still cached for good.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri("/assets/app.js").to_request(),
+    )
+    .await;
+    let etag = resp.headers().get("etag").unwrap().clone();
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/assets/app.js")
+            .insert_header(("if-none-match", etag))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 304);
+    assert_eq!(
+        resp.headers().get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
     // A chunk of an older build: a plain 404, not the index as a script.
     assert_eq!(cache_control("/assets/gone.js").await, (404, no_cache));
 }
