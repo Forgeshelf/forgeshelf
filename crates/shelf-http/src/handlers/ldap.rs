@@ -14,6 +14,7 @@ use crate::handlers::error::ApiError;
 use crate::handlers::oidc::{Policy, account, apply_rules};
 use crate::handlers::tokens::reload;
 use crate::ldap::{CheckReport, LdapAuth, PROVIDER};
+use crate::oidc::ProviderIdentity;
 use crate::rbac::Rbac;
 use crate::throttle::LoginThrottle;
 
@@ -124,6 +125,34 @@ pub async fn check_accounts(
     repo: &SeaOrmRepository,
     rbac: &Rbac,
 ) -> Result<CheckReport, ApiError> {
+    let required = ldap.config().required_group.as_deref();
+    check_accounts_with(repo, rbac, required, ldap).await
+}
+
+/// Where the check finds a subject: the directory, or a stand-in.
+pub trait Directory: Sync {
+    fn find(
+        &self,
+        subject: &str,
+    ) -> impl Future<Output = Result<Option<ProviderIdentity>, crate::ldap::LdapError>> + Send;
+}
+
+impl Directory for LdapAuth {
+    fn find(
+        &self,
+        subject: &str,
+    ) -> impl Future<Output = Result<Option<ProviderIdentity>, crate::ldap::LdapError>> + Send {
+        self.lookup(subject)
+    }
+}
+
+/// `check_accounts` against `directory`.
+pub async fn check_accounts_with(
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+    required: Option<&str>,
+    directory: &impl Directory,
+) -> Result<CheckReport, ApiError> {
     let mut report = CheckReport::default();
     let users: Vec<User> = repo
         .list_users()
@@ -131,12 +160,11 @@ pub async fn check_accounts(
         .into_iter()
         .filter(|u| !u.is_disabled() && u.external.as_ref().is_some_and(|e| e.provider == PROVIDER))
         .collect();
-    let required = ldap.config().required_group.as_deref();
     let mut found = Vec::new();
     let mut gone = Vec::new();
     for user in users {
         let subject = &user.external.as_ref().expect("filtered").subject;
-        let identity = ldap.lookup(subject).await.map_err(|e| {
+        let identity = directory.find(subject).await.map_err(|e| {
             log::error!("{e}");
             ApiError::Unavailable("the directory cannot be reached".into())
         })?;
