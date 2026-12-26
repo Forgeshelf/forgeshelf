@@ -411,7 +411,7 @@ function grantLabel(g: Grant): string {
                 variant="tonal"
                 color="error"
                 :loading="linking"
-                :disabled="!editing.hasPassword"
+                :disabled="!editing.hasPassword || !auth.isAdmin"
                 data-test="unlink-identity"
                 @click="unlinkIdentity"
               >
@@ -421,7 +421,7 @@ function grantLabel(g: Grant): string {
             <p v-if="editing.provider && !editing.hasPassword" class="text-caption text-medium-emphasis mt-1">
               {{ t('users.noPasswordUnlink') }}
             </p>
-            <div v-if="!editing.provider" class="d-flex ga-2 align-start">
+            <div v-if="!editing.provider && auth.isAdmin" class="d-flex ga-2 align-start">
               <v-select
                 v-model="identity.provider"
                 :items="(['oidc', 'github', 'ldap'] as RuleProvider[]).map((p) => ({ value: p, title: providerName(p) }))"

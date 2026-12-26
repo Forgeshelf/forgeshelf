@@ -65,8 +65,9 @@ pub trait UserRepository: Send + Sync {
     /// An account without password, linked to `identity`; `UniqueViolation`
     /// when the user name or the identity is taken.
     async fn create_external_user(&self, user: NewExternalUser) -> Result<User>;
-    /// Links an existing account to an external identity (`None` unlinks);
-    /// `UniqueViolation` when another account has it.
+    /// Links an existing account to an external identity (`None` unlinks),
+    /// which ends its sessions; `UniqueViolation` when another account has
+    /// it.
     async fn link_external_identity(
         &self,
         user_id: Uuid,

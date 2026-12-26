@@ -136,6 +136,7 @@ describe('UsersView', () => {
     expect(wrapper.find('[data-test="user-root"] [data-test="edit-user"]').exists()).toBe(false);
     await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
     expect(wrapper.get('[data-test="user-role"]').classes()).toContain('v-input--disabled');
+    expect(wrapper.find('[data-test="link-identity"]').exists()).toBe(false);
   });
 
   it('replaces the grants of a user', async () => {

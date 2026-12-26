@@ -363,6 +363,8 @@ pub struct IdentityRequest {
 
 /// `PUT /api/v1/users/{id}/identity`: links the account to an external
 /// identity, which then signs in to it; 409 when another account has it.
+/// Linking and unlinking take the admin role, and end the account's
+/// sessions.
 pub async fn link_identity(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -383,14 +385,9 @@ pub async fn link_identity(
     if !(1..=255).contains(&subject.chars().count()) {
         return Err(ApiError::bad_request("subject must be 1 to 255 characters"));
     }
+    // The identity's group rules may give the admin role, now or later.
+    require_admin_role(&auth)?;
     let id = id.into_inner();
-    let target = repo
-        .find_user(id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("user not found"))?;
-    if target.is_admin() {
-        require_admin_role(&auth)?;
-    }
     let user = repo
         .link_external_identity(id, Some(ExternalIdentity { provider, subject }))
         .await?;
@@ -412,14 +409,12 @@ pub async fn unlink_identity(
     id: web::Path<Uuid>,
 ) -> Result<web::Json<UserAdminView>, ApiError> {
     require_admin(&auth, &rbac).await?;
+    require_admin_role(&auth)?;
     let id = id.into_inner();
     let user = repo
         .find_user(id)
         .await?
         .ok_or_else(|| ApiError::not_found("user not found"))?;
-    if user.is_admin() {
-        require_admin_role(&auth)?;
-    }
     if !user.has_password() {
         return Err(ApiError::bad_request(
             "set a password first: without one, nobody could sign in to this account",

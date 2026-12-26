@@ -228,7 +228,9 @@ impl UserRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?;
         }
+        let epoch = row.session_epoch;
         let mut active: user::ActiveModel = row.into();
+        active.session_epoch = Set(epoch + 1);
         active.provider = Set(identity.as_ref().map(|i| i.provider.clone()));
         active.external_id = Set(identity.map(|i| i.subject));
         active.updated_at = Set(Utc::now());

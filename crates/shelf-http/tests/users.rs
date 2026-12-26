@@ -249,6 +249,8 @@ async fn administrators_link_and_unlink_external_identities() {
         (Some("oidc"), Some("s1"))
     );
     assert_eq!(user["hasPassword"], true);
+    let resp = test::call_service(&app, req(Method::GET, "/api/v1/auth/me", &bob_t, None)).await;
+    assert_eq!(resp.status(), 401, "linking ends the account's sessions");
 
     for (body, status) in [
         (link("taken"), 409),
@@ -308,12 +310,21 @@ async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
         status(req(Method::POST, "/api/v1/users", &deputy_t, Some(create))).await,
         403
     );
-    let link = json!({"provider": "oidc", "subject": "mine"});
-    let uri = format!("/api/v1/users/{}/identity", admin.id);
-    assert_eq!(
-        status(req(Method::PUT, &uri, &deputy_t, Some(link))).await,
-        403
-    );
+    for target in [admin.id, deputy.id, other.id] {
+        let uri = format!("/api/v1/users/{target}/identity");
+        for provider in ["oidc", "ldap"] {
+            let link = json!({"provider": provider, "subject": "alice"});
+            assert_eq!(
+                status(req(Method::PUT, &uri, &deputy_t, Some(link))).await,
+                403,
+                "{provider} link"
+            );
+        }
+        assert_eq!(
+            status(req(Method::DELETE, &uri, &deputy_t, None)).await,
+            403
+        );
+    }
     let rule = json!({"provider": "oidc", "group": "g", "role": "admin"});
     assert_eq!(
         status(req(
