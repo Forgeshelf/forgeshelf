@@ -1,7 +1,8 @@
 # release-please keeps a release pull request up to date from the
 # Conventional Commits on main. Merging it tags vX.Y.Z and creates the GitHub
 # release; the images are then built for amd64 and arm64 on native runners
-# and pushed to ghcr.io as one multi-arch manifest per image.
+# and pushed to ghcr.io as one multi-arch manifest per image. The packages,
+# SHA256SUMS and the image manifests get a build provenance attestation.
 name: "Release"
 
 on:
@@ -112,6 +113,8 @@ jobs:
     permissions:
       contents: "read"
       packages: "write"
+      id-token: "write"
+      attestations: "write"
     strategy:
       matrix:
         image: ["http", "web"]
@@ -145,10 +148,21 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf "${IMAGE}@sha256:%s " *)
       - name: "Inspect"
+        id: "manifest"
         env:
           IMAGE: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
           VERSION: "${{ steps.meta.outputs.version }}"
-        run: "docker buildx imagetools inspect \"${IMAGE}:${VERSION}\""
+        run: |
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          [[ "$digest" == sha256:* ]]
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+      - uses: "actions/attest-build-provenance@v4"
+        with:
+          subject-name: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
+          subject-digest: "${{ steps.manifest.outputs.digest }}"
+          push-to-registry: true
+          create-storage-record: false
 
   packages:
     name: "Packages (${{ matrix.arch }})"
@@ -196,9 +210,38 @@ jobs:
           if-no-files-found: "error"
           retention-days: 1
 
+  attest-packages:
+    name: "Attest the packages"
+    needs: "packages"
+    runs-on: "ubuntu-26.04"
+    permissions:
+      contents: "read"
+      id-token: "write"
+      attestations: "write"
+    steps:
+      - uses: "actions/download-artifact@v8"
+        with:
+          path: "dist"
+          pattern: "packages-*"
+          merge-multiple: true
+      - name: "Checksums"
+        working-directory: "dist"
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: "actions/attest-build-provenance@v4"
+        with:
+          subject-path: "dist/*"
+      - uses: "actions/upload-artifact@v7"
+        with:
+          name: "release-files"
+          path: "dist/*"
+          if-no-files-found: "error"
+          retention-days: 1
+
   release-assets:
     name: "Attach the packages to the release"
-    needs: ["release-please", "packages"]
+    needs: ["release-please", "attest-packages"]
     runs-on: "ubuntu-26.04"
     permissions:
       contents: "write"
@@ -206,16 +249,13 @@ jobs:
       - uses: "actions/download-artifact@v8"
         with:
           path: "dist"
-          pattern: "packages-*"
-          merge-multiple: true
+          name: "release-files"
       - name: "Upload"
         working-directory: "dist"
         env:
           GH_TOKEN: "${{ github.token }}"
           TAG: "${{ needs.release-please.outputs.tag_name }}"
         run: |
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
           gh release upload --repo "${{ github.repository }}" --clobber "$TAG" -- *
           # Releases are immutable once published: release-please creates
           # them as drafts, published here with their files.
