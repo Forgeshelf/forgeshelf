@@ -25,6 +25,7 @@ env:
 jobs:
   release-please:
     name: "Release pull request"
+    if: "github.ref == 'refs/heads/main'"
     runs-on: "ubuntu-26.04"
     permissions:
       contents: "write"
