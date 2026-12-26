@@ -342,7 +342,7 @@ async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
     let pin = |token: &str, pinned: bool| {
         req(
             Method::PUT,
-            &format!("/api/v1/users/{}", deputy.id),
+            &format!("/api/v1/users/{}", other.id),
             token,
             Some(
                 json!({"displayName": "x", "role": "user", "disabled": false, "rolePinned": pinned}),
