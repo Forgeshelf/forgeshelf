@@ -247,10 +247,12 @@ Releases after 0.7.0 are attested and signed by the release workflow, with no lo
 
 ### Files
 
-With the [GitHub CLI](https://cli.github.com/), check a downloaded file against its attestation:
+With the [GitHub CLI](https://cli.github.com/), check a downloaded file against its attestation. `-R` alone accepts an attestation made by any workflow of the repository, from any branch; `--signer-workflow` and `--source-ref` require the release workflow, run on `main`:
 
 ```bash
-gh attestation verify "forgeshelf_${VERSION}_amd64.deb" -R Forgeshelf/forgeshelf
+gh attestation verify "forgeshelf_${VERSION}_amd64.deb" -R Forgeshelf/forgeshelf \
+  --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
+  --source-ref refs/heads/main
 ```
 
 Or, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later, check the signature of `SHA256SUMS`, then the files against it:
@@ -268,7 +270,9 @@ sha256sum --check --ignore-missing SHA256SUMS
 ### Images
 
 ```bash
-gh attestation verify "oci://ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" -R Forgeshelf/forgeshelf
+gh attestation verify "oci://ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" -R Forgeshelf/forgeshelf \
+  --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
+  --source-ref refs/heads/main
 cosign verify "ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" \
   --certificate-identity-regexp '^https://github\.com/Forgeshelf/forgeshelf/\.github/workflows/release\.yml@refs/heads/main$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
