@@ -17,6 +17,13 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'
      connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; \
      frame-ancestors 'none'";
 
+/// Same as `docker/Caddyfile`. Browsers ignore it over plain HTTP.
+pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
+
+/// Same as `docker/Caddyfile`: the interface uses none of these.
+pub const PERMISSIONS_POLICY: &str = "accelerometer=(), camera=(), geolocation=(), \
+     gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
+
 /// Security headers added to every response, as Caddy does in the images.
 pub fn security_headers() -> DefaultHeaders {
     DefaultHeaders::new()
@@ -24,6 +31,8 @@ pub fn security_headers() -> DefaultHeaders {
         .add(("X-Content-Type-Options", "nosniff"))
         .add(("X-Frame-Options", "DENY"))
         .add(("Referrer-Policy", "strict-origin-when-cross-origin"))
+        .add(("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY))
+        .add(("Permissions-Policy", PERMISSIONS_POLICY))
 }
 
 /// Check that `dir` holds a built interface, before the server starts.

@@ -52,6 +52,16 @@ async fn serves_the_interface_with_the_security_headers() {
     assert_eq!(status, 200);
     assert!(body.contains("<title>Forgeshelf</title>"));
     assert_eq!(csp.as_deref(), Some(web_ui::CONTENT_SECURITY_POLICY));
+    let resp = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let header = |name| resp.headers().get(name).map(|v| v.to_str().unwrap());
+    assert_eq!(
+        header("strict-transport-security"),
+        Some(web_ui::STRICT_TRANSPORT_SECURITY)
+    );
+    assert_eq!(
+        header("permissions-policy"),
+        Some(web_ui::PERMISSIONS_POLICY)
+    );
     let (status, body, _) = get!(app, "/assets/app.js");
     assert_eq!((status, body.as_str()), (200, "console.log(1)"));
 }
