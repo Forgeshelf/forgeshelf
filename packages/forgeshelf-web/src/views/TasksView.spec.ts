@@ -1,4 +1,4 @@
-import type { Task } from '@forgeshelf/client';
+import { HttpError, type Task } from '@forgeshelf/client';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
@@ -8,6 +8,7 @@ import { createVuetify } from 'vuetify';
 import i18n from '@/plugins/i18n';
 import { routes } from '@/router';
 import { client } from '@/services/client';
+import { signInAs } from '@/test/session';
 import TasksView from '@/views/TasksView.vue';
 
 const Inline = defineComponent({
@@ -61,7 +62,10 @@ async function mountView(running: Task[], recent: Task[]) {
 }
 
 describe('TasksView', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    signInAs();
+  });
 
   it('lists running and finished tasks', async () => {
     const { wrapper, stream } = await mountView(
@@ -146,6 +150,41 @@ describe('TasksView', () => {
       expect(vi.mocked(client.listTasks)).toHaveBeenCalledTimes(2);
       wrapper.unmount();
       expect(next.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens no stream to a user who may not see the tasks', async () => {
+    signInAs({ sources: { s1: 'maintain' } });
+    const taskEvents = vi.spyOn(client, 'taskEvents');
+    vi.spyOn(client, 'listTasks').mockRejectedValue(new HttpError(403, 'forbidden'));
+    vi.spyOn(client, 'listSources').mockResolvedValue([]);
+    const router = createRouter({ history: createMemoryHistory(), routes });
+    await router.push('/tasks');
+    mount(TasksView, { global: { plugins: [createVuetify(), i18n, router] } });
+    await flushPromises();
+    expect(taskEvents).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a stream refused to a valid session', async () => {
+    const { stream } = await mountView([], []);
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'me').mockResolvedValue({} as never);
+      const taskEvents = vi.mocked(client.taskEvents);
+      let current = stream;
+      for (let i = 0; i < 3; i++) {
+        const next = new FakeStream();
+        taskEvents.mockReturnValue(next as unknown as EventSource);
+        current.readyState = 2;
+        current.onerror?.();
+        await flushPromises();
+        await vi.advanceTimersByTimeAsync(60_000);
+        current = next;
+      }
+      // Three refusals in a row: opened twice more, never a third time.
+      expect(taskEvents).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

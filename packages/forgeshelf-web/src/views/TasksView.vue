@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import type { Source, Task, TaskLog, TaskLogEvent } from '@forgeshelf/client';
+import { isForbiddenError, type Source, type Task, type TaskLog, type TaskLogEvent } from '@forgeshelf/client';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
+import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
+const auth = useAuth();
 
 const running = ref<Task[]>([]);
 const recent = ref<Task[]>([]);
@@ -22,6 +24,8 @@ const logsOpen = ref(false);
 const logsBox = ref<HTMLElement | null>(null);
 
 const HISTORY = 50;
+/** The tasks are refused: no stream either. */
+let forbidden = false;
 
 async function load() {
   loadError.value = null;
@@ -31,6 +35,7 @@ async function load() {
     recent.value = tasks.recent;
     sources.value = list;
   } catch (e) {
+    forbidden = isForbiddenError(e);
     loadError.value = errorMessage(e, t);
   } finally {
     loading.value = false;
@@ -65,6 +70,9 @@ async function onLog(event: TaskLogEvent) {
 const CLOSED = 2;
 const RETRY_MS = 5000;
 const MAX_RETRY_MS = 60_000;
+/** Refusals in a row, the session still valid, before giving up. */
+const MAX_REFUSALS = 3;
+let refusals = 0;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryMs = RETRY_MS;
 /** The stream dropped since the tasks were loaded. */
@@ -76,6 +84,7 @@ function connect() {
   current.onopen = () => {
     live.value = true;
     retryMs = RETRY_MS;
+    refusals = 0;
     if (missed) void load();
     missed = false;
   };
@@ -84,11 +93,14 @@ function connect() {
     missed = true;
     // The browser retries network errors by itself, but gives up on an
     // HTTP error: a 401 there reaches no request handler, so ask the API
-    // (a 401 signs out), then open a new stream.
+    // (a 401 signs out), then open a new stream, unless the server keeps
+    // refusing it to a valid session (no read on the instance any more).
     if (current.readyState !== CLOSED) return;
     current.close();
     void client.me().then(
-      () => reconnectLater(),
+      () => {
+        if (++refusals < MAX_REFUSALS) reconnectLater();
+      },
       () => reconnectLater()
     );
   };
@@ -109,7 +121,7 @@ function reconnectLater() {
 onMounted(async () => {
   await load();
   // Left during the first load: a stream opened now would never be closed.
-  if (!unmounted) connect();
+  if (!unmounted && !forbidden && auth.canReadInstance) connect();
 });
 onBeforeUnmount(() => {
   unmounted = true;
