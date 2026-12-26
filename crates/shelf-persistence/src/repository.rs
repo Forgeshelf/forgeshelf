@@ -228,13 +228,29 @@ impl UserRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?;
         }
-        let epoch = row.session_epoch;
-        let mut active: user::ActiveModel = row.into();
-        active.session_epoch = Set(epoch + 1);
-        active.provider = Set(identity.as_ref().map(|i| i.provider.clone()));
-        active.external_id = Set(identity.map(|i| i.subject));
-        active.updated_at = Set(Utc::now());
-        let row = active.update(&txn).await.map_err(map_db_err)?;
+        user::Entity::update_many()
+            .col_expr(
+                user::Column::Provider,
+                Expr::value(identity.as_ref().map(|i| i.provider.clone())),
+            )
+            .col_expr(
+                user::Column::ExternalId,
+                Expr::value(identity.map(|i| i.subject)),
+            )
+            .col_expr(user::Column::UpdatedAt, Expr::value(Utc::now()))
+            .col_expr(
+                user::Column::SessionEpoch,
+                sea_orm::ExprTrait::add(Expr::col(user::Column::SessionEpoch), 1),
+            )
+            .filter(user::Column::Id.eq(user_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let row = user::Entity::find_by_id(user_id)
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
         txn.commit().await.map_err(map_db_err)?;
         user_from_row(row)
     }
