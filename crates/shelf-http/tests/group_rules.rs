@@ -347,4 +347,9 @@ async fn a_rule_given_twice_is_refused() {
         201,
         "OIDC groups keep their case"
     );
+    assert_eq!(
+        status(post("oidc", " ops\u{a0}", true)).await,
+        409,
+        "trimmed as before"
+    );
 }

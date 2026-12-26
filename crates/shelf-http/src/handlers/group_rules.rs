@@ -124,7 +124,11 @@ pub async fn create(
             "provider must be oidc, github or ldap",
         ));
     }
-    let group = shelf_core::group_rule::trim_unescaped(&body.group);
+    let group = if body.provider == crate::ldap::PROVIDER {
+        shelf_core::group_rule::trim_unescaped(&body.group)
+    } else {
+        body.group.trim()
+    };
     if !(1..=200).contains(&group.chars().count()) {
         return Err(ApiError::bad_request("group must be 1 to 200 characters"));
     }
