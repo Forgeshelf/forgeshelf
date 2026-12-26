@@ -21,7 +21,7 @@ macro_rules! app {
         let dir = $dir.clone();
         test::init_service(
             App::new()
-                .wrap(web_ui::security_headers())
+                .wrap(web_ui::security_headers(true))
                 .route("/health", web::get().to(|| async { "healthy" }))
                 .configure(shelf_http::configure)
                 .configure(move |cfg| web_ui::configure(cfg, &dir)),
@@ -145,4 +145,18 @@ async fn built_files_are_cached_for_good_and_the_index_never() {
     );
     // A chunk of an older build: a plain 404, not the index as a script.
     assert_eq!(cache_control("/assets/gone.js").await, (404, no_cache));
+}
+
+#[actix_web::test]
+async fn hsts_can_be_left_to_the_tls_proxy() {
+    let dir = web_dir();
+    let app = test::init_service(
+        App::new()
+            .wrap(web_ui::security_headers(false))
+            .configure(move |cfg| web_ui::configure(cfg, &dir)),
+    )
+    .await;
+    let resp = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    assert!(resp.headers().get("strict-transport-security").is_none());
+    assert!(resp.headers().get("content-security-policy").is_some());
 }

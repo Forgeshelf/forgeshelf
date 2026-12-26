@@ -170,6 +170,7 @@ impl std::fmt::Debug for Config {
             .field("external_session_hours", &self.external_session_hours)
             .field("external_token_max_days", &self.external_token_max_days)
             .field("web_dir", &self.web_dir)
+            .field("hsts", &self.hsts)
             .field("sigstore_tuf", &self.sigstore_tuf)
             .field("metrics_token", &self.metrics_token)
             .finish()
@@ -445,6 +446,9 @@ pub struct Config {
     /// by the server itself (native packages). Unset by default: the
     /// container images serve the interface with Caddy.
     pub web_dir: Option<std::path::PathBuf>,
+    /// `FORGESHELF_HSTS`: send `Strict-Transport-Security` with the web
+    /// interface (on by default; `0` when the TLS proxy in front sends it).
+    pub hsts: bool,
     /// The Sigstore trust root of the keyless upstream checks:
     /// `FORGESHELF_SIGSTORE_TUF` refreshes it with TUF (on by default; `0`
     /// keeps the root embedded in the build, for air-gapped instances),
@@ -760,6 +764,13 @@ impl Config {
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from);
 
+        let hsts = lookup("FORGESHELF_HSTS").is_none_or(|raw| {
+            !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        });
+
         let sigstore_tuf = sigstore_tuf_config(&lookup, &storage);
 
         let config = Self {
@@ -792,6 +803,7 @@ impl Config {
             external_session_hours,
             external_token_max_days,
             web_dir,
+            hsts,
             sigstore_tuf,
             metrics_token,
         };
@@ -1106,6 +1118,18 @@ mod tests {
 
     const DB: (&str, &str) = ("DATABASE_URL", "sqlite://test.db?mode=rwc");
     const JWT: (&str, &str) = ("JWT_SECRET", "0123456789abcdef0123456789abcdef");
+
+    #[test]
+    fn hsts_is_on_unless_turned_off() {
+        assert!(config(&[DB, JWT]).unwrap().hsts);
+        assert!(config(&[DB, JWT, ("FORGESHELF_HSTS", "1")]).unwrap().hsts);
+        for off in ["0", "off", "false", " No "] {
+            assert!(
+                !config(&[DB, JWT, ("FORGESHELF_HSTS", off)]).unwrap().hsts,
+                "{off}"
+            );
+        }
+    }
 
     #[test]
     fn the_sigstore_trust_root_is_refreshed_and_cached_next_to_the_cache() {

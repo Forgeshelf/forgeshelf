@@ -26,14 +26,19 @@ pub const PERMISSIONS_POLICY: &str = "accelerometer=(), camera=(), geolocation=(
      gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
 
 /// Security headers added to every response, as Caddy does in the images.
-pub fn security_headers() -> DefaultHeaders {
-    DefaultHeaders::new()
+/// `hsts`: also `Strict-Transport-Security`, unless the TLS proxy sends it.
+pub fn security_headers(hsts: bool) -> DefaultHeaders {
+    let headers = DefaultHeaders::new()
         .add(("Content-Security-Policy", CONTENT_SECURITY_POLICY))
         .add(("X-Content-Type-Options", "nosniff"))
         .add(("X-Frame-Options", "DENY"))
         .add(("Referrer-Policy", "strict-origin-when-cross-origin"))
-        .add(("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY))
-        .add(("Permissions-Policy", PERMISSIONS_POLICY))
+        .add(("Permissions-Policy", PERMISSIONS_POLICY));
+    if hsts {
+        headers.add(("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY))
+    } else {
+        headers
+    }
 }
 
 /// Check that `dir` holds a built interface, before the server starts.

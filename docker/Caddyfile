@@ -19,10 +19,12 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
-		Strict-Transport-Security "max-age=31536000"
 		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
 		-Server
 	}
+	# HSTS=0 when the TLS proxy in front sends it.
+	@hsts expression "{$HSTS:1}" != "0"
+	header @hsts Strict-Transport-Security "max-age=31536000"
 
 	handle /healthz {
 		respond "ok" 200
