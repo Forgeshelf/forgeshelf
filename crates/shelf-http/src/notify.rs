@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use lettre::message::Mailbox;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -22,6 +23,13 @@ use uuid::Uuid;
 use crate::task_hub::{TaskHandle, TaskHub};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Deliveries of one announcement made at once.
+const CHANNELS_AT_ONCE: usize = 8;
+/// Announcements delivered at once; the others wait their turn.
+const ANNOUNCEMENTS_AT_ONCE: usize = 4;
+/// Waits before each new attempt of a delivery that failed for a reason
+/// that may pass (no answer, HTTP 408, 429 or 5xx, SMTP error).
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
 
 /// A release to announce.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +195,17 @@ enum Failure {
     /// No lookup slot free.
     Busy,
     Failed(String),
+    /// May pass: worth another attempt.
+    Transient(String),
+}
+
+impl Failure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Busy => UNREACHABLE.to_owned(),
+            Self::Failed(e) | Self::Transient(e) => e,
+        }
+    }
 }
 
 /// What a failed delivery reports: the details only go to the logs, so
@@ -200,6 +219,7 @@ pub struct Notifier {
     /// Through a proxy, which resolves destinations itself.
     proxied: bool,
     email: Option<Arc<dyn EmailSender>>,
+    retry_delays: Vec<Duration>,
 }
 
 impl Notifier {
@@ -234,7 +254,14 @@ impl Notifier {
             guard,
             proxied: egress.proxy.is_some(),
             email,
+            retry_delays: RETRY_DELAYS.to_vec(),
         })
+    }
+
+    /// Waits between the attempts of a delivery (tests shorten them).
+    pub fn with_retry_delays(mut self, delays: Vec<Duration>) -> Self {
+        self.retry_delays = delays;
+        self
     }
 
     /// Refuses `url` when it is, or only resolves to, an internal address
@@ -273,10 +300,21 @@ impl Notifier {
         }
         match req.send().await {
             Ok(resp) if resp.status().is_success() => Ok(()),
-            Ok(resp) => Err(Failure::Failed(format!("HTTP {}", resp.status().as_u16()))),
+            Ok(resp) => {
+                let status = resp.status();
+                let message = format!("HTTP {}", status.as_u16());
+                if status.is_server_error()
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                {
+                    Err(Failure::Transient(message))
+                } else {
+                    Err(Failure::Failed(message))
+                }
+            }
             Err(e) => {
                 log::warn!("notification channel {}: {}", channel.id, e.without_url());
-                Err(Failure::Failed(UNREACHABLE.to_owned()))
+                Err(Failure::Transient(UNREACHABLE.to_owned()))
             }
         }
     }
@@ -286,16 +324,42 @@ impl Notifier {
         self.email.is_some()
     }
 
-    /// Sends `a` to `channel`.
+    /// Sends `a` to `channel`, once.
     pub async fn deliver(
         &self,
         channel: &NotificationChannel,
         a: &Announcement,
     ) -> Result<(), String> {
-        self.send(channel, a, true).await.map_err(|f| match f {
-            Failure::Busy => UNREACHABLE.to_owned(),
-            Failure::Failed(e) => e,
-        })
+        self.send(channel, a, true)
+            .await
+            .map_err(Failure::into_message)
+    }
+
+    /// Sends `a` to `channel`, trying again after each delay of
+    /// `retry_delays` while the failure may pass.
+    pub async fn deliver_with_retries(
+        &self,
+        channel: &NotificationChannel,
+        a: &Announcement,
+    ) -> Result<(), String> {
+        let mut delays = self.retry_delays.iter();
+        loop {
+            match self.send(channel, a, true).await {
+                Ok(()) => return Ok(()),
+                Err(Failure::Transient(e)) => match delays.next() {
+                    Some(delay) => {
+                        log::info!(
+                            "notification channel {}: {e}, trying again in {}s",
+                            channel.id,
+                            delay.as_secs()
+                        );
+                        tokio::time::sleep(*delay).await;
+                    }
+                    None => return Err(e),
+                },
+                Err(f) => return Err(f.into_message()),
+            }
+        }
     }
 
     /// Sends `a` to `channel` now, on the lookup slots of channel saves:
@@ -309,7 +373,7 @@ impl Notifier {
         match self.send(channel, a, false).await {
             Ok(()) => Ok(Ok(())),
             Err(Failure::Busy) => Err(DestinationError::Busy),
-            Err(Failure::Failed(e)) => Ok(Err(e)),
+            Err(Failure::Failed(e) | Failure::Transient(e)) => Ok(Err(e)),
         }
     }
 
@@ -371,7 +435,7 @@ impl Notifier {
                 sender
                     .send(to, &a.title(), &a.text())
                     .await
-                    .map_err(Failure::Failed)
+                    .map_err(Failure::Transient)
             }
         }
     }
@@ -389,9 +453,16 @@ impl Notifier {
             .list_channels()
             .await
             .map_err(|e| format!("reading the channels failed: {e}"))?;
-        let (mut sent, mut failed) = (0, 0);
+        let mut deliveries = Vec::new();
         for channel in channels.iter().filter(|c| c.wants(source_id, a.prerelease)) {
-            let outcome = self.deliver(channel, a).await;
+            deliveries.push(async move { (channel, self.deliver_with_retries(channel, a).await) });
+        }
+        let outcomes: Vec<_> = futures_util::stream::iter(deliveries)
+            .buffer_unordered(CHANNELS_AT_ONCE)
+            .collect()
+            .await;
+        let (mut sent, mut failed) = (0, 0);
+        for (channel, outcome) in outcomes {
             match &outcome {
                 Ok(()) => {
                     sent += 1;
@@ -414,9 +485,11 @@ impl Notifier {
     }
 
     /// Announces every new release published on `bus` until the process
-    /// exits.
+    /// exits. Each event is taken off the bus at once, so that slow
+    /// deliveries never make it drop events.
     pub fn spawn(self: Arc<Self>, bus: &shelf_sync::EventBus, hub: TaskHub) {
         let mut rx = bus.subscribe();
+        let turns = Arc::new(tokio::sync::Semaphore::new(ANNOUNCEMENTS_AT_ONCE));
         tokio::spawn(async move {
             loop {
                 let event = match rx.recv().await {
@@ -427,18 +500,27 @@ impl Notifier {
                     }
                     Err(RecvError::Closed) => return,
                 };
-                let EventPayload::ReleasePublished(release) = &event.payload;
-                let announcement = Announcement::from_event(release);
-                let task = hub.begin("notify", event.source_id);
-                let outcome = match self.announce(event.source_id, &announcement, &task).await {
-                    Ok((0, 0)) => Ok(None),
-                    Ok((sent, failed)) => Ok(Some(format!(
-                        "{}: {sent} sent, {failed} failed",
-                        announcement.title()
-                    ))),
-                    Err(e) => Err(e),
-                };
-                task.finish(outcome).await;
+                let (notifier, hub, turns) = (self.clone(), hub.clone(), turns.clone());
+                tokio::spawn(async move {
+                    let Ok(_turn) = turns.acquire_owned().await else {
+                        return;
+                    };
+                    let EventPayload::ReleasePublished(release) = &event.payload;
+                    let announcement = Announcement::from_event(release);
+                    let task = hub.begin("notify", event.source_id);
+                    let outcome = match notifier
+                        .announce(event.source_id, &announcement, &task)
+                        .await
+                    {
+                        Ok((0, 0)) => Ok(None),
+                        Ok((sent, failed)) => Ok(Some(format!(
+                            "{}: {sent} sent, {failed} failed",
+                            announcement.title()
+                        ))),
+                        Err(e) => Err(e),
+                    };
+                    task.finish(outcome).await;
+                });
             }
         });
     }

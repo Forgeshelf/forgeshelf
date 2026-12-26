@@ -1,8 +1,8 @@
 use shelf_core::event::Event;
 use tokio::sync::broadcast;
 
-/// Live fan-out of stored events (activity feed, notifications). Lagging
-/// subscribers lose the oldest events; the database keeps them all.
+/// Live fan-out of stored events (notifications). A subscriber more than
+/// `capacity` events behind loses the oldest; the database keeps them all.
 #[derive(Clone)]
 pub struct EventBus(broadcast::Sender<Event>);
 
@@ -23,6 +23,6 @@ impl EventBus {
 
 impl Default for EventBus {
     fn default() -> Self {
-        Self::new(256)
+        Self::new(4096)
     }
 }

@@ -311,10 +311,11 @@ async fn new_releases_on_the_bus_reach_the_channels_that_want_them() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let summary: Vec<(String, String)> = sent
+    let mut summary: Vec<(String, String)> = sent
         .iter()
         .map(|(to, subject, _)| (to[0].clone(), subject.clone()))
         .collect();
+    summary.sort();
     assert_eq!(
         summary,
         [
@@ -333,11 +334,175 @@ async fn new_releases_on_the_bus_reach_the_channels_that_want_them() {
         ]
     );
     assert!(
-        sent[0]
+        sent.iter()
+            .find(|(_, subject, _)| subject.contains("v2.0.0"))
+            .unwrap()
             .2
             .contains("https://github.com/cli/cli/releases/tag/v2.0.0")
     );
     let _ = Announcement::sample();
+}
+
+#[actix_web::test]
+async fn failures_that_may_pass_are_retried_and_the_others_are_not() {
+    let server = MockServer::start().await;
+    Mock::given(path("/busy"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/busy"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    Mock::given(path("/gone"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(path("/down"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&server)
+        .await;
+    let repo = common::repo().await;
+    let notifier = Notifier::with_egress(
+        Arc::new(repo.clone()),
+        None,
+        &Egress {
+            allowed_hosts: vec!["127.0.0.1".into()],
+            proxy: None,
+        },
+    )
+    .unwrap()
+    .with_retry_delays(vec![Duration::from_millis(10); 2]);
+    let a = Announcement::sample();
+    let hits = |p: &'static str| {
+        let server = &server;
+        async move {
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.url.path() == p)
+                .count()
+        }
+    };
+
+    let busy = repo
+        .create_channel(input(
+            "busy",
+            webhook(format!("{}/busy", server.uri())),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(notifier.deliver_with_retries(&busy, &a).await, Ok(()));
+    assert_eq!(hits("/busy").await, 3);
+
+    let gone = repo
+        .create_channel(input(
+            "gone",
+            webhook(format!("{}/gone", server.uri())),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        notifier.deliver_with_retries(&gone, &a).await,
+        Err("HTTP 404".into())
+    );
+    assert_eq!(hits("/gone").await, 1);
+
+    let down = repo
+        .create_channel(input(
+            "down",
+            webhook(format!("{}/down", server.uri())),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        notifier.deliver_with_retries(&down, &a).await,
+        Err("HTTP 502".into())
+    );
+    assert_eq!(hits("/down").await, 3, "one attempt, then one per delay");
+}
+
+#[actix_web::test]
+async fn a_slow_channel_holds_up_neither_the_others_nor_the_bus() {
+    let server = MockServer::start().await;
+    Mock::given(path("/slow"))
+        .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_secs(5)))
+        .mount(&server)
+        .await;
+    Mock::given(path("/fast"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let repo = common::repo().await;
+    for (name, p) in [("slow", "/slow"), ("fast", "/fast")] {
+        repo.create_channel(input(
+            name,
+            webhook(format!("{}{p}", server.uri())),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    }
+    let notifier = Arc::new(
+        Notifier::with_egress(
+            Arc::new(repo.clone()),
+            None,
+            &Egress {
+                allowed_hosts: vec!["127.0.0.1".into()],
+                proxy: None,
+            },
+        )
+        .unwrap(),
+    );
+    let bus = shelf_sync::EventBus::new(2);
+    notifier.spawn(&bus, TaskHub::new(Arc::new(repo.clone())));
+    let event = |tag: String| Event {
+        id: Uuid::now_v7(),
+        source_id: None,
+        payload: EventPayload::ReleasePublished(ReleasePublished {
+            owner: "cli".into(),
+            repo: "cli".into(),
+            tag,
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            packages: 1,
+            url: None,
+        }),
+        created_at: Utc::now(),
+    };
+    for i in 0..4 {
+        bus.publish(event(format!("v{i}")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut fast = 0;
+    for _ in 0..100 {
+        fast = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/fast")
+            .count();
+        if fast == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        fast, 4,
+        "every event reached the fast channel, none was dropped"
+    );
 }
 
 /// Against a real SMTP server: `FORGESHELF_TEST_SMTP=smtp://127.0.0.1:1025`
