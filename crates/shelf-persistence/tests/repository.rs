@@ -226,7 +226,7 @@ async fn provider_rules_never_demote_the_last_active_administrator() {
 }
 
 #[tokio::test]
-async fn a_link_clears_the_password_and_beats_a_concurrent_one() {
+async fn a_link_clears_the_password_and_a_later_local_one_is_refused() {
     use shelf_core::user::{ExternalIdentity, UserUpdate};
     let repo = repo().await;
     let user = repo
