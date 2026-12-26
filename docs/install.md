@@ -42,6 +42,8 @@ POSTGRES_PASSWORD="…"                                  # compose.postgres.yml 
 
 ## 3. Start
 
+To check the images first, see [Verify a release](#verify-a-release).
+
 ```bash
 docker compose up -d
 docker compose logs -f http   # "Forgeshelf … listening"
@@ -185,6 +187,7 @@ Each release attaches, for amd64 (`x86_64`) and arm64 (`aarch64`):
 | `forgeshelf-X.Y.Z-1.x86_64.rpm` | Fedora, RHEL, Rocky and AlmaLinux 9 and later, openSUSE |
 | `forgeshelf-X.Y.Z-linux-x86_64.tar.gz` | Any other Linux: the binary and the web interface |
 | `SHA256SUMS` | Checksums of all of them |
+| `SHA256SUMS.sigstore.json` | Signature of `SHA256SUMS` |
 
 The binary is static: it does not depend on the distribution's libraries. The server serves the web interface itself (`FORGESHELF_WEB_DIR`), so there is no second service.
 
@@ -196,6 +199,8 @@ curl -LO "https://github.com/Forgeshelf/forgeshelf/releases/download/v${VERSION}
 sudo apt install "./forgeshelf_${VERSION}_amd64.deb"
 # or: sudo dnf install "https://github.com/Forgeshelf/forgeshelf/releases/download/v${VERSION}/forgeshelf-${VERSION}-1.x86_64.rpm"
 ```
+
+Check the downloaded file before installing it: see [Verify a release](#verify-a-release).
 
 The installation:
 
@@ -235,3 +240,38 @@ The service is sandboxed by systemd (`systemd-analyze security forgeshelf`). Ins
 Install the new package over the old one: the configuration is kept, migrations run when the service restarts. Removing the package stops the service but keeps `/var/lib/forgeshelf` and the configuration; back them up as described in [Backups](#backups) (the database is `/var/lib/forgeshelf/forgeshelf.db` with SQLite).
 
 A Forgeshelf instance can serve its own packages: add `Forgeshelf/forgeshelf` as a source, and upgrades come with `apt upgrade` or `dnf upgrade`.
+
+## Verify a release
+
+Releases after 0.7.0 are attested and signed by the release workflow, with no long-lived key: each package, archive, `SHA256SUMS` and image carries a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations), and `SHA256SUMS` and the images carry a [Sigstore](https://www.sigstore.dev/) keyless signature, whose certificate names the workflow that made it. Earlier releases have neither.
+
+### Files
+
+With the [GitHub CLI](https://cli.github.com/), check a downloaded file against its attestation:
+
+```bash
+gh attestation verify "forgeshelf_${VERSION}_amd64.deb" -R Forgeshelf/forgeshelf
+```
+
+Or, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later, check the signature of `SHA256SUMS`, then the files against it:
+
+```bash
+BASE="https://github.com/Forgeshelf/forgeshelf/releases/download/v${VERSION}"
+curl -LO "${BASE}/SHA256SUMS" -LO "${BASE}/SHA256SUMS.sigstore.json"
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/Forgeshelf/forgeshelf/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+### Images
+
+```bash
+gh attestation verify "oci://ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" -R Forgeshelf/forgeshelf
+cosign verify "ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" \
+  --certificate-identity-regexp '^https://github\.com/Forgeshelf/forgeshelf/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+```
+
+Do the same for `forgeshelf-web`. Both check the multi-arch manifest the tag points to. `cosign verify` prints its digest, which a compose override can pin (`image: "ghcr.io/forgeshelf/forgeshelf-http@sha256:…"`), so that what runs is what was checked.
