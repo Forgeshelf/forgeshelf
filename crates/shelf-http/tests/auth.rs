@@ -509,6 +509,7 @@ async fn unlocking_clears_the_directory_entry_and_needs_the_csrf_header() {
             provider: "ldap".into(),
             subject: "s-1".into(),
         }),
+        false,
     )
     .await
     .unwrap();
@@ -715,6 +716,7 @@ async fn accounts_from_a_provider_get_shorter_sessions_and_expiring_tokens() {
             provider: "oidc".into(),
             subject: "s".into(),
         }),
+        false,
     )
     .await
     .unwrap();

@@ -277,6 +277,7 @@ pub async fn update(
                 disabled: body.disabled,
                 password_hash,
                 role_pinned: body.role_pinned,
+                local_password_only: !auth.0.is_admin(),
             },
             Utc::now(),
         )
@@ -383,7 +384,7 @@ pub struct IdentityRequest {
 /// `PUT /api/v1/users/{id}/identity`: links the account to an external
 /// identity, which then signs in to it; 409 when another account has it.
 /// Linking and unlinking take the admin role, and end the account's
-/// sessions.
+/// sessions. Linking someone else's account removes its local password.
 pub async fn link_identity(
     req: HttpRequest,
     auth: AuthUser,
@@ -410,7 +411,11 @@ pub async fn link_identity(
     require_admin_role(&auth)?;
     let id = id.into_inner();
     let user = repo
-        .link_external_identity(id, Some(ExternalIdentity { provider, subject }))
+        .link_external_identity(
+            id,
+            Some(ExternalIdentity { provider, subject }),
+            id != auth.0.id,
+        )
         .await?;
     log::info!(
         "identity of user {} linked by {}",
@@ -443,7 +448,7 @@ pub async fn unlink_identity(
             "set a password first: without one, nobody could sign in to this account",
         ));
     }
-    let user = repo.link_external_identity(id, None).await?;
+    let user = repo.link_external_identity(id, None, false).await?;
     log::info!(
         "identity of user {} unlinked by {}",
         user.username,

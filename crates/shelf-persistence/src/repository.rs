@@ -209,13 +209,15 @@ impl UserRepository for SeaOrmRepository {
         &self,
         user_id: Uuid,
         identity: Option<ExternalIdentity>,
+        clear_password: bool,
     ) -> Result<User> {
+        let txn = self.begin_write().await?;
         let row = user::Entity::find_by_id(user_id)
-            .one(&self.conn)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
-        let txn = self.begin_write().await?;
         // Unlinked or linked elsewhere: the old provider's grants go.
         if let Some(old) = row.provider.clone()
             && identity.as_ref().is_none_or(|i| i.provider != old)
@@ -228,7 +230,11 @@ impl UserRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?;
         }
-        user::Entity::update_many()
+        let mut update = user::Entity::update_many();
+        if clear_password && identity.is_some() {
+            update = update.col_expr(user::Column::PasswordHash, Expr::value(String::new()));
+        }
+        update
             .col_expr(
                 user::Column::Provider,
                 Expr::value(identity.as_ref().map(|i| i.provider.clone())),
@@ -264,10 +270,16 @@ impl UserRepository for SeaOrmRepository {
         let txn = self.begin_write().await?;
         let admins = locked_active_admins(&txn).await?;
         let row = user::Entity::find_by_id(id)
+            .lock_exclusive()
             .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        if update.password_hash.is_some() && update.local_password_only && row.provider.is_some() {
+            return Err(PersistenceError::Conflict(
+                "the account was linked to an identity meanwhile".into(),
+            ));
+        }
         let stays_admin = update.role == Role::Admin && !update.disabled;
         if !stays_admin && admins == [id] {
             return Err(PersistenceError::LastAdmin);

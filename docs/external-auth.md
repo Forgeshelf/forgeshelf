@@ -87,6 +87,8 @@ With LDAP, a rule names the group's full DN (`cn=ops,ou=groups,dc=example,dc=org
 
 Removing a rule takes back at once, from every account of its provider, the grant it gives (on its object, at its level) or the `admin` role (unless pinned by hand, and never from the last active administrator). Accounts that another rule also covers get it back at their next sign-in, or at the daily LDAP check.
 
+Linking an account to an identity removes its local password (unless administrators link their own): the provider's rules may promote the account, and someone else may know that password. Promoting by hand an account whose password others may know gives them the same power, so do not. To unlink later, an administrator sets a new password first.
+
 The provider stays the authority for group-based access; local grants add to it.
 
 ## Removal and sessions

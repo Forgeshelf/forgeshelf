@@ -248,7 +248,7 @@ async fn administrators_link_and_unlink_external_identities() {
         (user["provider"].as_str(), user["externalSubject"].as_str()),
         (Some("oidc"), Some("s1"))
     );
-    assert_eq!(user["hasPassword"], true);
+    assert_eq!(user["hasPassword"], false, "someone else may know it");
     let resp = test::call_service(&app, req(Method::GET, "/api/v1/auth/me", &bob_t, None)).await;
     assert_eq!(resp.status(), 401, "linking ends the account's sessions");
 
@@ -262,6 +262,13 @@ async fn administrators_link_and_unlink_external_identities() {
         assert_eq!(resp.status(), status, "{body}");
     }
 
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
+    assert_eq!(resp.status(), 400, "no password left");
+    let password =
+        json!({"displayName": "Bob", "role": "user", "disabled": false, "password": "long enough"});
+    let account = format!("/api/v1/users/{}", bob.id);
+    let resp = test::call_service(&app, req(Method::PUT, &account, &admin_t, Some(password))).await;
+    assert_eq!(resp.status(), 200);
     let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
     assert_eq!(resp.status(), 200);
     let user: Value = test::read_body_json(resp).await;

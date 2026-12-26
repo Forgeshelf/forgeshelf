@@ -91,6 +91,7 @@ async fn password_changes_disabling_and_logouts_bump_the_session_epoch() {
         disabled,
         password_hash: password.map(Into::into),
         role_pinned: None,
+        local_password_only: false,
     };
     let at = chrono::Utc::now();
     let epoch = |u: shelf_core::user::User| u.session_epoch;
@@ -167,6 +168,7 @@ async fn the_last_active_administrator_stays_even_under_concurrent_demotions() {
         disabled: false,
         password_hash: None,
         role_pinned: None,
+        local_password_only: false,
     };
     let at = chrono::Utc::now();
     let (a, b) = tokio::join!(
@@ -221,6 +223,57 @@ async fn provider_rules_never_demote_the_last_active_administrator() {
         .await
         .unwrap();
     assert_eq!(demoted.role, Role::User);
+}
+
+#[tokio::test]
+async fn a_link_clears_the_password_and_beats_a_concurrent_one() {
+    use shelf_core::user::{ExternalIdentity, UserUpdate};
+    let repo = repo().await;
+    let user = repo
+        .create_user(NewUser {
+            role: Role::User,
+            ..admin()
+        })
+        .await
+        .unwrap();
+    let identity = |s: &str| ExternalIdentity {
+        provider: "oidc".into(),
+        subject: s.into(),
+    };
+    let kept = repo
+        .link_external_identity(user.id, Some(identity("own")), false)
+        .await
+        .unwrap();
+    assert!(kept.has_password(), "one's own link keeps it");
+    let cleared = repo
+        .link_external_identity(user.id, Some(identity("other")), true)
+        .await
+        .unwrap();
+    assert!(!cleared.has_password());
+    let set = |local_password_only| UserUpdate {
+        display_name: "x".into(),
+        role: Role::User,
+        disabled: false,
+        password_hash: Some("$argon2id$new".into()),
+        role_pinned: None,
+        local_password_only,
+    };
+    assert!(matches!(
+        repo.update_user(user.id, set(true), chrono::Utc::now())
+            .await,
+        Err(PersistenceError::Conflict(_))
+    ));
+    assert!(
+        repo.update_user(user.id, set(false), chrono::Utc::now())
+            .await
+            .unwrap()
+            .has_password()
+    );
+    let unlinked = repo
+        .link_external_identity(user.id, None, true)
+        .await
+        .unwrap();
+    assert!(unlinked.has_password(), "unlinking keeps it");
 }
 
 #[tokio::test]
@@ -2835,7 +2888,7 @@ mod external_accounts {
         // A local account linked, then unlinked.
         let local = repo.create_user(admin()).await.unwrap();
         let linked = repo
-            .link_external_identity(local.id, Some(identity("sub-9")))
+            .link_external_identity(local.id, Some(identity("sub-9")), false)
             .await
             .unwrap();
         assert!(linked.has_password(), "linking keeps the password");
@@ -2848,11 +2901,14 @@ mod external_accounts {
             local.id
         );
         assert!(matches!(
-            repo.link_external_identity(local.id, Some(identity("sub-1")))
+            repo.link_external_identity(local.id, Some(identity("sub-1")), false)
                 .await,
             Err(PersistenceError::UniqueViolation(_))
         ));
-        let unlinked = repo.link_external_identity(local.id, None).await.unwrap();
+        let unlinked = repo
+            .link_external_identity(local.id, None, false)
+            .await
+            .unwrap();
         assert!(unlinked.external.is_none());
     }
 
@@ -3095,6 +3151,7 @@ mod group_rules {
                 disabled: false,
                 password_hash: None,
                 role_pinned: Some(true),
+                local_password_only: false,
             },
             chrono::Utc::now(),
         )

@@ -204,6 +204,7 @@ pub async fn check_accounts_with(
                     disabled: true,
                     password_hash: None,
                     role_pinned: None,
+                    local_password_only: false,
                 },
                 Utc::now(),
             )

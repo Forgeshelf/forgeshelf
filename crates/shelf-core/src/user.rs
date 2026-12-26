@@ -67,6 +67,9 @@ pub struct UserUpdate {
     pub password_hash: Option<String>,
     /// Pins the role against provider rules; None keeps the current state.
     pub role_pinned: Option<bool>,
+    /// The new password is refused (`Conflict`) if the account has an
+    /// external identity by the time it is written.
+    pub local_password_only: bool,
 }
 
 /// Input of `UserRepository::create_external_user`.

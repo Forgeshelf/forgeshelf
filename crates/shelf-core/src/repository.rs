@@ -68,10 +68,13 @@ pub trait UserRepository: Send + Sync {
     /// Links an existing account to an external identity (`None` unlinks),
     /// which ends its sessions; `UniqueViolation` when another account has
     /// it.
+    /// With `clear_password`, a link also removes the local password, which
+    /// someone else may know: the provider's rules may promote the account.
     async fn link_external_identity(
         &self,
         user_id: Uuid,
         identity: Option<ExternalIdentity>,
+        clear_password: bool,
     ) -> Result<User>;
 }
 
