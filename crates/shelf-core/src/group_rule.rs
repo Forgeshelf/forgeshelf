@@ -74,12 +74,24 @@ pub fn split_unescaped(s: &str, sep: char) -> Vec<&str> {
     parts
 }
 
+/// `s` without its surrounding spaces, but an escaped one (`x\\ `) kept.
+fn trim_unescaped(s: &str) -> &str {
+    let s = s.trim_start();
+    let end = s.trim_end();
+    let backslashes = end.bytes().rev().take_while(|b| *b == b'\\').count();
+    if backslashes % 2 == 1 && end.len() < s.len() {
+        &s[..end.len() + 1]
+    } else {
+        end
+    }
+}
+
 /// An LDAP group name as compared: a DN with its attribute types and
-/// values lowercased and the spaces around `,` and `=` dropped (`CN=Domain
+/// values lowercased and the unescaped spaces around `,` and `=` dropped (`CN=Domain
 /// Admins, DC=corp` and `cn=domain admins,dc=corp` are one group, as for
 /// the directory's cn, ou and dc); any other name trimmed and lowercased.
 pub fn normalize_ldap_group(group: &str) -> String {
-    let rdns = split_unescaped(group.trim(), ',');
+    let rdns = split_unescaped(trim_unescaped(group), ',');
     let pairs: Option<Vec<(&str, &str)>> = rdns
         .iter()
         .map(|rdn| {
@@ -92,10 +104,10 @@ pub fn normalize_ldap_group(group: &str) -> String {
     match pairs {
         Some(pairs) => pairs
             .iter()
-            .map(|(k, v)| format!("{}={}", k.trim(), v.trim()).to_lowercase())
+            .map(|(k, v)| format!("{}={}", k.trim(), trim_unescaped(v)).to_lowercase())
             .collect::<Vec<_>>()
             .join(","),
-        None => group.trim().to_lowercase(),
+        None => trim_unescaped(group).to_lowercase(),
     }
 }
 
@@ -256,6 +268,22 @@ mod tests {
             access_from(&rules, LDAP, &[n("cn=ops,ou=groups,dc=x")]).role,
             Role::Admin
         );
+    }
+
+    #[test]
+    fn escaped_spaces_are_part_of_the_value() {
+        let n = normalize_ldap_group;
+        assert_eq!(n("cn=x\\ ,ou=g,dc=e"), "cn=x\\ ,ou=g,dc=e");
+        assert_eq!(n("cn=x\\  , ou=g"), "cn=x\\ ,ou=g");
+        assert_ne!(n("cn=x\\ ,ou=g,dc=e"), n("cn=x,ou=g,dc=e"));
+        assert_eq!(
+            n("cn=x\\\\ ,ou=g"),
+            "cn=x\\\\,ou=g",
+            "an escaped backslash, then a space"
+        );
+        assert_eq!(n("cn= \\ x,ou=g"), "cn=\\ x,ou=g");
+        assert_eq!(n("cn=\\#x,ou=g"), "cn=\\#x,ou=g");
+        assert_eq!(n("dc=e\\ "), "dc=e\\ ");
     }
 
     #[test]

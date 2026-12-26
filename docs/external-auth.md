@@ -83,7 +83,7 @@ At each sign-in, Forgeshelf:
 4. keeps the local grants;
 5. reloads the permissions.
 
-With LDAP, a rule names the group's full DN (`cn=ops,ou=groups,dc=example,dc=org`), compared as the directory compares it: case and the spaces around `,` and `=` do not matter (`CN=Ops, OU=Groups, …` is the same group); a short name (`ops`) would match a group of that name in any branch of the directory, so new rules on a short name are refused. Rules created on a short name before keep matching, but are deprecated: the server logs them at startup and the Users page marks them, to be replaced by rules on the DN. Short names will stop matching in a later major version. `FORGESHELF_LDAP_REQUIRED_GROUP` still accepts a short name, with a warning at startup.
+With LDAP, a rule names the group's full DN (`cn=ops,ou=groups,dc=example,dc=org`), where case and the spaces around `,` and `=` are ignored (`CN=Ops, OU=Groups, …` is the same group; an escaped space, `\ `, is kept); a short name (`ops`) would match a group of that name in any branch of the directory, so new rules on a short name are refused. Rules created on a short name before keep matching, but are deprecated: the server logs them at startup and the Users page marks them, to be replaced by rules on the DN. Short names will stop matching in a later major version. `FORGESHELF_LDAP_REQUIRED_GROUP` still accepts a short name, with a warning at startup.
 
 Removing a rule takes back at once, from every account of its provider, the grant it gives (on its object, at its level) or the `admin` role (unless pinned by hand, and never from the last active administrator). Accounts that another rule also covers get it back at their next sign-in, or at the daily LDAP check.
 
