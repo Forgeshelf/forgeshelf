@@ -280,7 +280,7 @@ jobs:
 
   release-assets:
     name: "Attach the packages to the release"
-    needs: ["release-please", "attest-packages"]
+    needs: ["release-please", "attest-packages", "publish"]
     runs-on: "ubuntu-26.04"
     permissions:
       contents: "write"
