@@ -321,25 +321,16 @@ pub async fn apply_rules(
         .map_or(PROVIDER, |e| e.provider.as_str())
         .to_owned();
     let rules = repo.list_group_rules().await?;
-    let mut access = access_from(&rules, &provider, groups);
-    if user.is_admin() && access.role != Role::Admin && !user.role_pinned {
-        let others = repo
-            .list_users()
-            .await?
-            .iter()
-            .filter(|u| u.id != user.id && u.is_admin() && !u.is_disabled())
-            .count();
-        if others == 0 {
-            log::warn!(
-                "{provider} rules would remove the last administrator ({}): kept",
-                user.username
-            );
-            access.role = Role::Admin;
-        }
-    }
+    let access = access_from(&rules, &provider, groups);
     let user = repo
         .apply_provider_access(user.id, &provider, &access)
         .await?;
+    if user.is_admin() && access.role != Role::Admin && !user.role_pinned {
+        log::warn!(
+            "{provider} rules would remove the last administrator ({}): kept",
+            user.username
+        );
+    }
     reload(rbac, repo).await?;
     Ok(user)
 }
