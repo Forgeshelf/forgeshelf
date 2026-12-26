@@ -383,8 +383,17 @@ impl Notifier {
             .entry(channel.id)
             .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(ATTEMPTS_PER_CHANNEL)))
             .clone();
-        let _channel_turn = mine.acquire().await.expect("never closed");
-        self.send(channel, a, true).await
+        let outcome = {
+            let _channel_turn = mine.acquire().await.expect("never closed");
+            self.send(channel, a, true).await
+        };
+        // Every clone is taken under this lock: the map's and ours alone
+        // mean no attempt waits for this channel.
+        let mut per_channel = crate::cache::lock(&self.per_channel);
+        if Arc::strong_count(&mine) == 2 {
+            per_channel.remove(&channel.id);
+        }
+        outcome
     }
 
     /// Sends `a` to `channel`, trying again after each delay of
