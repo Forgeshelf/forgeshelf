@@ -68,8 +68,9 @@ pub async fn list(
     let shown: Option<Vec<Uuid>> = if auth.can(&rbac, &[Object::Instance], GrantLevel::Read).await {
         None
     } else {
-        let sources = crate::handlers::sources::readable(&auth, &rbac, repo.list_sources().await?);
-        Some(sources.await.iter().map(|s| s.forge_id).collect())
+        let sources =
+            crate::handlers::sources::readable(&auth, &rbac, repo.list_sources().await?).await;
+        Some(sources.iter().map(|s| s.forge_id).collect())
     };
     let known = repo.list_forges().await?;
     Ok(web::Json(
