@@ -170,6 +170,13 @@ pub fn in_groups(provider: &str, group: &str, groups: &[String]) -> bool {
     if is_dn(group) {
         groups.iter().any(|g| is_dn(g) && *g == wanted)
     } else {
+        if split_unescaped(&wanted, '=').len() >= 2 {
+            // Written as an RDN (`cn=ops`): the groups' first RDN, still
+            // escaped, so that `cn=cn\\=ops` does not pass for it.
+            return groups
+                .iter()
+                .any(|g| split_unescaped(g, ',').first() == Some(&wanted.as_str()));
+        }
         groups.iter().any(|g| {
             // A single RDN (`cn=ops`) is no DN, but still names `ops`.
             (!is_dn(g) && *g == wanted) || first_rdn_value(g).is_some_and(|v| v == wanted)
@@ -331,6 +338,20 @@ mod tests {
             "a single RDN names its value"
         );
         assert!(!in_groups(LDAP, "cn=ops,ou=groups", &single));
+        let n = |g: &str| vec![normalize_ldap_group(g)];
+        assert!(
+            in_groups(LDAP, "cn=ops", &n("cn=ops,ou=groups")),
+            "a short name as an RDN"
+        );
+        assert!(in_groups(LDAP, "CN = Ops", &n("cn=ops,ou=groups")));
+        assert!(in_groups(LDAP, "cn=ops", &n("cn=ops")));
+        assert!(!in_groups(LDAP, "cn=ops", &n("cn=cn\\=ops,ou=x")));
+        assert!(!in_groups(LDAP, "cn=ops", &n("CN=cn\\=ops,OU=anything")));
+        assert!(!in_groups(LDAP, "cn=ops", &n("cn=cn\\=ops")));
+        assert!(
+            !in_groups(LDAP, "cn=ops", &n("ou=ops,dc=x")),
+            "another attribute"
+        );
         assert!(is_dn(admins));
         assert!(is_dn("cn=R\\, D,ou=groups"));
         for short in [
