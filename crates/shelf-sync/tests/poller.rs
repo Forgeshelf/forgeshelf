@@ -296,6 +296,31 @@ async fn a_rate_limit_error_leaves_the_source_due() {
 }
 
 #[tokio::test]
+async fn a_far_future_reset_pauses_polling_an_hour_at_most() {
+    let f = fixture(false).await;
+    let id = add_source(&f, "a", true).await;
+    let now = Utc::now();
+    f.forge.push(Err(ForgeError::RateLimited {
+        reset_at: now + Duration::days(3650),
+    }));
+
+    let outcome = f.poller.poll_now(id, now).await.unwrap();
+    assert_eq!(
+        outcome,
+        PollOutcome::RateLimited {
+            until: now + shelf_sync::MAX_PAUSE
+        }
+    );
+    f.forge.push(not_modified());
+    let summary = f
+        .poller
+        .poll_due(now + shelf_sync::MAX_PAUSE + Duration::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(summary.unchanged, 1);
+}
+
+#[tokio::test]
 async fn the_database_sink_stores_package_assets() {
     use shelf_core::repository::ReleaseRepository;
     use shelf_forge::ForgeAsset;

@@ -9,6 +9,11 @@ use shelf_forge::{Changed, Forge, ForgeError, ForgeRelease, ForgeSet, RepoRef};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// The longest a forge's reset time can pause its polling: forge quotas
+/// reset within the hour, and a bogus far-future value must not stop
+/// polling until a restart.
+pub const MAX_PAUSE: chrono::Duration = chrono::Duration::hours(1);
+
 /// Stores a new release list of a source (task 1.4).
 #[async_trait]
 pub trait ReleaseSink: Send + Sync {
@@ -161,16 +166,16 @@ impl Poller {
                 if let Some(rate) = list.rate_limit
                     && rate.remaining <= self.quota_reserve
                 {
+                    let until = rate.reset_at.min(now + MAX_PAUSE);
                     log::warn!(
-                        "{} quota low ({} left): polling paused until {}",
+                        "{} quota low ({} left): polling paused until {until}",
                         forge.name,
                         rate.remaining,
-                        rate.reset_at
                     );
                     self.paused_until
                         .lock()
                         .await
-                        .insert(source.forge_id, rate.reset_at);
+                        .insert(source.forge_id, until);
                 }
                 match list.releases {
                     Changed::NotModified => (PollOutcome::Unchanged, PollRecord::Unchanged),
@@ -187,16 +192,17 @@ impl Poller {
                 }
             }
             Err(ForgeError::RateLimited { reset_at }) => {
+                let until = reset_at.min(now + MAX_PAUSE);
                 log::warn!(
-                    "{} rate limit hit: polling paused until {reset_at}",
+                    "{} rate limit hit: polling paused until {until}",
                     forge.name
                 );
                 self.paused_until
                     .lock()
                     .await
-                    .insert(source.forge_id, reset_at);
+                    .insert(source.forge_id, until);
                 // Not the source's fault: leave it due for after the reset.
-                return PollOutcome::RateLimited { until: reset_at };
+                return PollOutcome::RateLimited { until };
             }
             Err(err) => failed(err.to_string()),
         };
