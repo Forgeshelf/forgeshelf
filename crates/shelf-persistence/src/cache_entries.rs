@@ -207,7 +207,12 @@ impl CacheRepository for SeaOrmRepository {
         Ok(exists)
     }
 
-    async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<bool> {
+    async fn record_cache_hit(
+        &self,
+        sha256: &str,
+        storage_key: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool> {
         let updated = cache_entry::Entity::update_many()
             .col_expr(cache_entry::Column::LastAccessAt, Expr::value(at))
             .col_expr(
@@ -215,6 +220,7 @@ impl CacheRepository for SeaOrmRepository {
                 Expr::col(cache_entry::Column::HitCount).add(1),
             )
             .filter(cache_entry::Column::Sha256.eq(sha256))
+            .filter(cache_entry::Column::StorageKey.eq(storage_key))
             .exec(self.connection())
             .await
             .map_err(map_db_err)?;

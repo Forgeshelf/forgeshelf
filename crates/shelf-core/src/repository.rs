@@ -437,9 +437,14 @@ pub trait CacheRepository: Send + Sync {
         origin: &CacheOrigin,
         at: DateTime<Utc>,
     ) -> Result<bool>;
-    /// A request served from the cache; false when the entry is gone
-    /// (evicted meanwhile).
-    async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<bool>;
+    /// A request served from the cache, from the blob `storage_key`; false
+    /// when the entry is gone or names another blob (replaced meanwhile).
+    async fn record_cache_hit(
+        &self,
+        sha256: &str,
+        storage_key: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool>;
     /// Forgets the entry of `sha256` if it still points at `storage_key`
     /// (it may have been replaced meanwhile), and its proofs; whether it did.
     async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;

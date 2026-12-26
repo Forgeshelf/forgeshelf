@@ -950,7 +950,7 @@ impl PackageCache {
         // then leaves it, and one that came first makes this a miss.
         if !self
             .index
-            .record_cache_hit(&entry.sha256, Utc::now())
+            .record_cache_hit(&entry.sha256, &entry.storage_key, Utc::now())
             .await?
         {
             return Ok(None);

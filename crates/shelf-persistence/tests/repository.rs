@@ -1988,7 +1988,18 @@ mod cache_entries {
             .commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
             .await
             .unwrap();
-        assert!(repo.record_cache_hit(&sha, t0).await.unwrap());
+        assert!(
+            !repo
+                .record_cache_hit(&sha, "packages/aa/other", t0)
+                .await
+                .unwrap(),
+            "another blob: not this entry"
+        );
+        assert!(
+            repo.record_cache_hit(&sha, "packages/aa/x", t0)
+                .await
+                .unwrap()
+        );
         assert!(
             !repo
                 .evict_cache_entry(&sha, "packages/aa/x", listed.hit_count)
@@ -2001,7 +2012,10 @@ mod cache_entries {
                 .unwrap()
         );
         assert!(
-            !repo.record_cache_hit(&sha, t0).await.unwrap(),
+            !repo
+                .record_cache_hit(&sha, "packages/aa/x", t0)
+                .await
+                .unwrap(),
             "gone: the request downloads again"
         );
     }
@@ -2026,8 +2040,12 @@ mod cache_entries {
         assert_eq!(again.storage_key, "packages/aa/x");
 
         let t1 = t0 + Duration::minutes(5);
-        repo.record_cache_hit(&sha, t1).await.unwrap();
-        repo.record_cache_hit(&sha, t1).await.unwrap();
+        repo.record_cache_hit(&sha, "packages/aa/x", t1)
+            .await
+            .unwrap();
+        repo.record_cache_hit(&sha, "packages/aa/x", t1)
+            .await
+            .unwrap();
         let entry = repo.find_cache_entry(&sha).await.unwrap().unwrap();
         assert_eq!(entry.hit_count, 2);
         assert_eq!(entry.last_access_at.timestamp(), t1.timestamp());
@@ -2311,7 +2329,7 @@ mod cache_entries {
                 .await
                 .unwrap();
         }
-        repo.record_cache_hit(&"b".repeat(64), t0 + Duration::hours(1))
+        repo.record_cache_hit(&"b".repeat(64), "b", t0 + Duration::hours(1))
             .await
             .unwrap();
         let order: Vec<String> = repo
