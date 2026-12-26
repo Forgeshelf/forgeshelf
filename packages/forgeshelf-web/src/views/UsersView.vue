@@ -318,6 +318,7 @@ function grantLabel(g: Grant): string {
               @click="openGrants(user)"
             />
             <v-btn
+              v-if="auth.isAdmin || user.role !== 'admin'"
               icon="mdi-pencil"
               size="small"
               variant="text"
@@ -373,9 +374,9 @@ function grantLabel(g: Grant): string {
               { value: 'admin', title: t('user.roleAdmin') },
             ]"
             :label="t('users.role')"
-            :hint="t('users.roleHint')"
+            :hint="auth.isAdmin ? t('users.roleHint') : t('users.roleAdminsOnly')"
             persistent-hint
-            :disabled="isSelf"
+            :disabled="isSelf || !auth.isAdmin"
             data-test="user-role"
             class="mb-4"
           />

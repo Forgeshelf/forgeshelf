@@ -270,3 +270,76 @@ async fn administrators_link_and_unlink_external_identities() {
     let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
     assert_eq!(resp.status(), 400);
 }
+
+#[actix_web::test]
+async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
+    use shelf_core::access::Object;
+    use shelf_core::model::GrantLevel;
+    use shelf_core::repository::AccessRepository;
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let deputy = common::create_user(&repo, "deputy", Role::User).await;
+    let other = common::create_user(&repo, "other", Role::User).await;
+    repo.replace_user_grants(
+        deputy.id,
+        vec![(Object::Instance, GrantLevel::Admin)],
+        admin.id,
+    )
+    .await
+    .unwrap();
+    let (admin_t, deputy_t) = (common::token(&admin), common::token(&deputy));
+    let app = common::app(repo).await;
+    let put = |token: &str, id: uuid::Uuid, role: &str| {
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{id}"),
+            token,
+            Some(json!({"displayName": "x", "role": role, "disabled": false})),
+        )
+    };
+    let app = &app;
+    let status = |r| async move { test::call_service(app, r).await.status() };
+
+    assert_eq!(status(put(&deputy_t, deputy.id, "admin")).await, 403);
+    assert_eq!(status(put(&deputy_t, other.id, "admin")).await, 403);
+    assert_eq!(status(put(&deputy_t, admin.id, "admin")).await, 403);
+    let create = json!({"username": "boss", "password": "long enough", "role": "admin"});
+    assert_eq!(
+        status(req(Method::POST, "/api/v1/users", &deputy_t, Some(create))).await,
+        403
+    );
+    let link = json!({"provider": "oidc", "subject": "mine"});
+    let uri = format!("/api/v1/users/{}/identity", admin.id);
+    assert_eq!(
+        status(req(Method::PUT, &uri, &deputy_t, Some(link))).await,
+        403
+    );
+    let rule = json!({"provider": "oidc", "group": "g", "role": "admin"});
+    assert_eq!(
+        status(req(
+            Method::POST,
+            "/api/v1/group-rules",
+            &deputy_t,
+            Some(rule.clone())
+        ))
+        .await,
+        403
+    );
+
+    // Ordinary accounts stay theirs to manage, and administrators keep it all.
+    assert_eq!(status(put(&deputy_t, other.id, "user")).await, 200);
+    assert_eq!(status(put(&admin_t, other.id, "admin")).await, 200);
+    let resp = test::call_service(
+        app,
+        req(Method::POST, "/api/v1/group-rules", &admin_t, Some(rule)),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let rule: Value = test::read_body_json(resp).await;
+    let uri = format!("/api/v1/group-rules/{}", rule["id"].as_str().unwrap());
+    assert_eq!(
+        status(req(Method::DELETE, &uri, &deputy_t, None)).await,
+        403
+    );
+    assert_eq!(status(req(Method::DELETE, &uri, &admin_t, None)).await, 204);
+}

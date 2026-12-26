@@ -160,6 +160,9 @@ pub async fn create(
             ));
         }
     };
+    if gives == RuleGives::Admin {
+        crate::handlers::users::require_admin_role(&auth)?;
+    }
     let rule = repo.create_group_rule(&body.provider, group, gives).await?;
     log::info!(
         "group rule {} ({} {}) created by {}",
@@ -181,6 +184,15 @@ pub async fn delete(
 ) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
     let id = id.into_inner();
+    let rule = repo
+        .list_group_rules()
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| ApiError::not_found("rule not found"))?;
+    if rule.gives == RuleGives::Admin {
+        crate::handlers::users::require_admin_role(&auth)?;
+    }
     let removal = repo
         .delete_group_rule(id)
         .await?

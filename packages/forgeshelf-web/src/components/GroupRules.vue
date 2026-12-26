@@ -6,12 +6,14 @@ import { useI18n } from 'vue-i18n';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
+import { useAuth } from '@/store';
 
 /** Shelves and sources a grant may target, as `kind:id` with their names. */
 const props = defineProps<{ targets: { value: string; title: string }[] }>();
 const emit = defineEmits<{ notify: [text: string, color?: string] }>();
 
 const { t } = useI18n();
+const auth = useAuth();
 
 const PROVIDERS: RuleProvider[] = ['oidc', 'github', 'ldap'];
 const LEVELS: GrantLevel[] = ['read', 'maintain', 'admin'];
@@ -143,6 +145,7 @@ async function remove() {
           <td class="text-body-2" data-test="rule-gives">{{ gives(rule) }}</td>
           <td class="text-end">
             <v-btn
+              v-if="auth.isAdmin || rule.role !== 'admin'"
               icon="mdi-delete"
               size="small"
               variant="text"
@@ -180,7 +183,7 @@ async function remove() {
           />
           <v-radio-group v-model="form.kind" inline data-test="rule-kind">
             <v-radio value="grant" :label="t('groupRules.kindGrant')" />
-            <v-radio value="admin" :label="t('groupRules.givesAdmin')" />
+            <v-radio value="admin" :label="t('groupRules.givesAdmin')" :disabled="!auth.isAdmin" />
           </v-radio-group>
           <template v-if="form.kind === 'grant'">
             <v-select v-model="form.target" :items="targetItems" :label="t('users.target')" data-test="rule-target" class="mb-4" />

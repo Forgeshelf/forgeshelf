@@ -357,6 +357,7 @@
     "newPassword": "New password (leave empty to keep it)",
     "passwordHint": "At least {n} characters.",
     "roleHint": "Administrators manage users and pass every check.",
+    "roleAdminsOnly": "Only administrators give or take the administrator role.",
     "disable": "Disabled",
     "disableHint": "A disabled user can no longer sign in, and the read tokens they created stop working.",
     "notYourself": "You cannot disable your own account.",

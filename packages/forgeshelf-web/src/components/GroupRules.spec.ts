@@ -7,6 +7,7 @@ import { createVuetify } from 'vuetify';
 import GroupRules from '@/components/GroupRules.vue';
 import i18n from '@/plugins/i18n';
 import { client } from '@/services/client';
+import { signInAs } from '@/test/session';
 
 const Inline = defineComponent({
   setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
@@ -18,7 +19,9 @@ function rule(group: string, overrides: Partial<GroupRule> = {}): GroupRule {
 
 const targets = [{ value: 'shelf:sh1', title: 'Repository apt/default' }];
 
-async function mountRules(rules: GroupRule[]) {
+async function mountRules(rules: GroupRule[], role: 'admin' | 'user' = 'admin') {
+  const auth = signInAs();
+  auth.$patch({ user: { ...auth.user!, role } });
   vi.spyOn(client, 'listGroupRules').mockResolvedValue(rules);
   const wrapper = mount(GroupRules, {
     props: { targets },
@@ -67,6 +70,14 @@ describe('GroupRules', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(create).toHaveBeenLastCalledWith({ provider: 'oidc', group: 'admins', role: 'admin' });
+  });
+
+  it('leaves administrator rules to administrators', async () => {
+    const wrapper = await mountRules([rule('admins', { role: 'admin' }), rule('dev', { object: 'instance', level: 'read' })], 'user');
+    expect(wrapper.find('[data-test="rule-admins"] [data-test="delete-rule"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="rule-dev"] [data-test="delete-rule"]').exists()).toBe(true);
+    await wrapper.get('[data-test="create-rule"]').trigger('click');
+    expect(wrapper.get('[data-test="rule-kind"] input[value="admin"]').attributes('disabled')).toBeDefined();
   });
 
   it('deletes a rule after confirmation', async () => {

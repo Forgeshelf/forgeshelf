@@ -120,6 +120,24 @@ describe('UsersView', () => {
     expect(session).toHaveBeenCalledOnce();
   });
 
+  it('leaves administrators and their role to administrators', async () => {
+    const auth = signInAs();
+    vi.spyOn(client, 'listUsers').mockResolvedValue([user('root', { role: 'admin' }), user('bob')]);
+    vi.spyOn(client, 'listSources').mockResolvedValue([source]);
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf]);
+    vi.spyOn(client, 'listGroupRules').mockResolvedValue([]);
+    auth.$patch({ user: { ...auth.user!, role: 'user' } });
+    const router = createRouter({ history: createMemoryHistory(), routes });
+    await router.push('/users');
+    const wrapper = mount(UsersView, {
+      global: { plugins: [createVuetify(), i18n, router], stubs: { VDialog: Inline, VSnackbar: Inline } },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-test="user-root"] [data-test="edit-user"]').exists()).toBe(false);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.get('[data-test="user-role"]').classes()).toContain('v-input--disabled');
+  });
+
   it('replaces the grants of a user', async () => {
     const set = vi.spyOn(client, 'setUserGrants').mockResolvedValue(user('bob'));
     const wrapper = await mountView([user('bob', { grants: [{ object: 'shelf', id: 'sh1', level: 'read' }] })]);

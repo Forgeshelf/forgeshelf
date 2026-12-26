@@ -109,6 +109,17 @@ async fn require_admin(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> {
         .await
 }
 
+/// Only accounts with the `admin` role give or take it, or manage the
+/// accounts that have it: an `admin` grant on the instance could otherwise
+/// raise its holder to a role no grant can take back.
+pub(crate) fn require_admin_role(auth: &AuthUser) -> Result<(), ApiError> {
+    if auth.0.is_admin() {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
+    }
+}
+
 fn parse_role(role: &str) -> Result<Role, ApiError> {
     role.parse()
         .map_err(|_| ApiError::bad_request("role must be admin or user"))
@@ -186,6 +197,10 @@ pub async fn create(
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| username.clone());
     check_display_name(&display_name)?;
+    let role = parse_role(&body.role)?;
+    if role == Role::Admin {
+        require_admin_role(&auth)?;
+    }
     if repo.find_user_by_username(&username).await?.is_some() {
         return Err(ApiError::Conflict(format!(
             "user {username:?} already exists"
@@ -196,7 +211,7 @@ pub async fn create(
             username,
             display_name,
             password_hash: hash(body.password).await?,
-            role: parse_role(&body.role)?,
+            role,
         })
         .await?;
     log::info!("user {} created by {}", user.username, auth.actor());
@@ -204,7 +219,8 @@ pub async fn create(
 }
 
 /// `PUT /api/v1/users/{id}`: display name, role, disabled, password.
-/// Administrators cannot demote or disable themselves, and an instance
+/// Giving the `admin` role, or editing an account that has it, takes that
+/// role. Administrators cannot demote or disable themselves, and an instance
 /// keeps at least one active administrator (checked in the transaction
 /// that writes the change).
 /// A new password ends the account's sessions; an administrator changing
@@ -230,8 +246,12 @@ pub async fn update(
             "you cannot remove your own administrator role or disable yourself",
         ));
     }
-    if repo.find_user(id).await?.is_none() {
-        return Err(ApiError::not_found("user not found"));
+    let target = repo
+        .find_user(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    if target.is_admin() || role == Role::Admin {
+        require_admin_role(&auth)?;
     }
     let password_hash = match body.password {
         // Setting a password opens a session: not for a token.
@@ -363,11 +383,16 @@ pub async fn link_identity(
     if !(1..=255).contains(&subject.chars().count()) {
         return Err(ApiError::bad_request("subject must be 1 to 255 characters"));
     }
+    let id = id.into_inner();
+    let target = repo
+        .find_user(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    if target.is_admin() {
+        require_admin_role(&auth)?;
+    }
     let user = repo
-        .link_external_identity(
-            id.into_inner(),
-            Some(ExternalIdentity { provider, subject }),
-        )
+        .link_external_identity(id, Some(ExternalIdentity { provider, subject }))
         .await?;
     log::info!(
         "identity of user {} linked by {}",
@@ -392,6 +417,9 @@ pub async fn unlink_identity(
         .find_user(id)
         .await?
         .ok_or_else(|| ApiError::not_found("user not found"))?;
+    if user.is_admin() {
+        require_admin_role(&auth)?;
+    }
     if !user.has_password() {
         return Err(ApiError::bad_request(
             "set a password first: without one, nobody could sign in to this account",

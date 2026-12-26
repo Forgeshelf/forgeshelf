@@ -357,6 +357,7 @@
     "newPassword": "Nouveau mot de passe (vide pour le garder)",
     "passwordHint": "Au moins {n} caractères.",
     "roleHint": "Les administrateurs gèrent les utilisateurs et passent tous les contrôles.",
+    "roleAdminsOnly": "Seuls les administrateurs donnent ou retirent le rôle administrateur.",
     "disable": "Désactivé",
     "disableHint": "Un utilisateur désactivé ne peut plus se connecter, et les tokens de lecture qu’il a créés cessent de fonctionner.",
     "notYourself": "Vous ne pouvez pas désactiver votre propre compte.",
