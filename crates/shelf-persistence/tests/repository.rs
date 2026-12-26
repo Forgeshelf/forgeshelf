@@ -585,7 +585,9 @@ mod releases {
 mod events {
     use chrono::Utc;
     use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
-    use shelf_core::repository::EventRepository;
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::repository::{EventRepository, ForgeRepository, SourceRepository};
+    use shelf_core::source::{SelectionRules, SourceInput};
 
     use super::repo;
 
@@ -623,26 +625,82 @@ mod events {
         assert_eq!((first.repo.as_str(), first.packages), ("bat", 8));
         assert_eq!(first.name.as_deref(), Some("bat v1"));
 
-        let listed = repo.list_events(2).await.unwrap();
+        let listed = repo.list_events(2, None).await.unwrap();
         let tags: Vec<_> = listed.iter().map(|e| tag(&e.payload)).collect();
         assert_eq!(tags, ["v3", "v2"]);
 
         // Counted over the period, not limited to a page of events.
         let hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
         assert_eq!(
-            repo.count_events_since("release_published", hour_ago)
+            repo.count_events_since("release_published", hour_ago, None)
                 .await
                 .unwrap(),
             3
         );
         let later = chrono::Utc::now() + chrono::Duration::hours(1);
         assert_eq!(
-            repo.count_events_since("release_published", later)
+            repo.count_events_since("release_published", later, None)
                 .await
                 .unwrap(),
             0
         );
-        assert_eq!(repo.count_events_since("other", hour_ago).await.unwrap(), 0);
+        assert_eq!(
+            repo.count_events_since("other", hour_ago, None)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn events_are_filtered_by_source() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let mut ids = Vec::new();
+        for name in ["bat", "fd"] {
+            let input = SourceInput {
+                owner: "sharkdp".into(),
+                repo: name.into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            };
+            ids.push(repo.create_source(github.id, input).await.unwrap().id);
+        }
+        let of = |source: Option<uuid::Uuid>, tag: &str| NewEvent {
+            source_id: source,
+            ..published(tag)
+        };
+        repo.record_events(vec![
+            of(Some(ids[0]), "v1"),
+            of(Some(ids[1]), "v2"),
+            of(None, "v3"),
+        ])
+        .await
+        .unwrap();
+
+        let listed = repo.list_events(10, Some(&ids[..1])).await.unwrap();
+        let tags: Vec<_> = listed.iter().map(|e| tag(&e.payload)).collect();
+        assert_eq!(tags, ["v1"]);
+        assert!(repo.list_events(10, Some(&[])).await.unwrap().is_empty());
+        assert_eq!(repo.list_events(10, None).await.unwrap().len(), 3);
+
+        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        for (sources, expected) in [(Some(&[][..]), 0), (Some(&ids[..]), 2), (None, 3)] {
+            let count = repo
+                .count_events_since("release_published", hour_ago, sources)
+                .await
+                .unwrap();
+            assert_eq!(count, expected);
+        }
     }
 }
 

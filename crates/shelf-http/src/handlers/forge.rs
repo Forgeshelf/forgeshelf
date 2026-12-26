@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::model::{GrantLevel, PackageFormat};
-use shelf_core::repository::ForgeRepository;
+use shelf_core::repository::{ForgeRepository, SourceRepository};
 use shelf_forge::{ForgeEntry, ForgeError, ForgeSet, RepoRef};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
@@ -57,20 +57,26 @@ pub struct ForgeView {
     web_url: String,
 }
 
-/// `GET /api/v1/forges`: the configured forges, GitHub first.
+/// `GET /api/v1/forges`: the configured forges, GitHub first. Without read
+/// on the instance, only the forges of the sources the caller reads.
 pub async fn list(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     forges: web::Data<ForgeSet>,
 ) -> Result<web::Json<Vec<ForgeView>>, ApiError> {
-    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
-        .await?;
+    let shown: Option<Vec<Uuid>> = if auth.can(&rbac, &[Object::Instance], GrantLevel::Read).await {
+        None
+    } else {
+        let sources = crate::handlers::sources::readable(&auth, &rbac, repo.list_sources().await?);
+        Some(sources.await.iter().map(|s| s.forge_id).collect())
+    };
     let known = repo.list_forges().await?;
     Ok(web::Json(
         forges
             .entries()
             .iter()
+            .filter(|e| shown.as_ref().is_none_or(|ids| ids.contains(&e.id)))
             .filter_map(|e| known.iter().find(|f| f.id == e.id))
             .map(|f| ForgeView {
                 id: f.id,

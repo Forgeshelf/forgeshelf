@@ -248,3 +248,43 @@ test('the source of a repository the forge reports public joins the shared repos
   const apt = shelves.find((s) => s.format === 'apt' && s.slug === 'default');
   expect(apt!.sources.map((s) => s.repo)).toContain(repo);
 });
+
+test('a maintainer of one source sees it without reading the instance', async ({ page }) => {
+  const repo = `granted-${Date.now()}`;
+  const username = `source-maint-${Date.now()}`;
+  const password = 'e2e password';
+  await signIn(page, '/sources');
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('added');
+
+  await page.getByRole('link', { name: 'Users' }).click();
+  await page.getByTestId('create-user').click();
+  const first = page.getByTestId('user-username').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(username);
+  await page.getByTestId('user-password').getByLabel('Password').fill(password);
+  await page.getByTestId('save-user').click();
+  const row = page.getByTestId(`user-${username}`);
+  await row.getByTestId('edit-grants').click();
+  await page.getByTestId('add-grant').click();
+  await page.getByTestId('grant-target').click();
+  await page.getByRole('option', { name: `Source example/${repo}` }).click();
+  await page.getByTestId('grant-level').click();
+  await page.getByRole('option', { name: 'Maintain' }).click();
+  await page.getByTestId('save-grants').click();
+  await expect(row.getByTestId('grants-summary')).toContainText(`example/${repo}`);
+
+  await page.getByTestId('user-menu').click();
+  await page.getByText('Sign out').click();
+  await logIn(page, username, password);
+  await expect(page.getByTestId('kpi-sources')).toContainText('1');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Sources' }).click();
+  await expect(page.getByTestId('source-link')).toHaveCount(1);
+  await page.getByRole('link', { name: `example/${repo}` }).click();
+  await expect(page.getByTestId('source-title')).toHaveText(`example/${repo}`);
+  await expect(page.getByTestId('forge-link')).toHaveAttribute('href', `https://github.com/example/${repo}`);
+});

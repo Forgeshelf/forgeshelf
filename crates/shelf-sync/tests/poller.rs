@@ -405,13 +405,13 @@ async fn only_releases_after_the_first_import_become_events() {
     // First import: two historical releases, no event.
     forge.push(list(&["2", "1"]));
     f.poller.poll_now(id, Utc::now()).await.unwrap();
-    assert!(repo.list_events(10).await.unwrap().is_empty());
+    assert!(repo.list_events(10, None).await.unwrap().is_empty());
     assert!(live.try_recv().is_err());
 
     // Then v3 appears: one event, stored and broadcast.
     forge.push(list(&["3", "2", "1"]));
     f.poller.poll_now(id, Utc::now()).await.unwrap();
-    let events = repo.list_events(10).await.unwrap();
+    let events = repo.list_events(10, None).await.unwrap();
     assert_eq!(events.len(), 1);
     let EventPayload::ReleasePublished(news) = &events[0].payload;
     assert_eq!((news.repo.as_str(), news.tag.as_str()), ("bat", "v3"));

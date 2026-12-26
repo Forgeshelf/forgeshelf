@@ -1284,17 +1284,27 @@ impl EventRepository for SeaOrmRepository {
         Ok(stored)
     }
 
-    async fn count_events_since(&self, kind: &str, since: chrono::DateTime<Utc>) -> Result<u64> {
-        event::Entity::find()
+    async fn count_events_since(
+        &self,
+        kind: &str,
+        since: chrono::DateTime<Utc>,
+        sources: Option<&[Uuid]>,
+    ) -> Result<u64> {
+        let mut query = event::Entity::find()
             .filter(event::Column::Kind.eq(kind))
-            .filter(event::Column::CreatedAt.gte(since))
-            .count(&self.conn)
-            .await
-            .map_err(map_db_err)
+            .filter(event::Column::CreatedAt.gte(since));
+        if let Some(sources) = sources {
+            query = query.filter(event::Column::SourceId.is_in(sources.iter().copied()));
+        }
+        query.count(&self.conn).await.map_err(map_db_err)
     }
 
-    async fn list_events(&self, limit: u64) -> Result<Vec<Event>> {
-        event::Entity::find()
+    async fn list_events(&self, limit: u64, sources: Option<&[Uuid]>) -> Result<Vec<Event>> {
+        let mut query = event::Entity::find();
+        if let Some(sources) = sources {
+            query = query.filter(event::Column::SourceId.is_in(sources.iter().copied()));
+        }
+        query
             .order_by_desc(event::Column::CreatedAt)
             .order_by_desc(event::Column::Id)
             .limit(limit)
