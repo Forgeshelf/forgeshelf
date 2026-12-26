@@ -159,7 +159,8 @@ pub fn group_key(provider: &str, group: &str) -> String {
 /// Whether `group`, as a rule or setting names it, is among `groups`, as
 /// the provider sent them (normalized for LDAP). With LDAP, a DN matches
 /// only a group's full DN, and a short name only a group's first RDN value
-/// (or a group sent as a bare name): an escaped first RDN spelling out
+/// (also of a single-RDN group like `cn=ops`), or a group sent as a bare
+/// name: an escaped first RDN spelling out
 /// another DN never stands for that DN.
 pub fn in_groups(provider: &str, group: &str, groups: &[String]) -> bool {
     if provider != LDAP {
@@ -170,11 +171,8 @@ pub fn in_groups(provider: &str, group: &str, groups: &[String]) -> bool {
         groups.iter().any(|g| is_dn(g) && *g == wanted)
     } else {
         groups.iter().any(|g| {
-            if is_dn(g) {
-                first_rdn_value(g).is_some_and(|v| v == wanted)
-            } else {
-                *g == wanted
-            }
+            // A single RDN (`cn=ops`) is no DN, but still names `ops`.
+            (!is_dn(g) && *g == wanted) || first_rdn_value(g).is_some_and(|v| v == wanted)
         })
     }
 }
@@ -327,6 +325,12 @@ mod tests {
         assert!(in_groups(LDAP, "Admins", &real), "short names, deprecated");
         assert!(!in_groups(LDAP, admins, &["cn=admins".to_owned()]));
         assert!(in_groups(LDAP, "admins", &["admins".to_owned()]));
+        let single = vec![normalize_ldap_group("CN=Ops")];
+        assert!(
+            in_groups(LDAP, "ops", &single),
+            "a single RDN names its value"
+        );
+        assert!(!in_groups(LDAP, "cn=ops,ou=groups", &single));
         assert!(is_dn(admins));
         assert!(is_dn("cn=R\\, D,ou=groups"));
         for short in [
