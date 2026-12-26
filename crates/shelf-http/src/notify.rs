@@ -228,6 +228,9 @@ pub struct Notifier {
     email: Option<Arc<dyn EmailSender>>,
     retry_delays: Vec<Duration>,
     attempts: tokio::sync::Semaphore,
+    /// Through a proxy, deliveries in flight: no more than the lookup slots
+    /// they wait for, so that none is refused for want of one.
+    proxied_turns: tokio::sync::Semaphore,
     per_channel: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Semaphore>>>,
 }
 
@@ -265,6 +268,7 @@ impl Notifier {
             email,
             retry_delays: RETRY_DELAYS.to_vec(),
             attempts: tokio::sync::Semaphore::new(ATTEMPTS_AT_ONCE),
+            proxied_turns: tokio::sync::Semaphore::new(shelf_forge::WAITING_LOOKUP_SLOTS),
             per_channel: std::sync::Mutex::default(),
         })
     }
@@ -296,6 +300,11 @@ impl Notifier {
         // only literal ones need a check. Through one, the destination is
         // looked up first, failing when no lookup slot frees up; a name
         // that does not resolve here goes to the proxy, which must filter it.
+        let _proxied_turn = if self.proxied && wait {
+            Some(self.proxied_turns.acquire().await.expect("never closed"))
+        } else {
+            None
+        };
         let checked = match (self.proxied, wait) {
             (false, _) => self.guard.check(url),
             (true, true) => self.guard.check_resolved_waiting(url).await,
@@ -304,6 +313,10 @@ impl Notifier {
         match checked {
             Ok(()) => {}
             Err(shelf_forge::ForgeError::RateLimited { .. }) if !wait => return Err(Failure::Busy),
+            Err(shelf_forge::ForgeError::RateLimited { .. }) => {
+                log::warn!("notification channel {}: no lookup slot free", channel.id);
+                return Err(Failure::Transient(UNREACHABLE.to_owned()));
+            }
             Err(e) => {
                 log::warn!("notification channel {}: {e}", channel.id);
                 return Err(Failure::Failed(UNREACHABLE.to_owned()));

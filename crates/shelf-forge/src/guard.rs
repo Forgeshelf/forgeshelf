@@ -32,7 +32,10 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// proxy's, run together.
 static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Those of `check_resolved_waiting`, apart: saves cannot starve deliveries.
-static WAITING_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static WAITING_LOOKUPS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(WAITING_LOOKUP_SLOTS);
+/// The lookup slots `check_resolved_waiting` shares.
+pub const WAITING_LOOKUP_SLOTS: usize = 2;
 
 /// What a check that may not conclude found.
 #[derive(Debug, Clone, PartialEq, Eq)]
