@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::task_hub::{TaskHandle, TaskHub};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Delivery attempts in flight at once, all channels together.
+/// Sends in flight at once, all channels together.
 const ATTEMPTS_AT_ONCE: usize = 16;
 /// Delivery attempts in flight at once to one channel: a dead destination
 /// takes no more, however many releases wait for it.
@@ -241,8 +241,8 @@ pub struct Notifier {
     email: Option<Arc<dyn EmailSender>>,
     retry_delays: Vec<Duration>,
     attempts: tokio::sync::Semaphore,
-    /// Through a proxy, deliveries in flight: no more than the lookup slots
-    /// they wait for, so that none is refused for want of one.
+    /// Through a proxy, the lookups of deliveries in flight: no more than
+    /// the slots they wait for, so that none is refused for want of one.
     proxied_turns: tokio::sync::Semaphore,
     per_channel: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Semaphore>>>,
 }
@@ -313,14 +313,13 @@ impl Notifier {
         // only literal ones need a check. Through one, the destination is
         // looked up first, failing when no lookup slot frees up; a name
         // that does not resolve here goes to the proxy, which must filter it.
-        let _proxied_turn = if self.proxied && wait {
-            Some(self.proxied_turns.acquire().await.expect("never closed"))
-        } else {
-            None
-        };
         let checked = match (self.proxied, wait) {
             (false, _) => self.guard.check(url),
-            (true, true) => self.guard.check_resolved_waiting(url).await,
+            (true, true) => {
+                // Only the lookup takes turns: the send may take long.
+                let _lookup = self.proxied_turns.acquire().await.expect("never closed");
+                self.guard.check_resolved_waiting(url).await
+            }
             (true, false) => self.guard.check_resolved(url).await,
         };
         match checked {
@@ -335,6 +334,7 @@ impl Notifier {
                 return Err(Failure::Failed(UNREACHABLE.to_owned()));
             }
         }
+        let _turn = self.attempts.acquire().await.expect("never closed");
         match req.send().await {
             Ok(resp) if resp.status().is_success() => Ok(()),
             Ok(resp) => {
@@ -372,7 +372,8 @@ impl Notifier {
             .map_err(Failure::into_message)
     }
 
-    /// One attempt, within the channel's share of the attempts in flight.
+    /// One attempt, within the channel's share of the attempts in flight;
+    /// the send itself takes one of the turns shared by all channels.
     async fn attempt(
         &self,
         channel: &NotificationChannel,
@@ -383,7 +384,6 @@ impl Notifier {
             .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(ATTEMPTS_PER_CHANNEL)))
             .clone();
         let _channel_turn = mine.acquire().await.expect("never closed");
-        let _turn = self.attempts.acquire().await.expect("never closed");
         self.send(channel, a, true).await
     }
 
@@ -485,6 +485,7 @@ impl Notifier {
                             .into(),
                     )
                 })?;
+                let _turn = self.attempts.acquire().await.expect("never closed");
                 sender
                     .send(to, &a.title(), &a.text())
                     .await

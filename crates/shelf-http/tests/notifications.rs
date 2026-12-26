@@ -880,7 +880,7 @@ async fn deliveries_stay_off_internal_addresses_and_report_no_details() {
 }
 
 #[actix_web::test]
-async fn proxied_deliveries_take_turns_for_the_lookup_slots() {
+async fn proxied_deliveries_take_turns_for_lookups_not_for_sends() {
     let proxy = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(400)))
@@ -917,9 +917,10 @@ async fn proxied_deliveries_take_turns_for_the_lookup_slots() {
     }
     let outcomes = futures_util::future::join_all(deliveries).await;
     assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
+    // The proxy answering slowly holds no lookup turn: the sends overlap.
     assert!(
-        started.elapsed() >= Duration::from_millis(1100),
-        "two at a time: {:?}",
+        started.elapsed() < Duration::from_millis(1100),
+        "sends one turn at a time: {:?}",
         started.elapsed()
     );
 }
