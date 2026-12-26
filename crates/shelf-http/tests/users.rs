@@ -337,6 +337,22 @@ async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
         403
     );
 
+    // Unpinning a role pinned by an administrator would let provider rules
+    // give the admin role.
+    let pin = |token: &str, pinned: bool| {
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{}", deputy.id),
+            token,
+            Some(
+                json!({"displayName": "x", "role": "user", "disabled": false, "rolePinned": pinned}),
+            ),
+        )
+    };
+    assert_eq!(status(pin(&admin_t, true)).await, 200);
+    assert_eq!(status(pin(&deputy_t, false)).await, 403);
+    assert_eq!(status(pin(&deputy_t, true)).await, 200, "unchanged");
+
     // Ordinary accounts stay theirs to manage, and administrators keep it all.
     assert_eq!(status(put(&deputy_t, other.id, "user")).await, 200);
     assert_eq!(status(put(&admin_t, other.id, "admin")).await, 200);

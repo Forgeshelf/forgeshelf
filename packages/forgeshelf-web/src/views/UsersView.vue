@@ -397,6 +397,7 @@ function grantLabel(g: Grant): string {
             :label="t('users.rolePinned')"
             :hint="t('users.rolePinnedHint')"
             persistent-hint
+            :disabled="!auth.isAdmin"
             data-test="user-role-pinned"
           />
           <template v-if="editing">

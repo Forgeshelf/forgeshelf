@@ -23,7 +23,7 @@ Accounts can also come from an identity provider (see [external-auth.md](externa
 - `PUT /api/v1/users/{id}/identity` with `{"provider": "oidc", "subject": "…"}` (or `github`, `ldap`) links an existing account to an external identity (the OpenID Connect `sub`, never the email); `DELETE` unlinks it, which is refused for an account without password. When creation at first sign-in is off, the server log names the subject of each refused sign-in, ready to link.
 - Accounts linked to a provider get shorter sessions (`FORGESHELF_EXTERNAL_SESSION_HOURS`), and their read tokens must expire within `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` (`/api/v1/auth/me` shows the limit as `tokenMaxDays`). Disabling an account on the Users page ends its sessions and tokens at once.
 - LDAP accounts sign in with `POST /api/v1/auth/login`; `providers` lists the directory as `directory`. `POST /api/v1/auth/ldap/check` (administrators) runs the daily check now and answers `{"checked": n, "disabled": ["user", …], "kept": […]}`. The check never disables the last active administrator (listed in `kept`), and changes nothing when it would disable more than half of the accounts, and more than one (`409`; the daily run logs it): a service account that lost read access finds nobody. Disable them by hand if they did leave.
-- `PUT /api/v1/users/{id}` with `"rolePinned": true` fixes the role by hand: sign-ins leave it alone. The last active administrator never loses the role through rules.
+- `PUT /api/v1/users/{id}` with `"rolePinned": true` fixes the role by hand: sign-ins leave it alone. Pinning or unpinning takes the admin role. The last active administrator never loses the role through rules.
 
 ## Sources and releases
 

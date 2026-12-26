@@ -250,7 +250,9 @@ pub async fn update(
         .find_user(id)
         .await?
         .ok_or_else(|| ApiError::not_found("user not found"))?;
-    if target.is_admin() || role == Role::Admin {
+    // Unpinned, provider rules could give the admin role.
+    let pin_changes = body.role_pinned.is_some_and(|p| p != target.role_pinned);
+    if target.is_admin() || role == Role::Admin || pin_changes {
         require_admin_role(&auth)?;
     }
     let password_hash = match body.password {
