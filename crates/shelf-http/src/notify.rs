@@ -522,20 +522,23 @@ impl Notifier {
         task: &TaskHandle,
     ) -> Result<(usize, usize), String> {
         let channels = self.channels_for(source_id, a).await?;
-        Ok(self.deliver_all(&channels, a, task).await)
+        Ok(self.deliver_all(&channels, a, task, Vec::new()).await)
     }
 
     /// Delivers `a` to `channels` together, each outcome recorded as soon
-    /// as it is known.
+    /// as it is known. Each delivery gives one of `pending` back when done.
     async fn deliver_all(
         &self,
         channels: &[NotificationChannel],
         a: &Announcement,
         task: &TaskHandle,
+        mut pending: Vec<tokio::sync::OwnedSemaphorePermit>,
     ) -> (usize, usize) {
         let mut deliveries = Vec::new();
         for channel in channels {
+            let permit = pending.pop();
             deliveries.push(async move {
+                let _permit = permit;
                 let outcome = self.deliver_with_retries(channel, a).await;
                 match &outcome {
                     Ok(()) => task.info(format!("{}: sent", channel.input.name)),
@@ -605,14 +608,19 @@ impl Notifier {
                     }
                 };
                 let wanted = u32::try_from(channels.len().min(MAX_PENDING)).unwrap_or(1);
-                let Ok(permits) = pending.clone().acquire_many_owned(wanted).await else {
+                let Ok(mut all) = pending.clone().acquire_many_owned(wanted).await else {
                     return;
                 };
+                let mut permits = Vec::new();
+                while all.num_permits() > 1 {
+                    permits.extend(all.split(1));
+                }
+                permits.push(all);
                 let notifier = self.clone();
                 tokio::spawn(async move {
-                    let (sent, failed) =
-                        notifier.deliver_all(&channels, &announcement, &task).await;
-                    drop(permits);
+                    let (sent, failed) = notifier
+                        .deliver_all(&channels, &announcement, &task, permits)
+                        .await;
                     task.finish(Ok(Some(format!(
                         "{}: {sent} sent, {failed} failed",
                         announcement.title()
