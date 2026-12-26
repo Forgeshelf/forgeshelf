@@ -171,6 +171,9 @@ pub struct Builder {
     /// Failed builds and reports, by key (a built id, or what was
     /// reported), with when to try again.
     failures: Mutex<HashMap<String, Failure>>,
+    /// Held while a built file is stored and recorded, and while pruning
+    /// decides which files go: a file a build is storing is never deleted.
+    blobs: tokio::sync::Mutex<()>,
 }
 
 /// A failed build or a report, kept until `retry_at`.
@@ -420,6 +423,7 @@ impl Builder {
             store,
             trust_root: Arc::new(TrustRoot::embedded()),
             failures: Mutex::new(HashMap::new()),
+            blobs: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -1386,6 +1390,7 @@ impl Builder {
             .get(format)
             .ok_or_else(|| format!("no parser for {}", format.as_str()))?;
         let key = built_key(&sha256);
+        let _blobs = self.blobs.lock().await;
         self.store.put(&key, bytes).await?;
         let content_type = match format {
             PackageFormat::Rpm => "application/x-rpm",
@@ -1491,18 +1496,30 @@ impl Builder {
             );
         }
 
-        let (keep, gone): (Vec<_>, Vec<_>) = built
+        let gone: Vec<_> = built
             .into_iter()
-            .partition(|b| published.contains(&b.asset.id) || listed.contains(&b.asset.sha256));
-        let kept_hashes: HashSet<&str> = keep.iter().map(|b| b.asset.sha256.as_str()).collect();
+            .filter(|b| !(published.contains(&b.asset.id) || listed.contains(&b.asset.sha256)))
+            .collect();
         let mut summary = PruneBuilt::default();
-        for b in gone {
+        let _blobs = self.blobs.lock().await;
+        for b in &gone {
             self.repo
                 .delete_built_asset(b.asset.id)
                 .await
                 .map_err(|e| e.to_string())?;
-            // Two recipes may build the same bytes: the file goes with the last.
-            if !kept_hashes.contains(b.asset.sha256.as_str())
+        }
+        // Read again under the lock: two recipes may build the same bytes,
+        // and a build may have recorded them since the list above.
+        let still: HashSet<String> = self
+            .repo
+            .list_built_assets()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|b| b.asset.sha256)
+            .collect();
+        for b in gone {
+            if !still.contains(&b.asset.sha256)
                 && let Some(key) = b.asset.built_storage_key()
             {
                 self.store.delete(key).await?;
