@@ -9,7 +9,7 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Set};
 use serde_json::Value;
 use shelf_core::access::{Object, Subject};
 use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
-use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat, Role, Visibility};
+use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat, Role, ShelfFormat, Visibility};
 use shelf_core::release::{AssetData, ReleaseData};
 use shelf_core::repository::{
     EventRepository, ForgeRepository, ReleaseRepository, ShelfRepository, SourceRepository,
@@ -127,7 +127,7 @@ async fn lists_show_what_object_grants_reach() {
         .unwrap();
     let apt = shelves
         .iter()
-        .find(|s| s.slug == "default" && s.source_id.is_none())
+        .find(|s| s.slug == "default" && s.format == ShelfFormat::Apt)
         .unwrap();
     repo.record_events(vec![
         published(Some(bat.id), "bat"),
@@ -333,7 +333,7 @@ async fn forges_private_sources_shelf_readers_and_scoped_tokens() {
         .await
         .unwrap()
         .into_iter()
-        .find(|s| s.slug == "default" && s.source_id.is_none())
+        .find(|s| s.slug == "default" && s.format == ShelfFormat::Apt)
         .unwrap();
 
     let fd_maintainer = common::create_user(&repo, "fd-maintainer", Role::User).await;

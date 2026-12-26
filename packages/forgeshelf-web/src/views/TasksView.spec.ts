@@ -190,6 +190,54 @@ describe('TasksView', () => {
     }
   });
 
+  it('opens the stream again for an instance reader it was refused to', async () => {
+    signInAs({ instance: 'read' });
+    const { wrapper, stream } = await mountView([], []);
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'me').mockResolvedValue({} as never);
+      const next = new FakeStream();
+      const taskEvents = vi.mocked(client.taskEvents).mockReturnValue(next as unknown as EventSource);
+      stream.readyState = 2;
+      stream.onerror?.();
+      await flushPromises();
+      expect(wrapper.get('[data-test="live"]').text()).toBe('Reconnecting…');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(taskEvents).toHaveBeenCalledTimes(2);
+      next.onopen?.();
+      await flushPromises();
+      expect(wrapper.get('[data-test="live"]').text()).toBe('Live');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts only refusals in a row', async () => {
+    const { stream } = await mountView([], []);
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'me').mockResolvedValue({} as never);
+      const taskEvents = vi.mocked(client.taskEvents);
+      const refuse = async (current: FakeStream, opens: boolean) => {
+        const next = new FakeStream();
+        taskEvents.mockReturnValue(next as unknown as EventSource);
+        current.readyState = 2;
+        current.onerror?.();
+        await flushPromises();
+        await vi.advanceTimersByTimeAsync(60_000);
+        if (opens) next.onopen?.();
+        return next;
+      };
+      // Refused, opened, then refused twice: three refusals, not in a row.
+      let current = await refuse(stream, true);
+      current = await refuse(current, false);
+      current = await refuse(current, false);
+      expect(taskEvents).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens no stream when left during the first load', async () => {
     let answer: (tasks: { running: Task[]; recent: Task[] }) => void = () => {};
     vi.spyOn(client, 'listTasks').mockReturnValue(new Promise((resolve) => (answer = resolve)));
