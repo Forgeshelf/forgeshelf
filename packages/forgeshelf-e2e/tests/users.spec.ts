@@ -77,6 +77,12 @@ test('an administrator links an account to an identity provider subject', async 
   await expect(page.getByTestId('identity-linked')).toContainText(`sub-${username}`);
   await expect(row.getByTestId('user-provider')).toContainText('OpenID Connect');
 
+  // The link removed the local password: unlinking waits for a new one.
+  await expect(page.getByTestId('unlink-identity')).toBeDisabled();
+  await page.getByTestId('user-password').getByLabel('New password').fill('another e2e password');
+  await page.getByTestId('save-user').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`“${username}”`);
+  await row.getByTestId('edit-user').click();
   await page.getByTestId('unlink-identity').click();
   await expect(page.getByTestId('link-identity')).toBeVisible();
   await expect(row.getByTestId('user-provider')).toHaveCount(0);
