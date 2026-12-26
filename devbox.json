@@ -1,10 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.16.0/.schema/devbox.schema.json",
   "packages": {
-    "rustc":         "1.99.1",
-    "cargo":         "1.99.1",
-    "clippy":        "1.99.1",
-    "rustfmt":       "1.99.1",
+    "rustc":         "1.100.1",
+    "cargo":         "1.100.1",
+    "clippy":        "1.100.1",
+    "rustfmt":       "1.100.1",
     "rust-analyzer": "2026-11-23",
     "gcc":           "16.2.0",
     "pkg-config":    "0.29.2",
