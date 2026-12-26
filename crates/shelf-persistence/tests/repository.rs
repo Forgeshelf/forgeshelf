@@ -653,6 +653,47 @@ mod events {
     }
 
     #[tokio::test]
+    async fn a_source_moved_elsewhere_leaves_its_events_behind() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let input = |name: &str, keep: Option<u32>| SourceInput {
+            owner: "sharkdp".into(),
+            repo: name.into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: keep,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let id = repo
+            .create_source(github.id, input("bat", None))
+            .await
+            .unwrap()
+            .id;
+        repo.record_events(vec![NewEvent {
+            source_id: Some(id),
+            ..published("v1")
+        }])
+        .await
+        .unwrap();
+        // New rules, same repository: still its history.
+        repo.update_source(id, input("bat", Some(3))).await.unwrap();
+        assert_eq!(repo.list_events(10, Some(&[id])).await.unwrap().len(), 1);
+
+        repo.update_source(id, input("fd", Some(3))).await.unwrap();
+        assert!(repo.list_events(10, Some(&[id])).await.unwrap().is_empty());
+        let all = repo.list_events(10, None).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].source_id, None);
+    }
+
+    #[tokio::test]
     async fn events_are_filtered_by_source() {
         let repo = repo().await;
         let github = repo.find_forge(ForgeKind::Github).await.unwrap();

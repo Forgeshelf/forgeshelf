@@ -223,3 +223,52 @@ async fn lists_show_what_object_grants_reach() {
     assert_eq!(summary(&reader).await, 3);
     assert_eq!(summary(&nobody).await, 0);
 }
+
+#[actix_web::test]
+async fn a_moved_source_keeps_its_former_history_from_its_readers() {
+    let repo = common::repo().await;
+    let bat = source(&repo, "bat").await;
+    repo.record_events(vec![published(Some(bat.id), "former")])
+        .await
+        .unwrap();
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    give(
+        &repo,
+        maintainer.id,
+        Object::Source(bat.id),
+        GrantLevel::Maintain,
+    )
+    .await;
+    let maintainer = common::token(&maintainer);
+    let app = common::app(repo.clone()).await;
+    assert_eq!(
+        field(&get_json(&app, "/api/v1/events", &maintainer).await, "tag"),
+        ["former"]
+    );
+
+    let moved = test::TestRequest::put()
+        .uri(&format!("/api/v1/sources/{}", bat.id))
+        .insert_header(("Authorization", format!("Bearer {admin}")))
+        .set_json(serde_json::json!({
+            "owner": "acme",
+            "repo": "private-tool",
+            "formats": ["deb"],
+            "private": true
+        }))
+        .to_request();
+    assert_eq!(test::call_service(&app, moved).await.status(), 200);
+
+    assert_eq!(
+        get_json(&app, "/api/v1/events", &maintainer).await,
+        Value::Array(vec![])
+    );
+    assert_eq!(
+        get_json(&app, "/api/v1/events/summary", &maintainer).await["releasesPublished"],
+        0
+    );
+    assert_eq!(
+        field(&get_json(&app, "/api/v1/events", &admin).await, "tag"),
+        ["former"]
+    );
+}

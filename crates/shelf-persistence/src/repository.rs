@@ -401,6 +401,14 @@ impl SeaOrmRepository {
         let mut updated = row.update(&txn).await.map_err(map_db_err)?;
         if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
             forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
+            // The history of the former repository is not the source's own
+            // any more: like a deleted source's, only instance readers see it.
+            event::Entity::update_many()
+                .col_expr(event::Column::SourceId, Expr::value(Option::<Uuid>::None))
+                .filter(event::Column::SourceId.eq(id))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
         }
         let switched = privacy
             .map(|p| p.private)
