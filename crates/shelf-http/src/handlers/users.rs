@@ -285,16 +285,28 @@ pub async fn update(
     // A disabled or demoted user's read tokens lose access: permissions change.
     reload(&rbac, &repo).await?;
     let grants = repo.list_grants_with_origin().await?;
+    respond(&req, &settings, &auth, user, &grants)
+}
+
+/// The account's view; with a new session cookie when the change ended the
+/// caller's own sessions.
+fn respond(
+    req: &HttpRequest,
+    settings: &AuthSettings,
+    auth: &AuthUser,
+    user: User,
+    grants: &[(Grant, String)],
+) -> Result<HttpResponse, ApiError> {
     let mut response = HttpResponse::Ok();
     if user.id == auth.0.id && user.session_epoch != auth.0.session_epoch {
         let (token, _) = settings.issue_for(&user)?;
         response.cookie(crate::handlers::auth::session_cookie(
-            &req,
+            req,
             token,
             settings.ttl_for(&user),
         ));
     }
-    Ok(response.json(view(user, &grants)))
+    Ok(response.json(view(user, grants)))
 }
 
 /// `PUT /api/v1/users/{id}/grants`: replaces the grants given by hand;
@@ -373,12 +385,14 @@ pub struct IdentityRequest {
 /// Linking and unlinking take the admin role, and end the account's
 /// sessions.
 pub async fn link_identity(
+    req: HttpRequest,
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
     id: web::Path<Uuid>,
     body: web::Json<IdentityRequest>,
-) -> Result<web::Json<UserAdminView>, ApiError> {
+) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
     // The identity then signs in to the account: not for a token.
     auth.require_session()?;
@@ -404,17 +418,19 @@ pub async fn link_identity(
         auth.actor()
     );
     let grants = repo.list_grants_with_origin().await?;
-    Ok(web::Json(view(user, &grants)))
+    respond(&req, &settings, &auth, user, &grants)
 }
 
 /// `DELETE /api/v1/users/{id}/identity`: unlinks; refused for an account
 /// without password, which nobody could sign in to any more.
 pub async fn unlink_identity(
+    req: HttpRequest,
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
     id: web::Path<Uuid>,
-) -> Result<web::Json<UserAdminView>, ApiError> {
+) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
     require_admin_role(&auth)?;
     let id = id.into_inner();
@@ -434,7 +450,7 @@ pub async fn unlink_identity(
         auth.actor()
     );
     let grants = repo.list_grants_with_origin().await?;
-    Ok(web::Json(view(user, &grants)))
+    respond(&req, &settings, &auth, user, &grants)
 }
 
 /// `POST /api/v1/users/{id}/unlock`: forgets the failed sign-ins on the

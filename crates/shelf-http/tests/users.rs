@@ -410,3 +410,34 @@ async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
     );
     assert_eq!(status(req(Method::DELETE, &uri, &admin_t, None)).await, 204);
 }
+
+#[actix_web::test]
+async fn linking_one_s_own_identity_opens_a_new_session() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let old = common::token(&admin);
+    let app = common::app(repo).await;
+    let uri = format!("/api/v1/users/{}/identity", admin.id);
+    let mut token = old.clone();
+    for (method, body) in [
+        (
+            Method::PUT,
+            Some(json!({"provider": "oidc", "subject": "me"})),
+        ),
+        (Method::DELETE, None),
+    ] {
+        let resp = test::call_service(&app, req(method, &uri, &token, body)).await;
+        assert_eq!(resp.status(), 200);
+        let cookie = resp
+            .response()
+            .cookies()
+            .find(|c| c.name() == "forgeshelf_session")
+            .expect("a new session")
+            .value()
+            .to_owned();
+        let me = |t: &str| req(Method::GET, "/api/v1/auth/me", t, None);
+        assert_eq!(test::call_service(&app, me(&token)).await.status(), 401);
+        assert_eq!(test::call_service(&app, me(&cookie)).await.status(), 200);
+        token = cookie;
+    }
+}
