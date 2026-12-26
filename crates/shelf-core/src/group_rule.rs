@@ -76,8 +76,9 @@ pub fn split_unescaped(s: &str, sep: char) -> Vec<&str> {
 
 /// `s` without its surrounding spaces, but an escaped one (`x\\ `) kept.
 pub fn trim_unescaped(s: &str) -> &str {
-    let s = s.trim_start();
-    let end = s.trim_end();
+    // Only U+0020: the one space RFC 4514 escapes, and one byte long.
+    let s = s.trim_start_matches(' ');
+    let end = s.trim_end_matches(' ');
     let backslashes = end.bytes().rev().take_while(|b| *b == b'\\').count();
     if backslashes % 2 == 1 && end.len() < s.len() {
         &s[..end.len() + 1]
@@ -277,6 +278,24 @@ mod tests {
             access_from(&rules, LDAP, &[n("cn=ops,ou=groups,dc=x")]).role,
             Role::Admin
         );
+    }
+
+    #[test]
+    fn other_whitespace_is_kept_and_never_splits_a_character() {
+        for odd in [
+            "x\\\u{a0}",
+            "x\\\u{3000}",
+            "\u{a0}x\\\u{2003}",
+            "x\\ \u{a0}",
+            "\u{a0}",
+        ] {
+            assert_eq!(trim_unescaped(odd), odd, "{odd:?}");
+            let _ = normalize_ldap_group(odd);
+            let _ = normalize_ldap_group(&format!("cn={odd},ou=g"));
+            let _ = is_dn(odd);
+        }
+        assert_eq!(trim_unescaped("  x\\  "), "x\\ ");
+        assert_eq!(normalize_ldap_group("cn=\u{a0}x ,ou=g"), "cn=\u{a0}x,ou=g");
     }
 
     #[test]
