@@ -413,10 +413,10 @@ async fn serve(
         return pool(req, ctx, &shelf, &format!("{}/{sha}/{file}", &sha[..2])).await;
     }
     let (sha, immutable) = match files.get(path) {
-        Some(sha) => (sha.clone(), content_addressed(path).is_some()),
+        Some(sha) => (sha.clone(), content_addressed(format, path).is_some()),
         None => {
             // An older index of this very channel may still point there.
-            let sha = content_addressed(path).ok_or_else(not_found)?;
+            let sha = content_addressed(format, path).ok_or_else(not_found)?;
             let recent = shelf_core::snapshot::KEPT_SNAPSHOTS;
             let listed = match environment {
                 Err(channel) => {
@@ -508,11 +508,11 @@ async fn authorize(req: &HttpRequest, ctx: &RepoContext, shelf: &Shelf) -> Resul
 
 /// The SHA-256 a content-addressed path is named after, if it is one:
 /// `…/by-hash/SHA256/<sha256>` or `repodata/<sha256>-<name>`.
-fn content_addressed(path: &str) -> Option<&str> {
+fn content_addressed(format: ShelfFormat, path: &str) -> Option<&str> {
     let candidate = if let Some((_, hash)) = path.rsplit_once("/by-hash/SHA256/") {
         hash
-    } else if let Some(hash) = path.strip_suffix("-index-v2.json") {
-        hash
+    } else if format == ShelfFormat::Fdroid {
+        path.strip_suffix("-index-v2.json")?
     } else {
         let name = path.strip_prefix("repodata/")?;
         name.split_once('-')?.0
@@ -869,28 +869,42 @@ mod tests {
     fn content_addressed_paths_name_their_hash() {
         let h = "a".repeat(64);
         assert_eq!(
-            content_addressed(&format!(
-                "dists/stable/main/binary-amd64/by-hash/SHA256/{h}"
-            )),
+            content_addressed(
+                ShelfFormat::Apt,
+                &format!("dists/stable/main/binary-amd64/by-hash/SHA256/{h}")
+            ),
             Some(h.as_str())
         );
         assert_eq!(
-            content_addressed(&format!("repodata/{h}-primary.xml.gz")),
+            content_addressed(ShelfFormat::Rpm, &format!("repodata/{h}-primary.xml.gz")),
             Some(h.as_str())
         );
         assert_eq!(
-            content_addressed(&format!("{h}-index-v2.json")),
+            content_addressed(ShelfFormat::Fdroid, &format!("{h}-index-v2.json")),
             Some(h.as_str())
         );
-        assert_eq!(content_addressed("index-v2.json"), None);
-        assert_eq!(content_addressed(&format!("x/{h}-index-v2.json")), None);
-        assert_eq!(content_addressed("repodata/repomd.xml"), None);
         assert_eq!(
-            content_addressed("dists/stable/by-hash/SHA256/../InRelease"),
+            content_addressed(ShelfFormat::Fdroid, "index-v2.json"),
             None
         );
         assert_eq!(
-            content_addressed(&format!("repodata/{}-x", "A".repeat(64))),
+            content_addressed(ShelfFormat::Apt, &format!("{h}-index-v2.json")),
+            None
+        );
+        assert_eq!(
+            content_addressed(ShelfFormat::Fdroid, &format!("x/{h}-index-v2.json")),
+            None
+        );
+        assert_eq!(
+            content_addressed(ShelfFormat::Rpm, "repodata/repomd.xml"),
+            None
+        );
+        assert_eq!(
+            content_addressed(ShelfFormat::Apt, "dists/stable/by-hash/SHA256/../InRelease"),
+            None
+        );
+        assert_eq!(
+            content_addressed(ShelfFormat::Rpm, &format!("repodata/{}-x", "A".repeat(64))),
             None
         );
     }
