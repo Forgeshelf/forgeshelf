@@ -13,7 +13,7 @@ use shelf_core::event::{Event, EventPayload, ReleasePublished};
 use shelf_core::model::Role;
 use shelf_core::notify::{ChannelInput, NotifyTarget};
 use shelf_core::repository::NotificationRepository;
-use shelf_http::notify::{Announcement, Egress, EmailSender, Notifier, signature};
+use shelf_http::notify::{Announcement, Egress, EmailError, EmailSender, Notifier, signature};
 use shelf_http::task_hub::TaskHub;
 use uuid::Uuid;
 use wiremock::matchers::{header, method, path};
@@ -233,7 +233,7 @@ struct Outbox(Mutex<Vec<(Vec<String>, String, String)>>);
 
 #[async_trait::async_trait]
 impl EmailSender for Outbox {
-    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), String> {
+    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), EmailError> {
         self.0
             .lock()
             .unwrap()
@@ -503,6 +503,51 @@ async fn a_slow_channel_holds_up_neither_the_others_nor_the_bus() {
         fast, 4,
         "every event reached the fast channel, none was dropped"
     );
+}
+
+/// Fails every email the same way, counting the attempts.
+struct Refusing(EmailError, std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl EmailSender for Refusing {
+    async fn send(&self, _: &[String], _: &str, _: &str) -> Result<(), EmailError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(self.0.clone())
+    }
+}
+
+#[actix_web::test]
+async fn only_emails_refused_for_now_are_retried() {
+    let repo = common::repo().await;
+    let c = repo
+        .create_channel(input(
+            "mail",
+            NotifyTarget::Email {
+                to: vec!["ops@example.org".into()],
+            },
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    for (error, attempts) in [
+        (EmailError::Permanent("SMTP: 550 no such user".into()), 1),
+        (EmailError::Transient("SMTP: 451 try later".into()), 3),
+    ] {
+        let sender = Arc::new(Refusing(error, Default::default()));
+        let notifier = Notifier::new(Arc::new(repo.clone()), Some(sender.clone()))
+            .with_retry_delays(vec![Duration::from_millis(10); 2]);
+        assert!(
+            notifier
+                .deliver_with_retries(&c, &Announcement::sample())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sender.1.load(std::sync::atomic::Ordering::Relaxed),
+            attempts
+        );
+    }
 }
 
 #[actix_web::test]

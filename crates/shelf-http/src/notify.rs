@@ -114,7 +114,17 @@ impl Announcement {
 /// Sends an email. The SMTP implementation is `SmtpSender`.
 #[async_trait]
 pub trait EmailSender: Send + Sync {
-    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), String>;
+    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), EmailError>;
+}
+
+/// Why an email was not sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmailError {
+    /// Sending it again would fail the same way: an invalid address, a
+    /// recipient the server refuses for good.
+    Permanent(String),
+    /// May pass: the server unreachable or refusing for now.
+    Transient(String),
 }
 
 /// Email through an SMTP server: `smtp://user:pass@host:587` (STARTTLS),
@@ -139,22 +149,25 @@ impl SmtpSender {
 
 #[async_trait]
 impl EmailSender for SmtpSender {
-    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), String> {
+    async fn send(&self, to: &[String], subject: &str, body: &str) -> Result<(), EmailError> {
         let mut message = Message::builder().from(self.from.clone()).subject(subject);
         for address in to {
             let mailbox: Mailbox = address
                 .parse()
-                .map_err(|e| format!("recipient {address:?}: {e}"))?;
+                .map_err(|e| EmailError::Permanent(format!("recipient {address:?}: {e}")))?;
             message = message.to(mailbox);
         }
         let message = message
             .body(body.to_owned())
-            .map_err(|e| format!("building the email: {e}"))?;
-        self.transport
-            .send(message)
-            .await
-            .map(|_| ())
-            .map_err(|e| format!("SMTP: {e}"))
+            .map_err(|e| EmailError::Permanent(format!("building the email: {e}")))?;
+        self.transport.send(message).await.map(|_| ()).map_err(|e| {
+            let message = format!("SMTP: {e}");
+            if e.is_permanent() {
+                EmailError::Permanent(message)
+            } else {
+                EmailError::Transient(message)
+            }
+        })
     }
 }
 
@@ -475,7 +488,10 @@ impl Notifier {
                 sender
                     .send(to, &a.title(), &a.text())
                     .await
-                    .map_err(Failure::Transient)
+                    .map_err(|e| match e {
+                        EmailError::Permanent(e) => Failure::Failed(e),
+                        EmailError::Transient(e) => Failure::Transient(e),
+                    })
             }
         }
     }
