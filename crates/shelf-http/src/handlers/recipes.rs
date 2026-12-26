@@ -321,23 +321,18 @@ impl From<shelf_sync::BuildState> for BuildView {
     }
 }
 
-fn no_builder() -> ApiError {
-    ApiError::Unavailable("packages are not built by this server".into())
-}
-
 /// `GET /api/v1/sources/{id}/builds`: where each package of the source's
 /// recipe stands, per kept release, architecture and format.
 pub async fn builds(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
-    builder: Option<web::Data<shelf_sync::Builder>>,
+    builder: web::Data<shelf_sync::Builder>,
     id: web::Path<Uuid>,
 ) -> Result<web::Json<Vec<BuildView>>, ApiError> {
     let id = id.into_inner();
     auth.require(&rbac, &scope(id), GrantLevel::Read).await?;
     repo.find_source(id).await?.ok_or_else(no_source)?;
-    let builder = builder.ok_or_else(no_builder)?;
     let states = builder
         .build_states(id, Utc::now())
         .await
@@ -351,7 +346,7 @@ pub async fn retry(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
-    builder: Option<web::Data<shelf_sync::Builder>>,
+    builder: web::Data<shelf_sync::Builder>,
     index: Option<web::Data<crate::worker::IndexTrigger>>,
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
@@ -359,7 +354,6 @@ pub async fn retry(
     auth.require(&rbac, &scope(id), GrantLevel::Maintain)
         .await?;
     repo.find_source(id).await?.ok_or_else(no_source)?;
-    let builder = builder.ok_or_else(no_builder)?;
     let forgotten = builder.retry(id, Utc::now());
     if let Some(index) = index {
         index.request();

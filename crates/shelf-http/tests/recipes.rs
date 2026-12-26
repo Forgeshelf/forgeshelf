@@ -538,7 +538,7 @@ async fn deleting_a_source_deletes_its_built_files() {
 
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
     let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
-    let app = common::app_full(repo.clone(), None, cache, forge).await;
+    let app = common::app_with_builder(repo.clone(), cache, forge, builder).await;
     let resp = test::call_service(
         &app,
         test::TestRequest::delete()
@@ -684,11 +684,6 @@ async fn build_states_and_retries_go_through_the_api() {
     assert_eq!(resp.status(), 202);
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["retried"], 0, "nothing had failed");
-
-    // Without a builder (no background work), the state is unavailable.
-    let app = common::app(repo.clone()).await;
-    let resp = test::call_service(&app, builds(token)).await;
-    assert_eq!(resp.status(), 503);
 }
 
 #[actix_web::test]

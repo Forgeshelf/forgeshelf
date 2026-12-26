@@ -333,8 +333,7 @@ pub async fn delete(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
-    cache: web::Data<crate::cache::PackageCache>,
-    builder: Option<web::Data<shelf_sync::Builder>>,
+    builder: web::Data<shelf_sync::Builder>,
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     let id = id.into_inner();
@@ -353,29 +352,15 @@ pub async fn delete(
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     })?;
-    if let Some(builder) = builder {
-        // Under the builder's lock: a build storing the same bytes for
-        // another source keeps its file.
-        match builder.delete_built_files(&built).await {
-            Ok(failed) => {
-                for (key, e) in failed {
-                    log::warn!("deleting built package {key} of source {id}: {e}");
-                }
-            }
-            Err(e) => log::warn!("built packages of source {id} left behind: {e}"),
-        }
-    } else {
-        let still_used: std::collections::HashSet<String> = repo
-            .list_built_assets()
-            .await?
-            .into_iter()
-            .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
-            .collect();
-        for key in built.iter().filter(|k| !still_used.contains(*k)) {
-            if let Err(e) = cache.delete_stored(key).await {
+    // Under the builder's lock: a build storing the same bytes for
+    // another source keeps its file.
+    match builder.delete_built_files(&built).await {
+        Ok(failed) => {
+            for (key, e) in failed {
                 log::warn!("deleting built package {key} of source {id}: {e}");
             }
         }
+        Err(e) => log::warn!("built packages of source {id} left behind: {e}"),
     }
     log::info!("source {id} deleted by {}", auth.actor());
     Ok(HttpResponse::NoContent().finish())
