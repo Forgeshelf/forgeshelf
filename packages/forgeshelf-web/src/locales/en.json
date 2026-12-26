@@ -769,6 +769,7 @@
         "noAlpineArchitecture": "Alpine has no such architecture.",
         "versionAgain": "Same version {version} as the newer release {newer}: only that one is built.",
         "versionPublished": "Version {version} is already published by release {by}: it keeps it, this one is not built.",
+        "versionKept": "Version {version} kept from release {from}: its package is published with this release, not built again.",
         "severalAssets": "Several assets match: {assets}. Make the pattern more precise.",
         "invalidRecipe": "The recipe no longer passes validation ({error}): nothing is built until it is fixed or removed."
       }

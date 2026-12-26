@@ -250,6 +250,92 @@ async fn built_setup() -> Built {
     (repo, id, forge, store, builder)
 }
 
+/// A release deleted upstream and published again under its tag keeps its
+/// version published: the package moves to the new release, nothing is
+/// built again, and the janitor keeps it.
+#[actix_web::test]
+async fn a_release_recreated_under_its_tag_keeps_its_version_published() {
+    let (repo, id, forge, store, builder) = built_setup().await;
+    assert_eq!(
+        builder.build_pending(Utc::now()).await.unwrap().built.len(),
+        1
+    );
+    let mut recreated = repo.list_releases(id).await.unwrap().remove(0);
+    let raw = recreated
+        .assets
+        .iter()
+        .find(|a| !a.is_built())
+        .unwrap()
+        .clone();
+    recreated.forge_release_id = "2".into();
+    repo.sync_releases(
+        id,
+        vec![ReleaseData {
+            forge_release_id: recreated.forge_release_id.clone(),
+            tag: recreated.tag.clone(),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![AssetData {
+                forge_asset_id: "20".into(),
+                name: raw.name.clone(),
+                size: raw.size,
+                sha256: raw.sha256.clone(),
+                sha256_claimed: false,
+                download_url: raw.download_url.clone(),
+                content_type: None,
+                format: PackageFormat::Raw,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    let releases = repo.list_releases(id).await.unwrap();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].forge_release_id, "2");
+    assert_eq!(
+        releases[0].assets.iter().filter(|a| a.is_built()).count(),
+        1
+    );
+    let round = builder.build_pending(Utc::now()).await.unwrap();
+    assert!(round.built.is_empty(), "{:?}", round.built);
+
+    let janitor = shelf_http::janitor::Janitor::new(
+        Arc::new(common::cache_over(
+            store.clone(),
+            forge.clone(),
+            Arc::new(repo.clone()),
+        )),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        shelf_core::cache::CachePolicy {
+            max_bytes: None,
+            max_idle: None,
+        },
+    )
+    .with_builder(builder.clone());
+    let after_grace =
+        Utc::now() + chrono::Duration::hours(shelf_http::janitor::REMOVED_GRACE_HOURS + 1);
+    assert_eq!(janitor.run(after_grace).await.unwrap().built, 0);
+
+    shelf_sync::Publisher::new(Arc::new(repo.clone()), common::test_key().signer)
+        .publish_all(Utc::now())
+        .await
+        .unwrap();
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_full(repo.clone(), None, cache, forge.clone()).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/apt/dists/stable/main/binary-amd64/Packages")
+            .to_request(),
+    )
+    .await;
+    let packages = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    assert!(packages.contains("Version: 1.0-1\n"), "{packages}");
+}
+
 #[actix_web::test]
 async fn built_packages_are_published_served_and_pruned() {
     let (repo, id, forge, store, builder) = built_setup().await;

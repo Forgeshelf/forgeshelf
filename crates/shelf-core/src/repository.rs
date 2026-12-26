@@ -185,6 +185,8 @@ pub struct VersionClaim {
     pub version: String,
     pub revision: u32,
     pub release_id: Uuid,
+    /// The built package holding the version.
+    pub asset_id: Uuid,
     pub tag: String,
 }
 

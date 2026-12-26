@@ -845,21 +845,66 @@ pub(crate) fn version_key(a: &asset::Model, tag: &str) -> Option<VersionKey> {
     ))
 }
 
+/// The claim of a version: the release and its built package.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Claim {
+    pub release_id: Uuid,
+    pub asset_id: Uuid,
+    created_at: chrono::DateTime<Utc>,
+}
+
 /// The release that first built each version, removed releases included:
 /// two tags giving one version (`v1.0` and `1.0`, or `1.0-rc1` and
-/// `1.0-RC1` for Alpine) never publish two packages under it.
+/// `1.0-RC1` for Alpine) never publish two packages under it. The package
+/// is that release's build of the input it holds now, else its newest
+/// build of the version (an input uploaded again is built again under it).
 pub(crate) fn version_claims(
     tags: &HashMap<Uuid, &str>,
     assets: &[asset::Model],
-) -> HashMap<VersionKey, (Uuid, chrono::DateTime<Utc>)> {
-    let mut claims: HashMap<VersionKey, (Uuid, chrono::DateTime<Utc>)> = HashMap::new();
-    for a in assets {
-        let Some(key) = tags.get(&a.release_id).and_then(|tag| version_key(a, tag)) else {
-            continue;
+) -> HashMap<VersionKey, Claim> {
+    let keyed: Vec<(VersionKey, &asset::Model)> = assets
+        .iter()
+        .filter_map(|a| {
+            let key = tags
+                .get(&a.release_id)
+                .and_then(|tag| version_key(a, tag))?;
+            Some((key, a))
+        })
+        .collect();
+    let mut claims: HashMap<VersionKey, Claim> = HashMap::new();
+    for (key, a) in &keyed {
+        let new = Claim {
+            release_id: a.release_id,
+            asset_id: a.id,
+            created_at: a.created_at,
         };
-        let claim = claims.entry(key).or_insert((a.release_id, a.created_at));
-        if (a.created_at, a.release_id) < (claim.1, claim.0) {
-            *claim = (a.release_id, a.created_at);
+        let claim = claims.entry(key.clone()).or_insert(new);
+        if (new.created_at, new.asset_id) < (claim.created_at, claim.asset_id) {
+            *claim = new;
+        }
+    }
+    let inputs: HashSet<(Uuid, &str)> = assets
+        .iter()
+        .filter(|a| a.format.as_deref() == Some(PackageFormat::Raw.as_str()))
+        .filter_map(|a| Some((a.release_id, a.sha256.as_deref()?)))
+        .collect();
+    let current = |a: &asset::Model| {
+        parse_built_id(&a.forge_asset_id)
+            .is_some_and(|id| inputs.contains(&(a.release_id, id.input)))
+    };
+    let mut newest: HashMap<&VersionKey, &asset::Model> = HashMap::new();
+    for (key, a) in &keyed {
+        if claims[key].release_id != a.release_id {
+            continue;
+        }
+        let best = newest.entry(key).or_insert(a);
+        if (current(a), a.created_at, a.id) > (current(best), best.created_at, best.id) {
+            *best = a;
+        }
+    }
+    for (key, a) in newest {
+        if let Some(claim) = claims.get_mut(key) {
+            claim.asset_id = a.id;
         }
     }
     claims
@@ -1352,6 +1397,16 @@ impl ReleaseRepository for SeaOrmRepository {
             .map_err(map_db_err)?;
         let tags: HashMap<Uuid, &str> = all.iter().map(|r| (r.id, r.tag.as_str())).collect();
         let claims = version_claims(&tags, &assets);
+        let range = current
+            .as_ref()
+            .map(|(revision, floor, _)| (*floor, *revision));
+        let claimed: HashSet<Uuid> = claims.values().map(|c| c.asset_id).collect();
+        let mut built_rows: HashMap<Uuid, asset::Model> = assets
+            .iter()
+            .filter(|a| claimed.contains(&a.id))
+            .map(|a| (a.id, a.clone()))
+            .collect();
+        let prerelease: HashMap<Uuid, bool> = all.iter().map(|r| (r.id, r.prerelease)).collect();
         let live: HashSet<Uuid> = all
             .iter()
             .filter(|r| r.removed_at.is_none())
@@ -1370,13 +1425,14 @@ impl ReleaseRepository for SeaOrmRepository {
             .cloned()
             .collect();
 
-        rows.into_iter()
+        let mut releases: Vec<Release> = rows
+            .into_iter()
             .map(|row| {
                 let (mut mine, rest): (Vec<_>, Vec<_>) =
                     assets.drain(..).partition(|a| a.release_id == row.id);
                 assets = rest;
                 mine.retain(|a| match version_key(a, &row.tag) {
-                    Some(key) => claims.get(&key).map(|c| c.0) == Some(row.id),
+                    Some(key) => claims.get(&key).map(|c| c.release_id) == Some(row.id),
                     None => true,
                 });
                 Ok(Release {
@@ -1393,7 +1449,83 @@ impl ReleaseRepository for SeaOrmRepository {
                         .collect::<Result<_>>()?,
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+
+        // A version whose release is gone from the forge, or past the kept
+        // releases, stays published: its package moves to the newest kept
+        // release giving the same version (a release deleted and published
+        // again under its tag, say).
+        let Some((floor, revision)) = range else {
+            return Ok(releases);
+        };
+        let in_range = |rev: &u32| (floor..=revision).contains(rev);
+        if !claims.keys().any(|(_, _, _, rev)| in_range(rev)) {
+            return Ok(releases);
+        }
+        let Some(source) = self.find_source(source_id).await? else {
+            return Ok(releases);
+        };
+        let kept: HashSet<Uuid> =
+            shelf_core::shelf::kept_releases(&source, &releases, source.rules.include_prereleases)
+                .map(|r| r.id)
+                .collect();
+        let mut orphans: Vec<(&VersionKey, &Claim)> = claims
+            .iter()
+            .filter(|((_, _, _, rev), c)| in_range(rev) && !kept.contains(&c.release_id))
+            .collect();
+        // The newest revision of a version first; an older one never goes
+        // where a kept release of its channel already has that version at
+        // least as new.
+        orphans.sort_by(|a, b| {
+            b.0.3
+                .cmp(&a.0.3)
+                .then_with(|| a.1.asset_id.cmp(&b.1.asset_id))
+        });
+        for ((format, arch, version, rev), claim) in orphans {
+            let same = |a: &Asset| {
+                a.format == *format
+                    && a.built_from()
+                        .is_some_and(|b| b.architecture == arch.as_str())
+            };
+            let current = |r: &Release| {
+                r.assets
+                    .iter()
+                    .any(|a| same(a) && a.built_from().is_some_and(|b| b.revision >= *rev))
+            };
+            let gives = |r: &Release| {
+                kept.contains(&r.id)
+                    && shelf_core::recipe::format_version(*format, &r.tag) == *version
+            };
+            // A stable version stays in the stable channel when it can.
+            let stable = !prerelease.get(&claim.release_id).copied().unwrap_or(false);
+            if releases
+                .iter()
+                .any(|r| gives(r) && current(r) && (!stable || !r.prerelease))
+            {
+                continue;
+            }
+            let candidates: Vec<usize> = (0..releases.len())
+                .filter(|&i| gives(&releases[i]))
+                .collect();
+            let Some(target) = candidates
+                .iter()
+                .copied()
+                .find(|&i| stable && !releases[i].prerelease)
+                .or_else(|| candidates.first().copied())
+            else {
+                continue;
+            };
+            let Some(row) = built_rows.remove(&claim.asset_id) else {
+                continue;
+            };
+            for r in &mut releases {
+                r.assets.retain(|a| a.id != claim.asset_id);
+            }
+            // An older revision of the target gives way.
+            releases[target].assets.retain(|a| !same(a));
+            releases[target].assets.push(asset_from_row(row)?);
+        }
+        Ok(releases)
     }
 }
 

@@ -65,6 +65,9 @@ impl SkipReason {
             Self::VersionPublished { version, by } => {
                 format!("version {version} already published by {by}")
             }
+            Self::VersionKept { version, from } => {
+                format!("version {version} kept with the package {from} built")
+            }
             Self::ArchitectureNotKept => "the source does not keep this architecture".into(),
             Self::NoAsset => "no asset of the release matches".into(),
             Self::SeveralAssets { assets } => {
@@ -211,6 +214,12 @@ pub enum SkipReason {
         version: String,
         by: String,
     },
+    /// The release that built this version is gone from the forge or past
+    /// the kept releases: its package is published with this one instead.
+    VersionKept {
+        version: String,
+        from: String,
+    },
     /// The source's architectures leave this one out.
     ArchitectureNotKept,
     /// No asset of the release matches the recipe's pattern.
@@ -267,6 +276,12 @@ fn version_skips<'a>(
                 let claim = claimed.get(&(format, arch, version.as_str())).copied();
                 let reason = match claim {
                     Some(c) if c.release_id == release.id => None,
+                    Some(c) if release.assets.iter().any(|a| a.id == c.asset_id) => {
+                        Some(SkipReason::VersionKept {
+                            version,
+                            from: c.tag.clone(),
+                        })
+                    }
                     Some(c) => Some(SkipReason::VersionPublished {
                         version,
                         by: c.tag.clone(),

@@ -3330,12 +3330,338 @@ mod recipes {
         repo.sync_releases(src, vec![tagged("new", "v1.0", 1)])
             .await
             .unwrap();
+        // Its package then moves to the release left with that version.
         let releases = repo.list_releases(src).await.unwrap();
-        assert_eq!(count(&releases, 0), 0);
+        assert_eq!(count(&releases, 0), 1);
+        assert!(
+            releases[0]
+                .assets
+                .iter()
+                .any(|a| a.is_built() && a.sha256 == "o".repeat(64))
+        );
         let claims = repo.version_claims(src).await.unwrap();
         assert_eq!(claims.len(), 1);
         assert_eq!((claims[0].release_id, claims[0].tag.as_str()), (old, "1.0"));
         assert_eq!((claims[0].version.as_str(), claims[0].revision), ("1.0", 1));
+    }
+
+    /// The package of a release gone from the forge moves to the release
+    /// giving its version, within the revisions the recipe publishes.
+    #[tokio::test]
+    async fn a_removed_release_s_version_moves_within_the_published_revisions() {
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        use shelf_persistence::entity::recipe as row;
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let tagged = |id: &str, tag: &str, age: i64| {
+            let mut r = release(id, age, vec![raw(id)]);
+            r.tag = tag.into();
+            r
+        };
+        repo.sync_releases(src, vec![tagged("old", "v1.0", 9)])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        let pkg = repo
+            .record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        repo.sync_releases(src, vec![tagged("new", "1.0", 1)])
+            .await
+            .unwrap();
+        let built_ids = |releases: Vec<shelf_core::release::Release>| -> Vec<Uuid> {
+            releases
+                .iter()
+                .flat_map(|r| &r.assets)
+                .filter(|a| a.is_built())
+                .map(|a| a.id)
+                .collect()
+        };
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(releases[0].tag, "1.0");
+        assert_eq!(built_ids(releases), [pkg.id]);
+
+        // A floor above its revision: published no more.
+        let conn = repo.connection();
+        let mut active: row::ActiveModel = row::Entity::find_by_id(src)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        active.revision = Set(2);
+        active.published_from = Set(2);
+        active.update(conn).await.unwrap();
+        assert!(built_ids(repo.list_releases(src).await.unwrap()).is_empty());
+    }
+
+    /// The package moved is the one the release published: its newest
+    /// build of the version, after its input was uploaded again.
+    #[tokio::test]
+    async fn a_version_past_the_kept_releases_moves_with_its_newest_build() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let s = repo.find_source(src).await.unwrap().unwrap();
+        repo.update_source(
+            src,
+            SourceInput {
+                owner: s.owner,
+                repo: s.repo,
+                enabled: true,
+                private: s.private,
+                rules: SelectionRules {
+                    keep_releases: Some(1),
+                    ..s.rules
+                },
+                poll_interval_secs: s.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let owner_release = |sha_of: &str| {
+            let mut input = raw("r1");
+            input.sha256 = raw_sha(sha_of);
+            let mut r = release("old", 9, vec![input]);
+            r.tag = "v1.0".into();
+            r
+        };
+        repo.sync_releases(src, vec![owner_release("r1")])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "r1", 'x'))
+            .await
+            .unwrap();
+        // The input uploaded again, and built again.
+        repo.sync_releases(src, vec![owner_release("r1b")])
+            .await
+            .unwrap();
+        repo.record_built_asset(old, built(1, "r1b", 'y'))
+            .await
+            .unwrap();
+        let built_shas = |r: &shelf_core::release::Release| -> Vec<String> {
+            r.assets
+                .iter()
+                .filter(|a| a.is_built())
+                .map(|a| a.sha256.clone())
+                .collect()
+        };
+        assert_eq!(
+            built_shas(&repo.list_releases(src).await.unwrap()[0]),
+            ["y".repeat(64)]
+        );
+
+        // A newer tag of the version pushes it out of the kept release.
+        let mut newer = release("new", 1, vec![raw("r2")]);
+        newer.tag = "1.0".into();
+        repo.sync_releases(src, vec![newer, owner_release("r1b")])
+            .await
+            .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(releases[0].tag, "1.0");
+        assert_eq!(built_shas(&releases[0]), ["y".repeat(64)]);
+        assert!(built_shas(&releases[1]).is_empty());
+    }
+
+    async fn set_revisions(
+        repo: &shelf_persistence::SeaOrmRepository,
+        src: Uuid,
+        revision: i32,
+        floor: i32,
+    ) {
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        use shelf_persistence::entity::recipe as row;
+        let conn = repo.connection();
+        let mut active: row::ActiveModel = row::Entity::find_by_id(src)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        active.revision = Set(revision);
+        active.published_from = Set(floor);
+        active.update(conn).await.unwrap();
+    }
+
+    fn tagged(id: &str, tag: &str, age: i64, prerelease: bool) -> ReleaseData {
+        let mut r = release(id, age, vec![raw(id)]);
+        r.tag = tag.into();
+        r.prerelease = prerelease;
+        r
+    }
+
+    fn all_built(releases: &[shelf_core::release::Release]) -> Vec<(String, String)> {
+        releases
+            .iter()
+            .flat_map(|r| {
+                r.assets
+                    .iter()
+                    .filter(|a| a.is_built())
+                    .map(|a| (r.tag.clone(), a.sha256.clone()))
+            })
+            .collect()
+    }
+
+    /// An input uploaded again then back, without a rebuild: the package
+    /// moved is the build of the input the release holds.
+    #[tokio::test]
+    async fn the_build_of_the_current_input_moves() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let owner = |sha_of: &str| {
+            let mut r = tagged("old", "v1.0", 9, false);
+            r.assets[0].sha256 = raw_sha(sha_of);
+            r
+        };
+        repo.sync_releases(src, vec![owner("old")]).await.unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "old", 'a'))
+            .await
+            .unwrap();
+        repo.sync_releases(src, vec![owner("other")]).await.unwrap();
+        repo.record_built_asset(old, built(1, "other", 'b'))
+            .await
+            .unwrap();
+        repo.sync_releases(src, vec![owner("old")]).await.unwrap();
+        repo.sync_releases(src, vec![tagged("new", "1.0", 1, false)])
+            .await
+            .unwrap();
+        assert_eq!(
+            all_built(&repo.list_releases(src).await.unwrap()),
+            [("1.0".to_owned(), "a".repeat(64))]
+        );
+    }
+
+    /// A gone release holding two revisions of a version, two kept releases
+    /// giving it: only the newest revision is published, once.
+    #[tokio::test]
+    async fn one_package_of_a_version_moves_whatever_its_revisions() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![tagged("old", "V1.0", 9, false)])
+            .await
+            .unwrap();
+        set_revisions(&repo, src, 3, 2).await;
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(2, "old", 'b'))
+            .await
+            .unwrap();
+        repo.record_built_asset(old, built(3, "old", 'c'))
+            .await
+            .unwrap();
+        repo.sync_releases(
+            src,
+            vec![
+                tagged("t1", "1.0", 1, false),
+                tagged("t2", "v1.0", 2, false),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            all_built(&repo.list_releases(src).await.unwrap()),
+            [("1.0".to_owned(), "c".repeat(64))]
+        );
+    }
+
+    /// A stable release's package goes to a stable release, even when a
+    /// newer prerelease gives the version too.
+    #[tokio::test]
+    async fn a_stable_version_moves_to_a_stable_release() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let s = repo.find_source(src).await.unwrap().unwrap();
+        repo.update_source(
+            src,
+            SourceInput {
+                owner: s.owner,
+                repo: s.repo,
+                enabled: true,
+                private: s.private,
+                rules: SelectionRules {
+                    include_prereleases: true,
+                    ..s.rules
+                },
+                poll_interval_secs: s.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![tagged("old", "V1.0", 9, false)])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        repo.sync_releases(
+            src,
+            vec![tagged("p", "1.0", 1, true), tagged("t", "v1.0", 5, false)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            all_built(&repo.list_releases(src).await.unwrap()),
+            [("v1.0".to_owned(), "o".repeat(64))]
+        );
+    }
+
+    /// A newer revision held by a prerelease does not keep a stable
+    /// version out of the stable channel.
+    #[tokio::test]
+    async fn a_prerelease_s_newer_revision_keeps_no_stable_version_out() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let s = repo.find_source(src).await.unwrap().unwrap();
+        repo.update_source(
+            src,
+            SourceInput {
+                owner: s.owner,
+                repo: s.repo,
+                enabled: true,
+                private: s.private,
+                rules: SelectionRules {
+                    include_prereleases: true,
+                    ..s.rules
+                },
+                poll_interval_secs: s.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![tagged("old", "V1.0", 9, false)])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        repo.sync_releases(
+            src,
+            vec![tagged("p", "1.0", 1, true), tagged("t", "v1.0", 5, false)],
+        )
+        .await
+        .unwrap();
+        set_revisions(&repo, src, 2, 0).await;
+        let p = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(p, built(2, "p", 'p'))
+            .await
+            .unwrap();
+        let mut built = all_built(&repo.list_releases(src).await.unwrap());
+        built.sort();
+        assert_eq!(
+            built,
+            [
+                ("1.0".to_owned(), "p".repeat(64)),
+                ("v1.0".to_owned(), "o".repeat(64))
+            ]
+        );
     }
 
     #[tokio::test]

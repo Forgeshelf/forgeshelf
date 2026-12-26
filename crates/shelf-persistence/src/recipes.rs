@@ -201,27 +201,27 @@ impl RecipeRepository for SeaOrmRepository {
             .await
             .map_err(map_db_err)?;
         let tags: HashMap<Uuid, &str> = releases.iter().map(|(id, t)| (*id, t.as_str())).collect();
-        let mut built = Vec::new();
+        let mut assets = Vec::new();
         for ids in releases.chunks(500) {
-            built.extend(
+            assets.extend(
                 asset::Entity::find()
                     .filter(asset::Column::ReleaseId.is_in(ids.iter().map(|(id, _)| *id)))
-                    .filter(asset::Column::ForgeAssetId.starts_with(BUILT_PREFIX))
                     .all(db)
                     .await
                     .map_err(map_db_err)?,
             );
         }
-        Ok(version_claims(&tags, &built)
+        Ok(version_claims(&tags, &assets)
             .into_iter()
             .map(
-                |((format, architecture, version, revision), (release_id, _))| VersionClaim {
+                |((format, architecture, version, revision), claim)| VersionClaim {
                     format,
                     architecture,
                     version,
                     revision,
-                    release_id,
-                    tag: tags[&release_id].to_owned(),
+                    release_id: claim.release_id,
+                    asset_id: claim.asset_id,
+                    tag: tags[&claim.release_id].to_owned(),
                 },
             )
             .collect())
