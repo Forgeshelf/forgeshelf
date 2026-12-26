@@ -19,6 +19,7 @@ class FakeStream {
   listeners = new Map<string, (e: MessageEvent) => void>();
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
+  readyState = 0;
   closed = false;
   addEventListener(type: string, fn: (e: MessageEvent) => void) {
     this.listeners.set(type, fn);
@@ -109,6 +110,45 @@ describe('TasksView', () => {
     const { wrapper, stream } = await mountView([], []);
     wrapper.unmount();
     expect(stream.closed).toBe(true);
+  });
+
+  it('reloads what was missed once reconnected', async () => {
+    const { stream } = await mountView([], []);
+    const listTasks = vi.mocked(client.listTasks);
+    stream.onopen?.();
+    await flushPromises();
+    expect(listTasks).toHaveBeenCalledOnce();
+    stream.onerror?.();
+    stream.onopen?.();
+    await flushPromises();
+    expect(listTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the session and opens a new stream when the server refuses it', async () => {
+    const { wrapper, stream } = await mountView([], []);
+    vi.useFakeTimers();
+    try {
+      const me = vi.spyOn(client, 'me').mockRejectedValue(new Error('HTTP 401'));
+      const next = new FakeStream();
+      const taskEvents = vi.mocked(client.taskEvents).mockReturnValue(next as unknown as EventSource);
+      stream.readyState = 2;
+      stream.onerror?.();
+      await flushPromises();
+      expect(me).toHaveBeenCalledOnce();
+      expect(stream.closed).toBe(true);
+      expect(taskEvents).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(taskEvents).toHaveBeenCalledTimes(2);
+
+      // Opened again: what was missed is loaded.
+      next.onopen?.();
+      await flushPromises();
+      expect(vi.mocked(client.listTasks)).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+      expect(next.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('opens no stream when left during the first load', async () => {

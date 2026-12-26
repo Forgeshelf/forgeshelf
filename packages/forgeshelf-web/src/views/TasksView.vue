@@ -38,6 +38,7 @@ async function load() {
 }
 
 let stream: EventSource | null = null;
+let unmounted = false;
 
 function onTask(task: Task) {
   running.value = running.value.filter((r) => r.id !== task.id);
@@ -60,17 +61,51 @@ async function onLog(event: TaskLogEvent) {
   logsBox.value?.scrollTo({ top: logsBox.value.scrollHeight });
 }
 
+/** EventSource.CLOSED, which test environments may lack. */
+const CLOSED = 2;
+const RETRY_MS = 5000;
+const MAX_RETRY_MS = 60_000;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let retryMs = RETRY_MS;
+/** The stream dropped since the tasks were loaded. */
+let missed = false;
+
 function connect() {
-  stream = client.taskEvents();
-  stream.onopen = () => (live.value = true);
-  // The browser reconnects by itself; reload what was missed meanwhile.
-  stream.onerror = () => (live.value = false);
-  stream.addEventListener('task', (e) => onTask(JSON.parse((e as MessageEvent).data)));
-  stream.addEventListener('log', (e) => onLog(JSON.parse((e as MessageEvent).data)));
-  stream.addEventListener('lagged', () => load());
+  const current = client.taskEvents();
+  stream = current;
+  current.onopen = () => {
+    live.value = true;
+    retryMs = RETRY_MS;
+    if (missed) void load();
+    missed = false;
+  };
+  current.onerror = () => {
+    live.value = false;
+    missed = true;
+    // The browser retries network errors by itself, but gives up on an
+    // HTTP error: a 401 there reaches no request handler, so ask the API
+    // (a 401 signs out), then open a new stream.
+    if (current.readyState !== CLOSED) return;
+    current.close();
+    void client.me().then(
+      () => reconnectLater(),
+      () => reconnectLater()
+    );
+  };
+  current.addEventListener('task', (e) => onTask(JSON.parse((e as MessageEvent).data)));
+  current.addEventListener('log', (e) => onLog(JSON.parse((e as MessageEvent).data)));
+  current.addEventListener('lagged', () => load());
 }
 
-let unmounted = false;
+function reconnectLater() {
+  if (unmounted) return;
+  clearTimeout(retry);
+  retry = setTimeout(() => {
+    if (!unmounted) connect();
+  }, retryMs);
+  retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
+}
+
 onMounted(async () => {
   await load();
   // Left during the first load: a stream opened now would never be closed.
@@ -78,6 +113,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   unmounted = true;
+  clearTimeout(retry);
   stream?.close();
 });
 
