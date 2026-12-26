@@ -401,6 +401,14 @@ impl SeaOrmRepository {
         let mut updated = row.update(&txn).await.map_err(map_db_err)?;
         if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
             forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
+            // The history of the former repository is not the source's own
+            // any more: like a deleted source's, only instance readers see it.
+            event::Entity::update_many()
+                .col_expr(event::Column::SourceId, Expr::value(Option::<Uuid>::None))
+                .filter(event::Column::SourceId.eq(id))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
         }
         let switched = privacy
             .map(|p| p.private)
@@ -1284,17 +1292,27 @@ impl EventRepository for SeaOrmRepository {
         Ok(stored)
     }
 
-    async fn count_events_since(&self, kind: &str, since: chrono::DateTime<Utc>) -> Result<u64> {
-        event::Entity::find()
+    async fn count_events_since(
+        &self,
+        kind: &str,
+        since: chrono::DateTime<Utc>,
+        sources: Option<&[Uuid]>,
+    ) -> Result<u64> {
+        let mut query = event::Entity::find()
             .filter(event::Column::Kind.eq(kind))
-            .filter(event::Column::CreatedAt.gte(since))
-            .count(&self.conn)
-            .await
-            .map_err(map_db_err)
+            .filter(event::Column::CreatedAt.gte(since));
+        if let Some(sources) = sources {
+            query = query.filter(event::Column::SourceId.is_in(sources.iter().copied()));
+        }
+        query.count(&self.conn).await.map_err(map_db_err)
     }
 
-    async fn list_events(&self, limit: u64) -> Result<Vec<Event>> {
-        event::Entity::find()
+    async fn list_events(&self, limit: u64, sources: Option<&[Uuid]>) -> Result<Vec<Event>> {
+        let mut query = event::Entity::find();
+        if let Some(sources) = sources {
+            query = query.filter(event::Column::SourceId.is_in(sources.iter().copied()));
+        }
+        query
             .order_by_desc(event::Column::CreatedAt)
             .order_by_desc(event::Column::Id)
             .limit(limit)

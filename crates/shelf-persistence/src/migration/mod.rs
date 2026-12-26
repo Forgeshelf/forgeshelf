@@ -23,6 +23,7 @@ mod m0020_source_republish_pending;
 mod m0021_rebuild_recipe_packages;
 mod m0022_recipe_publish_floor;
 mod m0023_cache_proofs;
+mod m0024_event_source_index;
 
 pub struct Migrator;
 
@@ -53,6 +54,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0021_rebuild_recipe_packages::Migration),
             Box::new(m0022_recipe_publish_floor::Migration),
             Box::new(m0023_cache_proofs::Migration),
+            Box::new(m0024_event_source_index::Migration),
         ]
     }
 }

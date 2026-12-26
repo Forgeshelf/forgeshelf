@@ -139,18 +139,21 @@ async fn view(repo: &SeaOrmRepository, shelf: Shelf) -> Result<ShelfView, ApiErr
     })
 }
 
-/// `GET /api/v1/shelves`: every shelf with its sources and, per channel,
-/// how many packages it publishes and how many it waits for.
+/// `GET /api/v1/shelves`: the shelves the caller reads, with their sources
+/// and, per channel, how many packages they publish and wait for. The
+/// readers of a source also see the shelves managed for it.
 pub async fn list(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
 ) -> Result<web::Json<Vec<ShelfView>>, ApiError> {
-    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
-        .await?;
     let mut views = Vec::new();
     for shelf in repo.list_shelves().await? {
-        views.push(view(&repo, shelf).await?);
+        let mut objects = vec![Object::Shelf(shelf.id), Object::Instance];
+        objects.extend(shelf.source_id.map(Object::Source));
+        if auth.can(&rbac, &objects, GrantLevel::Read).await {
+            views.push(view(&repo, shelf).await?);
+        }
     }
     Ok(web::Json(views))
 }

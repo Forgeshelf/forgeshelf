@@ -585,7 +585,9 @@ mod releases {
 mod events {
     use chrono::Utc;
     use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
-    use shelf_core::repository::EventRepository;
+    use shelf_core::model::{ForgeKind, PackageFormat};
+    use shelf_core::repository::{EventRepository, ForgeRepository, SourceRepository};
+    use shelf_core::source::{SelectionRules, SourceInput};
 
     use super::repo;
 
@@ -623,26 +625,123 @@ mod events {
         assert_eq!((first.repo.as_str(), first.packages), ("bat", 8));
         assert_eq!(first.name.as_deref(), Some("bat v1"));
 
-        let listed = repo.list_events(2).await.unwrap();
+        let listed = repo.list_events(2, None).await.unwrap();
         let tags: Vec<_> = listed.iter().map(|e| tag(&e.payload)).collect();
         assert_eq!(tags, ["v3", "v2"]);
 
         // Counted over the period, not limited to a page of events.
         let hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
         assert_eq!(
-            repo.count_events_since("release_published", hour_ago)
+            repo.count_events_since("release_published", hour_ago, None)
                 .await
                 .unwrap(),
             3
         );
         let later = chrono::Utc::now() + chrono::Duration::hours(1);
         assert_eq!(
-            repo.count_events_since("release_published", later)
+            repo.count_events_since("release_published", later, None)
                 .await
                 .unwrap(),
             0
         );
-        assert_eq!(repo.count_events_since("other", hour_ago).await.unwrap(), 0);
+        assert_eq!(
+            repo.count_events_since("other", hour_ago, None)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_source_moved_elsewhere_leaves_its_events_behind() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let input = |name: &str, keep: Option<u32>| SourceInput {
+            owner: "sharkdp".into(),
+            repo: name.into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: keep,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let id = repo
+            .create_source(github.id, input("bat", None))
+            .await
+            .unwrap()
+            .id;
+        repo.record_events(vec![NewEvent {
+            source_id: Some(id),
+            ..published("v1")
+        }])
+        .await
+        .unwrap();
+        // New rules, same repository: still its history.
+        repo.update_source(id, input("bat", Some(3))).await.unwrap();
+        assert_eq!(repo.list_events(10, Some(&[id])).await.unwrap().len(), 1);
+
+        repo.update_source(id, input("fd", Some(3))).await.unwrap();
+        assert!(repo.list_events(10, Some(&[id])).await.unwrap().is_empty());
+        let all = repo.list_events(10, None).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].source_id, None);
+    }
+
+    #[tokio::test]
+    async fn events_are_filtered_by_source() {
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let mut ids = Vec::new();
+        for name in ["bat", "fd"] {
+            let input = SourceInput {
+                owner: "sharkdp".into(),
+                repo: name.into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            };
+            ids.push(repo.create_source(github.id, input).await.unwrap().id);
+        }
+        let of = |source: Option<uuid::Uuid>, tag: &str| NewEvent {
+            source_id: source,
+            ..published(tag)
+        };
+        repo.record_events(vec![
+            of(Some(ids[0]), "v1"),
+            of(Some(ids[1]), "v2"),
+            of(None, "v3"),
+        ])
+        .await
+        .unwrap();
+
+        let listed = repo.list_events(10, Some(&ids[..1])).await.unwrap();
+        let tags: Vec<_> = listed.iter().map(|e| tag(&e.payload)).collect();
+        assert_eq!(tags, ["v1"]);
+        assert!(repo.list_events(10, Some(&[])).await.unwrap().is_empty());
+        assert_eq!(repo.list_events(10, None).await.unwrap().len(), 3);
+
+        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        for (sources, expected) in [(Some(&[][..]), 0), (Some(&ids[..]), 2), (None, 3)] {
+            let count = repo
+                .count_events_since("release_published", hour_ago, sources)
+                .await
+                .unwrap();
+            assert_eq!(count, expected);
+        }
     }
 }
 
@@ -2739,7 +2838,7 @@ mod recipes {
         let src = source(&repo).await;
         // As 0.5.1 left it: revision 3 built under a name reserved since,
         // revision 4 renamed but failing to build, and no floor.
-        shelf_persistence::Migrator::down(conn, Some(2))
+        shelf_persistence::Migrator::down(conn, Some(3))
             .await
             .unwrap();
         row::Entity::insert(row::ActiveModel {
@@ -2793,7 +2892,7 @@ mod recipes {
         let conn = repo.connection();
         let src = source(&repo).await;
         // On 0.5.1: revision 2 built, then the recipe removed.
-        shelf_persistence::Migrator::down(conn, Some(2))
+        shelf_persistence::Migrator::down(conn, Some(3))
             .await
             .unwrap();
         row::Entity::insert(row::ActiveModel {

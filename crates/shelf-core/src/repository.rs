@@ -205,10 +205,17 @@ pub trait RecipeRepository: Send + Sync {
 pub trait EventRepository: Send + Sync {
     /// Store events in order and return them with their ids and dates.
     async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>>;
-    /// The `limit` most recent events, newest first.
-    async fn list_events(&self, limit: u64) -> Result<Vec<Event>>;
-    /// How many events of `kind` were recorded since `since`.
-    async fn count_events_since(&self, kind: &str, since: DateTime<Utc>) -> Result<u64>;
+    /// The `limit` most recent events, newest first; with `sources`, only
+    /// the events of those sources.
+    async fn list_events(&self, limit: u64, sources: Option<&[Uuid]>) -> Result<Vec<Event>>;
+    /// How many events of `kind` were recorded since `since`; with
+    /// `sources`, only those of these sources.
+    async fn count_events_since(
+        &self,
+        kind: &str,
+        since: DateTime<Utc>,
+        sources: Option<&[Uuid]>,
+    ) -> Result<u64>;
 }
 
 #[async_trait]

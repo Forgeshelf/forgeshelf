@@ -399,7 +399,7 @@ async fn main() -> std::io::Result<()> {
         App::new()
             .wrap(Condition::new(
                 web_dir.is_some(),
-                shelf_http::web_ui::security_headers(),
+                shelf_http::web_ui::security_headers(config.hsts),
             ))
             .wrap(build_cors(&config))
             .wrap(from_fn(shelf_http::metrics::track))
