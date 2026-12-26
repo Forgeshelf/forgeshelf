@@ -40,18 +40,16 @@ pub async fn load_instance_key(
         let signer = Signer::import(&armored, passphrase)
             .map_err(|e| format!("FORGESHELF_SIGNING_KEY_FILE {path:?}: {e}"))?;
         match stored.filter(|k| k.fingerprint == signer.fingerprint()) {
-            Some(k) => (signer, k.created_at, false),
+            Some(k) => {
+                let unprotected = needs_protection(&k.secret_key, passphrase)?;
+                (signer, k.created_at, unprotected)
+            }
             None => (signer, Utc::now(), true),
         }
     } else if let Some(k) = stored {
         let signer = Signer::import(&k.secret_key, passphrase)
             .map_err(|e| format!("stored signing key {}: {e}", k.fingerprint))?;
-        // A passphrase set after the key was stored: protect the stored copy.
-        let unprotected = passphrase.is_some()
-            && !Signer::is_protected(&k.secret_key).map_err(|e| e.to_string())?;
-        if unprotected {
-            log::info!("protecting the stored signing key with the configured passphrase");
-        }
+        let unprotected = needs_protection(&k.secret_key, passphrase)?;
         (signer, k.created_at, unprotected)
     } else {
         let signer = Signer::generate(USER_ID).map_err(|e| e.to_string())?;
@@ -89,6 +87,17 @@ pub async fn load_instance_key(
         jar_created_at,
         passphrase: passphrase.map(str::to_owned),
     })
+}
+
+/// Whether the stored copy predates the passphrase and must be stored
+/// again, protected.
+fn needs_protection(stored: &str, passphrase: Option<&str>) -> Result<bool, String> {
+    let unprotected =
+        passphrase.is_some() && !Signer::is_protected(stored).map_err(|e| e.to_string())?;
+    if unprotected {
+        log::info!("protecting the stored signing key with the configured passphrase");
+    }
+    Ok(unprotected)
 }
 
 const JAR_COMMON_NAME: &str = "Forgeshelf F-Droid repository";

@@ -60,6 +60,30 @@ async fn a_passphrase_set_later_protects_the_stored_key() {
 }
 
 #[actix_web::test]
+async fn a_passphrase_set_later_protects_the_stored_copy_of_a_key_file() {
+    let repo = common::repo().await;
+    let imported = shelf_signing::Signer::generate("ops <ops@example.test>").unwrap();
+    let dir = std::env::temp_dir().join(format!("forgeshelf-key-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("key.asc");
+    std::fs::write(&path, imported.export_secret(None).unwrap()).unwrap();
+
+    let mut cfg = config(&[]);
+    cfg.signing_key_file = Some(path.to_string_lossy().into_owned());
+    let first = load_instance_key(&repo, &cfg).await.unwrap();
+    let stored = repo.instance_signing_key().await.unwrap().unwrap();
+    assert!(!shelf_signing::Signer::is_protected(&stored.secret_key).unwrap());
+
+    cfg.signing_key_passphrase = Some(Secret("hunter2".into()));
+    let again = load_instance_key(&repo, &cfg).await.unwrap();
+    assert_eq!(again.signer.fingerprint(), imported.fingerprint());
+    assert_eq!(again.created_at.timestamp(), first.created_at.timestamp());
+    let stored = repo.instance_signing_key().await.unwrap().unwrap();
+    assert!(shelf_signing::Signer::is_protected(&stored.secret_key).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[actix_web::test]
 async fn a_key_file_replaces_the_stored_key() {
     let repo = common::repo().await;
     let generated = load_instance_key(&repo, &config(&[])).await.unwrap();
