@@ -52,12 +52,69 @@ impl Default for ProviderAccess {
     }
 }
 
+/// The provider whose group names are DNs, compared as LDAP does.
+pub const LDAP: &str = "ldap";
+
+/// `s` cut at each `sep` that no backslash escapes; the escapes stay.
+pub fn split_unescaped(s: &str, sep: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut escaped) = (0, false);
+    for (i, c) in s.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            _ if c == sep => {
+                parts.push(&s[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// An LDAP group name as compared: a DN with its attribute types and
+/// values lowercased and the spaces around `,` and `=` dropped (`CN=Domain
+/// Admins, DC=corp` and `cn=domain admins,dc=corp` are one group, as for
+/// the directory's cn, ou and dc); any other name trimmed and lowercased.
+pub fn normalize_ldap_group(group: &str) -> String {
+    let rdns = split_unescaped(group.trim(), ',');
+    let pairs: Option<Vec<(&str, &str)>> = rdns
+        .iter()
+        .map(|rdn| {
+            let mut kv = split_unescaped(rdn, '=').into_iter();
+            let key = kv.next()?;
+            kv.next()?;
+            Some((key, &rdn[key.len() + 1..]))
+        })
+        .collect();
+    match pairs {
+        Some(pairs) => pairs
+            .iter()
+            .map(|(k, v)| format!("{}={}", k.trim(), v.trim()).to_lowercase())
+            .collect::<Vec<_>>()
+            .join(","),
+        None => group.trim().to_lowercase(),
+    }
+}
+
+/// Whether `group`, as a rule or setting names it, is among `groups`, as
+/// the provider sent them (already normalized for LDAP).
+pub fn in_groups(provider: &str, group: &str, groups: &[String]) -> bool {
+    if provider == LDAP {
+        groups.contains(&normalize_ldap_group(group))
+    } else {
+        groups.iter().any(|g| g == group)
+    }
+}
+
 /// Applies the rules of `provider` to `groups`.
 pub fn access_from(rules: &[GroupRule], provider: &str, groups: &[String]) -> ProviderAccess {
     let mut access = ProviderAccess::default();
     for rule in rules
         .iter()
-        .filter(|r| r.provider == provider && groups.contains(&r.group))
+        .filter(|r| r.provider == provider && in_groups(provider, &r.group, groups))
     {
         match rule.gives {
             RuleGives::Admin => access.role = Role::Admin,
@@ -122,5 +179,34 @@ mod tests {
             Role::Admin
         );
         assert_eq!(access_from(&rules, "oidc", &[]), ProviderAccess::default());
+    }
+
+    #[test]
+    fn ldap_group_names_compare_as_the_directory_does() {
+        let n = normalize_ldap_group;
+        assert_eq!(
+            n("CN=Domain Admins, CN=Users ,DC=corp,DC=example"),
+            "cn=domain admins,cn=users,dc=corp,dc=example"
+        );
+        assert_eq!(n(" cn = ops ,ou=groups"), "cn=ops,ou=groups");
+        assert_eq!(n("cn=R\\, D,ou=g"), "cn=r\\, d,ou=g");
+        assert_eq!(n(" Ops "), "ops");
+        assert_eq!(n("R, D"), "r, d", "not a DN: kept whole");
+        let groups = vec![n("cn=Domain Admins,cn=Users,dc=corp,dc=example")];
+        assert!(in_groups(
+            LDAP,
+            "CN=Domain Admins, CN=Users, DC=corp, DC=example",
+            &groups
+        ));
+        assert!(!in_groups(
+            "oidc",
+            "CN=Domain Admins,CN=Users,DC=corp,DC=example",
+            &groups
+        ));
+        let rules = [rule(LDAP, "CN=Ops,OU=Groups,DC=x", RuleGives::Admin)];
+        assert_eq!(
+            access_from(&rules, LDAP, &[n("cn=ops,ou=groups,dc=x")]).role,
+            Role::Admin
+        );
     }
 }

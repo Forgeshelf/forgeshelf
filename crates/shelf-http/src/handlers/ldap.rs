@@ -142,7 +142,11 @@ pub async fn check_accounts(
         })?;
         report.checked += 1;
         match identity {
-            Some(identity) if required.is_none_or(|g| identity.groups.iter().any(|x| x == g)) => {
+            Some(identity)
+                if required.is_none_or(|g| {
+                    shelf_core::group_rule::in_groups(PROVIDER, g, &identity.groups)
+                }) =>
+            {
                 found.push((user, identity));
             }
             _ => gone.push(user),

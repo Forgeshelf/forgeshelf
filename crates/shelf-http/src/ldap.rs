@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, ldap_escape};
+use shelf_core::group_rule::normalize_ldap_group;
 
 use crate::oidc::ProviderIdentity;
 
@@ -285,17 +286,16 @@ pub fn is_dn(group: &str) -> bool {
 }
 
 /// Each group as its full DN and as the value of its first RDN
-/// (`cn=ops,ou=groups,…` gives `ops` too), for rules to name either.
+/// (`cn=ops,ou=groups,…` gives `ops` too), for rules to name either; both
+/// normalized (`normalize_ldap_group`).
 pub fn groups(dns: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for dn in dns {
-        if let Some(name) = first_rdn_value(dn)
-            && !out.contains(&name)
-        {
-            out.push(name);
-        }
-        if !out.contains(dn) {
-            out.push(dn.clone());
+        for name in first_rdn_value(dn).into_iter().chain([dn.clone()]) {
+            let name = normalize_ldap_group(&name);
+            if !out.contains(&name) {
+                out.push(name);
+            }
         }
     }
     out
@@ -348,8 +348,8 @@ mod tests {
             [
                 "ops",
                 "cn=ops,ou=groups,dc=example,dc=org",
-                "R, D",
-                "cn=R\\, D,ou=groups,dc=example,dc=org"
+                "r, d",
+                "cn=r\\, d,ou=groups,dc=example,dc=org"
             ]
         );
         assert_eq!(first_rdn_value("noequals"), None);

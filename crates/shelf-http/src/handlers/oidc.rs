@@ -262,7 +262,7 @@ pub async fn account(
 ) -> Result<Option<User>, ApiError> {
     let provider = policy.provider;
     if let Some(group) = policy.required_group
-        && !identity.groups.iter().any(|g| g == group)
+        && !shelf_core::group_rule::in_groups(provider, group, &identity.groups)
     {
         log::info!("{provider}: {} is not in {group}", identity.subject);
         return Ok(None);
