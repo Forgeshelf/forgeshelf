@@ -357,6 +357,7 @@ function grantLabel(g: Grant): string {
             class="mb-4"
           />
           <v-text-field
+            v-if="!editing?.provider || auth.isAdmin"
             v-model="form.password"
             type="password"
             autocomplete="new-password"

@@ -122,7 +122,11 @@ describe('UsersView', () => {
 
   it('leaves administrators and their role to administrators', async () => {
     const auth = signInAs();
-    vi.spyOn(client, 'listUsers').mockResolvedValue([user('root', { role: 'admin' }), user('bob')]);
+    vi.spyOn(client, 'listUsers').mockResolvedValue([
+      user('root', { role: 'admin' }),
+      user('bob'),
+      user('sso', { provider: 'oidc', externalSubject: 's1', hasPassword: false }),
+    ]);
     vi.spyOn(client, 'listSources').mockResolvedValue([source]);
     vi.spyOn(client, 'listShelves').mockResolvedValue([shelf]);
     vi.spyOn(client, 'listGroupRules').mockResolvedValue([]);
@@ -137,6 +141,9 @@ describe('UsersView', () => {
     await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
     expect(wrapper.get('[data-test="user-role"]').classes()).toContain('v-input--disabled');
     expect(wrapper.find('[data-test="link-identity"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="user-password"]').exists()).toBe(true);
+    await wrapper.get('[data-test="user-sso"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.find('[data-test="user-password"]').exists()).toBe(false);
   });
 
   it('replaces the grants of a user', async () => {

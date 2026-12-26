@@ -259,6 +259,11 @@ pub async fn update(
         // Setting a password opens a session: not for a token.
         Some(p) => {
             auth.require_session()?;
+            // The provider's rules may raise the account to the admin role,
+            // and whoever set the password signs in to it.
+            if target.external.is_some() {
+                require_admin_role(&auth)?;
+            }
             Some(hash(p).await?)
         }
         None => None,

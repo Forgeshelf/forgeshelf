@@ -277,7 +277,7 @@ async fn administrators_link_and_unlink_external_identities() {
 async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
     use shelf_core::access::Object;
     use shelf_core::model::GrantLevel;
-    use shelf_core::repository::AccessRepository;
+    use shelf_core::repository::{AccessRepository, UserRepository};
     let repo = common::repo().await;
     let admin = common::create_user(&repo, "admin", Role::Admin).await;
     let deputy = common::create_user(&repo, "deputy", Role::User).await;
@@ -290,6 +290,7 @@ async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
     .await
     .unwrap();
     let (admin_t, deputy_t) = (common::token(&admin), common::token(&deputy));
+    let repo_handle = repo.clone();
     let app = common::app(repo).await;
     let put = |token: &str, id: uuid::Uuid, role: &str| {
         req(
@@ -335,6 +336,45 @@ async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
         ))
         .await,
         403
+    );
+
+    // A password on an account from a provider: its rules may promote it.
+    let linked = repo_handle
+        .create_external_user(shelf_core::user::NewExternalUser {
+            username: "sso".into(),
+            display_name: "SSO".into(),
+            role: Role::User,
+            identity: shelf_core::user::ExternalIdentity {
+                provider: "oidc".into(),
+                subject: "sso".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let with_password = |token: &str| {
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{}", linked.id),
+            token,
+            Some(
+                json!({"displayName": "SSO", "role": "user", "disabled": false, "password": "long enough"}),
+            ),
+        )
+    };
+    assert_eq!(status(with_password(&deputy_t)).await, 403);
+    assert_eq!(status(with_password(&admin_t)).await, 200);
+    let local = req(
+        Method::PUT,
+        &format!("/api/v1/users/{}", other.id),
+        &deputy_t,
+        Some(
+            json!({"displayName": "x", "role": "user", "disabled": false, "password": "long enough"}),
+        ),
+    );
+    assert_eq!(
+        status(local).await,
+        200,
+        "a local account stays theirs to manage"
     );
 
     // Unpinning a role pinned by an administrator would let provider rules
