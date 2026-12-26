@@ -1,14 +1,15 @@
 //! The janitor: keeps the binary cache within its limits, drops the
 //! snapshots (and their blobs) clients no longer need, then the packages
-//! built from recipes that no source publishes and no kept snapshot lists
-//! (in the index of any format).
+//! built from recipes that no source publishes and the assets of releases
+//! gone from the forge, once no kept snapshot lists them (in the index of
+//! any format).
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use shelf_core::cache::CachePolicy;
-use shelf_core::repository::{SnapshotRepository, TaskRepository};
+use shelf_core::repository::{ReleaseRepository, SnapshotRepository, TaskRepository};
 use shelf_core::snapshot::{KEPT_SNAPSHOTS, PruneSummary};
 use shelf_sync::Builder;
 
@@ -26,11 +27,17 @@ pub struct JanitorSummary {
     pub tasks: u64,
     /// Built packages deleted.
     pub built: u64,
+    /// Assets of releases gone from the forge deleted.
+    pub removed_assets: u64,
 }
 
 /// A blob no cache entry names is an orphan once this old: a download in
 /// flight in another process sharing the store is younger.
 pub const ORPHAN_AGE_HOURS: i64 = 24;
+
+/// A release gone from the forge keeps its assets at least this long: a
+/// publication that started while it was there may still list them.
+pub const REMOVED_GRACE_HOURS: i64 = 24;
 
 /// Days the task history is kept.
 pub const TASK_RETENTION_DAYS: i64 = 7;
@@ -38,6 +45,7 @@ pub const TASK_RETENTION_DAYS: i64 = 7;
 pub struct Janitor {
     cache: Arc<PackageCache>,
     snapshots: Arc<dyn SnapshotRepository>,
+    releases: Arc<dyn ReleaseRepository>,
     tasks: Arc<dyn TaskRepository>,
     policy: CachePolicy,
     builder: Option<Arc<Builder>>,
@@ -49,7 +57,14 @@ impl Janitor {
     /// cannot be read.
     async fn listed(&self) -> Result<Option<HashSet<String>>, CacheError> {
         let arch_db = format!("/{}.db", shelf_formats::arch::REPO);
-        let suffixes = ["/Packages", "-primary.xml.gz", &arch_db, "/packages.json"];
+        let suffixes = [
+            "/Packages",
+            "-primary.xml.gz",
+            &arch_db,
+            "/packages.json",
+            "index-v2.json",
+            "index.json",
+        ];
         let mut listed = HashSet::new();
         for (path, sha) in self.snapshots.listed_files(&suffixes).await? {
             let hashes = self.snapshots.blob(&sha).await?.and_then(|bytes| {
@@ -63,16 +78,18 @@ impl Janitor {
                     shelf_formats::rpm_repo::listed_hashes(&bytes)
                 } else if path.ends_with(&arch_db) {
                     shelf_formats::arch::listed_hashes(&bytes)
-                } else {
+                } else if path.ends_with("/packages.json") {
                     shelf_formats::alpine::listed_hashes(&bytes)
+                } else if path.ends_with("index-v2.json") {
+                    shelf_formats::fdroid::listed_hashes(&bytes)
+                } else {
+                    shelf_formats::appimage::listed_hashes(&bytes)
                 }
             });
             match hashes {
                 Some(hashes) => listed.extend(hashes),
                 None => {
-                    log::warn!(
-                        "index {path} (blob {sha}) cannot be read: no built package deleted"
-                    );
+                    log::warn!("index {path} (blob {sha}) cannot be read: no package deleted");
                     return Ok(None);
                 }
             }
@@ -83,12 +100,14 @@ impl Janitor {
     pub fn new(
         cache: Arc<PackageCache>,
         snapshots: Arc<dyn SnapshotRepository>,
+        releases: Arc<dyn ReleaseRepository>,
         tasks: Arc<dyn TaskRepository>,
         policy: CachePolicy,
     ) -> Self {
         Self {
             cache,
             snapshots,
+            releases,
             tasks,
             policy,
             builder: None,
@@ -101,8 +120,8 @@ impl Janitor {
         self
     }
 
-    /// One round. Run it where snapshots are published, never alongside a
-    /// publication: a blob an ongoing publication reuses must not go.
+    /// One round. Pruning snapshots waits for publications in flight (a lock
+    /// they share), so a blob one reuses never goes.
     pub async fn run(&self, now: DateTime<Utc>) -> Result<JanitorSummary, CacheError> {
         let (evicted_files, evicted_bytes) = self.cache.evict(&self.policy, now).await?;
         // A store that cannot list (an S3 policy without s3:ListBucket)
@@ -120,18 +139,26 @@ impl Janitor {
         };
         let snapshots = self.snapshots.prune_snapshots(KEPT_SNAPSHOTS).await?;
         // After the snapshots: those just pruned no longer hold anything.
-        let built = match &self.builder {
-            Some(builder) => match self.listed().await? {
-                Some(listed) => {
-                    let pruned = builder.prune(&listed).await.map_err(CacheError::Build)?;
-                    for name in &pruned.deleted {
-                        log::info!("deleted built package {name}: nothing serves it any more");
+        let (built, removed_assets) = match self.listed().await? {
+            Some(listed) => {
+                let built = match &self.builder {
+                    Some(builder) => {
+                        let pruned = builder.prune(&listed).await.map_err(CacheError::Build)?;
+                        for name in &pruned.deleted {
+                            log::info!("deleted built package {name}: nothing serves it any more");
+                        }
+                        pruned.deleted.len() as u64
                     }
-                    pruned.deleted.len() as u64
-                }
-                None => 0,
-            },
-            None => 0,
+                    None => 0,
+                };
+                let removed_before = now - chrono::Duration::hours(REMOVED_GRACE_HOURS);
+                let removed = self
+                    .releases
+                    .prune_removed_assets(&listed, removed_before)
+                    .await?;
+                (built, removed)
+            }
+            None => (0, 0),
         };
         let tasks = self
             .tasks
@@ -144,6 +171,7 @@ impl Janitor {
             snapshots,
             tasks,
             built,
+            removed_assets,
         })
     }
 }

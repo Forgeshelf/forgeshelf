@@ -766,6 +766,10 @@ export type BuildSkipReason =
   | { code: 'noAlpineArchitecture' }
   /** An older release with the same version as the newer tag `newer`. */
   | { code: 'versionAgain'; version: string; newer: string }
+  /** Release `by` built a package of this version first and keeps it. */
+  | { code: 'versionPublished'; version: string; by: string }
+  /** Release `from`, gone or no longer kept, built this version: its package is published with this release. */
+  | { code: 'versionKept'; version: string; from: string }
   /** The recipe breaks a rule set since it was saved (`error`, in English). */
   | { code: 'invalidRecipe'; error: string }
   | { code: 'severalAssets'; assets: string[] };

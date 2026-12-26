@@ -32,6 +32,10 @@ function skipText(reason: BuildSkipReason): string {
   switch (reason.code) {
     case 'versionAgain':
       return t('recipe.builds.skip.versionAgain', { version: reason.version, newer: reason.newer });
+    case 'versionPublished':
+      return t('recipe.builds.skip.versionPublished', { version: reason.version, by: reason.by });
+    case 'versionKept':
+      return t('recipe.builds.skip.versionKept', { version: reason.version, from: reason.from });
     case 'severalAssets':
       return t('recipe.builds.skip.severalAssets', { assets: reason.assets.join(', ') });
     case 'invalidRecipe':

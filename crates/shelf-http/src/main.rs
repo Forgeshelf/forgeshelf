@@ -243,6 +243,7 @@ async fn main() -> std::io::Result<()> {
             cache.clone(),
             Arc::new(repo.clone()),
             Arc::new(repo.clone()),
+            Arc::new(repo.clone()),
             config.cache_policy,
         )
         .with_builder(builder.clone()),

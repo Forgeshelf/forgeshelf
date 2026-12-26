@@ -53,6 +53,39 @@ async fn the_index_is_served_at_the_repo_paths_clients_add() {
     let index: serde_json::Value = test::read_body_json(resp).await;
     assert_eq!(index["repo"]["address"], "/fdroid/prerelease/repo");
 
+    // entry.json names a copy of the index by its hash, served long after a
+    // newer publication, as a client holding that entry asks for it.
+    let resp = test::call_service(&app, get("/fdroid/repo/entry.json")).await;
+    let entry: serde_json::Value = test::read_body_json(resp).await;
+    let named = format!("/fdroid/repo{}", entry["index"]["name"].as_str().unwrap());
+    assert!(named.ends_with("-index-v2.json"), "{named}");
+    let resp = test::call_service(&app, get(&named)).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers().get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let fdroid = repo
+        .find_shelf(ShelfFormat::Fdroid, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    shelf_core::repository::SnapshotRepository::publish_snapshot(
+        &repo,
+        shelf_core::snapshot::NewSnapshot {
+            shelf_id: fdroid.id,
+            channel: shelf_core::model::Channel::Stable,
+            fingerprint: "newer".into(),
+            packages: 0,
+            files: vec![("entry.json".into(), b"{}".to_vec())],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(test::call_service(&app, get(&named)).await.status(), 200);
+    let other = format!("/fdroid/repo/{}-index-v2.json", "a".repeat(64));
+    assert_eq!(test::call_service(&app, get(&other)).await.status(), 404);
+
     for missing in [
         "/fdroid/repo/nothing.json",
         "/fdroid/nightly/repo/entry.jar",

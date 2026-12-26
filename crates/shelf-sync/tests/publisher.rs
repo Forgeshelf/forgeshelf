@@ -469,7 +469,8 @@ async fn android_packages_make_an_fdroid_index() {
     let entry_sha = snapshot.files["entry.json"].clone();
     let entry: serde_json::Value =
         serde_json::from_slice(&repo.blob(&entry_sha).await.unwrap().unwrap()).unwrap();
-    assert_eq!(entry["index"]["name"], "/index-v2.json");
+    assert_eq!(entry["index"]["name"], format!("/{v2_sha}-index-v2.json"));
+    assert_eq!(snapshot.files[&format!("{v2_sha}-index-v2.json")], v2_sha);
     assert_eq!(
         entry["index"]["sha256"], v2_sha,
         "entry.json points at the published index"

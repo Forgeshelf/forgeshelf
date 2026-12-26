@@ -1294,6 +1294,7 @@ async fn the_janitor_goes_on_when_the_store_refuses() {
         cache.clone(),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         shelf_core::cache::CachePolicy {
             max_bytes: Some(10_000),
             max_idle: None,
@@ -1341,6 +1342,7 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
         cache.clone(),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
         roomy,
     );
     assert_eq!(janitor.run(Utc::now()).await.unwrap().evicted_files, 0);
@@ -1352,6 +1354,7 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
     };
     let janitor = shelf_http::janitor::Janitor::new(
         cache.clone(),
+        Arc::new(repo.clone()),
         Arc::new(repo.clone()),
         Arc::new(repo.clone()),
         tight,
@@ -1702,6 +1705,64 @@ async fn statistics_never_name_a_source_only_listing_the_digest() {
     assert_eq!(pkg["sha256"], digest.as_str());
     assert!(pkg["source"].is_null(), "{pkg}");
     assert!(pkg["name"].is_null(), "{pkg}");
+}
+
+/// A newer release gone from the forge with the same file: the statistics
+/// still name the live release's asset.
+#[actix_web::test]
+async fn statistics_name_a_live_release_s_asset() {
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let admin =
+        common::token(&common::create_user(&repo, "admin", shelf_core::model::Role::Admin).await);
+    let source = add_source(&repo, "o", "r", URL, &digest, false).await;
+    repo.commit_cache_entry(
+        &digest,
+        25_000,
+        "packages/xx/x",
+        &(&source).into(),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    let release = |id: &str, name: &str, published: i64| ReleaseData {
+        forge_release_id: id.into(),
+        tag: format!("v{id}"),
+        name: None,
+        prerelease: false,
+        published_at: Utc::now() - chrono::Duration::days(published),
+        assets: vec![AssetData {
+            forge_asset_id: format!("asset-{id}"),
+            name: name.into(),
+            size: package().len() as u64,
+            sha256: digest.clone(),
+            sha256_claimed: false,
+            download_url: URL.into(),
+            content_type: None,
+            format: PackageFormat::Deb,
+        }],
+    };
+    let live = release("1", "tool_1_amd64.deb", 2);
+    repo.sync_releases(
+        source.id,
+        vec![release("2", "tool_2_amd64.deb", 1), live.clone()],
+    )
+    .await
+    .unwrap();
+    repo.sync_releases(source.id, vec![live]).await.unwrap();
+    let app = common::app(repo.clone()).await;
+    let stats: serde_json::Value = test::read_body_json(
+        test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/v1/cache")
+                .insert_header(("Authorization", format!("Bearer {admin}")))
+                .to_request(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(stats["packages"][0]["name"], "tool_1_amd64.deb", "{stats}");
 }
 
 /// The source that verified the cached file has no asset with that digest

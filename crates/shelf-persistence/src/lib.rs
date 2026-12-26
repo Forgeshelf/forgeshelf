@@ -22,3 +22,4 @@ pub use db::{connect, run_migrations};
 pub use migration::Migrator;
 pub use repository::{PrivacySwitch, RepublishMark, SeaOrmRepository};
 pub use sea_orm::DatabaseConnection;
+pub use snapshots::BLOB_LOCK;

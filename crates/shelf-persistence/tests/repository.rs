@@ -569,6 +569,109 @@ mod releases {
     }
 
     #[tokio::test]
+    async fn assets_of_a_release_gone_from_the_forge_stay_while_listed() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let v1 = release("1", 2, vec![asset("a1", 'a'), asset("a2", 'b')]);
+        let v2 = release("2", 1, vec![asset("a3", 'c')]);
+        repo.sync_releases(src, vec![v2.clone(), v1.clone()])
+            .await
+            .unwrap();
+
+        // v1 leaves the forge: hidden, its files still served.
+        let report = repo.sync_releases(src, vec![v2.clone()]).await.unwrap();
+        assert_eq!(report.removed, 1);
+        let tags: Vec<String> = repo
+            .list_releases(src)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.tag)
+            .collect();
+        assert_eq!(tags, ["v2"]);
+        let find = |sha: char| {
+            let repo = repo.clone();
+            async move {
+                repo.find_asset_by_sha256(PackageFormat::Deb, &sha.to_string().repeat(64), &[src])
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(find('a').await.is_some());
+
+        // Within the grace period, nothing goes.
+        let listed = std::collections::HashSet::from(["a".repeat(64), "c".repeat(64)]);
+        let before = Utc::now() - Duration::hours(1);
+        assert_eq!(repo.prune_removed_assets(&listed, before).await.unwrap(), 0);
+        // A kept snapshot lists only one of them: the other goes.
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(repo.prune_removed_assets(&listed, later).await.unwrap(), 1);
+        assert!(find('a').await.is_some());
+        assert!(find('b').await.is_none());
+        // Releases still on the forge are never pruned.
+        assert_eq!(
+            repo.prune_removed_assets(&std::collections::HashSet::new(), later)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(find('a').await.is_none());
+        assert!(find('c').await.is_some());
+
+        // The release went with its last asset: back on the forge, it is new.
+        let report = repo.sync_releases(src, vec![v2, v1]).await.unwrap();
+        assert_eq!(report.added, ["v1"]);
+    }
+
+    #[tokio::test]
+    async fn a_release_back_on_the_forge_keeps_its_assets() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let v1 = release("1", 2, vec![asset("a1", 'a')]);
+        repo.sync_releases(src, vec![v1.clone()]).await.unwrap();
+        repo.sync_releases(src, vec![]).await.unwrap();
+        repo.sync_releases(src, vec![v1]).await.unwrap();
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(
+            repo.prune_removed_assets(&std::collections::HashSet::new(), later)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(repo.list_releases(src).await.unwrap()[0].assets.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_release_recreated_with_the_same_files_serves_them() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.sync_releases(src, vec![release("1", 2, vec![asset("a1", 'a')])])
+            .await
+            .unwrap();
+        // Deleted upstream and published again: a new release, the same file.
+        repo.sync_releases(src, vec![release("1b", 1, vec![asset("b1", 'a')])])
+            .await
+            .unwrap();
+        let (found, _) = repo
+            .find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[src])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.download_url, "https://example.test/b1.deb");
+        let origins = repo.asset_origins(&["a".repeat(64)]).await.unwrap();
+        assert_eq!(origins.last().unwrap().name, "tool-b1_amd64.deb");
+
+        // Listed or not, the removed copy goes: the live one serves it.
+        let listed = std::collections::HashSet::from(["a".repeat(64)]);
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(repo.prune_removed_assets(&listed, later).await.unwrap(), 1);
+        assert_eq!(
+            repo.asset_origins(&["a".repeat(64)]).await.unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn releases_belong_to_their_source() {
         let repo = repo().await;
         let src = source(&repo).await;
@@ -858,6 +961,66 @@ mod package_index {
         );
     }
 
+    /// A digest the forge computed comes first, even from a release gone
+    /// from the forge list (its address may still work), before a live
+    /// release that only claims it.
+    #[tokio::test]
+    async fn a_computed_digest_beats_a_live_claim() {
+        let repo = repo().await;
+        let verified = source_with(
+            &repo,
+            "verified",
+            true,
+            vec![asset("verified-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        repo.sync_releases(verified, Vec::new()).await.unwrap();
+        let mut claimed = asset("claimer-deb", 'a', PackageFormat::Deb);
+        claimed.sha256_claimed = true;
+        let claimer = source_with(&repo, "claimer", true, vec![claimed]).await;
+        let (picked, source) = repo
+            .find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[claimer, verified])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((source, picked.sha256_claimed), (verified, false));
+        // Its copy stays: the live one only claims the digest.
+        let later = Utc::now() + chrono::Duration::seconds(1);
+        let listed = std::collections::HashSet::from(["a".repeat(64)]);
+        assert_eq!(repo.prune_removed_assets(&listed, later).await.unwrap(), 0);
+
+        // Within one source: a live copy only claiming the digest leaves the
+        // removed computed copy; a live computed copy replaces a removed
+        // claimed one.
+        for (removed_claimed, live_claimed, deleted) in [(false, true, 0), (true, false, 1)] {
+            let mut first = asset("first", 'b', PackageFormat::Deb);
+            first.sha256_claimed = removed_claimed;
+            let src = source_with(&repo, &format!("one-{deleted}"), true, vec![first]).await;
+            let mut second = asset("second", 'b', PackageFormat::Deb);
+            second.sha256_claimed = live_claimed;
+            repo.sync_releases(
+                src,
+                vec![ReleaseData {
+                    forge_release_id: format!("one-{deleted}-2"),
+                    tag: "v2".into(),
+                    name: None,
+                    prerelease: false,
+                    published_at: Utc::now(),
+                    assets: vec![second],
+                }],
+            )
+            .await
+            .unwrap();
+            let later = Utc::now() + chrono::Duration::seconds(1);
+            let listed = std::collections::HashSet::from(["a".repeat(64), "b".repeat(64)]);
+            assert_eq!(
+                repo.prune_removed_assets(&listed, later).await.unwrap(),
+                deleted,
+                "removed claimed {removed_claimed}, live claimed {live_claimed}"
+            );
+        }
+    }
+
     /// The recipe warning names the sources whose own files carry the
     /// name, not those merely claiming the same digest.
     #[tokio::test]
@@ -903,6 +1066,14 @@ mod package_index {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+        repo.sync_releases(victim, Vec::new()).await.unwrap();
+        assert!(
+            repo.sources_publishing("tool", mine)
+                .await
+                .unwrap()
+                .is_empty(),
+            "its release left the forge"
         );
     }
 
@@ -1420,6 +1591,75 @@ mod snapshots {
         );
         // Nothing more to do.
         assert_eq!(repo.prune_snapshots(2).await.unwrap(), Default::default());
+    }
+
+    /// On PostgreSQL, the pruning waits for publications in flight and they
+    /// wait for it: a reused blob is never deleted under a new manifest.
+    #[tokio::test]
+    async fn pruning_and_publishing_exclude_each_other_on_postgres() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        use std::time::Duration;
+        let repo = repo().await;
+        if repo.connection().get_database_backend() != sea_orm::DbBackend::Postgres {
+            return;
+        }
+        let apt = repo
+            .find_shelf(ShelfFormat::Apt, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        let hold = |function: &'static str| {
+            let conn = repo.connection().clone();
+            async move {
+                let txn = conn.begin().await.unwrap();
+                txn.execute_unprepared(&format!(
+                    "SELECT {function}({})",
+                    shelf_persistence::BLOB_LOCK
+                ))
+                .await
+                .unwrap();
+                txn
+            }
+        };
+        let blocked = |task: &tokio::task::JoinHandle<()>| !task.is_finished();
+
+        let publication = hold("pg_advisory_xact_lock_shared").await;
+        let pruning = {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                repo.prune_snapshots(1).await.unwrap();
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(blocked(&pruning), "the pruning waits for the publication");
+        publication.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), pruning)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let pruning = hold("pg_advisory_xact_lock").await;
+        let publish = {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                repo.publish_snapshot(NewSnapshot {
+                    shelf_id: apt.id,
+                    channel: Channel::Stable,
+                    fingerprint: "f".into(),
+                    packages: 0,
+                    files: vec![("Release".into(), b"r".to_vec())],
+                })
+                .await
+                .unwrap();
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(blocked(&publish), "the publication waits for the pruning");
+        pruning.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), publish)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -2576,6 +2816,8 @@ mod api_tokens {
 }
 
 mod recipes {
+    use std::collections::HashSet;
+
     use chrono::{Duration, Utc};
     use shelf_core::model::{ForgeKind, PackageFormat};
     use shelf_core::recipe::{BUILT_PREFIX, Recipe, RecipeAsset, built_asset_id};
@@ -2985,7 +3227,16 @@ mod recipes {
         let report = repo.sync_releases(src, vec![v2.clone()]).await.unwrap();
         assert_eq!(report.removed, 0);
 
-        // Deleting its last package deletes the release.
+        // Its forge assets go once no snapshot lists them, the release with
+        // its last package.
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(
+            repo.prune_removed_assets(&HashSet::new(), later)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(repo.list_built_assets().await.unwrap().len(), 1);
         repo.delete_built_asset(pkg.id).await.unwrap();
         assert!(repo.list_built_assets().await.unwrap().is_empty());
         let report = repo
@@ -3046,7 +3297,7 @@ mod recipes {
     }
 
     #[tokio::test]
-    async fn one_version_is_published_by_the_newest_release_building_it() {
+    async fn one_version_is_published_by_the_release_that_built_it_first() {
         let repo = repo().await;
         let src = source(&repo).await;
         repo.set_recipe(src, recipe("tool")).await.unwrap();
@@ -3069,11 +3320,392 @@ mod recipes {
         };
         let releases = repo.list_releases(src).await.unwrap();
         assert_eq!((count(&releases, 0), count(&releases, 1)), (0, 1));
-        // Once it has, it alone publishes the version.
+        // Built later, its package never replaces the published one, even
+        // once the older release left the forge.
         repo.record_built_asset(new, built(1, "new", 'n'))
             .await
             .unwrap();
         let releases = repo.list_releases(src).await.unwrap();
-        assert_eq!((count(&releases, 0), count(&releases, 1)), (1, 0));
+        assert_eq!((count(&releases, 0), count(&releases, 1)), (0, 1));
+        repo.sync_releases(src, vec![tagged("new", "v1.0", 1)])
+            .await
+            .unwrap();
+        // Its package then moves to the release left with that version.
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(count(&releases, 0), 1);
+        assert!(
+            releases[0]
+                .assets
+                .iter()
+                .any(|a| a.is_built() && a.sha256 == "o".repeat(64))
+        );
+        let claims = repo.version_claims(src).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!((claims[0].release_id, claims[0].tag.as_str()), (old, "1.0"));
+        assert_eq!((claims[0].version.as_str(), claims[0].revision), ("1.0", 1));
+    }
+
+    /// The package of a release gone from the forge moves to the release
+    /// giving its version, within the revisions the recipe publishes.
+    #[tokio::test]
+    async fn a_removed_release_s_version_moves_within_the_published_revisions() {
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        use shelf_persistence::entity::recipe as row;
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let tagged = |id: &str, tag: &str, age: i64| {
+            let mut r = release(id, age, vec![raw(id)]);
+            r.tag = tag.into();
+            r
+        };
+        repo.sync_releases(src, vec![tagged("old", "v1.0", 9)])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        let pkg = repo
+            .record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        repo.sync_releases(src, vec![tagged("new", "1.0", 1)])
+            .await
+            .unwrap();
+        let built_ids = |releases: Vec<shelf_core::release::Release>| -> Vec<Uuid> {
+            releases
+                .iter()
+                .flat_map(|r| &r.assets)
+                .filter(|a| a.is_built())
+                .map(|a| a.id)
+                .collect()
+        };
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(releases[0].tag, "1.0");
+        assert_eq!(built_ids(releases), [pkg.id]);
+
+        // A floor above its revision: published no more.
+        let conn = repo.connection();
+        let mut active: row::ActiveModel = row::Entity::find_by_id(src)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        active.revision = Set(2);
+        active.published_from = Set(2);
+        active.update(conn).await.unwrap();
+        assert!(built_ids(repo.list_releases(src).await.unwrap()).is_empty());
+    }
+
+    /// The package moved is the one the release published: its newest
+    /// build of the version, after its input was uploaded again.
+    #[tokio::test]
+    async fn a_version_past_the_kept_releases_moves_with_its_newest_build() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let s = repo.find_source(src).await.unwrap().unwrap();
+        repo.update_source(
+            src,
+            SourceInput {
+                owner: s.owner,
+                repo: s.repo,
+                enabled: true,
+                private: s.private,
+                rules: SelectionRules {
+                    keep_releases: Some(1),
+                    ..s.rules
+                },
+                poll_interval_secs: s.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let owner_release = |sha_of: &str| {
+            let mut input = raw("r1");
+            input.sha256 = raw_sha(sha_of);
+            let mut r = release("old", 9, vec![input]);
+            r.tag = "v1.0".into();
+            r
+        };
+        repo.sync_releases(src, vec![owner_release("r1")])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "r1", 'x'))
+            .await
+            .unwrap();
+        // The input uploaded again, and built again.
+        repo.sync_releases(src, vec![owner_release("r1b")])
+            .await
+            .unwrap();
+        repo.record_built_asset(old, built(1, "r1b", 'y'))
+            .await
+            .unwrap();
+        let built_shas = |r: &shelf_core::release::Release| -> Vec<String> {
+            r.assets
+                .iter()
+                .filter(|a| a.is_built())
+                .map(|a| a.sha256.clone())
+                .collect()
+        };
+        assert_eq!(
+            built_shas(&repo.list_releases(src).await.unwrap()[0]),
+            ["y".repeat(64)]
+        );
+
+        // A newer tag of the version pushes it out of the kept release.
+        let mut newer = release("new", 1, vec![raw("r2")]);
+        newer.tag = "1.0".into();
+        repo.sync_releases(src, vec![newer, owner_release("r1b")])
+            .await
+            .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(releases[0].tag, "1.0");
+        assert_eq!(built_shas(&releases[0]), ["y".repeat(64)]);
+        assert!(built_shas(&releases[1]).is_empty());
+    }
+
+    async fn set_revisions(
+        repo: &shelf_persistence::SeaOrmRepository,
+        src: Uuid,
+        revision: i32,
+        floor: i32,
+    ) {
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        use shelf_persistence::entity::recipe as row;
+        let conn = repo.connection();
+        let mut active: row::ActiveModel = row::Entity::find_by_id(src)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        active.revision = Set(revision);
+        active.published_from = Set(floor);
+        active.update(conn).await.unwrap();
+    }
+
+    fn tagged(id: &str, tag: &str, age: i64, prerelease: bool) -> ReleaseData {
+        let mut r = release(id, age, vec![raw(id)]);
+        r.tag = tag.into();
+        r.prerelease = prerelease;
+        r
+    }
+
+    fn all_built(releases: &[shelf_core::release::Release]) -> Vec<(String, String)> {
+        releases
+            .iter()
+            .flat_map(|r| {
+                r.assets
+                    .iter()
+                    .filter(|a| a.is_built())
+                    .map(|a| (r.tag.clone(), a.sha256.clone()))
+            })
+            .collect()
+    }
+
+    /// An input uploaded again then back, without a rebuild: the package
+    /// moved is the build of the input the release holds.
+    #[tokio::test]
+    async fn the_build_of_the_current_input_moves() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let owner = |sha_of: &str| {
+            let mut r = tagged("old", "v1.0", 9, false);
+            r.assets[0].sha256 = raw_sha(sha_of);
+            r
+        };
+        repo.sync_releases(src, vec![owner("old")]).await.unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "old", 'a'))
+            .await
+            .unwrap();
+        repo.sync_releases(src, vec![owner("other")]).await.unwrap();
+        repo.record_built_asset(old, built(1, "other", 'b'))
+            .await
+            .unwrap();
+        repo.sync_releases(src, vec![owner("old")]).await.unwrap();
+        repo.sync_releases(src, vec![tagged("new", "1.0", 1, false)])
+            .await
+            .unwrap();
+        assert_eq!(
+            all_built(&repo.list_releases(src).await.unwrap()),
+            [("1.0".to_owned(), "a".repeat(64))]
+        );
+    }
+
+    /// A gone release holding two revisions of a version, two kept releases
+    /// giving it: only the newest revision is published, once.
+    #[tokio::test]
+    async fn one_package_of_a_version_moves_whatever_its_revisions() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![tagged("old", "V1.0", 9, false)])
+            .await
+            .unwrap();
+        set_revisions(&repo, src, 3, 2).await;
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(2, "old", 'b'))
+            .await
+            .unwrap();
+        repo.record_built_asset(old, built(3, "old", 'c'))
+            .await
+            .unwrap();
+        repo.sync_releases(
+            src,
+            vec![
+                tagged("t1", "1.0", 1, false),
+                tagged("t2", "v1.0", 2, false),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            all_built(&repo.list_releases(src).await.unwrap()),
+            [("1.0".to_owned(), "c".repeat(64))]
+        );
+    }
+
+    /// A stable release's package goes to a stable release, even when a
+    /// newer prerelease gives the version too.
+    #[tokio::test]
+    async fn a_stable_version_moves_to_a_stable_release() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let s = repo.find_source(src).await.unwrap().unwrap();
+        repo.update_source(
+            src,
+            SourceInput {
+                owner: s.owner,
+                repo: s.repo,
+                enabled: true,
+                private: s.private,
+                rules: SelectionRules {
+                    include_prereleases: true,
+                    ..s.rules
+                },
+                poll_interval_secs: s.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![tagged("old", "V1.0", 9, false)])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        repo.sync_releases(
+            src,
+            vec![tagged("p", "1.0", 1, true), tagged("t", "v1.0", 5, false)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            all_built(&repo.list_releases(src).await.unwrap()),
+            [("v1.0".to_owned(), "o".repeat(64))]
+        );
+    }
+
+    /// A newer revision held by a prerelease does not keep a stable
+    /// version out of the stable channel.
+    #[tokio::test]
+    async fn a_prerelease_s_newer_revision_keeps_no_stable_version_out() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let s = repo.find_source(src).await.unwrap().unwrap();
+        repo.update_source(
+            src,
+            SourceInput {
+                owner: s.owner,
+                repo: s.repo,
+                enabled: true,
+                private: s.private,
+                rules: SelectionRules {
+                    include_prereleases: true,
+                    ..s.rules
+                },
+                poll_interval_secs: s.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![tagged("old", "V1.0", 9, false)])
+            .await
+            .unwrap();
+        let old = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(old, built(1, "old", 'o'))
+            .await
+            .unwrap();
+        repo.sync_releases(
+            src,
+            vec![tagged("p", "1.0", 1, true), tagged("t", "v1.0", 5, false)],
+        )
+        .await
+        .unwrap();
+        set_revisions(&repo, src, 2, 0).await;
+        let p = repo.list_releases(src).await.unwrap()[0].id;
+        repo.record_built_asset(p, built(2, "p", 'p'))
+            .await
+            .unwrap();
+        let mut built = all_built(&repo.list_releases(src).await.unwrap());
+        built.sort();
+        assert_eq!(
+            built,
+            [
+                ("1.0".to_owned(), "p".repeat(64)),
+                ("v1.0".to_owned(), "o".repeat(64))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn versions_collide_per_format() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        let tagged = |id: &str, tag: &str, age: i64| {
+            let mut r = release(id, age, vec![raw(id)]);
+            r.tag = tag.into();
+            r
+        };
+        // One version for Alpine, two for Debian.
+        repo.sync_releases(
+            src,
+            vec![tagged("new", "1.0-RC1", 1), tagged("old", "1.0-rc1", 9)],
+        )
+        .await
+        .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        for (release, input, sha) in [(releases[0].id, "new", 'n'), (releases[1].id, "old", 'o')] {
+            repo.record_built_asset(release, built(1, input, sha))
+                .await
+                .unwrap();
+            let mut apk = built(1, input, sha.to_ascii_uppercase());
+            apk.forge_asset_id = built_asset_id(1, PackageFormat::Alpine, "amd64", &raw_sha(input));
+            apk.format = PackageFormat::Alpine;
+            repo.record_built_asset(release, apk).await.unwrap();
+        }
+        let formats = |r: &shelf_core::release::Release| {
+            let mut f: Vec<PackageFormat> = r
+                .assets
+                .iter()
+                .filter(|a| a.is_built())
+                .map(|a| a.format)
+                .collect();
+            f.sort_by_key(|f| f.as_str());
+            f
+        };
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(
+            formats(&releases[0]),
+            [PackageFormat::Alpine, PackageFormat::Deb]
+        );
+        assert_eq!(formats(&releases[1]), [PackageFormat::Deb]);
     }
 }

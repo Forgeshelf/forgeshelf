@@ -136,6 +136,17 @@ pub fn build_index(entries: &[Entry]) -> Vec<File> {
     ]
 }
 
+/// The SHA-256 of every AppImage an `index.json` lists; None if it cannot
+/// be read.
+pub fn listed_hashes(index_json: &[u8]) -> Option<Vec<String>> {
+    let index: serde_json::Value = serde_json::from_slice(index_json).ok()?;
+    index["appImages"]
+        .as_array()?
+        .iter()
+        .map(|e| e["sha256"].as_str().map(str::to_owned))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +229,17 @@ mod tests {
         assert!(latest.contains_key("latest/Tool-aarch64.AppImage"));
         let index: serde_json::Value = serde_json::from_slice(&files[0].bytes).unwrap();
         assert_eq!(index["appImages"][0]["version"], "2.0");
+        let mut listed = listed_hashes(&files[0].bytes).unwrap();
+        listed.sort();
+        assert_eq!(
+            listed,
+            [
+                format!("{:064}", 1),
+                format!("{:064}", 1),
+                format!("{:064}", 2)
+            ]
+        );
+        assert_eq!(listed_hashes(b"not json"), None);
+        assert_eq!(listed_hashes(br#"{"appImages": [{"sha256": 1}]}"#), None);
     }
 }
