@@ -1443,6 +1443,32 @@ impl Builder {
         recorded.map_err(|e| e.to_string())
     }
 
+    /// Delete the files of `keys` no built asset refers to any more (those
+    /// of a deleted source), read under the lock builds store files with:
+    /// another source storing the same bytes keeps its file. Returns the
+    /// keys whose deletion failed, with why.
+    pub async fn delete_built_files(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<(String, String)>, String> {
+        let _blobs = self.blobs.lock().await;
+        let used: HashSet<String> = self
+            .repo
+            .list_built_assets()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
+            .collect();
+        let mut failed = Vec::new();
+        for key in keys.iter().filter(|k| !used.contains(*k)) {
+            if let Err(e) = self.store.delete(key).await {
+                failed.push((key.clone(), e));
+            }
+        }
+        Ok(failed)
+    }
+
     /// Delete the built packages no source publishes any more and no kept
     /// snapshot lists (`listed`: the SHA-256 of every package they list).
     pub async fn prune(&self, listed: &HashSet<String>) -> Result<PruneBuilt, String> {

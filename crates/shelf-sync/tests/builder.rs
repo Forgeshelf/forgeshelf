@@ -1095,6 +1095,41 @@ async fn a_format_the_source_drops_is_pruned() {
 }
 
 #[tokio::test]
+async fn deleting_built_files_keeps_those_an_asset_still_refers_to() {
+    let f = fixture(1, |forge| {
+        vec![release(
+            "v1.0",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    f.builder.build_pending(Utc::now()).await.unwrap();
+    let used = f.repo.list_built_assets().await.unwrap()[0]
+        .asset
+        .built_storage_key()
+        .unwrap()
+        .to_owned();
+    let orphan = "built/00/orphan".to_owned();
+    f.store.put(&orphan, b"gone".to_vec()).await.unwrap();
+
+    let failed = f
+        .builder
+        .delete_built_files(&[used.clone(), orphan.clone()])
+        .await
+        .unwrap();
+    assert!(failed.is_empty());
+    let stored = f.store.0.lock().unwrap();
+    assert!(stored.contains_key(&used), "still referred to");
+    assert!(!stored.contains_key(&orphan));
+}
+
+#[tokio::test]
 async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
     let f = fixture(5, |forge| {
         vec![release(
