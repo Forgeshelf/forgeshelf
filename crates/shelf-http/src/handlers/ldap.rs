@@ -162,9 +162,6 @@ pub async fn check_accounts(
             report.checked
         )));
     }
-    for (user, identity) in found {
-        apply_rules(repo, rbac, &user, &identity.groups).await?;
-    }
     for user in gone {
         let disabled = repo
             .update_user(
@@ -196,6 +193,11 @@ pub async fn check_accounts(
             }
             Err(e) => return Err(e.into()),
         }
+    }
+    // After the disablements: an administrator gone from the directory
+    // is not kept as the last one at the expense of one still there.
+    for (user, identity) in found {
+        apply_rules(repo, rbac, &user, &identity.groups).await?;
     }
     if !report.disabled.is_empty() {
         reload(rbac, repo).await?;
