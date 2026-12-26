@@ -279,15 +279,23 @@ async fn authenticate(
     }))
 }
 
-/// `POST /api/v1/auth/logout`: 204, the session cookie is cleared.
-pub async fn logout(req: HttpRequest) -> HttpResponse {
-    HttpResponse::NoContent()
+/// `POST /api/v1/auth/logout`: 204, the session cookie is cleared, and
+/// every session of the account ends.
+pub async fn logout(
+    req: HttpRequest,
+    auth: Option<AuthUser>,
+    repo: web::Data<SeaOrmRepository>,
+) -> Result<HttpResponse, ApiError> {
+    if let Some(auth) = auth.filter(|a| a.token().is_none()) {
+        repo.end_sessions(auth.0.id).await?;
+    }
+    Ok(HttpResponse::NoContent()
         .cookie(session_cookie(
             &req,
             String::new(),
             chrono::Duration::zero(),
         ))
-        .finish()
+        .finish())
 }
 
 /// `GET /api/v1/auth/session`: the current session, as `login` answers;

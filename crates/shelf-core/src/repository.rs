@@ -50,7 +50,11 @@ pub trait UserRepository: Send + Sync {
     /// Every account, by user name.
     async fn list_users(&self) -> Result<Vec<User>>;
     /// `NotFound` if the user is gone. Disabling keeps the first date.
+    /// A new password, disabling or enabling ends the account's sessions.
     async fn update_user(&self, id: Uuid, update: UserUpdate, at: DateTime<Utc>) -> Result<User>;
+    /// Bumps the session epoch: every session issued so far is void.
+    /// `NotFound` if the user is gone.
+    async fn end_sessions(&self, id: Uuid) -> Result<()>;
     /// The account linked to this external identity.
     async fn find_user_by_external(&self, identity: &ExternalIdentity) -> Result<Option<User>>;
     /// An account without password, linked to `identity`; `UniqueViolation`

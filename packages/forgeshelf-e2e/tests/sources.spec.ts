@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { logIn, signIn } from '../fixtures/ui';
+import { signIn, switchTo } from '../fixtures/ui';
 
 test('a source is added, edited, checked and deleted', async ({ page }) => {
   const repo = `e2e-${Date.now()}`;
@@ -157,9 +157,7 @@ test('a maintainer of one source edits it but keeps its repository', async ({ pa
   });
   expect(grants.ok()).toBe(true);
 
-  await page.getByTestId('user-menu').click();
-  await page.getByText('Sign out').click();
-  await logIn(page, username, password);
+  await switchTo(page, username, password);
   await page.goto(`/sources/${id}`);
   await page.getByTestId('edit-source').click();
   await expect(page.getByTestId('repository').locator('input')).toBeDisabled();
@@ -276,9 +274,7 @@ test('a maintainer of one source sees it without reading the instance', async ({
   await page.getByTestId('save-grants').click();
   await expect(row.getByTestId('grants-summary')).toContainText(`example/${repo}`);
 
-  await page.getByTestId('user-menu').click();
-  await page.getByText('Sign out').click();
-  await logIn(page, username, password);
+  await switchTo(page, username, password);
   // Read on the instance used to be needed for the forges: the link below
   // would then fall back to github.com whatever the forge.
   const forges = await page.request.get('/api/v1/forges');

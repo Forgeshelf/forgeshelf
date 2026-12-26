@@ -7,7 +7,7 @@ Exploration for phase 8b: can Forgeshelf accounts come from an identity provider
 ## Today
 
 - **Local accounts** (`users`): user name, display name, Argon2id password hash, role `admin` or `user`, disabled date.
-- **Sessions**: after `POST /api/v1/auth/login`, a JWT in the httpOnly `forgeshelf_session` cookie, valid `JWT_TTL_HOURS`, carrying only the user id. Every request reloads the user, so a disabled account loses access at once.
+- **Sessions**: after `POST /api/v1/auth/login`, a JWT in the httpOnly `forgeshelf_session` cookie, valid `JWT_TTL_HOURS`, carrying the user id and the account's session epoch. Every request reloads the user, so a disabled account loses access at once. Signing out, a new password, and disabling or enabling the account bump the epoch, which ends every session issued before: a stolen session does not come back when the account is enabled again.
 - **Permissions**: instance administrators pass every check; other users get `grants` (`read`, `maintain`, `admin` on the instance, a shelf or a source), loaded into casbin.
 - **Read tokens** for package clients: HTTP Basic, created by a user (`created_by`), invalid once that user is disabled.
 - **API tokens** for automation: `Authorization: Bearer fsa_…`, limited to their scope and to their creator's current grants, invalid once that user is disabled.
@@ -89,7 +89,7 @@ The provider stays the authority for group-based access; local grants add to it.
 
 Removing someone at the provider does not reach Forgeshelf by itself:
 
-- **Sessions** last until they expire. External accounts get a shorter lifetime (a setting, 8 hours by default), and a new sign-in is required after it.
+- **Sessions** last until they expire, the user signs out, or an administrator disables the account. External accounts get a shorter lifetime (a setting, 8 hours by default), and a new sign-in is required after it.
 - **Read and API tokens** outlive the session, since package clients and automation cannot sign in. Tokens created by external accounts must have an expiry date, at most a configurable number of days.
 - **Directories (LDAP)**: a daily check looks up each LDAP account, and disables those that are gone or no longer in the required group. That also invalidates their tokens.
 - **OIDC**: no standard push of removals. Administrators disable accounts on the Users page, and tokens expire on their own. Back-channel logout and SCIM exist, but few providers implement them consistently; leave them for later.

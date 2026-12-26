@@ -116,6 +116,175 @@ async fn logout_clears_the_cookie() {
     );
 }
 
+fn update_user(token: &str, id: uuid::Uuid, body: Value) -> actix_http::Request {
+    test::TestRequest::put()
+        .uri(&format!("/api/v1/users/{id}"))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .set_json(body)
+        .to_request()
+}
+
+#[actix_web::test]
+async fn logout_ends_every_session_of_the_account() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+
+    let first = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    let second = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/logout")
+            .cookie(first.clone())
+            .insert_header(("X-Forgeshelf-Csrf", "1"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    for cookie in [first, second] {
+        assert_eq!(
+            test::call_service(&app, me(Some(cookie.value())))
+                .await
+                .status(),
+            401
+        );
+    }
+    let again = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    assert_eq!(
+        test::call_service(&app, me(Some(again.value())))
+            .await
+            .status(),
+        200
+    );
+}
+
+#[actix_web::test]
+async fn a_logout_without_the_csrf_header_ends_no_session() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "alice", Role::User).await;
+    let app = common::app(repo).await;
+
+    let cookie = session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/logout")
+            .cookie(cookie.clone())
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(
+        test::call_service(&app, me(Some(cookie.value())))
+            .await
+            .status(),
+        200
+    );
+}
+
+#[actix_web::test]
+async fn a_password_reset_or_a_disable_ends_the_sessions_for_good() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let alice = common::create_user(&repo, "alice", Role::User).await;
+    let admin_token = common::token(&admin);
+    let app = common::app(repo).await;
+    let alice_session = || async {
+        session_cookie(&test::call_service(&app, login("alice", common::PASSWORD)).await)
+            .value()
+            .to_owned()
+    };
+    let edit = |disabled: bool, password: Option<&str>| {
+        let mut body = json!({ "displayName": "Alice", "role": "user", "disabled": disabled });
+        if let Some(p) = password {
+            body["password"] = json!(p);
+        }
+        update_user(&admin_token, alice.id, body)
+    };
+
+    let stolen = alice_session().await;
+    assert_eq!(
+        test::call_service(&app, edit(true, None)).await.status(),
+        200
+    );
+    assert_eq!(
+        test::call_service(&app, edit(false, None)).await.status(),
+        200
+    );
+    assert_eq!(
+        test::call_service(&app, me(Some(&stolen))).await.status(),
+        401,
+        "re-enabling the account brings back no session"
+    );
+
+    let stolen = alice_session().await;
+    let resp = test::call_service(&app, edit(false, Some(common::PASSWORD))).await;
+    assert_eq!(resp.status(), 200);
+    assert!(
+        resp.response().cookies().next().is_none(),
+        "the administrator keeps their own session"
+    );
+    assert_eq!(
+        test::call_service(&app, me(Some(&stolen))).await.status(),
+        401
+    );
+    assert_eq!(
+        test::call_service(&app, me(Some(&admin_token)))
+            .await
+            .status(),
+        200
+    );
+
+    let kept = alice_session().await;
+    let rename = update_user(
+        &admin_token,
+        alice.id,
+        json!({ "displayName": "Alice L.", "role": "user", "disabled": false }),
+    );
+    assert_eq!(test::call_service(&app, rename).await.status(), 200);
+    assert_eq!(
+        test::call_service(&app, me(Some(&kept))).await.status(),
+        200,
+        "other changes keep the sessions"
+    );
+}
+
+#[actix_web::test]
+async fn changing_one_s_own_password_opens_a_new_session() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let app = common::app(repo).await;
+
+    let old = session_cookie(&test::call_service(&app, login("admin", common::PASSWORD)).await);
+    let resp = test::call_service(
+        &app,
+        update_user(
+            old.value(),
+            admin.id,
+            json!({
+                "displayName": "Admin", "role": "admin", "disabled": false,
+                "password": "another password",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let new = session_cookie(&resp);
+    assert_eq!(
+        test::call_service(&app, me(Some(old.value())))
+            .await
+            .status(),
+        401
+    );
+    assert_eq!(
+        test::call_service(&app, me(Some(new.value())))
+            .await
+            .status(),
+        200
+    );
+}
+
 #[actix_web::test]
 async fn wrong_password_and_unknown_user_get_the_same_answer() {
     let repo = common::repo().await;

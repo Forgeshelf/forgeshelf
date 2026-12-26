@@ -20,6 +20,8 @@ pub struct Model {
     pub external_id: Option<String>,
     /// A role set by hand, which sign-ins through a provider leave alone.
     pub role_pinned: bool,
+    /// Sessions issued under another epoch are void.
+    pub session_epoch: i64,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -95,6 +95,8 @@ async function saveAccount() {
         ...(f.password ? { password: f.password } : {}),
         ...(editing.value.provider ? { rolePinned: f.rolePinned } : {}),
       });
+      // A new password ends the sessions: the server sent a new one.
+      if (f.password && editing.value.id === auth.user?.id) await auth.resume();
       notify(t('users.saved', { name: editing.value.username }));
     } else {
       await client.createUser({

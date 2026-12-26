@@ -89,6 +89,7 @@ pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
             _ => None,
         },
         role_pinned: row.role_pinned,
+        session_epoch: row.session_epoch,
     })
 }
 
@@ -134,6 +135,7 @@ impl UserRepository for SeaOrmRepository {
             provider: sea_orm::ActiveValue::Set(None),
             external_id: sea_orm::ActiveValue::Set(None),
             role_pinned: sea_orm::ActiveValue::Set(false),
+            session_epoch: Set(0),
         }
         .insert(&self.conn)
         .await
@@ -178,6 +180,7 @@ impl UserRepository for SeaOrmRepository {
             provider: Set(Some(new.identity.provider)),
             external_id: Set(Some(new.identity.subject)),
             role_pinned: Set(false),
+            session_epoch: Set(0),
         }
         .insert(&self.conn)
         .await
@@ -233,7 +236,12 @@ impl UserRepository for SeaOrmRepository {
             (true, None) => Some(at),
             (false, _) => None,
         };
+        let ends_sessions = update.password_hash.is_some() || disabled_at != row.disabled_at;
+        let epoch = row.session_epoch;
         let mut active: user::ActiveModel = row.into();
+        if ends_sessions {
+            active.session_epoch = Set(epoch + 1);
+        }
         active.display_name = Set(update.display_name);
         active.role = Set(update.role.as_str().to_owned());
         active.disabled_at = Set(disabled_at);
@@ -245,6 +253,22 @@ impl UserRepository for SeaOrmRepository {
             active.role_pinned = Set(pinned);
         }
         user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
+    }
+
+    async fn end_sessions(&self, id: Uuid) -> Result<()> {
+        let done = user::Entity::update_many()
+            .col_expr(
+                user::Column::SessionEpoch,
+                sea_orm::ExprTrait::add(Expr::col(user::Column::SessionEpoch), 1),
+            )
+            .filter(user::Column::Id.eq(id))
+            .exec(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        if done.rows_affected == 0 {
+            return Err(PersistenceError::NotFound);
+        }
+        Ok(())
     }
 }
 

@@ -100,6 +100,26 @@ describe('UsersView', () => {
     expect(update).toHaveBeenCalledWith('bob', { displayName: 'Bobby', role: 'user', disabled: false });
   });
 
+  it('takes up the new session after changing one s own password', async () => {
+    vi.spyOn(client, 'updateUser').mockResolvedValue(user('alice', { id: 'u1', role: 'admin' }));
+    const expiresAt = new Date(Date.now() + 7_200_000).toISOString();
+    const session = vi.spyOn(client, 'session').mockResolvedValue({
+      expiresAt,
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin', permissions: { instance: 'admin', shelves: {}, sources: {} }, provider: null, tokenMaxDays: null },
+    });
+    const wrapper = await mountView([user('alice', { id: 'u1', role: 'admin' }), user('bob')]);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="user-password"] input').setValue('a new password');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(session).not.toHaveBeenCalled();
+    await wrapper.get('[data-test="user-alice"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="user-password"] input').setValue('a new password');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(session).toHaveBeenCalledOnce();
+  });
+
   it('replaces the grants of a user', async () => {
     const set = vi.spyOn(client, 'setUserGrants').mockResolvedValue(user('bob'));
     const wrapper = await mountView([user('bob', { grants: [{ object: 'shelf', id: 'sh1', level: 'read' }] })]);

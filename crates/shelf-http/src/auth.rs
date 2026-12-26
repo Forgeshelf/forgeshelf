@@ -73,43 +73,44 @@ impl AuthSettings {
 
     /// Issue a session token for `user`, with its lifetime.
     pub fn issue_for(&self, user: &User) -> Result<(String, DateTime<Utc>), ApiError> {
-        self.issue_with(user.id, self.ttl_for(user))
+        self.issue_with(user, self.ttl_for(user))
     }
 
-    /// Issue a session token for `user_id`.
-    pub fn issue(&self, user_id: Uuid) -> Result<(String, DateTime<Utc>), ApiError> {
-        self.issue_with(user_id, self.ttl)
+    /// Issue a session token for `user`, with the full lifetime.
+    pub fn issue(&self, user: &User) -> Result<(String, DateTime<Utc>), ApiError> {
+        self.issue_with(user, self.ttl)
     }
 
-    fn issue_with(
-        &self,
-        user_id: Uuid,
-        ttl: Duration,
-    ) -> Result<(String, DateTime<Utc>), ApiError> {
+    fn issue_with(&self, user: &User, ttl: Duration) -> Result<(String, DateTime<Utc>), ApiError> {
         let now = Utc::now();
         let expires_at = now + ttl;
         let claims = Claims {
-            sub: user_id.to_string(),
+            sub: user.id.to_string(),
             iat: now.timestamp(),
             exp: expires_at.timestamp(),
+            epoch: user.session_epoch,
         };
         let token = encode(&Header::new(Algorithm::HS256), &claims, &self.encoding)
             .map_err(|e| ApiError::Internal(format!("jwt encode: {e}")))?;
         Ok((token, expires_at))
     }
 
-    /// The user id of a valid, unexpired token.
     /// When a valid session token expires.
     pub fn expiry(&self, token: &str) -> Option<DateTime<Utc>> {
-        let validation = Validation::new(Algorithm::HS256);
-        let data = decode::<Claims>(token, &self.decoding, &validation).ok()?;
-        DateTime::from_timestamp(data.claims.exp, 0)
+        DateTime::from_timestamp(self.claims(token)?.exp, 0)
     }
 
-    pub fn verify(&self, token: &str) -> Option<Uuid> {
+    /// The user id and session epoch of a valid, unexpired token.
+    pub fn verify(&self, token: &str) -> Option<(Uuid, i64)> {
+        let claims = self.claims(token)?;
+        Some((Uuid::parse_str(&claims.sub).ok()?, claims.epoch))
+    }
+
+    fn claims(&self, token: &str) -> Option<Claims> {
         let validation = Validation::new(Algorithm::HS256);
-        let data = decode::<Claims>(token, &self.decoding, &validation).ok()?;
-        Uuid::parse_str(&data.claims.sub).ok()
+        decode::<Claims>(token, &self.decoding, &validation)
+            .ok()
+            .map(|data| data.claims)
     }
 }
 
@@ -118,6 +119,9 @@ struct Claims {
     sub: String,
     iat: i64,
     exp: i64,
+    /// `User::session_epoch` at issue; tokens from before it existed carry 0.
+    #[serde(default)]
+    epoch: i64,
 }
 
 pub fn hash_password(password: &str) -> Result<String, ApiError> {
@@ -281,14 +285,14 @@ impl FromRequest for AuthUser {
                 )
                 .await;
             }
-            let user_id = token
+            let (user_id, epoch) = token
                 .as_deref()
                 .and_then(|t| settings.verify(t))
                 .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
             let user = repo
                 .find_user(user_id)
                 .await?
-                .filter(|u| !u.is_disabled())
+                .filter(|u| !u.is_disabled() && u.session_epoch == epoch)
                 .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
             Ok(AuthUser(user, None))
         })
@@ -377,13 +381,29 @@ mod tests {
         assert!(!verify_password("correct horse", "not a phc string"));
     }
 
+    fn user(epoch: i64) -> User {
+        User {
+            id: Uuid::now_v7(),
+            username: "alice".into(),
+            display_name: "Alice".into(),
+            password_hash: String::new(),
+            role: shelf_core::model::Role::User,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            disabled_at: None,
+            external: None,
+            role_pinned: false,
+            session_epoch: epoch,
+        }
+    }
+
     #[test]
     fn tokens_round_trip_and_reject_tampering() {
         let settings = AuthSettings::new(SECRET, 1).unwrap();
-        let id = Uuid::now_v7();
-        let (token, expires_at) = settings.issue(id).unwrap();
+        let alice = user(3);
+        let (token, expires_at) = settings.issue(&alice).unwrap();
         assert!(expires_at > Utc::now());
-        assert_eq!(settings.verify(&token), Some(id));
+        assert_eq!(settings.verify(&token), Some((alice.id, 3)));
 
         let other = AuthSettings::new("another-secret-another-secret-xx", 1).unwrap();
         assert_eq!(other.verify(&token), None);
@@ -391,10 +411,34 @@ mod tests {
     }
 
     #[test]
+    fn tokens_without_an_epoch_carry_zero() {
+        let settings = AuthSettings::new(SECRET, 1).unwrap();
+        #[derive(Serialize)]
+        struct Old {
+            sub: String,
+            iat: i64,
+            exp: i64,
+        }
+        let id = Uuid::now_v7();
+        let old = Old {
+            sub: id.to_string(),
+            iat: Utc::now().timestamp(),
+            exp: (Utc::now() + Duration::hours(1)).timestamp(),
+        };
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &old,
+            &EncodingKey::from_secret(SECRET.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings.verify(&token), Some((id, 0)));
+    }
+
+    #[test]
     fn expired_tokens_are_rejected() {
         // -2h is past the 60 s validation leeway.
         let settings = AuthSettings::new(SECRET, -2).unwrap();
-        let (token, _) = settings.issue(Uuid::now_v7()).unwrap();
+        let (token, _) = settings.issue(&user(0)).unwrap();
         assert_eq!(settings.verify(&token), None);
     }
 }

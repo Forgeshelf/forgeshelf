@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use actix_web::{HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shelf_core::access::{Grant, Object, Subject};
@@ -12,7 +12,7 @@ use shelf_core::user::{ExternalIdentity, NewUser, User, UserUpdate};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
-use crate::auth::{AuthUser, hash_password};
+use crate::auth::{AuthSettings, AuthUser, hash_password};
 use crate::handlers::error::ApiError;
 use crate::handlers::tokens::reload;
 use crate::rbac::Rbac;
@@ -206,13 +206,17 @@ pub async fn create(
 /// `PUT /api/v1/users/{id}`: display name, role, disabled, password.
 /// Administrators cannot demote or disable themselves, and an instance
 /// keeps at least one active administrator.
+/// A new password ends the account's sessions; an administrator changing
+/// their own gets a new session in the response.
 pub async fn update(
+    req: HttpRequest,
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
+    settings: web::Data<AuthSettings>,
     id: web::Path<Uuid>,
     body: web::Json<UpdateRequest>,
-) -> Result<web::Json<UserAdminView>, ApiError> {
+) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
     let id = id.into_inner();
     let body = body.into_inner();
@@ -262,7 +266,16 @@ pub async fn update(
     // A disabled or demoted user's read tokens lose access: permissions change.
     reload(&rbac, &repo).await?;
     let grants = repo.list_grants_with_origin().await?;
-    Ok(web::Json(view(user, &grants)))
+    let mut response = HttpResponse::Ok();
+    if user.id == auth.0.id && user.session_epoch != auth.0.session_epoch {
+        let (token, _) = settings.issue_for(&user)?;
+        response.cookie(crate::handlers::auth::session_cookie(
+            &req,
+            token,
+            settings.ttl_for(&user),
+        ));
+    }
+    Ok(response.json(view(user, &grants)))
 }
 
 /// `PUT /api/v1/users/{id}/grants`: replaces the grants given by hand;

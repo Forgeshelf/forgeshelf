@@ -19,6 +19,22 @@ async fn repo() -> SeaOrmRepository {
     SeaOrmRepository::new(conn)
 }
 
+/// Rolls the schema back to just before migration `name`.
+async fn down_to_before(conn: &sea_orm::DatabaseConnection, name: &str) {
+    use sea_orm_migration::MigratorTrait;
+    let names: Vec<String> = shelf_persistence::Migrator::migrations()
+        .iter()
+        .map(|m| m.name().to_owned())
+        .collect();
+    let at = names
+        .iter()
+        .position(|n| n == name)
+        .expect("known migration");
+    shelf_persistence::Migrator::down(conn, Some((names.len() - at) as u32))
+        .await
+        .unwrap();
+}
+
 fn admin() -> NewUser {
     NewUser {
         username: "admin".into(),
@@ -54,6 +70,76 @@ async fn usernames_are_unique() {
     assert_eq!(
         repo.create_user(admin()).await.unwrap_err(),
         PersistenceError::UniqueViolation("this username is already taken".into())
+    );
+}
+
+#[tokio::test]
+async fn password_changes_disabling_and_logouts_bump_the_session_epoch() {
+    use shelf_core::user::UserUpdate;
+    let repo = repo().await;
+    let user = repo.create_user(admin()).await.unwrap();
+    assert_eq!(user.session_epoch, 0);
+    let update = |disabled: bool, password: Option<&str>| UserUpdate {
+        display_name: "Renamed".into(),
+        role: Role::Admin,
+        disabled,
+        password_hash: password.map(Into::into),
+        role_pinned: None,
+    };
+    let at = chrono::Utc::now();
+    let epoch = |u: shelf_core::user::User| u.session_epoch;
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(false, None), at)
+                .await
+                .unwrap()
+        ),
+        0
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(false, Some("h")), at)
+                .await
+                .unwrap()
+        ),
+        1
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(true, None), at)
+                .await
+                .unwrap()
+        ),
+        2
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(true, None), at)
+                .await
+                .unwrap()
+        ),
+        2
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(false, None), at)
+                .await
+                .unwrap()
+        ),
+        3
+    );
+    repo.end_sessions(user.id).await.unwrap();
+    assert_eq!(
+        repo.find_user(user.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_epoch,
+        4
+    );
+    assert_eq!(
+        repo.end_sessions(uuid::Uuid::now_v7()).await.unwrap_err(),
+        PersistenceError::NotFound
     );
 }
 
@@ -3080,9 +3166,7 @@ mod recipes {
         let src = source(&repo).await;
         // As 0.5.1 left it: revision 3 built under a name reserved since,
         // revision 4 renamed but failing to build, and no floor.
-        shelf_persistence::Migrator::down(conn, Some(3))
-            .await
-            .unwrap();
+        super::down_to_before(conn, "m0022_recipe_publish_floor").await;
         row::Entity::insert(row::ActiveModel {
             source_id: Set(src),
             recipe: Set(serde_json::to_value(recipe("tool")).unwrap()),
@@ -3134,9 +3218,7 @@ mod recipes {
         let conn = repo.connection();
         let src = source(&repo).await;
         // On 0.5.1: revision 2 built, then the recipe removed.
-        shelf_persistence::Migrator::down(conn, Some(3))
-            .await
-            .unwrap();
+        super::down_to_before(conn, "m0022_recipe_publish_floor").await;
         row::Entity::insert(row::ActiveModel {
             source_id: Set(src),
             recipe: Set(serde_json::to_value(recipe("tool")).unwrap()),

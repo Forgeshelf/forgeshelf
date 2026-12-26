@@ -19,6 +19,8 @@ pub struct User {
     pub external: Option<ExternalIdentity>,
     /// The role was set by hand: provider rules leave it alone.
     pub role_pinned: bool,
+    /// Sessions carry it: bumping it ends every session of the account.
+    pub session_epoch: i64,
 }
 
 /// Who an external account is at its provider: never matched by user name
