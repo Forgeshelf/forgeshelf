@@ -6,10 +6,8 @@ import { useI18n } from 'vue-i18n';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
-import { useAuth } from '@/store';
 
 const { t, locale } = useI18n();
-const auth = useAuth();
 
 const running = ref<Task[]>([]);
 const recent = ref<Task[]>([]);
@@ -121,7 +119,7 @@ function reconnectLater() {
 onMounted(async () => {
   await load();
   // Left during the first load: a stream opened now would never be closed.
-  if (!unmounted && !forbidden && auth.canReadInstance) connect();
+  if (!unmounted && !forbidden) connect();
 });
 onBeforeUnmount(() => {
   unmounted = true;
