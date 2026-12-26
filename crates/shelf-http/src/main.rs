@@ -390,10 +390,11 @@ async fn main() -> std::io::Result<()> {
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
     if ldap_data.is_some() {
-        let short: Vec<String> = repo
-            .list_group_rules()
-            .await
-            .unwrap_or_default()
+        let rules = repo.list_group_rules().await.unwrap_or_else(|e| {
+            log::error!("reading the group rules to check for short LDAP names failed: {e}");
+            Vec::new()
+        });
+        let short: Vec<String> = rules
             .into_iter()
             .filter(shelf_http::handlers::group_rules::is_deprecated)
             .map(|r| r.group)
