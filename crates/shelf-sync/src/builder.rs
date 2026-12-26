@@ -1443,23 +1443,25 @@ impl Builder {
         recorded.map_err(|e| e.to_string())
     }
 
-    /// Delete the files of `keys` no built asset refers to any more (those
-    /// of a deleted source), read under the lock builds store files with:
-    /// another source storing the same bytes keeps its file. Returns the
-    /// keys whose deletion failed, with why.
-    pub async fn delete_built_files(
+    /// Delete the source `id` with its built files, under the lock builds
+    /// store files with: a build of the source cannot record a file the
+    /// deletion misses, and another source storing the same bytes keeps
+    /// its file. Returns the files whose deletion failed, with why.
+    pub async fn delete_source(
         &self,
-        keys: &[String],
-    ) -> Result<Vec<(String, String)>, String> {
+        id: Uuid,
+    ) -> Result<Vec<(String, String)>, shelf_core::repository::PersistenceError> {
         let _blobs = self.blobs.lock().await;
-        let used: HashSet<String> = self
-            .repo
-            .list_built_assets()
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
-            .collect();
+        let built_keys = |built: Vec<shelf_core::repository::BuiltAsset>, only: Option<Uuid>| {
+            built
+                .into_iter()
+                .filter(|b| only.is_none_or(|id| b.source_id == id))
+                .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
+                .collect::<HashSet<String>>()
+        };
+        let keys = built_keys(self.repo.list_built_assets().await?, Some(id));
+        self.repo.delete_source(id).await?;
+        let used = built_keys(self.repo.list_built_assets().await?, None);
         let mut failed = Vec::new();
         for key in keys.iter().filter(|k| !used.contains(*k)) {
             if let Err(e) = self.store.delete(key).await {

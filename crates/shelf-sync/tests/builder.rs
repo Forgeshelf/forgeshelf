@@ -1095,7 +1095,7 @@ async fn a_format_the_source_drops_is_pruned() {
 }
 
 #[tokio::test]
-async fn deleting_built_files_keeps_those_an_asset_still_refers_to() {
+async fn deleting_a_source_deletes_its_built_files() {
     let f = fixture(1, |forge| {
         vec![release(
             "v1.0",
@@ -1110,23 +1110,21 @@ async fn deleting_built_files_keeps_those_an_asset_still_refers_to() {
     })
     .await;
     f.builder.build_pending(Utc::now()).await.unwrap();
-    let used = f.repo.list_built_assets().await.unwrap()[0]
+    let key = f.repo.list_built_assets().await.unwrap()[0]
         .asset
         .built_storage_key()
         .unwrap()
         .to_owned();
-    let orphan = "built/00/orphan".to_owned();
-    f.store.put(&orphan, b"gone".to_vec()).await.unwrap();
+    assert!(f.store.0.lock().unwrap().contains_key(&key));
 
-    let failed = f
-        .builder
-        .delete_built_files(&[used.clone(), orphan.clone()])
-        .await
-        .unwrap();
+    let failed = f.builder.delete_source(f.source).await.unwrap();
     assert!(failed.is_empty());
-    let stored = f.store.0.lock().unwrap();
-    assert!(stored.contains_key(&used), "still referred to");
-    assert!(!stored.contains_key(&orphan));
+    assert!(f.repo.find_source(f.source).await.unwrap().is_none());
+    assert!(!f.store.0.lock().unwrap().contains_key(&key));
+    assert!(matches!(
+        f.builder.delete_source(f.source).await,
+        Err(shelf_core::repository::PersistenceError::NotFound)
+    ));
 }
 
 #[tokio::test]
