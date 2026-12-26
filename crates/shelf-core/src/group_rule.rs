@@ -105,7 +105,7 @@ pub fn normalize_ldap_group(group: &str) -> String {
     match pairs {
         Some(pairs) => pairs
             .iter()
-            .map(|(k, v)| format!("{}={}", k.trim(), trim_unescaped(v)).to_lowercase())
+            .map(|(k, v)| format!("{}={}", k.trim_matches(' '), trim_unescaped(v)).to_lowercase())
             .collect::<Vec<_>>()
             .join(","),
         None => trim_unescaped(group).to_lowercase(),
@@ -117,13 +117,13 @@ pub fn normalize_ldap_group(group: &str) -> String {
 /// `type=value`) rather than a short name, which matches the first RDN of a
 /// group in any branch of the directory.
 pub fn is_dn(group: &str) -> bool {
-    let rdns = split_unescaped(group.trim(), ',');
+    let rdns = split_unescaped(trim_unescaped(group), ',');
     rdns.len() >= 2
         && rdns.iter().all(|rdn| {
             let parts = split_unescaped(rdn, '=');
             parts.len() >= 2
-                && !parts[0].trim().is_empty()
-                && !rdn[parts[0].len() + 1..].trim().is_empty()
+                && !parts[0].trim_matches(' ').is_empty()
+                && !trim_unescaped(&rdn[parts[0].len() + 1..]).is_empty()
         })
 }
 
@@ -305,6 +305,16 @@ mod tests {
         }
         assert_eq!(trim_unescaped("  x\\  "), "x\\ ");
         assert_eq!(normalize_ldap_group("cn=\u{a0}x ,ou=g"), "cn=\u{a0}x,ou=g");
+    }
+
+    #[test]
+    fn only_ascii_spaces_are_ignored_in_dns() {
+        assert!(is_dn("cn=\u{a0},ou=g"));
+        assert!(is_dn("cn=\\ ,ou=g"), "an escaped space is a value");
+        assert!(!is_dn("cn= ,ou=g"));
+        assert!(!is_dn(" , ou=g"));
+        assert_eq!(normalize_ldap_group(" CN =x, OU = g "), "cn=x,ou=g");
+        assert_eq!(normalize_ldap_group("\u{a0}cn=x,ou=g"), "\u{a0}cn=x,ou=g");
     }
 
     #[test]
