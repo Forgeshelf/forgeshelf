@@ -89,6 +89,8 @@ pub struct CheckReport {
     pub checked: usize,
     /// User names disabled: gone from the directory or out of the group.
     pub disabled: Vec<String>,
+    /// Gone too, but kept: the last active administrator.
+    pub kept: Vec<String>,
 }
 
 pub struct LdapAuth {

@@ -93,7 +93,7 @@ Removing someone at the provider does not reach Forgeshelf by itself:
 
 - **Sessions** last until they expire, the user signs out, or an administrator disables the account. External accounts get a shorter lifetime (a setting, 8 hours by default), and a new sign-in is required after it.
 - **Read and API tokens** outlive the session, since package clients and automation cannot sign in. Tokens created by external accounts must have an expiry date, at most a configurable number of days.
-- **Directories (LDAP)**: a daily check looks up each LDAP account, and disables those that are gone or no longer in the required group. That also invalidates their tokens.
+- **Directories (LDAP)**: a daily check looks up each LDAP account, and disables those that are gone or no longer in the required group. That also invalidates their tokens. It never disables the last active administrator, and changes nothing when more than half of the accounts (and more than one) would go, which is what a service account that lost read access would see.
 - **OIDC**: no standard push of removals. Administrators disable accounts on the Users page, and tokens expire on their own. Back-channel logout and SCIM exist, but few providers implement them consistently; leave them for later.
 
 ## Security points
