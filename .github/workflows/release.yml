@@ -2,7 +2,8 @@
 # Conventional Commits on main. Merging it tags vX.Y.Z and creates the GitHub
 # release; the images are then built for amd64 and arm64 on native runners
 # and pushed to ghcr.io as one multi-arch manifest per image. The packages,
-# SHA256SUMS and the image manifests get a build provenance attestation.
+# SHA256SUMS and the image manifests get a build provenance attestation;
+# SHA256SUMS and the images are signed with cosign, keyless.
 name: "Release"
 
 on:
@@ -163,6 +164,12 @@ jobs:
           subject-digest: "${{ steps.manifest.outputs.digest }}"
           push-to-registry: true
           create-storage-record: false
+      - uses: "sigstore/cosign-installer@v4.1.4"
+      - name: "Sign"
+        env:
+          IMAGE: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
+          DIGEST: "${{ steps.manifest.outputs.digest }}"
+        run: "cosign sign --yes \"${IMAGE}@${DIGEST}\""
 
   packages:
     name: "Packages (${{ matrix.arch }})"
@@ -211,7 +218,7 @@ jobs:
           retention-days: 1
 
   attest-packages:
-    name: "Attest the packages"
+    name: "Attest and sign the packages"
     needs: "packages"
     runs-on: "ubuntu-26.04"
     permissions:
@@ -232,6 +239,10 @@ jobs:
       - uses: "actions/attest-build-provenance@v4"
         with:
           subject-path: "dist/*"
+      - uses: "sigstore/cosign-installer@v4.1.4"
+      - name: "Sign the checksums"
+        working-directory: "dist"
+        run: "cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS"
       - uses: "actions/upload-artifact@v7"
         with:
           name: "release-files"
