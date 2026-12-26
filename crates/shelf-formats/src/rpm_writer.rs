@@ -190,8 +190,8 @@ mod tests {
             revision: 2,
             architecture: arch,
             repository: "acme/tool",
-            binary: b"\x7fELF program".to_vec(),
-            extras: vec![b"port = 1\n".to_vec()],
+            binary: b"\x7fELF program",
+            extras: &[b"port = 1\n".to_vec()],
             mtime: 1_700_000_000,
         })
     }

@@ -56,7 +56,8 @@ Shelf            = a published repository of one format
 │  ├─ /apt /rpm /alpine /arch /fdroid /appimage /s /gh        │
 │  │              repositories (anonymous or HTTP Basic)      │
 │  └─ /health, /metrics                                       │
-│ tokio workers: poller · indexer · publisher · janitor       │
+│ tokio workers: poller · builder · indexer · publisher ·     │
+│                janitor                                      │
 │ Database: SQLite or PostgreSQL (sea-orm)                    │
 │ Blobs and binary cache: OpenDAL (disk or S3)                │
 └─────────────────────────────────────────────────────────────┘

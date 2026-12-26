@@ -1,6 +1,7 @@
 //! Background work: a tokio task that polls due sources every minute and on
-//! demand (`PollTrigger`), and one that indexes the headers of new packages
-//! after each poll and every minute (`IndexTrigger`).
+//! demand (`PollTrigger`), one that indexes the headers of new packages
+//! after each poll and every minute (`IndexTrigger`), then publishes, and
+//! one that builds the packages recipes ask for.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -100,51 +101,25 @@ pub fn spawn(
     });
 }
 
-fn poll_summary(s: &PollSummary) -> String {
-    format!(
-        "{} changed, {} unchanged, {} failed, {} deferred (quota)",
-        s.changed, s.unchanged, s.failed, s.deferred
-    )
-}
-
-fn poll_outcome(outcome: &PollOutcome) -> String {
-    match outcome {
-        PollOutcome::Unchanged => "no new release".to_owned(),
-        PollOutcome::Changed { releases } => format!("{releases} releases stored"),
-        PollOutcome::Failed { message } => format!("failed: {message}"),
-        PollOutcome::RateLimited { .. } => "deferred: forge quota exhausted".to_owned(),
-    }
-}
-
-/// Run the indexing and publication loop until the process exits: every
-/// `TICK` (failed headers come due for a retry, sources may have changed)
-/// and whenever `trigger` fires. Each round indexes what is pending, then
-/// republishes the shelf channels whose content changed.
-///
-/// The janitor runs in the same loop, at most every `JANITOR_EVERY`: never
-/// alongside a publication, which may reuse a blob it would delete.
-pub fn spawn_indexer(
-    builder: Arc<Builder>,
-    indexer: Arc<Indexer>,
-    publisher: Arc<Publisher<SeaOrmRepository>>,
-    janitor: Arc<crate::janitor::Janitor>,
-    trigger: IndexTrigger,
-    hub: TaskHub,
-) {
+/// Run the build loop until the process exits: every `TICK` and whenever
+/// `wake` fires. A round that built something fires `publish`.
+fn spawn_builds(builder: Arc<Builder>, wake: Arc<Notify>, publish: IndexTrigger, hub: TaskHub) {
     tokio::spawn(async move {
-        let mut janitor_due = tokio::time::Instant::now();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
-                () = trigger.0.notified() => {}
+                () = wake.notified() => {}
             }
-            let (builder, task_hub) = (builder.clone(), hub.clone());
+            let (builder, task_hub, publish) = (builder.clone(), hub.clone(), publish.clone());
             round("build", async move {
                 let task = task_hub.begin("build", None);
                 let outcome = match builder.build_pending(Utc::now()).await {
                     Ok(summary) => {
+                        if !summary.built.is_empty() {
+                            publish.request();
+                        }
                         for name in &summary.built {
                             task.info(format!("built {name}"));
                         }
@@ -171,6 +146,57 @@ pub fn spawn_indexer(
                 task.finish(outcome).await;
             })
             .await;
+        }
+    });
+}
+
+fn poll_summary(s: &PollSummary) -> String {
+    format!(
+        "{} changed, {} unchanged, {} failed, {} deferred (quota)",
+        s.changed, s.unchanged, s.failed, s.deferred
+    )
+}
+
+fn poll_outcome(outcome: &PollOutcome) -> String {
+    match outcome {
+        PollOutcome::Unchanged => "no new release".to_owned(),
+        PollOutcome::Changed { releases } => format!("{releases} releases stored"),
+        PollOutcome::Failed { message } => format!("failed: {message}"),
+        PollOutcome::RateLimited { .. } => "deferred: forge quota exhausted".to_owned(),
+    }
+}
+
+/// Run the indexing and publication loop until the process exits: every
+/// `TICK` (failed headers come due for a retry, sources may have changed)
+/// and whenever `trigger` fires. Each round indexes what is pending, then
+/// republishes the shelf channels whose content changed.
+///
+/// Packages are built in a loop of their own, woken up with each round: a
+/// long build never holds up the publication of other sources. A round
+/// that built something fires `trigger`, to publish it.
+///
+/// The janitor runs in the indexing loop, at most every `JANITOR_EVERY`:
+/// never alongside a publication, which may reuse a blob it would delete.
+pub fn spawn_indexer(
+    builder: Arc<Builder>,
+    indexer: Arc<Indexer>,
+    publisher: Arc<Publisher<SeaOrmRepository>>,
+    janitor: Arc<crate::janitor::Janitor>,
+    trigger: IndexTrigger,
+    hub: TaskHub,
+) {
+    let wake_builds = Arc::new(Notify::new());
+    spawn_builds(builder, wake_builds.clone(), trigger.clone(), hub.clone());
+    tokio::spawn(async move {
+        let mut janitor_due = tokio::time::Instant::now();
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = trigger.0.notified() => {}
+            }
+            wake_builds.notify_one();
             let (indexer, task_hub) = (indexer.clone(), hub.clone());
             round("indexing", async move {
                 let task = task_hub.begin("index", None);

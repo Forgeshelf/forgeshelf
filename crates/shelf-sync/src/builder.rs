@@ -384,6 +384,9 @@ fn failure_key(source_id: Uuid, built_id: &str) -> String {
 /// A package written in memory, with its file name.
 type Written = (Vec<u8>, String);
 
+/// Each format's package, written or not.
+type Packaged = Vec<(PackageFormat, String, Result<Written, String>)>;
+
 /// What building one input gave: per format, its id and the package or
 /// the error.
 type Built = Vec<(PackageFormat, String, Result<Asset, String>)>;
@@ -1008,15 +1011,27 @@ impl Builder {
         job: &Job<'_>,
         wanted: Vec<(PackageFormat, String)>,
     ) -> Result<Built, String> {
+        let deadline = tokio::time::Instant::now() + BUILD_TIMEOUT;
+        let too_long = || format!("took more than {} s", BUILD_TIMEOUT.as_secs());
+        let (data, binary_sha) = tokio::time::timeout_at(deadline, async {
+            let data = self.download(job.source, job.input).await?;
+            let binary_sha = self.verify(job, &data).await?;
+            Ok::<_, String>((data, binary_sha))
+        })
+        .await
+        .map_err(|_| too_long())??;
         let cancelled = Arc::new(AtomicBool::new(false));
-        let written =
-            tokio::time::timeout(BUILD_TIMEOUT, self.prepare(job, wanted, cancelled.clone()))
-                .await
-                .unwrap_or_else(|_| {
-                    // The packaging thread checks this between its steps.
-                    cancelled.store(true, Ordering::Relaxed);
-                    Err(format!("took more than {} s", BUILD_TIMEOUT.as_secs()))
-                })?;
+        let mut packaging = Self::package(job, wanted, data, binary_sha, cancelled.clone());
+        let written = match tokio::time::timeout_at(deadline, &mut packaging).await {
+            Ok(joined) => joined.map_err(|e| format!("build interrupted: {e}"))??,
+            Err(_) => {
+                // The packaging thread checks this between its steps: wait
+                // for it, so that cut builds never pile up in the background.
+                cancelled.store(true, Ordering::Relaxed);
+                let _ = packaging.await;
+                return Err(too_long());
+            }
+        };
         let mut out = Vec::new();
         for (format, id, result) in written {
             let stored = match result {
@@ -1028,15 +1043,15 @@ impl Builder {
         Ok(out)
     }
 
-    /// Download the input once and write the packages of `wanted`.
-    async fn prepare(
-        &self,
+    /// Write the packages of `wanted` from the downloaded input, on a
+    /// blocking thread that checks `cancelled` between its steps.
+    fn package(
         job: &Job<'_>,
         wanted: Vec<(PackageFormat, String)>,
+        data: Vec<u8>,
+        binary_sha: Option<String>,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<Vec<(PackageFormat, String, Result<Written, String>)>, String> {
-        let data = self.download(job.source, job.input).await?;
-        let binary_sha = self.verify(job, &data).await?;
+    ) -> tokio::task::JoinHandle<Result<Packaged, String>> {
         let recipe = job.recipe.recipe.clone();
         let upstream = upstream_version(&job.release.tag);
         let revision = job.recipe.revision;
@@ -1068,33 +1083,21 @@ impl Builder {
                 return Err("cancelled".to_owned());
             }
             let name = &recipe.package_name;
-            let count = wanted.len();
-            let (mut binary, mut extras) = (Some(binary), Some(extras));
-            let built: Vec<(PackageFormat, String, Result<Written, String>)> = wanted
+            let built: Packaged = wanted
                 .into_iter()
-                .enumerate()
-                .map(|(n, (format, id))| {
-                    // Copies for all but the last format, which takes them.
-                    let last = n + 1 == count;
-                    let take = |v: &mut Option<Vec<u8>>| {
-                        if last {
-                            v.take().unwrap_or_default()
-                        } else {
-                            v.clone().unwrap_or_default()
-                        }
-                    };
+                .map(|(format, id)| {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return (format, id, Err("cancelled".to_owned()));
+                    }
+                    // Every format borrows the binary and the extra files.
                     let build = RecipeBuild {
                         recipe: &recipe,
                         upstream: &upstream,
                         revision,
                         architecture: &architecture,
                         repository: &repository,
-                        binary: take(&mut binary),
-                        extras: if last {
-                            extras.take().unwrap_or_default()
-                        } else {
-                            extras.clone().unwrap_or_default()
-                        },
+                        binary: &binary,
+                        extras: &extras,
                         mtime,
                     };
                     let result = match format {
@@ -1141,8 +1144,6 @@ impl Builder {
                 .collect();
             Ok::<_, String>(built)
         })
-        .await
-        .map_err(|e| format!("build interrupted: {e}"))?
     }
 
     /// The one raw asset of the release `matches` names, for the checks.
