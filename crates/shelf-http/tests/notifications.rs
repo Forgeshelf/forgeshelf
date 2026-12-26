@@ -884,11 +884,13 @@ async fn deliveries_stay_off_internal_addresses_and_report_no_details() {
 /// waits for a turn instead of finding no slot free.
 #[actix_web::test]
 async fn proxied_lookups_take_turns_and_hold_them_until_they_end() {
+    const LOOKUP: Duration = Duration::from_millis(200);
+    const SEND: Duration = Duration::from_millis(1500);
     use shelf_forge::test_hooks::{FakeLookup, fake_lookup};
     let public: std::net::IpAddr = "8.8.8.8".parse().unwrap();
     let proxy = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(400)))
+        .respond_with(ResponseTemplate::new(204).set_delay(SEND))
         .mount(&proxy)
         .await;
     let repo = common::repo().await;
@@ -918,8 +920,8 @@ async fn proxied_lookups_take_turns_and_hold_them_until_they_end() {
     };
     let a = Announcement::sample();
 
-    // Six lookups of 200 ms, 2 at a time; the slow sends overlap.
-    let quick = FakeLookup::new(Duration::from_millis(200), vec![public]);
+    // Six lookups, 2 at a time; the slow sends overlap.
+    let quick = FakeLookup::new(LOOKUP, vec![public]);
     let mut channels = Vec::new();
     for i in 0..6 {
         let host = format!("c{i}.turns.test");
@@ -934,8 +936,13 @@ async fn proxied_lookups_take_turns_and_hold_them_until_they_end() {
     let outcomes = futures_util::future::join_all(deliveries).await;
     assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
     assert_eq!(quick.most_at_once(), 2, "lookups two at a time");
+    // Sends taking the lookup turns would need 3 rounds of lookup and
+    // send (5.1 s); overlapping, the last send ends after 3 lookups and
+    // one send (2.1 s). Halfway leaves room for a loaded machine.
+    let serialized = (LOOKUP + SEND) * 3;
+    let overlapping = LOOKUP * 3 + SEND;
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
+        started.elapsed() < (serialized + overlapping) / 2,
         "sends took turns too: {:?}",
         started.elapsed()
     );
