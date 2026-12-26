@@ -279,10 +279,19 @@ pub fn user_filter(template: &str, username: &str) -> String {
 }
 
 /// Whether a group as named in a rule or `FORGESHELF_LDAP_REQUIRED_GROUP` is
-/// a DN (`cn=ops,ou=groups,…`) rather than a short name, which matches the
-/// first RDN of a group in any branch of the directory.
+/// a DN (`cn=ops,ou=groups,…`: two RDNs or more, each `type=value`) rather
+/// than a short name, which matches the first RDN of a group in any branch
+/// of the directory.
 pub fn is_dn(group: &str) -> bool {
-    first_rdn_value(group).is_some()
+    use shelf_core::group_rule::split_unescaped;
+    let rdns = split_unescaped(group.trim(), ',');
+    rdns.len() >= 2
+        && rdns.iter().all(|rdn| {
+            let parts = split_unescaped(rdn, '=');
+            parts.len() >= 2
+                && !parts[0].trim().is_empty()
+                && !rdn[parts[0].len() + 1..].trim().is_empty()
+        })
 }
 
 /// Each group as its full DN and as the value of its first RDN
@@ -354,7 +363,18 @@ mod tests {
         );
         assert_eq!(first_rdn_value("noequals"), None);
         assert!(is_dn("cn=ops,ou=groups,dc=example,dc=org"));
-        assert!(!is_dn("ops"));
+        assert!(is_dn("cn=R\\, D,ou=groups"));
+        for short in [
+            "ops",
+            "a=b",
+            "cn=a\\,b",
+            "cn=ops,ou",
+            "cn=ops,=x",
+            "cn=,ou=g",
+            "R, D",
+        ] {
+            assert!(!is_dn(short), "{short}");
+        }
     }
 
     #[test]
