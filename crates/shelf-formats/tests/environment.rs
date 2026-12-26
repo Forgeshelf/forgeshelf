@@ -128,6 +128,9 @@ fn fdroid_indexes_announce_the_environment_and_a_new_timestamp() {
         .map(|b| format!("{b:02x}"))
         .collect();
     assert_eq!(entry["index"]["sha256"], hash);
+    let named = format!("{hash}-index-v2.json");
+    assert_eq!(entry["index"]["name"], format!("/{named}"));
+    assert_eq!(get(&prod, &named), get(&prod, "index-v2.json"));
     assert_eq!(entry["timestamp"], now.timestamp_millis());
     assert!(get(&prod, "entry.jar").starts_with(b"PK"));
     assert_eq!(prod.last().unwrap().path, "entry.json", "entry.json last");

@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 /// Bump when generated files change for the same packages: every channel
 /// is republished.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 
 pub const ORIGIN: &str = "Forgeshelf";
 

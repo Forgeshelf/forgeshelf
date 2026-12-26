@@ -132,9 +132,11 @@ pub fn retarget_fdroid(
     v2["repo"]["timestamp"] = millis.into();
     v2["repo"]["address"] = address.into();
     let v2 = serde_json::to_vec(&v2).expect("JSON in memory");
+    let v2_sha = sha256_hex(&v2);
     let mut entry = get("entry.json")?;
     entry["timestamp"] = millis.into();
-    entry["index"]["sha256"] = sha256_hex(&v2).into();
+    entry["index"]["name"] = format!("/{}", crate::fdroid::index_v2_path(&v2_sha)).into();
+    entry["index"]["sha256"] = v2_sha.clone().into();
     entry["index"]["size"] = v2.len().into();
     let entry = serde_json::to_vec(&entry).expect("JSON in memory");
     let mut v1 = get("index-v1.json")?;
@@ -143,6 +145,10 @@ pub fn retarget_fdroid(
     let v1 = serde_json::to_vec(&v1).expect("JSON in memory");
 
     let mut out = vec![
+        File {
+            path: crate::fdroid::index_v2_path(&v2_sha),
+            bytes: v2.clone(),
+        },
         File {
             path: "index-v2.json".into(),
             bytes: v2,

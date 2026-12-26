@@ -75,6 +75,13 @@ pub fn apk_path(sha256: &str, file_name: &str) -> String {
     format!("{sha256}_{file_name}")
 }
 
+/// A copy of `index-v2.json` named by its SHA-256, which `entry.json`
+/// points at: a client holding an older entry still gets the index it
+/// names from the recent snapshots.
+pub fn index_v2_path(sha256: &str) -> String {
+    format!("{sha256}-index-v2.json")
+}
+
 /// Where clients fetch the icon of an APK: extracted on its first request,
 /// the same bytes the index hashed while parsing the APK.
 pub fn icon_path(apk_sha256: &str) -> String {
@@ -271,17 +278,18 @@ pub fn listed_hashes(index_v2: &[u8]) -> Option<Vec<String>> {
     Some(hashes)
 }
 
-/// `index-v2.json`, `entry.json` and `index-v1.json`, paths from the
-/// repository root.
+/// `index-v2.json` (also under [`index_v2_path`]), `entry.json` and
+/// `index-v1.json`, paths from the repository root.
 pub fn build_index(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Vec<File> {
     let v2 = serde_json::to_vec(&index_v2(repo, packages)).expect("JSON in memory");
     let apps = by_app(packages).len();
+    let v2_sha = sha256_hex(&v2);
     let entry = json!({
         "timestamp": millis(repo.timestamp),
         "version": INDEX_VERSION,
         "index": {
-            "name": "/index-v2.json",
-            "sha256": sha256_hex(&v2),
+            "name": format!("/{}", index_v2_path(&v2_sha)),
+            "sha256": v2_sha,
             "size": v2.len(),
             "numPackages": apps,
         },
@@ -292,6 +300,10 @@ pub fn build_index(repo: &FdroidRepo, packages: &[FdroidPackage]) -> Vec<File> {
         File {
             path: "entry.json".into(),
             bytes: serde_json::to_vec(&entry).expect("JSON in memory"),
+        },
+        File {
+            path: index_v2_path(&v2_sha),
+            bytes: v2.clone(),
         },
         File {
             path: "index-v2.json".into(),
@@ -352,6 +364,16 @@ mod tests {
             .find(|f| f.path == "index-v2.json")
             .unwrap()
             .bytes;
+        let entry: Value =
+            serde_json::from_slice(&files.iter().find(|f| f.path == "entry.json").unwrap().bytes)
+                .unwrap();
+        let named = format!("/{}", index_v2_path(&sha256_hex(v2)));
+        assert_eq!(entry["index"]["name"], named.as_str());
+        assert!(
+            files
+                .iter()
+                .any(|f| format!("/{}", f.path) == named && &f.bytes == v2)
+        );
         let mut listed = listed_hashes(v2).unwrap();
         listed.sort();
         assert_eq!(listed, ["a".repeat(64), "b".repeat(64), "c".repeat(64)]);
