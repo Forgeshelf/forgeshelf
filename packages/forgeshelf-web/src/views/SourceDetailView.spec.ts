@@ -223,6 +223,19 @@ describe('SourceDetailView', () => {
     expect(raw.find('.mdi-download').exists()).toBe(true);
   });
 
+  it('links only to http(s) downloads', async () => {
+    vi.spyOn(client, 'getSource').mockResolvedValue(source);
+    const r = release('v1', 2);
+    r.assets[1] = { ...r.assets[1], name: 'bat_evil_amd64.deb', downloadUrl: 'javascript:alert(1)' };
+    vi.spyOn(client, 'listReleases').mockResolvedValue([r]);
+    const wrapper = await mountDetail();
+    for (const title of wrapper.findAll('.v-expansion-panel-title')) await title.trigger('click');
+    await flushPromises();
+    const links = wrapper.findAll('[data-test="download"]');
+    expect(links).toHaveLength(1);
+    expect(links[0].attributes('href')).toBe(r.assets[0].downloadUrl);
+  });
+
   it('shows the recipe of the source and its builds', async () => {
     vi.spyOn(client, 'getSource').mockResolvedValue(source);
     vi.spyOn(client, 'listReleases').mockResolvedValue([]);
