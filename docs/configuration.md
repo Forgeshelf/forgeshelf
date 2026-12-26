@@ -59,7 +59,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
 | `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
 | `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read and API tokens created by such accounts must expire within this many days |
-| `FORGESHELF_HSTS` | on | Send `Strict-Transport-Security: max-age=31536000` with the interface served by the server (`FORGESHELF_WEB_DIR`); `0` when the TLS proxy in front sends it. The images' web container takes `WEB_HSTS` instead |
+| `FORGESHELF_HSTS` | on | When the server serves the interface (`FORGESHELF_WEB_DIR` set), send `Strict-Transport-Security: max-age=31536000` on every response it makes (interface, API, repositories); `0` (or `false`, `no`, `off`) when the TLS proxy in front sends it. The images' web container takes `WEB_HSTS` instead |
 | `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security and cache headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
