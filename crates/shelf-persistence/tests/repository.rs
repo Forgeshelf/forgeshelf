@@ -1980,6 +1980,33 @@ mod cache_entries {
     }
 
     #[tokio::test]
+    async fn an_entry_hit_since_it_was_listed_is_not_evicted() {
+        let repo = repo().await;
+        let sha = "a".repeat(64);
+        let t0 = Utc::now();
+        let listed = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
+            .await
+            .unwrap();
+        assert!(repo.record_cache_hit(&sha, t0).await.unwrap());
+        assert!(
+            !repo
+                .evict_cache_entry(&sha, "packages/aa/x", listed.hit_count)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repo.evict_cache_entry(&sha, "packages/aa/x", listed.hit_count + 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo.record_cache_hit(&sha, t0).await.unwrap(),
+            "gone: the request downloads again"
+        );
+    }
+
+    #[tokio::test]
     async fn entries_are_committed_hit_and_deleted() {
         let repo = repo().await;
         let sha = "a".repeat(64);
