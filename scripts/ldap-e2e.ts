@@ -202,6 +202,31 @@ try {
   const me = await fetch(`${API}/api/v1/auth/me`, { headers: { Cookie: bob.cookie } });
   check(me.status === 401, `bob's session still works: ${me.status}`);
 
+  log('most accounts gone at once: the check changes nothing');
+  for (const id of ['dave', 'erin']) {
+    await lldap('mutation($u: CreateUserInput!) { createUser(user: $u) { id } }', {
+      u: { id, email: `${id}@example.org`, displayName: id },
+    });
+    await run([
+      'podman', 'exec', CONTAINER, '/app/lldap_set_password', '--base-url', 'http://localhost:17170',
+      '--admin-username', 'admin', '--admin-password', LDAP_ADMIN_PASSWORD, '--username', id, '--password', CAROL_PASSWORD,
+    ]);
+    check((await signIn(id, CAROL_PASSWORD)).status === 200, `${id} sign-in`);
+  }
+  for (const id of ['carol', 'dave', 'erin']) {
+    await lldap(`mutation { deleteUser(userId: "${id}") { ok } }`);
+  }
+  const refused = await fetch(`${API}/api/v1/auth/ldap/check`, {
+    method: 'POST',
+    headers: { Cookie: root.cookie, 'X-Forgeshelf-Csrf': '1' },
+  });
+  check(refused.status === 409, `check with most accounts gone: ${refused.status}`);
+  const after: any[] = await api(root.cookie, 'GET', '/api/v1/users');
+  check(
+    after.filter((u) => ['carol', 'dave', 'erin'].includes(u.username)).every((u) => u.disabledAt === null),
+    'accounts disabled by a refused check',
+  );
+
   log('signed in through LDAP');
 } catch (e) {
   console.error(`\nFAILED: ${(e as Error).message}\nbackend log: ${join(work, 'backend.log')}`);

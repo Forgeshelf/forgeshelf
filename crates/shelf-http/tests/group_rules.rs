@@ -208,3 +208,48 @@ async fn deleting_a_rule_takes_its_grant_back_at_once() {
     assert_eq!(instance(body), Value::Null);
     assert_eq!(test::call_service(&app, tasks()).await.status(), 403);
 }
+
+#[actix_web::test]
+async fn deleting_an_admin_rule_demotes_the_provider_s_administrators() {
+    use shelf_core::group_rule::{ProviderAccess, RuleGives};
+    use shelf_core::repository::UserRepository;
+    use shelf_core::user::{ExternalIdentity, NewExternalUser};
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let sso = repo
+        .create_external_user(NewExternalUser {
+            username: "sso".into(),
+            display_name: "SSO".into(),
+            role: Role::User,
+            identity: ExternalIdentity {
+                provider: "oidc".into(),
+                subject: "s1".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let rule = repo
+        .create_group_rule("oidc", "admins", RuleGives::Admin)
+        .await
+        .unwrap();
+    let access = ProviderAccess {
+        role: Role::Admin,
+        grants: vec![],
+    };
+    repo.apply_provider_access(sso.id, "oidc", &access)
+        .await
+        .unwrap();
+    let (admin_t, sso_t) = (common::token(&admin), common::token(&sso));
+    let app = common::app(repo.clone()).await;
+    let users = || req(Method::GET, "/api/v1/users", &sso_t, None);
+    assert_eq!(test::call_service(&app, users()).await.status(), 200);
+
+    let uri = format!("/api/v1/group-rules/{}", rule.id);
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(
+        repo.find_user(sso.id).await.unwrap().unwrap().role,
+        Role::User
+    );
+    assert_eq!(test::call_service(&app, users()).await.status(), 403);
+}
