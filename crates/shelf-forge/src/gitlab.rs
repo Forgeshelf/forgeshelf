@@ -34,6 +34,9 @@ use crate::types::{
 
 const PAGE: usize = 50;
 const MAX_RELEASES: usize = 1000;
+/// Pages read at most: a server answering full pages of upcoming
+/// releases, or the same page whatever is asked, must not be read forever.
+const MAX_PAGES: usize = 2 * MAX_RELEASES / PAGE;
 
 pub struct GitLab {
     api: Client,
@@ -41,9 +44,9 @@ pub struct GitLab {
     base_url: String,
     projects: Projects,
     /// Size and SHA-256 of release files, by project and URL: looked up once.
-    files: Mutex<HashMap<(String, String), FileInfo>>,
+    files: Mutex<crate::body::Memo<FileInfo>>,
     /// Parsed checksum files, by project and URL.
-    checksum_files: Mutex<HashMap<(String, String), HashMap<String, String>>>,
+    checksum_files: Mutex<crate::body::Memo<HashMap<String, String>>>,
 }
 
 /// Size and SHA-256 of a release file.
@@ -220,9 +223,7 @@ impl Projects {
                 .await
                 .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
             check_status(resp.status(), resp.headers())?;
-            resp.json::<ApiProjectId>()
-                .await
-                .map_err(|e| ForgeError::Decode(e.without_url().to_string()))
+            crate::body::json::<ApiProjectId>(resp).await
         }
         .await;
         match found {
@@ -569,11 +570,7 @@ impl GitLab {
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, ForgeError> {
-        self.get(url)
-            .await?
-            .json()
-            .await
-            .map_err(|e| ForgeError::Decode(e.without_url().to_string()))
+        crate::body::json(self.get(url).await?).await
     }
 
     /// The generic package file of `repo`'s own project `url` points at.
@@ -601,10 +598,11 @@ impl GitLab {
             None => self.head_size(repo, url).await.map(|size| (size, None)),
         };
         if let Some(info) = &info {
-            self.files
-                .lock()
-                .expect("files lock")
-                .insert(key, info.clone());
+            crate::body::remember(
+                &mut self.files.lock().expect("files lock"),
+                key,
+                info.clone(),
+            );
         }
         info
     }
@@ -677,10 +675,11 @@ impl GitLab {
             .await
             .ok()?;
         let parsed = checksums::parse(name, &text);
-        self.checksum_files
-            .lock()
-            .expect("checksum lock")
-            .insert(key, parsed.clone());
+        crate::body::remember(
+            &mut self.checksum_files.lock().expect("checksum lock"),
+            key,
+            parsed.clone(),
+        );
         Some(parsed)
     }
 }
@@ -707,17 +706,14 @@ impl Forge for GitLab {
         let mut api_releases = Vec::new();
         let mut stable = 0;
         let mut rate_limit = None;
-        for page in 1.. {
+        for page in 1..=MAX_PAGES {
             let resp = self
                 .get(&self.api_url(&format!(
                     "/projects/{project}/releases?per_page={PAGE}&page={page}&order_by=released_at&sort=desc"
                 )))
                 .await?;
             rate_limit = parse_rate_limit(resp.headers()).or(rate_limit);
-            let batch: Vec<ApiRelease> = resp
-                .json()
-                .await
-                .map_err(|e| ForgeError::Decode(e.without_url().to_string()))?;
+            let batch: Vec<ApiRelease> = crate::body::json(resp).await?;
             let last = batch.len() < PAGE;
             for release in batch {
                 let Some(at) = release
@@ -742,6 +738,7 @@ impl Forge for GitLab {
         api_releases.truncate(MAX_RELEASES);
 
         let mut releases = Vec::with_capacity(api_releases.len());
+        let mut listed = std::collections::HashSet::new();
         for (release, published_at, prerelease) in api_releases {
             let mut files = Vec::new();
             let mut assets = Vec::new();
@@ -750,6 +747,8 @@ impl Forge for GitLab {
                     .direct_asset_url
                     .clone()
                     .unwrap_or_else(|| link.url.clone());
+                listed.insert(url.clone());
+                listed.insert(link.url.clone());
                 if checksums::is_checksum_file(&link.name) {
                     if let Some(parsed) = self.checksum_file(repo, &link.name, &url).await {
                         files.push(parsed);
@@ -783,6 +782,13 @@ impl Forge for GitLab {
                 url: release.links.page.clone(),
             });
         }
+        let path = repo_path(repo);
+        crate::body::keep_listed(&mut self.files.lock().expect("files lock"), &path, &listed);
+        crate::body::keep_listed(
+            &mut self.checksum_files.lock().expect("checksum lock"),
+            &path,
+            &listed,
+        );
         Ok(ReleaseList {
             releases: Changed::Modified {
                 value: releases,

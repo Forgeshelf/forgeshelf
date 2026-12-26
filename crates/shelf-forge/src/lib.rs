@@ -4,6 +4,7 @@
 //! asset to the forge of its source.
 
 mod anonymous;
+mod body;
 pub mod checksums;
 mod forgejo;
 mod github;
