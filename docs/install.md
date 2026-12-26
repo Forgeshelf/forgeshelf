@@ -247,7 +247,7 @@ Releases after 0.7.0 are attested and signed by the release workflow, with no lo
 
 ### Files
 
-With the [GitHub CLI](https://cli.github.com/), check a downloaded file against its attestation. `-R` alone accepts an attestation made by any workflow of the repository, from any branch; `--signer-workflow` and `--source-ref` require the release workflow, run on `main`:
+With `VERSION` set as in [Install](#install) and the [GitHub CLI](https://cli.github.com/), check a downloaded file against its attestation. `-R` alone accepts an attestation made by any workflow of the repository, from any branch; `--signer-workflow` and `--source-ref` require the release workflow, run on `main`:
 
 ```bash
 gh attestation verify "forgeshelf_${VERSION}_amd64.deb" -R Forgeshelf/forgeshelf \
@@ -269,13 +269,15 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ### Images
 
+With `FORGESHELF_VERSION` set to the image tag from `.env` (`vX.Y.Z`):
+
 ```bash
-gh attestation verify "oci://ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" -R Forgeshelf/forgeshelf \
+gh attestation verify "oci://ghcr.io/forgeshelf/forgeshelf-http:${FORGESHELF_VERSION}" -R Forgeshelf/forgeshelf \
   --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
   --source-ref refs/heads/main
-cosign verify "ghcr.io/forgeshelf/forgeshelf-http:v${VERSION}" \
+cosign verify "ghcr.io/forgeshelf/forgeshelf-http:${FORGESHELF_VERSION}" \
   --certificate-identity-regexp '^https://github\.com/Forgeshelf/forgeshelf/\.github/workflows/release\.yml@refs/heads/main$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
 ```
 
-Do the same for `forgeshelf-web`. Both check the multi-arch manifest the tag points to. `cosign verify` prints its digest, which a compose override can pin (`image: "ghcr.io/forgeshelf/forgeshelf-http@sha256:…"`), so that what runs is what was checked.
+Do the same for `forgeshelf-web`. Both check the multi-arch manifest the tag points to when they run. To be sure that what runs is what was checked, verify by digest instead (`docker buildx imagetools inspect ghcr.io/forgeshelf/forgeshelf-http:${FORGESHELF_VERSION}` shows it) and pin that digest in a compose override (`image: "ghcr.io/forgeshelf/forgeshelf-http@sha256:…"`).
