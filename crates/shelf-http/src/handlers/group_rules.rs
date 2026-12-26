@@ -109,7 +109,8 @@ pub async fn list(
     ))
 }
 
-/// `POST /api/v1/group-rules`: 201.
+/// `POST /api/v1/group-rules`: 201; 409 when a rule already gives the same
+/// to the same group (LDAP DNs compared normalized).
 pub async fn create(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -123,7 +124,7 @@ pub async fn create(
             "provider must be oidc, github or ldap",
         ));
     }
-    let group = body.group.trim();
+    let group = shelf_core::group_rule::trim_unescaped(&body.group);
     if !(1..=200).contains(&group.chars().count()) {
         return Err(ApiError::bad_request("group must be 1 to 200 characters"));
     }
@@ -177,6 +178,16 @@ pub async fn create(
     };
     if gives == RuleGives::Admin {
         crate::handlers::users::require_admin_role(&auth)?;
+    }
+    let key = shelf_core::group_rule::group_key(&body.provider, group);
+    if repo.list_group_rules().await?.iter().any(|r| {
+        r.provider == body.provider
+            && r.gives == gives
+            && shelf_core::group_rule::group_key(&r.provider, &r.group) == key
+    }) {
+        return Err(ApiError::Conflict(
+            "a rule already gives this to this group".into(),
+        ));
     }
     let rule = repo.create_group_rule(&body.provider, group, gives).await?;
     log::info!(

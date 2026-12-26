@@ -312,3 +312,39 @@ async fn ldap_rules_name_a_full_dn_and_short_names_are_deprecated() {
         ]
     );
 }
+
+#[actix_web::test]
+async fn a_rule_given_twice_is_refused() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let admin_t = common::token(&admin);
+    let app = common::app(repo).await;
+    let post = |provider: &str, group: &str, role: bool| {
+        let body = if role {
+            json!({"provider": provider, "group": group, "role": "admin"})
+        } else {
+            json!({"provider": provider, "group": group, "object": "instance", "level": "read"})
+        };
+        req(Method::POST, "/api/v1/group-rules", &admin_t, Some(body))
+    };
+    let app = &app;
+    let status = |r| async move { test::call_service(app, r).await.status() };
+    let dn = "cn=ops,ou=groups,dc=example,dc=org";
+    assert_eq!(status(post("ldap", dn, true)).await, 201);
+    assert_eq!(
+        status(post("ldap", "CN=Ops, OU=Groups, DC=example, DC=org", true)).await,
+        409
+    );
+    assert_eq!(status(post("ldap", dn, false)).await, 201, "another grant");
+    assert_eq!(
+        status(post("oidc", dn, true)).await,
+        201,
+        "another provider"
+    );
+    assert_eq!(status(post("oidc", "Ops", true)).await, 201);
+    assert_eq!(
+        status(post("oidc", "ops", true)).await,
+        201,
+        "OIDC groups keep their case"
+    );
+}

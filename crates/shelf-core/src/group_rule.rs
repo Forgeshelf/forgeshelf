@@ -75,7 +75,7 @@ pub fn split_unescaped(s: &str, sep: char) -> Vec<&str> {
 }
 
 /// `s` without its surrounding spaces, but an escaped one (`x\\ `) kept.
-fn trim_unescaped(s: &str) -> &str {
+pub fn trim_unescaped(s: &str) -> &str {
     let s = s.trim_start();
     let end = s.trim_end();
     let backslashes = end.bytes().rev().take_while(|b| *b == b'\\').count();
@@ -144,6 +144,15 @@ pub fn first_rdn_value(dn: &str) -> Option<String> {
     let (_, value) = rdn.split_once('=')?;
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// How two rules' groups compare: normalized for LDAP, as is otherwise.
+pub fn group_key(provider: &str, group: &str) -> String {
+    if provider == LDAP {
+        normalize_ldap_group(group)
+    } else {
+        group.to_owned()
+    }
 }
 
 /// Whether `group`, as a rule or setting names it, is among `groups`, as
