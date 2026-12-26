@@ -74,6 +74,23 @@ impl SeaOrmRepository {
     }
 }
 
+/// The active administrators, locked in id order until the transaction
+/// ends: two concurrent demotions cannot both see the other one still
+/// there (PostgreSQL; SQLite transactions writing run one at a time).
+pub(crate) async fn locked_active_admins(txn: &sea_orm::DatabaseTransaction) -> Result<Vec<Uuid>> {
+    Ok(user::Entity::find()
+        .filter(user::Column::Role.eq(Role::Admin.as_str()))
+        .filter(user::Column::DisabledAt.is_null())
+        .order_by_asc(user::Column::Id)
+        .lock_exclusive()
+        .all(txn)
+        .await
+        .map_err(map_db_err)?
+        .into_iter()
+        .map(|u| u.id)
+        .collect())
+}
+
 pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
     Ok(User {
         id: row.id,
@@ -226,11 +243,17 @@ impl UserRepository for SeaOrmRepository {
         update: UserUpdate,
         at: chrono::DateTime<Utc>,
     ) -> Result<User> {
+        let txn = self.begin_write().await?;
+        let admins = locked_active_admins(&txn).await?;
         let row = user::Entity::find_by_id(id)
-            .one(&self.conn)
+            .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        let stays_admin = update.role == Role::Admin && !update.disabled;
+        if !stays_admin && admins == [id] {
+            return Err(PersistenceError::LastAdmin);
+        }
         let disabled_at = match (update.disabled, row.disabled_at) {
             (true, Some(since)) => Some(since),
             (true, None) => Some(at),
@@ -252,7 +275,9 @@ impl UserRepository for SeaOrmRepository {
         if let Some(pinned) = update.role_pinned {
             active.role_pinned = Set(pinned);
         }
-        user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
+        let row = active.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        user_from_row(row)
     }
 
     async fn end_sessions(&self, id: Uuid) -> Result<()> {

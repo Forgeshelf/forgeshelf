@@ -32,6 +32,9 @@ pub enum PersistenceError {
     /// A concurrent write won; reload and retry.
     #[error("{0}")]
     Conflict(String),
+    /// The change would leave no active administrator.
+    #[error("the last administrator must stay")]
+    LastAdmin,
     /// A stored value does not map to the domain (unknown enum, bad JSON).
     #[error("mapping error: {0}")]
     Mapping(String),
@@ -51,6 +54,8 @@ pub trait UserRepository: Send + Sync {
     async fn list_users(&self) -> Result<Vec<User>>;
     /// `NotFound` if the user is gone. Disabling keeps the first date.
     /// A new password, disabling or enabling ends the account's sessions.
+    /// `LastAdmin` when no other active administrator would be left,
+    /// checked in the same transaction.
     async fn update_user(&self, id: Uuid, update: UserUpdate, at: DateTime<Utc>) -> Result<User>;
     /// Bumps the session epoch: every session issued so far is void.
     /// `NotFound` if the user is gone.

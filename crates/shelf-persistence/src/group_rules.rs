@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::SeaOrmRepository;
 use crate::db::{map_db_err, parse_enum};
 use crate::entity::{grant, group_rule, user};
-use crate::repository::user_from_row;
+use crate::repository::{locked_active_admins, user_from_row};
 
 fn from_row(row: group_rule::Model) -> Result<GroupRule> {
     let gives = match (
@@ -99,7 +99,8 @@ impl SeaOrmRepository {
     }
 
     /// At a sign-in through `provider`: the role from its rules (unless
-    /// pinned by hand), and its grants replaced by those of the rules.
+    /// pinned by hand, or the last active administrator would lose it),
+    /// and its grants replaced by those of the rules.
     /// Grants given by hand stay. Reload the permissions afterwards.
     pub async fn apply_provider_access(
         &self,
@@ -108,12 +109,14 @@ impl SeaOrmRepository {
         access: &ProviderAccess,
     ) -> Result<User> {
         let txn = self.begin_write().await?;
+        let admins = locked_active_admins(&txn).await?;
         let row = user::Entity::find_by_id(user_id)
             .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
-        let row = if row.role_pinned || row.role == access.role.as_str() {
+        let last_admin = admins == [user_id];
+        let row = if row.role_pinned || row.role == access.role.as_str() || last_admin {
             row
         } else {
             let mut active: user::ActiveModel = row.into();

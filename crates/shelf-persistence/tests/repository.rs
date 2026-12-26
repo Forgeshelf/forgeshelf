@@ -77,11 +77,17 @@ async fn usernames_are_unique() {
 async fn password_changes_disabling_and_logouts_bump_the_session_epoch() {
     use shelf_core::user::UserUpdate;
     let repo = repo().await;
-    let user = repo.create_user(admin()).await.unwrap();
+    let user = repo
+        .create_user(NewUser {
+            role: Role::User,
+            ..admin()
+        })
+        .await
+        .unwrap();
     assert_eq!(user.session_epoch, 0);
     let update = |disabled: bool, password: Option<&str>| UserUpdate {
         display_name: "Renamed".into(),
-        role: Role::Admin,
+        role: Role::User,
         disabled,
         password_hash: password.map(Into::into),
         role_pinned: None,
@@ -141,6 +147,80 @@ async fn password_changes_disabling_and_logouts_bump_the_session_epoch() {
         repo.end_sessions(uuid::Uuid::now_v7()).await.unwrap_err(),
         PersistenceError::NotFound
     );
+}
+
+#[tokio::test]
+async fn the_last_active_administrator_stays_even_under_concurrent_demotions() {
+    use shelf_core::user::UserUpdate;
+    let repo = repo().await;
+    let first = repo.create_user(admin()).await.unwrap();
+    let second = repo
+        .create_user(NewUser {
+            username: "second".into(),
+            ..admin()
+        })
+        .await
+        .unwrap();
+    let demote = |name: &str| UserUpdate {
+        display_name: name.into(),
+        role: Role::User,
+        disabled: false,
+        password_hash: None,
+        role_pinned: None,
+    };
+    let at = chrono::Utc::now();
+    let (a, b) = tokio::join!(
+        repo.update_user(first.id, demote("a"), at),
+        repo.update_user(second.id, demote("b"), at),
+    );
+    let refused = [&a, &b]
+        .iter()
+        .filter(|r| matches!(r, Err(PersistenceError::LastAdmin)))
+        .count();
+    assert_eq!(refused, 1, "{a:?} {b:?}");
+    let admins = repo
+        .list_users()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|u| u.is_admin())
+        .count();
+    assert_eq!(admins, 1);
+
+    let last = if a.is_err() { first.id } else { second.id };
+    let disable = UserUpdate {
+        disabled: true,
+        role: Role::Admin,
+        ..demote("c")
+    };
+    assert_eq!(
+        repo.update_user(last, disable, at).await.unwrap_err(),
+        PersistenceError::LastAdmin
+    );
+}
+
+#[tokio::test]
+async fn provider_rules_never_demote_the_last_active_administrator() {
+    use shelf_core::group_rule::ProviderAccess;
+    let repo = repo().await;
+    let only = repo.create_user(admin()).await.unwrap();
+    let kept = repo
+        .apply_provider_access(only.id, "oidc", &ProviderAccess::default())
+        .await
+        .unwrap();
+    assert_eq!(kept.role, Role::Admin);
+    let other = repo
+        .create_user(NewUser {
+            username: "other".into(),
+            ..admin()
+        })
+        .await
+        .unwrap();
+    let demoted = repo
+        .apply_provider_access(other.id, "oidc", &ProviderAccess::default())
+        .await
+        .unwrap();
+    assert_eq!(demoted.role, Role::User);
 }
 
 #[tokio::test]

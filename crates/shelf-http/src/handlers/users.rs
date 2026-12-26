@@ -205,7 +205,8 @@ pub async fn create(
 
 /// `PUT /api/v1/users/{id}`: display name, role, disabled, password.
 /// Administrators cannot demote or disable themselves, and an instance
-/// keeps at least one active administrator.
+/// keeps at least one active administrator (checked in the transaction
+/// that writes the change).
 /// A new password ends the account's sessions; an administrator changing
 /// their own gets a new session in the response.
 pub async fn update(
@@ -229,17 +230,8 @@ pub async fn update(
             "you cannot remove your own administrator role or disable yourself",
         ));
     }
-    let users = repo.list_users().await?;
-    let target = users
-        .iter()
-        .find(|u| u.id == id)
-        .ok_or_else(|| ApiError::not_found("user not found"))?;
-    let other_admins = users
-        .iter()
-        .filter(|u| u.id != id && u.is_admin() && !u.is_disabled())
-        .count();
-    if target.is_admin() && !target.is_disabled() && !stays_admin && other_admins == 0 {
-        return Err(ApiError::bad_request("the last administrator must stay"));
+    if repo.find_user(id).await?.is_none() {
+        return Err(ApiError::not_found("user not found"));
     }
     let password_hash = match body.password {
         // Setting a password opens a session: not for a token.
