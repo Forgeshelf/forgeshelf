@@ -505,6 +505,77 @@ async fn a_slow_channel_holds_up_neither_the_others_nor_the_bus() {
     );
 }
 
+#[actix_web::test]
+async fn a_dead_channel_retrying_holds_up_no_other_delivery() {
+    let server = MockServer::start().await;
+    Mock::given(path("/dead"))
+        .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(1)))
+        .mount(&server)
+        .await;
+    Mock::given(path("/fast"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let repo = common::repo().await;
+    for (name, p) in [("dead", "/dead"), ("fast", "/fast")] {
+        repo.create_channel(input(
+            name,
+            webhook(format!("{}{p}", server.uri())),
+            vec![],
+            false,
+        ))
+        .await
+        .unwrap();
+    }
+    let notifier = Arc::new(
+        Notifier::with_egress(
+            Arc::new(repo.clone()),
+            None,
+            &Egress {
+                allowed_hosts: vec!["127.0.0.1".into()],
+                proxy: None,
+            },
+        )
+        .unwrap()
+        .with_retry_delays(vec![Duration::from_secs(2); 2]),
+    );
+    let bus = shelf_sync::EventBus::default();
+    notifier.spawn(&bus, TaskHub::new(Arc::new(repo.clone())));
+    for i in 0..8 {
+        bus.publish(Event {
+            id: Uuid::now_v7(),
+            source_id: None,
+            payload: EventPayload::ReleasePublished(ReleasePublished {
+                owner: "cli".into(),
+                repo: "cli".into(),
+                tag: format!("v{i}"),
+                name: None,
+                prerelease: false,
+                published_at: Utc::now(),
+                packages: 1,
+                url: None,
+            }),
+            created_at: Utc::now(),
+        });
+    }
+    let started = std::time::Instant::now();
+    let mut fast = 0;
+    while started.elapsed() < Duration::from_secs(3) {
+        fast = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/fast")
+            .count();
+        if fast == 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(fast, 8, "every release reached the fast channel promptly");
+}
+
 /// Against a real SMTP server: `FORGESHELF_TEST_SMTP=smtp://127.0.0.1:1025`
 /// (e.g. Mailpit) and its API at `FORGESHELF_TEST_SMTP_API`.
 #[actix_web::test]

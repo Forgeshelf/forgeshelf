@@ -2,12 +2,12 @@
 //! that want it (webhook, ntfy, email). Each announcement is a task of the
 //! hub, with one log line per channel.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use futures_util::StreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use lettre::message::Mailbox;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -23,10 +23,17 @@ use uuid::Uuid;
 use crate::task_hub::{TaskHandle, TaskHub};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Deliveries of one announcement made at once.
-const CHANNELS_AT_ONCE: usize = 8;
-/// Announcements delivered at once; the others wait their turn.
-const ANNOUNCEMENTS_AT_ONCE: usize = 4;
+/// Delivery attempts in flight at once, all channels together.
+const ATTEMPTS_AT_ONCE: usize = 16;
+/// Delivery attempts in flight at once to one channel: a dead destination
+/// takes no more, however many releases wait for it.
+const ATTEMPTS_PER_CHANNEL: usize = 2;
+/// Deliveries started and not finished (waiting, sending or between
+/// attempts) at most; past that, new releases wait in the queue.
+const MAX_PENDING: usize = 1024;
+/// Releases waiting for their deliveries to start at most; past that, new
+/// ones are dropped (and logged).
+const QUEUE: usize = 256;
 /// Waits before each new attempt of a delivery that failed for a reason
 /// that may pass (no answer, HTTP 408, 429 or 5xx, SMTP error).
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
@@ -220,6 +227,8 @@ pub struct Notifier {
     proxied: bool,
     email: Option<Arc<dyn EmailSender>>,
     retry_delays: Vec<Duration>,
+    attempts: tokio::sync::Semaphore,
+    per_channel: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Semaphore>>>,
 }
 
 impl Notifier {
@@ -255,6 +264,8 @@ impl Notifier {
             proxied: egress.proxy.is_some(),
             email,
             retry_delays: RETRY_DELAYS.to_vec(),
+            attempts: tokio::sync::Semaphore::new(ATTEMPTS_AT_ONCE),
+            per_channel: std::sync::Mutex::default(),
         })
     }
 
@@ -335,8 +346,24 @@ impl Notifier {
             .map_err(Failure::into_message)
     }
 
+    /// One attempt, within the channel's share of the attempts in flight.
+    async fn attempt(
+        &self,
+        channel: &NotificationChannel,
+        a: &Announcement,
+    ) -> Result<(), Failure> {
+        let mine = crate::cache::lock(&self.per_channel)
+            .entry(channel.id)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(ATTEMPTS_PER_CHANNEL)))
+            .clone();
+        let _channel_turn = mine.acquire().await.expect("never closed");
+        let _turn = self.attempts.acquire().await.expect("never closed");
+        self.send(channel, a, true).await
+    }
+
     /// Sends `a` to `channel`, trying again after each delay of
-    /// `retry_delays` while the failure may pass.
+    /// `retry_delays` while the failure may pass. No turn is held between
+    /// attempts.
     pub async fn deliver_with_retries(
         &self,
         channel: &NotificationChannel,
@@ -344,7 +371,7 @@ impl Notifier {
     ) -> Result<(), String> {
         let mut delays = self.retry_delays.iter();
         loop {
-            match self.send(channel, a, true).await {
+            match self.attempt(channel, a).await {
                 Ok(()) => return Ok(()),
                 Err(Failure::Transient(e)) => match delays.next() {
                     Some(delay) => {
@@ -440,6 +467,22 @@ impl Notifier {
         }
     }
 
+    /// The channels that want a release of `source_id`.
+    async fn channels_for(
+        &self,
+        source_id: Option<Uuid>,
+        a: &Announcement,
+    ) -> Result<Vec<NotificationChannel>, String> {
+        Ok(self
+            .repo
+            .list_channels()
+            .await
+            .map_err(|e| format!("reading the channels failed: {e}"))?
+            .into_iter()
+            .filter(|c| c.wants(source_id, a.prerelease))
+            .collect())
+    }
+
     /// Announces `a` to every channel that wants it, recording each
     /// outcome. Returns how many deliveries succeeded and failed.
     pub async fn announce(
@@ -448,48 +491,52 @@ impl Notifier {
         a: &Announcement,
         task: &TaskHandle,
     ) -> Result<(usize, usize), String> {
-        let channels = self
-            .repo
-            .list_channels()
-            .await
-            .map_err(|e| format!("reading the channels failed: {e}"))?;
+        let channels = self.channels_for(source_id, a).await?;
+        Ok(self.deliver_all(&channels, a, task).await)
+    }
+
+    /// Delivers `a` to `channels` together, each outcome recorded as soon
+    /// as it is known.
+    async fn deliver_all(
+        &self,
+        channels: &[NotificationChannel],
+        a: &Announcement,
+        task: &TaskHandle,
+    ) -> (usize, usize) {
         let mut deliveries = Vec::new();
-        for channel in channels.iter().filter(|c| c.wants(source_id, a.prerelease)) {
-            deliveries.push(async move { (channel, self.deliver_with_retries(channel, a).await) });
-        }
-        let outcomes: Vec<_> = futures_util::stream::iter(deliveries)
-            .buffer_unordered(CHANNELS_AT_ONCE)
-            .collect()
-            .await;
-        let (mut sent, mut failed) = (0, 0);
-        for (channel, outcome) in outcomes {
-            match &outcome {
-                Ok(()) => {
-                    sent += 1;
-                    task.info(format!("{}: sent", channel.input.name));
+        for channel in channels {
+            deliveries.push(async move {
+                let outcome = self.deliver_with_retries(channel, a).await;
+                match &outcome {
+                    Ok(()) => task.info(format!("{}: sent", channel.input.name)),
+                    Err(e) => task.warn(format!("{}: {e}", channel.input.name)),
                 }
-                Err(e) => {
-                    failed += 1;
-                    task.warn(format!("{}: {e}", channel.input.name));
+                let sent = outcome.is_ok();
+                if let Err(e) = self
+                    .repo
+                    .record_delivery(channel.id, Utc::now(), outcome.err())
+                    .await
+                {
+                    log::error!("recording a delivery failed: {e}");
                 }
-            }
-            if let Err(e) = self
-                .repo
-                .record_delivery(channel.id, Utc::now(), outcome.err())
-                .await
-            {
-                log::error!("recording a delivery failed: {e}");
-            }
+                sent
+            });
         }
-        Ok((sent, failed))
+        let sent = futures_util::future::join_all(deliveries)
+            .await
+            .into_iter()
+            .filter(|sent| *sent)
+            .count();
+        (sent, channels.len() - sent)
     }
 
     /// Announces every new release published on `bus` until the process
-    /// exits. Each event is taken off the bus at once, so that slow
-    /// deliveries never make it drop events.
+    /// exits. Events are taken off the bus at once into a bounded queue,
+    /// whose releases start their deliveries while fewer than
+    /// `MAX_PENDING` are under way.
     pub fn spawn(self: Arc<Self>, bus: &shelf_sync::EventBus, hub: TaskHub) {
         let mut rx = bus.subscribe();
-        let turns = Arc::new(tokio::sync::Semaphore::new(ANNOUNCEMENTS_AT_ONCE));
+        let (queue, mut queued) = tokio::sync::mpsc::channel::<shelf_core::event::Event>(QUEUE);
         tokio::spawn(async move {
             loop {
                 let event = match rx.recv().await {
@@ -500,26 +547,47 @@ impl Notifier {
                     }
                     Err(RecvError::Closed) => return,
                 };
-                let (notifier, hub, turns) = (self.clone(), hub.clone(), turns.clone());
+                if let Err(tokio::sync::mpsc::error::TrySendError::Full(event)) =
+                    queue.try_send(event)
+                {
+                    log::warn!(
+                        "notifications: queue full, release event {} not announced",
+                        event.id
+                    );
+                }
+            }
+        });
+        let pending = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING));
+        tokio::spawn(async move {
+            while let Some(event) = queued.recv().await {
+                let EventPayload::ReleasePublished(release) = &event.payload;
+                let announcement = Announcement::from_event(release);
+                let task = hub.begin("notify", event.source_id);
+                let channels = match self.channels_for(event.source_id, &announcement).await {
+                    Ok(channels) if channels.is_empty() => {
+                        task.finish(Ok(None)).await;
+                        continue;
+                    }
+                    Ok(channels) => channels,
+                    Err(e) => {
+                        task.finish(Err(e)).await;
+                        continue;
+                    }
+                };
+                let wanted = u32::try_from(channels.len().min(MAX_PENDING)).unwrap_or(1);
+                let Ok(permits) = pending.clone().acquire_many_owned(wanted).await else {
+                    return;
+                };
+                let notifier = self.clone();
                 tokio::spawn(async move {
-                    let Ok(_turn) = turns.acquire_owned().await else {
-                        return;
-                    };
-                    let EventPayload::ReleasePublished(release) = &event.payload;
-                    let announcement = Announcement::from_event(release);
-                    let task = hub.begin("notify", event.source_id);
-                    let outcome = match notifier
-                        .announce(event.source_id, &announcement, &task)
-                        .await
-                    {
-                        Ok((0, 0)) => Ok(None),
-                        Ok((sent, failed)) => Ok(Some(format!(
-                            "{}: {sent} sent, {failed} failed",
-                            announcement.title()
-                        ))),
-                        Err(e) => Err(e),
-                    };
-                    task.finish(outcome).await;
+                    let (sent, failed) =
+                        notifier.deliver_all(&channels, &announcement, &task).await;
+                    drop(permits);
+                    task.finish(Ok(Some(format!(
+                        "{}: {sent} sent, {failed} failed",
+                        announcement.title()
+                    ))))
+                    .await;
                 });
             }
         });
