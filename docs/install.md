@@ -132,7 +132,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Database migrations run at startup. Back up first.
+Database migrations run at startup, each in a transaction, SQLite included: a migration that fails leaves the schema as it was, and the server stops until the cause is fixed. Back up first.
 
 Upgrading from 0.5.1 or earlier builds every recipe's packages again, with new maintainer scripts. Until a recipe's packages are built again, its repositories list none of them; the packages already installed stay as they are. Builds take at most 4 archives a minute (one per architecture, every format at once), the newest release of each recipe first. Before promoting environments, wait until the "build" task no longer reports "left for the next rounds", and check that no build fails (see each source's builds): promoting earlier pins a snapshot without those packages. Each round publishes a new snapshot, so the snapshots from before the upgrade are pruned sooner: a client holding older metadata may get 404 until it refreshes it.
 
