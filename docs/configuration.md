@@ -14,7 +14,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_FORGES` | `codeberg,gitlab` | Forges besides GitHub, comma-separated names; empty for none. `codeberg` and `gitlab` (gitlab.com) need nothing more |
 | `FORGESHELF_FORGE_<NAME>_KIND`, `_URL`, `_TOKEN` | *(per name)* | For each other forge: `forgejo`, `gitea` or `gitlab`, its web address (`https://git.example.org`) and an optional token (private repositories; read access only, never a maintainer's: see below). `<NAME>` is the name in capitals, dashes as underscores |
 | `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
-| `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
+| `FORGESHELF_DEV_MODE` | off | Local development: CORS with credentials for `http://localhost`, `http://127.0.0.1` and `http://[::1]` on any port; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
 | `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
