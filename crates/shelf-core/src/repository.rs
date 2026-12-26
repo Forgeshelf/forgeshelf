@@ -163,12 +163,15 @@ pub trait ReleaseRepository: Send + Sync {
     /// Name and source of every asset with one of these hashes, those of
     /// live releases first, then the oldest.
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
-    /// Delete the forge assets of removed releases whose SHA-256 is not in
-    /// `listed`, or that a live release of the same source also holds, then
-    /// the removed releases left without assets. Built
+    /// Delete the forge assets of releases removed before `removed_before`
+    /// whose SHA-256 is not in `listed`, or that a live release of the same
+    /// source also holds, then those releases left without assets. Built
     /// packages are the builder's. Returns the number of assets deleted.
-    async fn prune_removed_assets(&self, listed: &std::collections::HashSet<String>)
-    -> Result<u64>;
+    async fn prune_removed_assets(
+        &self,
+        listed: &std::collections::HashSet<String>,
+        removed_before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64>;
 }
 
 /// The release that first built a version of a source's package: no other

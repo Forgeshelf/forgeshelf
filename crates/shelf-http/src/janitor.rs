@@ -35,6 +35,10 @@ pub struct JanitorSummary {
 /// flight in another process sharing the store is younger.
 pub const ORPHAN_AGE_HOURS: i64 = 24;
 
+/// A release gone from the forge keeps its assets at least this long: a
+/// publication that started while it was there may still list them.
+pub const REMOVED_GRACE_HOURS: i64 = 24;
+
 /// Days the task history is kept.
 pub const TASK_RETENTION_DAYS: i64 = 7;
 
@@ -147,7 +151,12 @@ impl Janitor {
                     }
                     None => 0,
                 };
-                (built, self.releases.prune_removed_assets(&listed).await?)
+                let removed_before = now - chrono::Duration::hours(REMOVED_GRACE_HOURS);
+                let removed = self
+                    .releases
+                    .prune_removed_assets(&listed, removed_before)
+                    .await?;
+                (built, removed)
             }
             None => (0, 0),
         };

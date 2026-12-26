@@ -61,7 +61,8 @@ fn from_row(row: snapshot::Model) -> Result<Snapshot> {
 pub const BLOB_LOCK: i64 = 0x666f_7267_6573_6862;
 
 /// Take [`BLOB_LOCK`] until the transaction ends (SQLite write
-/// transactions are serialized already).
+/// transactions are serialized already). The transaction must read
+/// committed rows, so that what it reads after the lock is current.
 pub(crate) async fn lock_blobs(txn: &sea_orm::DatabaseTransaction, exclusive: bool) -> Result<()> {
     use sea_orm::ConnectionTrait;
     if txn.get_database_backend() != sea_orm::DbBackend::Postgres {
@@ -144,7 +145,7 @@ impl SnapshotRepository for SeaOrmRepository {
 
     async fn publish_snapshot(&self, new: NewSnapshot) -> Result<Snapshot> {
         let now = Utc::now();
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
         let files = store_blobs(&txn, new.files, now).await?;
         let manifest: Value = json!({
             "fingerprint": new.fingerprint,
@@ -194,7 +195,7 @@ impl SnapshotRepository for SeaOrmRepository {
     }
 
     async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary> {
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
         lock_blobs(&txn, true).await?;
         let rows: Vec<(Uuid, Uuid, String)> = snapshot::Entity::find()
             .select_only()

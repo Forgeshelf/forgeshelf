@@ -599,14 +599,18 @@ mod releases {
         };
         assert!(find('a').await.is_some());
 
-        // A kept snapshot lists only one of them: the other goes.
+        // Within the grace period, nothing goes.
         let listed = std::collections::HashSet::from(["a".repeat(64), "c".repeat(64)]);
-        assert_eq!(repo.prune_removed_assets(&listed).await.unwrap(), 1);
+        let before = Utc::now() - Duration::hours(1);
+        assert_eq!(repo.prune_removed_assets(&listed, before).await.unwrap(), 0);
+        // A kept snapshot lists only one of them: the other goes.
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(repo.prune_removed_assets(&listed, later).await.unwrap(), 1);
         assert!(find('a').await.is_some());
         assert!(find('b').await.is_none());
         // Releases still on the forge are never pruned.
         assert_eq!(
-            repo.prune_removed_assets(&std::collections::HashSet::new())
+            repo.prune_removed_assets(&std::collections::HashSet::new(), later)
                 .await
                 .unwrap(),
             1
@@ -617,6 +621,24 @@ mod releases {
         // The release went with its last asset: back on the forge, it is new.
         let report = repo.sync_releases(src, vec![v2, v1]).await.unwrap();
         assert_eq!(report.added, ["v1"]);
+    }
+
+    #[tokio::test]
+    async fn a_release_back_on_the_forge_keeps_its_assets() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        let v1 = release("1", 2, vec![asset("a1", 'a')]);
+        repo.sync_releases(src, vec![v1.clone()]).await.unwrap();
+        repo.sync_releases(src, vec![]).await.unwrap();
+        repo.sync_releases(src, vec![v1]).await.unwrap();
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(
+            repo.prune_removed_assets(&std::collections::HashSet::new(), later)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(repo.list_releases(src).await.unwrap()[0].assets.len(), 1);
     }
 
     #[tokio::test]
@@ -641,7 +663,8 @@ mod releases {
 
         // Listed or not, the removed copy goes: the live one serves it.
         let listed = std::collections::HashSet::from(["a".repeat(64)]);
-        assert_eq!(repo.prune_removed_assets(&listed).await.unwrap(), 1);
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(repo.prune_removed_assets(&listed, later).await.unwrap(), 1);
         assert_eq!(
             repo.asset_origins(&["a".repeat(64)]).await.unwrap().len(),
             1
@@ -3146,7 +3169,13 @@ mod recipes {
 
         // Its forge assets go once no snapshot lists them, the release with
         // its last package.
-        assert_eq!(repo.prune_removed_assets(&HashSet::new()).await.unwrap(), 1);
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(
+            repo.prune_removed_assets(&HashSet::new(), later)
+                .await
+                .unwrap(),
+            1
+        );
         assert_eq!(repo.list_built_assets().await.unwrap().len(), 1);
         repo.delete_built_asset(pkg.id).await.unwrap();
         assert!(repo.list_built_assets().await.unwrap().is_empty());

@@ -152,7 +152,7 @@ impl EnvironmentRepository for SeaOrmRepository {
 
     async fn promote_environment(&self, new: NewEnvironmentVersion) -> Result<EnvironmentVersion> {
         let now = Utc::now();
-        let txn = self.begin_write().await?;
+        let txn = self.begin_write_read_committed().await?;
         let files = store_blobs(&txn, new.files, now).await?;
         let source: Value = match new.source {
             VersionSource::Snapshot { id, published_at } => {

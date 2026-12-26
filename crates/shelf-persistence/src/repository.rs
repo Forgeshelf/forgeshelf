@@ -1211,13 +1211,29 @@ impl ReleaseRepository for SeaOrmRepository {
         Ok(origins)
     }
 
-    async fn prune_removed_assets(&self, listed: &HashSet<String>) -> Result<u64> {
-        let txn = self.begin_write().await?;
-        let removed: HashMap<Uuid, Uuid> = release::Entity::find()
+    async fn prune_removed_assets(
+        &self,
+        listed: &HashSet<String>,
+        removed_before: chrono::DateTime<Utc>,
+    ) -> Result<u64> {
+        use sea_orm::QueryTrait;
+        let txn = self.begin_write_read_committed().await?;
+        crate::snapshots::lock_blobs(&txn, true).await?;
+        let gone_releases = || {
+            release::Entity::find()
+                .filter(release::Column::RemovedAt.is_not_null())
+                .filter(release::Column::RemovedAt.lt(removed_before))
+        };
+        let mut query = gone_releases()
             .select_only()
             .column(release::Column::Id)
-            .column(release::Column::SourceId)
-            .filter(release::Column::RemovedAt.is_not_null())
+            .column(release::Column::SourceId);
+        // A release back on the forge meanwhile waits for its sync to
+        // commit, and is then left out.
+        if sea_orm::ConnectionTrait::get_database_backend(&txn) == sea_orm::DbBackend::Postgres {
+            query = query.lock_exclusive();
+        }
+        let removed: HashMap<Uuid, Uuid> = query
             .into_tuple()
             .all(&txn)
             .await
@@ -1261,6 +1277,14 @@ impl ReleaseRepository for SeaOrmRepository {
             for chunk in gone.chunks(500) {
                 deleted += asset::Entity::delete_many()
                     .filter(asset::Column::Id.is_in(chunk.iter().copied()))
+                    .filter(
+                        asset::Column::ReleaseId.in_subquery(
+                            gone_releases()
+                                .select_only()
+                                .column(release::Column::Id)
+                                .into_query(),
+                        ),
+                    )
                     .exec(&txn)
                     .await
                     .map_err(map_db_err)?
@@ -1274,6 +1298,8 @@ impl ReleaseRepository for SeaOrmRepository {
             if !empty.is_empty() {
                 release::Entity::delete_many()
                     .filter(release::Column::Id.is_in(empty))
+                    .filter(release::Column::RemovedAt.is_not_null())
+                    .filter(release::Column::RemovedAt.lt(removed_before))
                     .exec(&txn)
                     .await
                     .map_err(map_db_err)?;

@@ -423,10 +423,15 @@ async fn the_janitor_keeps_what_any_format_s_snapshot_lists() {
         },
     )
     .with_builder(builder.clone());
-    // The release leaves the forge: its raw input, listed nowhere, goes.
+    // The release leaves the forge: its raw input, listed nowhere, goes
+    // after the grace period.
     repo.sync_releases(id, Vec::new()).await.unwrap();
     let summary = janitor.run(Utc::now()).await.unwrap();
-    assert_eq!((summary.built, summary.removed_assets), (1, 1));
+    assert_eq!((summary.built, summary.removed_assets), (1, 0));
+    let after_grace =
+        Utc::now() + chrono::Duration::hours(shelf_http::janitor::REMOVED_GRACE_HOURS + 1);
+    let summary = janitor.run(after_grace).await.unwrap();
+    assert_eq!((summary.built, summary.removed_assets), (0, 1));
     assert_eq!(repo.list_built_assets().await.unwrap().len(), 4);
     assert_eq!(
         builder.prune(&HashSet::new()).await.unwrap().deleted.len(),
