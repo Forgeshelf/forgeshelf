@@ -2838,7 +2838,7 @@ mod recipes {
         let src = source(&repo).await;
         // As 0.5.1 left it: revision 3 built under a name reserved since,
         // revision 4 renamed but failing to build, and no floor.
-        shelf_persistence::Migrator::down(conn, Some(2))
+        shelf_persistence::Migrator::down(conn, Some(3))
             .await
             .unwrap();
         row::Entity::insert(row::ActiveModel {
@@ -2892,7 +2892,7 @@ mod recipes {
         let conn = repo.connection();
         let src = source(&repo).await;
         // On 0.5.1: revision 2 built, then the recipe removed.
-        shelf_persistence::Migrator::down(conn, Some(2))
+        shelf_persistence::Migrator::down(conn, Some(3))
             .await
             .unwrap();
         row::Entity::insert(row::ActiveModel {
