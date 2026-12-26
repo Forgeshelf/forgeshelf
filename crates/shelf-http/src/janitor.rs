@@ -2,14 +2,17 @@
 //! snapshots (and their blobs) clients no longer need, then the packages
 //! built from recipes that no source publishes and the assets of releases
 //! gone from the forge, once no kept snapshot lists them (in the index of
-//! any format).
+//! any format). It also bounds the history: old tasks and events, and the
+//! parsed headers nothing needs any more.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use shelf_core::cache::CachePolicy;
-use shelf_core::repository::{ReleaseRepository, SnapshotRepository, TaskRepository};
+use shelf_core::repository::{
+    EventRepository, PackageMetaRepository, ReleaseRepository, SnapshotRepository, TaskRepository,
+};
 use shelf_core::snapshot::{KEPT_SNAPSHOTS, PruneSummary};
 use shelf_sync::Builder;
 
@@ -29,6 +32,11 @@ pub struct JanitorSummary {
     pub built: u64,
     /// Assets of releases gone from the forge deleted.
     pub removed_assets: u64,
+    /// Events older than `EVENT_RETENTION_DAYS`, deleted.
+    pub events: u64,
+    /// Parsed headers of an old parser version or of bytes no asset has,
+    /// deleted.
+    pub package_meta: u64,
 }
 
 /// A blob no cache entry names is an orphan once this old: a download in
@@ -42,6 +50,20 @@ pub const REMOVED_GRACE_HOURS: i64 = 24;
 /// Days the task history is kept.
 pub const TASK_RETENTION_DAYS: i64 = 7;
 
+/// Days events are kept: the longest period the activity summary covers.
+pub const EVENT_RETENTION_DAYS: i64 = 365;
+
+/// A parsed header nothing needs is kept this long after its last write:
+/// the asset a build or an indexing round is recording may not be stored
+/// yet.
+pub const META_GRACE_HOURS: i64 = 24;
+
+/// The repositories the janitor prunes the history of.
+pub struct History {
+    pub events: Arc<dyn EventRepository>,
+    pub package_meta: Arc<dyn PackageMetaRepository>,
+}
+
 pub struct Janitor {
     cache: Arc<PackageCache>,
     snapshots: Arc<dyn SnapshotRepository>,
@@ -49,6 +71,7 @@ pub struct Janitor {
     tasks: Arc<dyn TaskRepository>,
     policy: CachePolicy,
     builder: Option<Arc<Builder>>,
+    history: Option<History>,
 }
 
 impl Janitor {
@@ -111,7 +134,14 @@ impl Janitor {
             tasks,
             policy,
             builder: None,
+            history: None,
         }
+    }
+
+    /// Also delete old events and the parsed headers nothing needs.
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = Some(history);
+        self
     }
 
     /// Also delete the built packages nothing serves any more.
@@ -164,6 +194,22 @@ impl Janitor {
             .tasks
             .prune_tasks(now - chrono::Duration::days(TASK_RETENTION_DAYS))
             .await?;
+        let (events, package_meta) = match &self.history {
+            Some(history) => (
+                history
+                    .events
+                    .prune_events(now - chrono::Duration::days(EVENT_RETENTION_DAYS))
+                    .await?,
+                history
+                    .package_meta
+                    .prune_package_meta(
+                        &shelf_formats::parser_versions(),
+                        now - chrono::Duration::hours(META_GRACE_HOURS),
+                    )
+                    .await?,
+            ),
+            None => (0, 0),
+        };
         Ok(JanitorSummary {
             evicted_files,
             evicted_bytes,
@@ -172,6 +218,8 @@ impl Janitor {
             tasks,
             built,
             removed_assets,
+            events,
+            package_meta,
         })
     }
 }

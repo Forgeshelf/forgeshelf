@@ -1628,6 +1628,15 @@ impl EventRepository for SeaOrmRepository {
         query.count(&self.conn).await.map_err(map_db_err)
     }
 
+    async fn prune_events(&self, before: chrono::DateTime<Utc>) -> Result<u64> {
+        Ok(event::Entity::delete_many()
+            .filter(event::Column::CreatedAt.lt(before))
+            .exec(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .rows_affected)
+    }
+
     async fn list_events(&self, limit: u64, sources: Option<&[Uuid]>) -> Result<Vec<Event>> {
         let mut query = event::Entity::find();
         if let Some(sources) = sources {

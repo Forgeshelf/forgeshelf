@@ -199,8 +199,8 @@ pub fn spawn_indexer(
                     let task = task_hub.begin("janitor", None);
                     let outcome = match janitor.run(Utc::now()).await {
                         Ok(s) if s != Default::default() => Ok(Some(format!(
-                            "{} cached files evicted ({} bytes), {} unfinished downloads removed, {} snapshots and {} blobs pruned, {} built packages, {} assets of removed releases and {} old tasks deleted",
-                            s.evicted_files, s.evicted_bytes, s.orphans, s.snapshots.snapshots, s.snapshots.blobs, s.built, s.removed_assets, s.tasks
+                            "{} cached files evicted ({} bytes), {} unfinished downloads removed, {} snapshots and {} blobs pruned, {} built packages, {} assets of removed releases, {} old tasks, {} old events and {} unneeded package headers deleted",
+                            s.evicted_files, s.evicted_bytes, s.orphans, s.snapshots.snapshots, s.snapshots.blobs, s.built, s.removed_assets, s.tasks, s.events, s.package_meta
                         ))),
                         Ok(_) => Ok(None),
                         Err(e) => Err(format!("janitor failed: {e}")),

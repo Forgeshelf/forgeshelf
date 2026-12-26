@@ -245,6 +245,8 @@ pub trait EventRepository: Send + Sync {
         since: DateTime<Utc>,
         sources: Option<&[Uuid]>,
     ) -> Result<u64>;
+    /// Delete the events recorded before `before`; returns how many.
+    async fn prune_events(&self, before: DateTime<Utc>) -> Result<u64>;
 }
 
 #[async_trait]
@@ -274,6 +276,14 @@ pub trait PackageMetaRepository: Send + Sync {
     async fn package_meta(&self, key: &MetaKey) -> Result<Option<String>>;
     /// Indexing state of each key; keys without an entry are `Pending`.
     async fn index_states(&self, keys: &[MetaKey]) -> Result<Vec<IndexState>>;
+    /// Delete the entries last written before `before` that nothing needs
+    /// any more: from a parser version other than the current one of their
+    /// format, or for bytes no asset has. Returns how many.
+    async fn prune_package_meta(
+        &self,
+        versions: &ParserVersions,
+        before: DateTime<Utc>,
+    ) -> Result<u64>;
 }
 
 #[async_trait]

@@ -246,7 +246,11 @@ async fn main() -> std::io::Result<()> {
             Arc::new(repo.clone()),
             config.cache_policy,
         )
-        .with_builder(builder.clone()),
+        .with_builder(builder.clone())
+        .with_history(shelf_http::janitor::History {
+            events: Arc::new(repo.clone()),
+            package_meta: Arc::new(repo.clone()),
+        }),
     );
     let hub = shelf_http::task_hub::TaskHub::new(Arc::new(repo.clone()));
     let cache = web::Data::from(cache);

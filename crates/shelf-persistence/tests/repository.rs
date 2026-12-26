@@ -846,6 +846,19 @@ mod events {
             assert_eq!(count, expected);
         }
     }
+
+    #[tokio::test]
+    async fn events_older_than_the_cutoff_are_pruned() {
+        let repo = repo().await;
+        repo.record_events(vec![published("v1"), published("v2")])
+            .await
+            .unwrap();
+        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        assert_eq!(repo.prune_events(hour_ago).await.unwrap(), 0);
+        let later = Utc::now() + chrono::Duration::seconds(1);
+        assert_eq!(repo.prune_events(later).await.unwrap(), 2);
+        assert!(repo.list_events(10, None).await.unwrap().is_empty());
+    }
 }
 
 mod package_index {
@@ -928,6 +941,48 @@ mod package_index {
             },
             data: format!(r#"{{"Package":"{name}"}}"#),
         }
+    }
+
+    #[tokio::test]
+    async fn headers_of_old_parsers_or_gone_bytes_are_pruned_after_the_grace() {
+        let repo = repo().await;
+        let a = source_with(
+            &repo,
+            "a",
+            true,
+            vec![asset("a-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = |sha: char, version: u32| shelf_core::package::MetaKey {
+            format: PackageFormat::Deb,
+            parser_version: version,
+            sha256: sha.to_string().repeat(64),
+            scope: a,
+        };
+        repo.store_package_meta(&key('a', 1), parsed("kept"))
+            .await
+            .unwrap();
+        repo.store_package_meta(&key('a', 0), parsed("old parser"))
+            .await
+            .unwrap();
+        repo.store_package_meta(&key('z', 1), parsed("no asset"))
+            .await
+            .unwrap();
+
+        let earlier = Utc::now() - Duration::hours(1);
+        assert_eq!(
+            repo.prune_package_meta(&versions(), earlier).await.unwrap(),
+            0,
+            "within the grace"
+        );
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(
+            repo.prune_package_meta(&versions(), later).await.unwrap(),
+            2
+        );
+        assert!(repo.package_meta(&key('a', 1)).await.unwrap().is_some());
+        assert!(repo.package_meta(&key('a', 0)).await.unwrap().is_none());
+        assert!(repo.package_meta(&key('z', 1)).await.unwrap().is_none());
     }
 
     #[tokio::test]
