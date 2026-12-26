@@ -128,23 +128,27 @@ pub fn is_dn(group: &str) -> bool {
 }
 
 /// The value of a DN's first RDN, unescaped: `ops` for `cn=ops,ou=groups`.
+/// Only unescaped U+0020 spaces around it are dropped.
 pub fn first_rdn_value(dn: &str) -> Option<String> {
-    let mut rdn = String::new();
+    let rdn = split_unescaped(dn, ',')[0];
+    let key = split_unescaped(rdn, '=');
+    if key.len() < 2 {
+        return None;
+    }
+    let raw = trim_unescaped(&rdn[key[0].len() + 1..]);
+    let mut value = String::new();
     let mut escaped = false;
-    for c in dn.chars() {
+    for c in raw.chars() {
         match c {
             _ if escaped => {
-                rdn.push(c);
+                value.push(c);
                 escaped = false;
             }
             '\\' => escaped = true,
-            ',' => break,
-            _ => rdn.push(c),
+            _ => value.push(c),
         }
     }
-    let (_, value) = rdn.split_once('=')?;
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
+    (!value.is_empty()).then_some(value)
 }
 
 /// How two rules' groups compare: normalized for LDAP, as is otherwise.
@@ -366,6 +370,13 @@ mod tests {
             assert!(!is_dn(short), "{short}");
         }
         assert_eq!(first_rdn_value("noequals"), None);
+        assert_eq!(first_rdn_value("cn=x\\ ,ou=g").as_deref(), Some("x "));
+        assert_eq!(first_rdn_value("cn= ops ,ou=g").as_deref(), Some("ops"));
+        assert_eq!(
+            first_rdn_value("cn=\u{a0}ops\u{a0},ou=g").as_deref(),
+            Some("\u{a0}ops\u{a0}")
+        );
+        assert_eq!(first_rdn_value("cn= ,ou=g"), None);
         assert_eq!(first_rdn_value("cn=R\\, D,ou=g").as_deref(), Some("R, D"));
     }
 }
