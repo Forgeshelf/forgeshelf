@@ -830,6 +830,41 @@ fn published_built(
         .collect()
 }
 
+/// Format, architecture, version (as `format_version` gives it) and
+/// recipe revision of a built package of release `tag`.
+pub(crate) type VersionKey = (PackageFormat, String, String, u32);
+
+pub(crate) fn version_key(a: &asset::Model, tag: &str) -> Option<VersionKey> {
+    let id = parse_built_id(&a.forge_asset_id)?;
+    let format: PackageFormat = a.format.as_deref()?.parse().ok()?;
+    Some((
+        format,
+        id.architecture.to_owned(),
+        shelf_core::recipe::format_version(format, tag),
+        id.revision,
+    ))
+}
+
+/// The release that first built each version, removed releases included:
+/// two tags giving one version (`v1.0` and `1.0`, or `1.0-rc1` and
+/// `1.0-RC1` for Alpine) never publish two packages under it.
+pub(crate) fn version_claims(
+    tags: &HashMap<Uuid, &str>,
+    assets: &[asset::Model],
+) -> HashMap<VersionKey, (Uuid, chrono::DateTime<Utc>)> {
+    let mut claims: HashMap<VersionKey, (Uuid, chrono::DateTime<Utc>)> = HashMap::new();
+    for a in assets {
+        let Some(key) = tags.get(&a.release_id).and_then(|tag| version_key(a, tag)) else {
+            continue;
+        };
+        let claim = claims.entry(key).or_insert((a.release_id, a.created_at));
+        if (a.created_at, a.release_id) < (claim.1, claim.0) {
+            *claim = (a.release_id, a.created_at);
+        }
+    }
+    claims
+}
+
 pub(crate) fn new_asset_row(release_id: Uuid, data: &AssetData) -> asset::ActiveModel {
     asset::ActiveModel {
         id: Set(Uuid::now_v7()),
@@ -1249,14 +1284,13 @@ impl ReleaseRepository for SeaOrmRepository {
     }
 
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
-        let rows = release::Entity::find()
+        let all = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))
-            .filter(release::Column::RemovedAt.is_null())
             .order_by_desc(release::Column::PublishedAt)
             .all(&self.conn)
             .await
             .map_err(map_db_err)?;
-        let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+        let ids: Vec<Uuid> = all.iter().map(|r| r.id).collect();
         let current = recipe::Entity::find_by_id(source_id)
             .filter(recipe::Column::DeletedAt.is_null())
             .one(&self.conn)
@@ -1279,31 +1313,34 @@ impl ReleaseRepository for SeaOrmRepository {
             .all(&self.conn)
             .await
             .map_err(map_db_err)?;
-        let mut assets = published_built(assets, current);
-        // Two tags giving one version of a format (`v1.0` and `1.0`, or
-        // `1.0-rc1` and `1.0-RC1` for Alpine): only the newest release
-        // publishes a built package of that format and architecture under it.
-        let mut versions: HashSet<(String, String, String)> = HashSet::new();
+        let tags: HashMap<Uuid, &str> = all.iter().map(|r| (r.id, r.tag.as_str())).collect();
+        let claims = version_claims(&tags, &assets);
+        let live: HashSet<Uuid> = all
+            .iter()
+            .filter(|r| r.removed_at.is_none())
+            .map(|r| r.id)
+            .collect();
+        let mut assets = published_built(
+            assets
+                .into_iter()
+                .filter(|a| live.contains(&a.release_id))
+                .collect(),
+            current,
+        );
+        let rows: Vec<release::Model> = all
+            .iter()
+            .filter(|r| r.removed_at.is_none())
+            .cloned()
+            .collect();
 
         rows.into_iter()
             .map(|row| {
                 let (mut mine, rest): (Vec<_>, Vec<_>) =
                     assets.drain(..).partition(|a| a.release_id == row.id);
                 assets = rest;
-                mine.retain(|a| {
-                    let (Some(id), Some(format)) = (
-                        parse_built_id(&a.forge_asset_id),
-                        a.format
-                            .as_deref()
-                            .and_then(|f| f.parse::<PackageFormat>().ok()),
-                    ) else {
-                        return true;
-                    };
-                    versions.insert((
-                        format.as_str().to_owned(),
-                        id.architecture.to_owned(),
-                        shelf_core::recipe::format_version(format, &row.tag),
-                    ))
+                mine.retain(|a| match version_key(a, &row.tag) {
+                    Some(key) => claims.get(&key).map(|c| c.0) == Some(row.id),
+                    None => true,
                 });
                 Ok(Release {
                     id: row.id,

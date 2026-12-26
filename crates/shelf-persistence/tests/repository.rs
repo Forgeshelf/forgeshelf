@@ -3208,7 +3208,7 @@ mod recipes {
     }
 
     #[tokio::test]
-    async fn one_version_is_published_by_the_newest_release_building_it() {
+    async fn one_version_is_published_by_the_release_that_built_it_first() {
         let repo = repo().await;
         let src = source(&repo).await;
         repo.set_recipe(src, recipe("tool")).await.unwrap();
@@ -3231,12 +3231,22 @@ mod recipes {
         };
         let releases = repo.list_releases(src).await.unwrap();
         assert_eq!((count(&releases, 0), count(&releases, 1)), (0, 1));
-        // Once it has, it alone publishes the version.
+        // Built later, its package never replaces the published one, even
+        // once the older release left the forge.
         repo.record_built_asset(new, built(1, "new", 'n'))
             .await
             .unwrap();
         let releases = repo.list_releases(src).await.unwrap();
-        assert_eq!((count(&releases, 0), count(&releases, 1)), (1, 0));
+        assert_eq!((count(&releases, 0), count(&releases, 1)), (0, 1));
+        repo.sync_releases(src, vec![tagged("new", "v1.0", 1)])
+            .await
+            .unwrap();
+        let releases = repo.list_releases(src).await.unwrap();
+        assert_eq!(count(&releases, 0), 0);
+        let claims = repo.version_claims(src).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!((claims[0].release_id, claims[0].tag.as_str()), (old, "1.0"));
+        assert_eq!((claims[0].version.as_str(), claims[0].revision), ("1.0", 1));
     }
 
     #[tokio::test]

@@ -558,7 +558,7 @@ async fn a_published_version_keeps_its_bytes_when_a_newer_tag_repeats_it() {
     let published = f.repo.list_built_assets().await.unwrap()[0].asset.clone();
 
     f.repo
-        .sync_releases(f.source, vec![new, old])
+        .sync_releases(f.source, vec![new.clone(), old])
         .await
         .unwrap();
     let round = f.builder.build_pending(now).await.unwrap();
@@ -567,7 +567,7 @@ async fn a_published_version_keeps_its_bytes_when_a_newer_tag_repeats_it() {
         round
             .failed
             .iter()
-            .any(|n| n.contains("1.0: version 1.0 already published by v1.0")),
+            .any(|n| n.contains("1.0 (amd64, deb): version 1.0 already published by v1.0")),
         "{:?}",
         round.failed
     );
@@ -588,6 +588,11 @@ async fn a_published_version_keeps_its_bytes_when_a_newer_tag_repeats_it() {
                 }),
         "{states:?}"
     );
+
+    // v1.0 deleted upstream: its package still holds the version.
+    f.repo.sync_releases(f.source, vec![new]).await.unwrap();
+    let round = f.builder.build_pending(now).await.unwrap();
+    assert!(round.built.is_empty(), "{:?}", round.built);
 }
 
 #[tokio::test]

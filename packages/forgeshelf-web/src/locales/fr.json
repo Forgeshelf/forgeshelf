@@ -768,7 +768,7 @@
         "noArchArchitecture": "Arch Linux n'a pas cette architecture.",
         "noAlpineArchitecture": "Alpine n'a pas cette architecture.",
         "versionAgain": "Même version {version} que la release plus récente {newer} : seule celle-ci est construite.",
-        "versionPublished": "La version {version} est déjà publiée par la release plus ancienne {by} : elle la garde, celle-ci n'est pas construite.",
+        "versionPublished": "La version {version} est déjà publiée par la release {by} : elle la garde, celle-ci n'est pas construite.",
         "severalAssets": "Plusieurs fichiers correspondent : {assets}. Précisez le motif.",
         "invalidRecipe": "La recette n'est plus valide ({error}) : rien n'est construit tant qu'elle n'est pas corrigée ou retirée."
       }

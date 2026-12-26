@@ -171,6 +171,19 @@ pub trait ReleaseRepository: Send + Sync {
     -> Result<u64>;
 }
 
+/// The release that first built a version of a source's package: no other
+/// release publishes a package under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionClaim {
+    pub format: crate::model::PackageFormat,
+    pub architecture: String,
+    /// As [`crate::recipe::format_version`] gives it.
+    pub version: String,
+    pub revision: u32,
+    pub release_id: Uuid,
+    pub tag: String,
+}
+
 /// A package built from a recipe, with where it belongs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltAsset {
@@ -199,6 +212,9 @@ pub trait RecipeRepository: Send + Sync {
     async fn record_built_asset(&self, release_id: Uuid, asset: AssetData) -> Result<Asset>;
     /// Every built package, whatever its revision.
     async fn list_built_assets(&self) -> Result<Vec<BuiltAsset>>;
+    /// The versions the source's built packages hold, removed releases
+    /// included, with the release that built each first.
+    async fn version_claims(&self, source_id: Uuid) -> Result<Vec<VersionClaim>>;
     /// Forget a built package (its stored file is the caller's to delete).
     async fn delete_built_asset(&self, asset_id: Uuid) -> Result<()>;
     /// The other sources (id, `owner/repo`) publishing a Debian or RPM

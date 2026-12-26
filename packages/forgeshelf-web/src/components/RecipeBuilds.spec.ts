@@ -55,14 +55,14 @@ describe('RecipeBuilds', () => {
     expect(skipped).toContain('Same version 1.1.0 as the newer release v1.1: only that one is built.');
   });
 
-  it('says which older release keeps a published version', async () => {
+  it('says which release keeps a published version', async () => {
     vi.spyOn(client, 'listBuilds').mockResolvedValue([
       { releaseId: 'r2', tag: '1.1.0', architecture: '', format: null, input: null, status: 'skipped', reason: { code: 'versionPublished', version: '1.1.0', by: 'v1.1.0' } },
     ]);
     const wrapper = await mountBuilds();
 
     expect(wrapper.get('[data-test="build-skipped"]').text()).toContain(
-      'Version 1.1.0 is already published by the older release v1.1.0: it keeps it, this one is not built.',
+      'Version 1.1.0 is already published by release v1.1.0: it keeps it, this one is not built.',
     );
   });
 

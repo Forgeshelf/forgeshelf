@@ -25,7 +25,7 @@ use shelf_core::recipe::{
 };
 use shelf_core::release::{Asset, AssetData, Release};
 use shelf_core::repository::{
-    PackageMetaRepository, RecipeRepository, ReleaseRepository, SourceRepository,
+    PackageMetaRepository, RecipeRepository, ReleaseRepository, SourceRepository, VersionClaim,
 };
 use shelf_core::shelf::{arch_matches, kept_releases};
 use shelf_core::source::Source;
@@ -200,13 +200,13 @@ pub enum SkipReason {
     SourceDisabled,
     /// The source publishes neither `deb` nor `rpm`.
     NoFormat,
-    /// An older release with the same version as a newer one.
+    /// An older release with the same version as a newer one, none built
+    /// yet.
     VersionAgain {
         version: String,
         newer: String,
     },
-    /// A newer release with the same version as an older one whose package
-    /// is published: it keeps it.
+    /// Another release built a package of this version first: it keeps it.
     VersionPublished {
         version: String,
         by: String,
@@ -230,51 +230,67 @@ pub enum SkipReason {
     },
 }
 
-/// The release building each version among `releases` (newest first):
-/// the one publishing a package of `revision` under it, else of an older
-/// revision, else the newest. A published version never gets other bytes.
-fn version_owners<'a>(
+/// Why a kept release (newest first) does not build a format for an
+/// architecture, keyed by (release, format, architecture); absent when it
+/// does. A version of a format and architecture belongs to the release
+/// that built it first, removed releases included (`claims`), so a
+/// published version never gets other bytes; with none built yet, to the
+/// newest release giving it.
+fn version_skips<'a>(
     releases: impl Iterator<Item = &'a Release>,
+    source: &Source,
+    matcher: &AssetMatcher,
+    formats: &[PackageFormat],
     revision: u32,
-) -> HashMap<String, &'a Release> {
-    let rank = |r: &Release| {
-        let built = r.assets.iter().filter_map(Asset::built_from);
-        let mut rank = 0;
-        for b in built {
-            rank = rank.max(if b.revision == revision { 2 } else { 1 });
-        }
-        rank
-    };
-    let mut owners: HashMap<String, &Release> = HashMap::new();
+    claims: &[VersionClaim],
+) -> HashMap<(Uuid, PackageFormat, String), SkipReason> {
+    let claimed: HashMap<(PackageFormat, &str, &str), &VersionClaim> = claims
+        .iter()
+        .filter(|c| c.revision == revision)
+        .map(|c| ((c.format, c.architecture.as_str(), c.version.as_str()), c))
+        .collect();
+    let mut taken: HashMap<(PackageFormat, String, String), &str> = HashMap::new();
+    let mut skips = HashMap::new();
     for release in releases {
-        owners
-            .entry(upstream_version(&release.tag))
-            .and_modify(|owner| {
-                if rank(release) > rank(owner) {
-                    *owner = release;
+        let raw = raw_inputs(release, matcher);
+        for arch in matcher.architectures() {
+            if !arch_matches(&source.rules.architectures, arch) {
+                continue;
+            }
+            for &format in formats {
+                if !matcher.has_pattern(arch, format)
+                    || inputs_for(&raw, matcher, arch, format).len() != 1
+                {
+                    continue;
                 }
-            })
-            .or_insert(release);
-    }
-    owners
-}
-
-/// Why `release` does not build its version, owned by `owner`.
-fn not_the_owner(release: &Release, owner: &Release) -> SkipReason {
-    let version = upstream_version(&release.tag);
-    if owner.published_at > release.published_at
-        || (owner.published_at == release.published_at && owner.id > release.id)
-    {
-        SkipReason::VersionAgain {
-            version,
-            newer: owner.tag.clone(),
+                let version = shelf_core::recipe::format_version(format, &release.tag);
+                let claim = claimed.get(&(format, arch, version.as_str())).copied();
+                let reason = match claim {
+                    Some(c) if c.release_id == release.id => None,
+                    Some(c) => Some(SkipReason::VersionPublished {
+                        version,
+                        by: c.tag.clone(),
+                    }),
+                    None => match taken.entry((format, arch.to_owned(), version.clone())) {
+                        std::collections::hash_map::Entry::Occupied(newer) => {
+                            Some(SkipReason::VersionAgain {
+                                version,
+                                newer: (*newer.get()).to_owned(),
+                            })
+                        }
+                        std::collections::hash_map::Entry::Vacant(free) => {
+                            free.insert(&release.tag);
+                            None
+                        }
+                    },
+                };
+                if let Some(reason) = reason {
+                    skips.insert((release.id, format, arch.to_owned()), reason);
+                }
+            }
         }
-    } else {
-        SkipReason::VersionPublished {
-            version,
-            by: owner.tag.clone(),
-        }
     }
+    skips
 }
 
 /// The build state of one package of a source.
@@ -507,41 +523,33 @@ impl Builder {
                 .list_releases(source.id)
                 .await
                 .map_err(|e| e.to_string())?;
+            let claims = self
+                .repo
+                .version_claims(source.id)
+                .await
+                .map_err(|e| e.to_string())?;
             let matcher = recipe.recipe.matcher();
-            ready.push((recipe, source, formats, releases, matcher));
+            ready.push((recipe, source, formats, releases, matcher, claims));
         }
         // The newest release of every recipe first, then the older ones:
         // when every revision is raised, each recipe soon has its current
         // version back. A pass builds no release of the other.
         for newest in [true, false] {
-            for (recipe, source, formats, releases, matcher) in &ready {
+            for (recipe, source, formats, releases, matcher, claims) in &ready {
                 let recipe = *recipe;
                 // Two tags giving one version would publish two packages under
                 // one name and version: one release builds it.
-                let owners = version_owners(
+                let skips = version_skips(
                     kept_releases(source, releases, source.rules.include_prereleases),
+                    source,
+                    matcher,
+                    formats,
                     recipe.revision,
+                    claims,
                 );
                 for (i, release) in
                     kept_releases(source, releases, source.rules.include_prereleases).enumerate()
                 {
-                    let owner = owners[&upstream_version(&release.tag)];
-                    if owner.id != release.id {
-                        self.report_once(
-                            format!("version:{}:{}", recipe.revision, release.id),
-                            now,
-                            source.id,
-                            &mut summary,
-                            format!(
-                                "{}/{} {}: {}, not built",
-                                source.owner,
-                                source.repo,
-                                release.tag,
-                                not_the_owner(release, owner).describe()
-                            ),
-                        );
-                        continue;
-                    }
                     if (i == 0) != newest {
                         continue;
                     }
@@ -550,6 +558,32 @@ impl Builder {
                     {
                         let mut wanted = Vec::new();
                         for format in &job.formats {
+                            if let Some(reason) =
+                                skips.get(&(release.id, *format, job.architecture.clone()))
+                            {
+                                self.report_once(
+                                    format!(
+                                        "version:{}:{}:{}:{}",
+                                        recipe.revision,
+                                        release.id,
+                                        format.as_str(),
+                                        job.architecture
+                                    ),
+                                    now,
+                                    source.id,
+                                    &mut summary,
+                                    format!(
+                                        "{}/{} {} ({}, {}): {}, not built",
+                                        source.owner,
+                                        source.repo,
+                                        release.tag,
+                                        job.architecture,
+                                        format.as_str(),
+                                        reason.describe()
+                                    ),
+                                );
+                                continue;
+                            }
                             let id = built_asset_id(
                                 recipe.revision,
                                 *format,
@@ -775,9 +809,14 @@ impl Builder {
                     .collect(),
             );
         }
-        let owners = version_owners(
+        let claims = self.repo.version_claims(source_id).await.map_err(err)?;
+        let skips = version_skips(
             kept_releases(&source, &releases, source.rules.include_prereleases),
+            &source,
+            &matcher,
+            &formats,
             recipe.revision,
+            &claims,
         );
         for release in kept_releases(&source, &releases, source.rules.include_prereleases) {
             let state = |architecture: &str, format, input: Option<&str>, status| BuildState {
@@ -788,18 +827,6 @@ impl Builder {
                 input: input.map(str::to_owned),
                 status,
             };
-            let owner = owners[&upstream_version(&release.tag)];
-            if owner.id != release.id {
-                states.push(state(
-                    "",
-                    None,
-                    None,
-                    BuildStatus::Skipped {
-                        reason: not_the_owner(release, owner),
-                    },
-                ));
-                continue;
-            }
             let raw = raw_inputs(release, &matcher);
             for arch in matcher.architectures() {
                 if !arch_matches(&source.rules.architectures, arch) {
@@ -829,6 +856,12 @@ impl Builder {
                         // A format not built anyway says why, rather than
                         // what its input lacks.
                         let pick = pick.map_err(|e| format_skip(format, arch).unwrap_or(e));
+                        let pick = pick.and_then(|input| {
+                            match skips.get(&(release.id, format, arch.to_owned())) {
+                                Some(reason) => Err(reason.clone()),
+                                None => Ok(input),
+                            }
+                        });
                         (format, pick)
                     })
                     .collect();
