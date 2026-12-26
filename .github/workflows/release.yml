@@ -186,9 +186,16 @@ jobs:
           cosign verify "${IMAGE}@${DIGEST}" \
             --certificate-identity-regexp '^https://github\.com/Forgeshelf/forgeshelf/\.github/workflows/release\.yml@refs/heads/main$' \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" > /dev/null
-          gh attestation verify "oci://${IMAGE}@${DIGEST}" -R Forgeshelf/forgeshelf \
-            --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
-            --source-ref refs/heads/main
+          verify_attestation() {
+            for attempt in 1 2 3; do
+              gh attestation verify "$1" -R Forgeshelf/forgeshelf \
+                --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
+                --source-ref refs/heads/main && return 0
+              [ "$attempt" -lt 3 ] && sleep 10
+            done
+            return 1
+          }
+          verify_attestation "oci://${IMAGE}@${DIGEST}"
       - name: "Release tags"
         env:
           IMAGE: "${{ env.IMAGE_PREFIX }}-${{ matrix.image }}"
@@ -289,11 +296,18 @@ jobs:
             --certificate-identity-regexp '^https://github\.com/Forgeshelf/forgeshelf/\.github/workflows/release\.yml@refs/heads/main$' \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
           sha256sum --check SHA256SUMS
+          verify_attestation() {
+            for attempt in 1 2 3; do
+              gh attestation verify "$1" -R Forgeshelf/forgeshelf \
+                --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
+                --source-ref refs/heads/main && return 0
+              [ "$attempt" -lt 3 ] && sleep 10
+            done
+            return 1
+          }
           for file in *; do
             [ "$file" = "SHA256SUMS.sigstore.json" ] && continue
-            gh attestation verify "$file" -R Forgeshelf/forgeshelf \
-              --signer-workflow Forgeshelf/forgeshelf/.github/workflows/release.yml \
-              --source-ref refs/heads/main
+            verify_attestation "$file"
           done
       - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
         with:
