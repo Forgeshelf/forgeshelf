@@ -768,6 +768,7 @@
         "noArchArchitecture": "Arch Linux has no such architecture.",
         "noAlpineArchitecture": "Alpine has no such architecture.",
         "versionAgain": "Same version {version} as the newer release {newer}: only that one is built.",
+        "versionPublished": "Version {version} is already published by the older release {by}: it keeps it, this one is not built.",
         "severalAssets": "Several assets match: {assets}. Make the pattern more precise.",
         "invalidRecipe": "The recipe no longer passes validation ({error}): nothing is built until it is fixed or removed."
       }

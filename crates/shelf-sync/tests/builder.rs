@@ -524,6 +524,73 @@ async fn rounds_build_a_few_packages_and_report_colliding_versions_once() {
 }
 
 #[tokio::test]
+async fn a_published_version_keeps_its_bytes_when_a_newer_tag_repeats_it() {
+    let mut forge_files = FileForge::default();
+    let old = release(
+        "v1.0",
+        9,
+        vec![raw(
+            &mut forge_files,
+            "tool_old_linux_amd64.tar.gz",
+            tar_gz(&[("tool", b"#!/bin/sh\necho old\n")]),
+            None,
+        )],
+    );
+    let new = release(
+        "1.0",
+        1,
+        vec![raw(
+            &mut forge_files,
+            "tool_new_linux_amd64.tar.gz",
+            tar_gz(&[("tool", b"#!/bin/sh\necho new\n")]),
+            None,
+        )],
+    );
+    let files = forge_files.files.clone();
+    let first = old.clone();
+    let f = fixture(10, move |forge| {
+        forge.files = files;
+        vec![first]
+    })
+    .await;
+    let now = Utc::now();
+    assert_eq!(f.builder.build_pending(now).await.unwrap().built.len(), 1);
+    let published = f.repo.list_built_assets().await.unwrap()[0].asset.clone();
+
+    f.repo
+        .sync_releases(f.source, vec![new, old])
+        .await
+        .unwrap();
+    let round = f.builder.build_pending(now).await.unwrap();
+    assert!(round.built.is_empty(), "{:?}", round.built);
+    assert!(
+        round
+            .failed
+            .iter()
+            .any(|n| n.contains("1.0: version 1.0 already published by v1.0")),
+        "{:?}",
+        round.failed
+    );
+    let releases = f.repo.list_releases(f.source).await.unwrap();
+    let built: Vec<_> = releases[1].assets.iter().filter(|a| a.is_built()).collect();
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].sha256, published.sha256);
+
+    let states = f.builder.build_states(f.source, now).await.unwrap();
+    assert!(
+        states.iter().any(|s| s.tag == "1.0"
+            && s.status
+                == shelf_sync::BuildStatus::Skipped {
+                    reason: shelf_sync::SkipReason::VersionPublished {
+                        version: "1.0".into(),
+                        by: "v1.0".into(),
+                    }
+                }),
+        "{states:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_same_script_for_two_architectures_gives_two_packages() {
     let script: &[u8] = b"#!/bin/sh\necho tool\n";
     let f = fixture(1, |forge| {
