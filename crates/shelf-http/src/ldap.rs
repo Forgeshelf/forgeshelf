@@ -278,55 +278,19 @@ pub fn user_filter(template: &str, username: &str) -> String {
     template.replace("{username}", &ldap_escape(username))
 }
 
-/// Whether a group as named in a rule or `FORGESHELF_LDAP_REQUIRED_GROUP` is
-/// a DN (`cn=ops,ou=groups,…`: two RDNs or more, each `type=value`) rather
-/// than a short name, which matches the first RDN of a group in any branch
-/// of the directory.
-pub fn is_dn(group: &str) -> bool {
-    use shelf_core::group_rule::split_unescaped;
-    let rdns = split_unescaped(group.trim(), ',');
-    rdns.len() >= 2
-        && rdns.iter().all(|rdn| {
-            let parts = split_unescaped(rdn, '=');
-            parts.len() >= 2
-                && !parts[0].trim().is_empty()
-                && !rdn[parts[0].len() + 1..].trim().is_empty()
-        })
-}
+pub use shelf_core::group_rule::is_dn;
 
-/// Each group as its full DN and as the value of its first RDN
-/// (`cn=ops,ou=groups,…` gives `ops` too), for rules to name either; both
-/// normalized (`normalize_ldap_group`).
+/// The groups' names, normalized (`normalize_ldap_group`). Short-name rules
+/// match their first RDN's value at comparison, never a DN rule.
 pub fn groups(dns: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for dn in dns {
-        for name in first_rdn_value(dn).into_iter().chain([dn.clone()]) {
-            let name = normalize_ldap_group(&name);
-            if !out.contains(&name) {
-                out.push(name);
-            }
+        let name = normalize_ldap_group(dn);
+        if !out.contains(&name) {
+            out.push(name);
         }
     }
     out
-}
-
-fn first_rdn_value(dn: &str) -> Option<String> {
-    let mut rdn = String::new();
-    let mut escaped = false;
-    for c in dn.chars() {
-        match c {
-            _ if escaped => {
-                rdn.push(c);
-                escaped = false;
-            }
-            '\\' => escaped = true,
-            ',' => break,
-            _ => rdn.push(c),
-        }
-    }
-    let (_, value) = rdn.split_once('=')?;
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 #[cfg(test)]
@@ -347,34 +311,19 @@ mod tests {
     }
 
     #[test]
-    fn groups_are_named_by_dn_and_first_rdn() {
+    fn groups_are_named_by_their_normalized_dn() {
         let dns = vec![
+            "CN=Ops, OU=Groups,dc=example,dc=org".to_owned(),
             "cn=ops,ou=groups,dc=example,dc=org".to_owned(),
             "cn=R\\, D,ou=groups,dc=example,dc=org".to_owned(),
         ];
         assert_eq!(
             groups(&dns),
             [
-                "ops",
                 "cn=ops,ou=groups,dc=example,dc=org",
-                "r, d",
                 "cn=r\\, d,ou=groups,dc=example,dc=org"
             ]
         );
-        assert_eq!(first_rdn_value("noequals"), None);
-        assert!(is_dn("cn=ops,ou=groups,dc=example,dc=org"));
-        assert!(is_dn("cn=R\\, D,ou=groups"));
-        for short in [
-            "ops",
-            "a=b",
-            "cn=a\\,b",
-            "cn=ops,ou",
-            "cn=ops,=x",
-            "cn=,ou=g",
-            "R, D",
-        ] {
-            assert!(!is_dn(short), "{short}");
-        }
     }
 
     #[test]

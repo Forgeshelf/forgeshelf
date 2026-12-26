@@ -114,3 +114,67 @@ async fn a_check_losing_most_accounts_changes_nothing() {
             .all(|u| !u.is_disabled())
     );
 }
+
+/// A directory where every subject is in `group` only.
+struct InGroup(&'static str);
+
+impl Directory for InGroup {
+    fn find(
+        &self,
+        subject: &str,
+    ) -> impl Future<Output = Result<Option<ProviderIdentity>, shelf_http::ldap::LdapError>> + Send
+    {
+        std::future::ready(Ok(Some(ProviderIdentity {
+            subject: subject.to_owned(),
+            username: Some(subject.to_owned()),
+            name: None,
+            email: None,
+            groups: shelf_http::ldap::groups(&[self.0.to_owned()]),
+        })))
+    }
+}
+
+const ADMINS: &str = "cn=admins,ou=groups,dc=example,dc=org";
+const TRAP: &str =
+    "cn=cn\\=admins\\,ou\\=groups\\,dc\\=example\\,dc\\=org,ou=selfservice,dc=example,dc=org";
+
+#[actix_web::test]
+async fn an_escaped_rdn_spelling_a_dn_neither_matches_rules_nor_the_required_group() {
+    let repo = common::repo().await;
+    common::create_user(&repo, "root", Role::Admin).await;
+    repo.create_group_rule("ldap", ADMINS, RuleGives::Admin)
+        .await
+        .unwrap();
+    let mallory = repo
+        .create_external_user(NewExternalUser {
+            username: "mallory".into(),
+            display_name: "mallory".into(),
+            role: Role::User,
+            identity: ExternalIdentity {
+                provider: "ldap".into(),
+                subject: "mallory".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let rbac = Rbac::bootstrap(&repo).await.unwrap();
+
+    let report = check_accounts_with(&repo, &rbac, None, &InGroup(TRAP))
+        .await
+        .unwrap();
+    assert!(report.disabled.is_empty());
+    assert_eq!(
+        repo.find_user(mallory.id).await.unwrap().unwrap().role,
+        Role::User
+    );
+
+    let report = check_accounts_with(&repo, &rbac, Some(ADMINS), &InGroup(ADMINS))
+        .await
+        .unwrap();
+    assert!(report.disabled.is_empty(), "in the required group");
+
+    let report = check_accounts_with(&repo, &rbac, Some(ADMINS), &InGroup(TRAP))
+        .await
+        .unwrap();
+    assert_eq!(report.disabled, ["mallory"], "not in the required group");
+}

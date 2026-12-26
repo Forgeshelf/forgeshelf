@@ -99,13 +99,61 @@ pub fn normalize_ldap_group(group: &str) -> String {
     }
 }
 
+/// Whether an LDAP group, as a rule or `FORGESHELF_LDAP_REQUIRED_GROUP`
+/// names it, is a DN (`cn=ops,ou=groups,…`: two RDNs or more, each
+/// `type=value`) rather than a short name, which matches the first RDN of a
+/// group in any branch of the directory.
+pub fn is_dn(group: &str) -> bool {
+    let rdns = split_unescaped(group.trim(), ',');
+    rdns.len() >= 2
+        && rdns.iter().all(|rdn| {
+            let parts = split_unescaped(rdn, '=');
+            parts.len() >= 2
+                && !parts[0].trim().is_empty()
+                && !rdn[parts[0].len() + 1..].trim().is_empty()
+        })
+}
+
+/// The value of a DN's first RDN, unescaped: `ops` for `cn=ops,ou=groups`.
+pub fn first_rdn_value(dn: &str) -> Option<String> {
+    let mut rdn = String::new();
+    let mut escaped = false;
+    for c in dn.chars() {
+        match c {
+            _ if escaped => {
+                rdn.push(c);
+                escaped = false;
+            }
+            '\\' => escaped = true,
+            ',' => break,
+            _ => rdn.push(c),
+        }
+    }
+    let (_, value) = rdn.split_once('=')?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
 /// Whether `group`, as a rule or setting names it, is among `groups`, as
-/// the provider sent them (already normalized for LDAP).
+/// the provider sent them (normalized for LDAP). With LDAP, a DN matches
+/// only a group's full DN, and a short name only a group's first RDN value
+/// (or a group sent as a bare name): an escaped first RDN spelling out
+/// another DN never stands for that DN.
 pub fn in_groups(provider: &str, group: &str, groups: &[String]) -> bool {
-    if provider == LDAP {
-        groups.contains(&normalize_ldap_group(group))
+    if provider != LDAP {
+        return groups.iter().any(|g| g == group);
+    }
+    let wanted = normalize_ldap_group(group);
+    if is_dn(group) {
+        groups.iter().any(|g| is_dn(g) && *g == wanted)
     } else {
-        groups.iter().any(|g| g == group)
+        groups.iter().any(|g| {
+            if is_dn(g) {
+                first_rdn_value(g).is_some_and(|v| v == wanted)
+            } else {
+                *g == wanted
+            }
+        })
     }
 }
 
@@ -208,5 +256,35 @@ mod tests {
             access_from(&rules, LDAP, &[n("cn=ops,ou=groups,dc=x")]).role,
             Role::Admin
         );
+    }
+
+    #[test]
+    fn dns_and_short_names_never_cross() {
+        let admins = "cn=admins,ou=groups,dc=example,dc=org";
+        let trap = vec![normalize_ldap_group(
+            "cn=cn\\=admins\\,ou\\=groups\\,dc\\=example\\,dc\\=org,ou=selfservice,dc=example,dc=org",
+        )];
+        assert!(!in_groups(LDAP, admins, &trap), "an escaped RDN is no DN");
+        assert!(!in_groups(LDAP, "admins", &trap));
+        let real = vec![normalize_ldap_group(admins)];
+        assert!(in_groups(LDAP, admins, &real));
+        assert!(in_groups(LDAP, "Admins", &real), "short names, deprecated");
+        assert!(!in_groups(LDAP, admins, &["cn=admins".to_owned()]));
+        assert!(in_groups(LDAP, "admins", &["admins".to_owned()]));
+        assert!(is_dn(admins));
+        assert!(is_dn("cn=R\\, D,ou=groups"));
+        for short in [
+            "ops",
+            "a=b",
+            "cn=a\\,b",
+            "cn=ops,ou",
+            "cn=ops,=x",
+            "cn=,ou=g",
+            "R, D",
+        ] {
+            assert!(!is_dn(short), "{short}");
+        }
+        assert_eq!(first_rdn_value("noequals"), None);
+        assert_eq!(first_rdn_value("cn=R\\, D,ou=g").as_deref(), Some("R, D"));
     }
 }
