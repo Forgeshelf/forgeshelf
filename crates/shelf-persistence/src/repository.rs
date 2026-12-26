@@ -937,6 +937,49 @@ pub(crate) fn asset_from_row(row: asset::Model) -> Result<Asset> {
     })
 }
 
+/// (source, SHA-256) of the assets with one of `shas` in releases still on
+/// the forge.
+async fn live_copies<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    shas: impl Iterator<Item = String>,
+) -> Result<HashSet<(Uuid, String)>> {
+    let shas: Vec<String> = shas.collect::<HashSet<_>>().into_iter().collect();
+    let mut live = HashSet::new();
+    for chunk in shas.chunks(500) {
+        let copies: Vec<(Uuid, Option<String>)> = asset::Entity::find()
+            .select_only()
+            .column(asset::Column::ReleaseId)
+            .column(asset::Column::Sha256)
+            .filter(asset::Column::Sha256.is_in(chunk.iter().cloned()))
+            .into_tuple()
+            .all(db)
+            .await
+            .map_err(map_db_err)?;
+        let releases: Vec<Uuid> = copies.iter().map(|c| c.0).collect();
+        let mut sources: HashMap<Uuid, Uuid> = HashMap::new();
+        for ids in releases.chunks(500) {
+            sources.extend(
+                release::Entity::find()
+                    .select_only()
+                    .column(release::Column::Id)
+                    .column(release::Column::SourceId)
+                    .filter(release::Column::Id.is_in(ids.iter().copied()))
+                    .filter(release::Column::RemovedAt.is_null())
+                    .into_tuple::<(Uuid, Uuid)>()
+                    .all(db)
+                    .await
+                    .map_err(map_db_err)?,
+            );
+        }
+        live.extend(
+            copies
+                .into_iter()
+                .filter_map(|(release, sha)| Some((*sources.get(&release)?, sha?))),
+        );
+    }
+    Ok(live)
+}
+
 #[async_trait]
 impl ReleaseRepository for SeaOrmRepository {
     async fn sync_releases(
@@ -1053,18 +1096,30 @@ impl ReleaseRepository for SeaOrmRepository {
             return Ok(None);
         }
         let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
-        let owners: HashMap<Uuid, Uuid> = release::Entity::find()
+        let owners: HashMap<Uuid, (Uuid, bool)> = release::Entity::find()
             .filter(release::Column::Id.is_in(release_ids))
             .filter(release::Column::SourceId.is_in(sources.iter().copied()))
             .all(&self.conn)
             .await
             .map_err(map_db_err)?
             .into_iter()
-            .map(|r| (r.id, r.source_id))
+            .map(|r| (r.id, (r.source_id, r.removed_at.is_some())))
             .collect();
-        rows.into_iter()
-            .find_map(|row| owners.get(&row.release_id).map(|s| (*s, row)))
-            .map(|(source, row)| asset_from_row(row).map(|a| (a, source)))
+        // A release gone from the forge only when no live one has the file:
+        // its download address is likely dead.
+        let mut found: Vec<(bool, Uuid, asset::Model)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                owners
+                    .get(&row.release_id)
+                    .map(|&(source, removed)| (removed, source, row))
+            })
+            .collect();
+        found.sort_by_key(|(removed, ..)| *removed);
+        found
+            .into_iter()
+            .next()
+            .map(|(_, source, row)| asset_from_row(row).map(|a| (a, source)))
             .transpose()
     }
 
@@ -1086,23 +1141,34 @@ impl ReleaseRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?;
             let release_ids: Vec<Uuid> = assets.iter().map(|a| a.2).collect();
-            let sources: std::collections::HashMap<Uuid, Uuid> = release::Entity::find()
+            let sources: HashMap<Uuid, (Uuid, bool)> = release::Entity::find()
                 .select_only()
                 .column(release::Column::Id)
                 .column(release::Column::SourceId)
+                .column(release::Column::RemovedAt)
                 .filter(release::Column::Id.is_in(release_ids))
-                .into_tuple::<(Uuid, Uuid)>()
+                .into_tuple::<(Uuid, Uuid, Option<chrono::DateTime<Utc>>)>()
                 .all(&self.conn)
                 .await
                 .map_err(map_db_err)?
                 .into_iter()
+                .map(|(id, source, removed)| (id, (source, removed.is_some())))
                 .collect();
-            for (sha, name, release_id) in assets {
-                if let (Some(sha), Some(source_id)) = (sha, sources.get(&release_id)) {
+            // Live releases first, then the oldest.
+            let mut assets: Vec<_> = assets
+                .into_iter()
+                .filter_map(|(sha, name, release)| {
+                    let &(source, removed) = sources.get(&release)?;
+                    Some((removed, sha, name, source))
+                })
+                .collect();
+            assets.sort_by_key(|a| a.0);
+            for (_, sha, name, source_id) in assets {
+                if let Some(sha) = sha {
                     origins.push(shelf_core::release::AssetOrigin {
                         sha256: sha,
                         name,
-                        source_id: *source_id,
+                        source_id,
                     });
                 }
             }
@@ -1112,16 +1178,20 @@ impl ReleaseRepository for SeaOrmRepository {
 
     async fn prune_removed_assets(&self, listed: &HashSet<String>) -> Result<u64> {
         let txn = self.begin_write().await?;
-        let removed: Vec<Uuid> = release::Entity::find()
+        let removed: HashMap<Uuid, Uuid> = release::Entity::find()
             .select_only()
             .column(release::Column::Id)
+            .column(release::Column::SourceId)
             .filter(release::Column::RemovedAt.is_not_null())
             .into_tuple()
             .all(&txn)
             .await
-            .map_err(map_db_err)?;
+            .map_err(map_db_err)?
+            .into_iter()
+            .collect();
+        let removed_ids: Vec<Uuid> = removed.keys().copied().collect();
         let mut deleted = 0;
-        for ids in removed.chunks(500) {
+        for ids in removed_ids.chunks(500) {
             let rows: Vec<(Uuid, Uuid, String, Option<String>)> = asset::Entity::find()
                 .select_only()
                 .column(asset::Column::Id)
@@ -1133,11 +1203,16 @@ impl ReleaseRepository for SeaOrmRepository {
                 .all(&txn)
                 .await
                 .map_err(map_db_err)?;
+            let live = live_copies(&txn, rows.iter().filter_map(|r| r.3.clone())).await?;
             let gone: Vec<Uuid> = rows
                 .iter()
-                .filter(|(_, _, forge_id, sha)| {
+                .filter(|(_, release, forge_id, sha)| {
+                    // A live release of the source with the file serves it.
+                    let duplicate = sha
+                        .as_ref()
+                        .is_some_and(|s| live.contains(&(removed[release], s.clone())));
                     !forge_id.starts_with(BUILT_PREFIX)
-                        && !sha.as_ref().is_some_and(|s| listed.contains(s))
+                        && (duplicate || !sha.as_ref().is_some_and(|s| listed.contains(s)))
                 })
                 .map(|(id, ..)| *id)
                 .collect();

@@ -151,19 +151,21 @@ pub trait ReleaseRepository: Send + Sync {
     /// recipe.
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>>;
     /// A stored package asset with these bytes published by one of
-    /// `sources`, with the id of its source: one whose digest the forge
-    /// computed first, then the oldest.
+    /// `sources`, with the id of its source: one of a release still on the
+    /// forge first, then one whose digest the forge computed, then the
+    /// oldest.
     async fn find_asset_by_sha256(
         &self,
         format: crate::model::PackageFormat,
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(crate::release::Asset, Uuid)>>;
-    /// Name and source of every asset with one of these hashes, oldest
-    /// first.
+    /// Name and source of every asset with one of these hashes, those of
+    /// live releases first, then the oldest.
     async fn asset_origins(&self, sha256s: &[String]) -> Result<Vec<crate::release::AssetOrigin>>;
     /// Delete the forge assets of removed releases whose SHA-256 is not in
-    /// `listed`, then the removed releases left without assets. Built
+    /// `listed`, or that a live release of the same source also holds, then
+    /// the removed releases left without assets. Built
     /// packages are the builder's. Returns the number of assets deleted.
     async fn prune_removed_assets(&self, listed: &std::collections::HashSet<String>)
     -> Result<u64>;

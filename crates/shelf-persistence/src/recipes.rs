@@ -295,6 +295,7 @@ impl RecipeRepository for SeaOrmRepository {
                 .select_only()
                 .column(release::Column::Id)
                 .filter(release::Column::SourceId.eq(source_id))
+                .filter(release::Column::RemovedAt.is_null())
                 .into_tuple()
                 .all(db)
                 .await

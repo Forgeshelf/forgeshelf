@@ -620,6 +620,35 @@ mod releases {
     }
 
     #[tokio::test]
+    async fn a_release_recreated_with_the_same_files_serves_them() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.sync_releases(src, vec![release("1", 2, vec![asset("a1", 'a')])])
+            .await
+            .unwrap();
+        // Deleted upstream and published again: a new release, the same file.
+        repo.sync_releases(src, vec![release("1b", 1, vec![asset("b1", 'a')])])
+            .await
+            .unwrap();
+        let (found, _) = repo
+            .find_asset_by_sha256(PackageFormat::Deb, &"a".repeat(64), &[src])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.download_url, "https://example.test/b1.deb");
+        let origins = repo.asset_origins(&["a".repeat(64)]).await.unwrap();
+        assert_eq!(origins[0].name, "tool-b1_amd64.deb");
+
+        // Listed or not, the removed copy goes: the live one serves it.
+        let listed = std::collections::HashSet::from(["a".repeat(64)]);
+        assert_eq!(repo.prune_removed_assets(&listed).await.unwrap(), 1);
+        assert_eq!(
+            repo.asset_origins(&["a".repeat(64)]).await.unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn releases_belong_to_their_source() {
         let repo = repo().await;
         let src = source(&repo).await;
@@ -954,6 +983,14 @@ mod package_index {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+        repo.sync_releases(victim, Vec::new()).await.unwrap();
+        assert!(
+            repo.sources_publishing("tool", mine)
+                .await
+                .unwrap()
+                .is_empty(),
+            "its release left the forge"
         );
     }
 
