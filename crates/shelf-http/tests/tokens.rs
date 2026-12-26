@@ -490,3 +490,74 @@ async fn tokens_follow_their_creator_down() {
     .await;
     assert_eq!((status(apt_uri).await, status(rpm_uri).await), (200, 200));
 }
+
+#[actix_web::test]
+async fn maintainers_see_and_revoke_their_own_tokens_only() {
+    use shelf_core::access::Object;
+    use shelf_core::model::GrantLevel;
+    use shelf_core::repository::AccessRepository;
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let alice = common::create_user(&repo, "alice", Role::User).await;
+    let bob = common::create_user(&repo, "bob", Role::User).await;
+    for user in [&alice, &bob] {
+        repo.replace_user_grants(
+            user.id,
+            vec![(Object::Instance, GrantLevel::Maintain)],
+            admin.id,
+        )
+        .await
+        .unwrap();
+    }
+    let (admin, alice, bob) = (
+        common::token(&admin),
+        common::token(&alice),
+        common::token(&bob),
+    );
+    let app = common::app(repo).await;
+    let mut ids = Vec::new();
+    for token in [&alice, &bob] {
+        let resp = test::call_service(
+            &app,
+            req(
+                Method::POST,
+                "/api/v1/read-tokens",
+                Some(token),
+                Some(json!({"name": "ci"})),
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), 201);
+        let body: Value = test::read_body_json(resp).await;
+        ids.push(body["id"].as_str().unwrap().to_owned());
+    }
+    let listed = |token: &str| {
+        let token = token.to_owned();
+        let app = &app;
+        async move {
+            let resp = test::call_service(
+                app,
+                req(Method::GET, "/api/v1/read-tokens", Some(&token), None),
+            )
+            .await;
+            let body: Vec<Value> = test::read_body_json(resp).await;
+            body.into_iter()
+                .map(|t| t["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(listed(&alice).await, [ids[0].clone()]);
+    assert_eq!(listed(&admin).await.len(), 2);
+
+    let bobs = format!("/api/v1/read-tokens/{}", ids[1]);
+    let revoke = |token: &str| req(Method::DELETE, &bobs, Some(token), None);
+    assert_eq!(test::call_service(&app, revoke(&alice)).await.status(), 404);
+    assert_eq!(test::call_service(&app, revoke(&admin)).await.status(), 204);
+    let alices = format!("/api/v1/read-tokens/{}", ids[0]);
+    assert_eq!(
+        test::call_service(&app, req(Method::DELETE, &alices, Some(&alice), None))
+            .await
+            .status(),
+        204
+    );
+}
