@@ -101,17 +101,25 @@ pub fn spawn(
     });
 }
 
+/// Build rounds start at least this far apart, however often they are
+/// woken up.
+pub const BUILD_GAP: Duration = Duration::from_secs(10);
+
 /// Run the build loop until the process exits: every `TICK` and whenever
-/// `wake` fires. A round that built something fires `publish`.
+/// `wake` fires, `BUILD_GAP` apart at least. A round that built something
+/// fires `publish`.
 fn spawn_builds(builder: Arc<Builder>, wake: Arc<Notify>, publish: IndexTrigger, hub: TaskHub) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut next = tokio::time::Instant::now();
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
                 () = wake.notified() => {}
             }
+            tokio::time::sleep_until(next).await;
+            next = tokio::time::Instant::now() + BUILD_GAP;
             let (builder, task_hub, publish) = (builder.clone(), hub.clone(), publish.clone());
             round("build", async move {
                 let task = task_hub.begin("build", None);
