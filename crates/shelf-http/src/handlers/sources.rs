@@ -159,15 +159,26 @@ async fn forge_says_private(forge: &dyn shelf_forge::Forge, owner: &str, repo: &
     }
 }
 
-/// `GET /api/v1/sources`
+/// The sources of `sources` the caller reads, through the instance or the
+/// source itself.
+pub(crate) async fn readable(auth: &AuthUser, rbac: &Rbac, sources: Vec<Source>) -> Vec<Source> {
+    let mut out = Vec::with_capacity(sources.len());
+    for source in sources {
+        if auth.can(rbac, &scope(source.id), GrantLevel::Read).await {
+            out.push(source);
+        }
+    }
+    out
+}
+
+/// `GET /api/v1/sources`: the sources the caller reads, none without any
+/// grant.
 pub async fn list(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
 ) -> Result<web::Json<Vec<SourceView>>, ApiError> {
-    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
-        .await?;
-    let sources = repo.list_sources().await?;
+    let sources = readable(&auth, &rbac, repo.list_sources().await?).await;
     Ok(web::Json(
         sources.into_iter().map(SourceView::from).collect(),
     ))

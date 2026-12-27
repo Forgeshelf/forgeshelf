@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use shelf_core::access::Object;
 use shelf_core::event::{Event, EventPayload};
 use shelf_core::model::GrantLevel;
-use shelf_core::repository::EventRepository;
+use shelf_core::repository::{EventRepository, SourceRepository};
 use shelf_persistence::SeaOrmRepository;
 use uuid::Uuid;
 
@@ -72,17 +72,31 @@ impl From<Event> for EventView {
     }
 }
 
-/// `GET /api/v1/events?limit=50`: newest first, at most 500.
+/// The sources whose events the caller sees: every one (`None`) with read
+/// on the instance, else those they read.
+async fn shown_sources(
+    auth: &AuthUser,
+    rbac: &Rbac,
+    repo: &SeaOrmRepository,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    if auth.can(rbac, &[Object::Instance], GrantLevel::Read).await {
+        return Ok(None);
+    }
+    let sources = crate::handlers::sources::readable(auth, rbac, repo.list_sources().await?).await;
+    Ok(Some(sources.into_iter().map(|s| s.id).collect()))
+}
+
+/// `GET /api/v1/events?limit=50`: newest first, at most 500. Without read
+/// on the instance, only the events of the sources the caller reads.
 pub async fn list(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     query: web::Query<EventsQuery>,
 ) -> Result<web::Json<Vec<EventView>>, ApiError> {
-    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
-        .await?;
+    let sources = shown_sources(&auth, &rbac, &repo).await?;
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let events = repo.list_events(limit).await?;
+    let events = repo.list_events(limit, sources.as_deref()).await?;
     Ok(web::Json(events.into_iter().map(EventView::from).collect()))
 }
 
@@ -102,18 +116,19 @@ pub struct SummaryView {
 }
 
 /// `GET /api/v1/events/summary?days=7`: activity counts over the last days
-/// (1 to 365, default 7).
+/// (1 to 365, default 7), over the same events as the feed.
 pub async fn summary(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
     query: web::Query<SummaryQuery>,
 ) -> Result<web::Json<SummaryView>, ApiError> {
-    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
-        .await?;
+    let sources = shown_sources(&auth, &rbac, &repo).await?;
     let days = query.days.unwrap_or(7).clamp(1, 365);
     let since = Utc::now() - chrono::Duration::days(days);
-    let releases_published = repo.count_events_since("release_published", since).await?;
+    let releases_published = repo
+        .count_events_since("release_published", since, sources.as_deref())
+        .await?;
     Ok(web::Json(SummaryView {
         days,
         since,

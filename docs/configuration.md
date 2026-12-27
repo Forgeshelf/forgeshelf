@@ -59,7 +59,8 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |
 | `FORGESHELF_EXTERNAL_SESSION_HOURS` | `8` | Session lifetime of accounts linked to an identity provider (never longer than `JWT_TTL_HOURS`): removing someone at the provider does not reach Forgeshelf, so their session ends sooner |
 | `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS` | `90` | Read and API tokens created by such accounts must expire within this many days |
-| `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
+| `FORGESHELF_HSTS` | on | When the server serves the interface (`FORGESHELF_WEB_DIR` set), send `Strict-Transport-Security: max-age=31536000` on every response it makes (interface, API, repositories); `0` (or `false`, `no`, `off`) when the TLS proxy in front sends it. The images' web container takes `WEB_HSTS` instead |
+| `FORGESHELF_WEB_DIR` | *(unset)* | Directory of the built web interface, served by the server itself with the same security and cache headers as the image's Caddy (native packages: `/usr/share/forgeshelf/web`); the images leave it unset, Caddy serves the interface |
 | `RUST_LOG` | `info` | Log filter (`env_logger` syntax) |
 
 Requests to forges and release downloads ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`; set `FORGESHELF_FORGE_PROXY` to a `socks5://` proxy instead.
@@ -73,6 +74,7 @@ The compose files read these for the web container (Caddy), see [install.md](ins
 | `WEB_HTTP_PORT` | `8081` | Port of the web interface, in plain HTTP |
 | `WEB_BIND` | `127.0.0.1` | Host address the port is published on; the loopback for a TLS proxy on the same host. A proxy in another container cannot reach it: attach that container to the compose network and proxy to `web:$WEB_HTTP_PORT`, or set this to an address it reaches. On a host shared with untrusted users, publish no port at all (`ports: !reset []` in a `compose.override.yml` added to `COMPOSE_FILE` in `.env`, never with `-f`) and run the proxy on the compose network, see [install.md](install.md#4-put-tls-in-front) |
 | `WEB_TRUSTED_PROXIES` | `private_ranges` | CIDR ranges, space-separated, whose `X-Forwarded-For` is believed: your TLS proxy. The client address is the right-most entry outside them |
+| `WEB_HSTS` | `1` | `0` (or `false`, `no`, `off`) stops the web container sending `Strict-Transport-Security: max-age=31536000`, when your TLS proxy sends it itself |
 
 ## Secrets
 

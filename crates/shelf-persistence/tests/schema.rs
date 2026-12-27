@@ -351,8 +351,8 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
 /// Upgrading to the scripts keeping markers in a directory of root's
 /// raises the revision of every recipe in use, once.
 async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
-    // Before m0021, m0022 and m0023.
-    Migrator::down(conn, Some(3)).await.unwrap();
+    // Before m0021 to m0024.
+    Migrator::down(conn, Some(4)).await.unwrap();
     let used = insert_source(conn, "used").await;
     let removed = insert_source(conn, "removed").await;
     for (source, deleted_at) in [(&used, None), (&removed, Some(Utc::now()))] {
@@ -416,7 +416,8 @@ async fn the_publication_floor_migration_runs_again(conn: &DatabaseConnection) {
 /// proven, each origin verifies its own on its next request. A proof goes
 /// with its entry.
 async fn files_cached_before_the_proofs_are_proven_by_no_origin(conn: &DatabaseConnection) {
-    Migrator::down(conn, Some(1)).await.unwrap();
+    // Before m0023 and m0024.
+    Migrator::down(conn, Some(2)).await.unwrap();
     let source = insert_source(conn, "before").await;
     let sha = "d".repeat(64);
     let now = Utc::now();

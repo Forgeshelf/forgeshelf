@@ -76,14 +76,23 @@ async fn the_feed_lists_recent_events_for_readers() {
     .await;
     assert_eq!(test::read_body_json::<Value, _>(resp).await["days"], 365);
 
+    // Without any grant: nothing to see.
     let resp = test::call_service(&app, get("/api/v1/events", Some(&common::token(&nobody)))).await;
-    assert_eq!(resp.status(), 403);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        test::read_body_json::<Value, _>(resp).await,
+        Value::Array(vec![])
+    );
     let resp = test::call_service(
         &app,
         get("/api/v1/events/summary", Some(&common::token(&nobody))),
     )
     .await;
-    assert_eq!(resp.status(), 403);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        test::read_body_json::<Value, _>(resp).await["releasesPublished"],
+        0
+    );
     let resp = test::call_service(&app, get("/api/v1/events", None)).await;
     assert_eq!(resp.status(), 401);
 }

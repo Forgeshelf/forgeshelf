@@ -1,8 +1,7 @@
 //! `GET /api/v1/assets/{sha256}/icon`: the launcher icon of an APK.
 
 use actix_web::{HttpResponse, http::header, web};
-use shelf_core::access::Object;
-use shelf_core::model::{GrantLevel, PackageFormat};
+use shelf_core::model::PackageFormat;
 use shelf_core::repository::{ReleaseRepository, SourceRepository};
 use shelf_persistence::SeaOrmRepository;
 
@@ -18,13 +17,13 @@ pub async fn get(
     icons: web::Data<IconCache>,
     sha256: web::Path<String>,
 ) -> Result<HttpResponse, ApiError> {
-    auth.require(&rbac, &[Object::Instance], GrantLevel::Read)
-        .await?;
     let sha256 = sha256.into_inner();
     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ApiError::not_found("no such package"));
     }
-    let sources = repo.list_sources().await?;
+    // Only the packages of sources the caller reads: 404 for the others.
+    let sources =
+        crate::handlers::sources::readable(&auth, &rbac, repo.list_sources().await?).await;
     let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
     let (asset, source) = repo
         .find_asset_by_sha256(PackageFormat::Apk, &sha256.to_ascii_lowercase(), &ids)

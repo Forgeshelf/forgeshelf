@@ -194,6 +194,11 @@ impl AuthUser {
         self.require_account(rbac, objects, level).await
     }
 
+    /// Whether `require` would allow the request: for filtering lists.
+    pub async fn can(&self, rbac: &Rbac, objects: &[Object], level: GrantLevel) -> bool {
+        self.require(rbac, objects, level).await.is_ok()
+    }
+
     /// Refuse an API token unless its scope administers the whole
     /// instance: tokens reach no token, account or grant management
     /// otherwise, whatever their creator may do.

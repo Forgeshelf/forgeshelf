@@ -55,7 +55,7 @@ const allNav = [
     icon: 'mdi-account-multiple',
     label: 'nav.users',
     exact: true,
-    visible: () => auth.isAdmin,
+    visible: () => auth.canAdminInstance,
   },
   { to: { name: 'settings' }, icon: 'mdi-cog', label: 'nav.settings', exact: true },
 ];

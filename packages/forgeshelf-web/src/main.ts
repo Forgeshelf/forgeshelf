@@ -8,6 +8,7 @@ import i18n, { applyDocumentLocale } from '@/plugins/i18n';
 import { resolveLocale } from '@/store/ConfigStore';
 import vuetify from '@/plugins/vuetify';
 import router, { authGuard } from '@/router';
+import { reloadOnChunkError } from '@/services/chunkReload';
 import { bindSession } from '@/services/client';
 import pinia, { useAuth, useConfig } from '@/store';
 
@@ -44,6 +45,7 @@ function watchExpiry() {
 }
 watch(() => auth.expiresAt, watchExpiry, { immediate: true });
 router.beforeEach((to) => authGuard(to, auth.isAuthenticated));
+reloadOnChunkError(router);
 app.use(router);
 
 // Refresh the stored user in the background (name or role may have changed).

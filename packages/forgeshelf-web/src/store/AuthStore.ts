@@ -44,6 +44,11 @@ export default defineStore('auth', {
         atLeast(state.user?.permissions?.instance, 'maintain') ||
         atLeast(state.user?.permissions?.sources[id], 'maintain');
     },
+    /** Manage accounts and grants: the admin role, or `admin` granted on
+     *  the instance. */
+    canAdminInstance(state): boolean {
+      return atLeast(state.user?.permissions?.instance, 'admin');
+    },
     /** Write the recipe of any new source: an instance administrator. With
      *  `FORGESHELF_RECIPES=maintainers` the maintainers of a source may too,
      *  but the front does not know that setting before a source exists (the

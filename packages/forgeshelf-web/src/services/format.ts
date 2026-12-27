@@ -46,6 +46,18 @@ export function forgeHost(webUrl: string): string {
   }
 }
 
+/** `url` if it is an http(s) address, for an `href` taking data from a
+ *  forge; undefined otherwise (`javascript:`, `data:`…). */
+export function safeHref(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'https:' || protocol === 'http:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Icon of a forge kind. */
 export function forgeIcon(kind: string | undefined): string {
   return kind === 'gitlab' ? 'mdi-gitlab' : kind === 'forgejo' ? 'mdi-git' : 'mdi-github';

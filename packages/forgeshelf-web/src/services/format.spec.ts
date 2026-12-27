@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { forgeIcon, formatBytes, parseRepository, relativeTime } from '@/services/format';
+import { forgeIcon, formatBytes, parseRepository, relativeTime, safeHref } from '@/services/format';
 
 describe('parseRepository', () => {
   it.each([
@@ -40,6 +40,18 @@ describe('formatBytes', () => {
     expect(formatBytes(5_000_000_000, 'en')).toBe('4.7 GiB');
     expect(formatBytes(1536, 'fr')).toBe('1,5 KiB');
     expect(formatBytes(150 * 1024 * 1024, 'en')).toBe('150 MiB');
+  });
+});
+
+describe('safeHref', () => {
+  it('keeps http(s) addresses only', () => {
+    expect(safeHref('https://github.com/o/r/releases/download/v1/a.deb')).toBe(
+      'https://github.com/o/r/releases/download/v1/a.deb'
+    );
+    expect(safeHref('http://forge.lan/a.rpm')).toBe('http://forge.lan/a.rpm');
+    for (const bad of ['javascript:alert(1)', 'JavaScript:alert(1)', 'data:text/html,x', '/relative', '', null, undefined]) {
+      expect(safeHref(bad)).toBeUndefined();
+    }
   });
 });
 

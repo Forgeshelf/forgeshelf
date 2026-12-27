@@ -4,7 +4,9 @@ mod common;
 
 use actix_web::test;
 use chrono::Utc;
-use shelf_core::model::{ForgeKind, PackageFormat, Role};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+use shelf_core::access::{Object, Subject};
+use shelf_core::model::{ForgeKind, GrantLevel, PackageFormat, Role};
 use shelf_core::package::{PackageSummary, ParsedMeta};
 use shelf_core::release::{AssetData, ReleaseData};
 use shelf_core::repository::{
@@ -70,17 +72,39 @@ async fn icons_need_an_indexed_apk_and_are_remembered_when_missing() {
     )
     .await
     .unwrap();
+    let maintainer = common::create_user(&repo, "maintainer", Role::User).await;
+    shelf_persistence::entity::grant::ActiveModel {
+        id: Set(uuid::Uuid::now_v7()),
+        subject_kind: Set(Subject::User(maintainer.id).kind().as_str().into()),
+        subject_id: Set(maintainer.id),
+        object_kind: Set(Object::Source(source.id).kind().as_str().into()),
+        object_id: Set(source.id),
+        level: Set(GrantLevel::Maintain.as_str().into()),
+        created_by: Set(None),
+        origin: Set("local".into()),
+        created_at: Set(Utc::now()),
+    }
+    .insert(repo.connection())
+    .await
+    .unwrap();
+    let maintainer = common::token(&maintainer);
     let app = common::app(repo.clone()).await;
     let uri = format!("/api/v1/assets/{SHA}/icon");
 
-    assert_eq!(
-        test::call_service(&app, get(&uri, &viewer)).await.status(),
-        403
-    );
-    let resp = test::call_service(&app, get(&uri, &admin)).await;
+    // Packages of sources the caller does not read do not exist for them.
+    let resp = test::call_service(&app, get(&uri, &viewer)).await;
     assert_eq!(resp.status(), 404);
     let body: serde_json::Value = test::read_body_json(resp).await;
-    assert!(body.to_string().contains("not indexed yet"), "{body}");
+    assert!(
+        body.to_string().contains("no such Android package"),
+        "{body}"
+    );
+    for token in [&admin, &maintainer] {
+        let resp = test::call_service(&app, get(&uri, token)).await;
+        assert_eq!(resp.status(), 404);
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        assert!(body.to_string().contains("not indexed yet"), "{body}");
+    }
 
     // Indexed, without an icon resource: no icon, and remembered.
     let key = shelf_formats::parser_versions()

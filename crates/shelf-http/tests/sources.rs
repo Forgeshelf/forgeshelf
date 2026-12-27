@@ -206,10 +206,19 @@ async fn permissions_follow_grants() {
         status(Method::PUT, uri.clone(), &maintainer, Some(neovim())).await,
         200
     );
-    assert_eq!(
-        status(Method::GET, "/api/v1/sources".into(), &nobody, None).await,
-        403
-    );
+    // The list shows only what a user reads: nothing here.
+    let resp = test::call_service(
+        &app,
+        req(
+            Method::GET,
+            "/api/v1/sources",
+            Some(&common::token(&nobody)),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(test::read_body_json::<Value, _>(resp).await, json!([]));
     assert_eq!(
         status(Method::DELETE, uri.clone(), &nobody, None).await,
         403

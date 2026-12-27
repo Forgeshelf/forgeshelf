@@ -35,6 +35,33 @@ test('an administrator creates a maintainer, who sees only what they may use', a
   await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0);
 });
 
+test('an administrator by grant sees the Users page', async ({ page }) => {
+  const username = `granted-${Date.now()}`;
+  const password = 'e2e password';
+  await signIn(page);
+  await page.getByRole('link', { name: 'Users' }).click();
+  await page.getByTestId('create-user').click();
+  const first = page.getByTestId('user-username').getByRole('textbox');
+  await expect(first).toBeFocused();
+  await first.fill(username);
+  await page.getByTestId('user-password').getByLabel('Password').fill(password);
+  await page.getByTestId('save-user').click();
+  const row = page.getByTestId(`user-${username}`);
+  await row.getByTestId('edit-grants').click();
+  await page.getByTestId('instance-level').click();
+  await page.getByRole('option', { name: 'Admin' }).click();
+  await page.getByTestId('save-grants').click();
+  await expect(row.getByTestId('grants-summary')).toHaveText('Whole instance · Admin');
+
+  // The account keeps the user role: the grant alone opens the page.
+  await page.getByTestId('user-menu').click();
+  await page.getByText('Sign out').click();
+  await logIn(page, username, password);
+  await page.getByRole('link', { name: 'Users' }).click();
+  await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
+  await expect(page.getByTestId(`user-${username}`)).toBeVisible();
+});
+
 test('an administrator links an account to an identity provider subject', async ({ page }) => {
   const username = `linked-${Date.now()}`;
   await signIn(page);

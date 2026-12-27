@@ -10,7 +10,7 @@ import { client } from '@/services/client';
 import { copyText } from '@/services/clipboard';
 import { errorMessage } from '@/services/errors';
 import { FORMAT_COLORS } from '@/services/formats';
-import { forgeIcon, formatBytes, intervalLabel, relativeTime } from '@/services/format';
+import { forgeIcon, formatBytes, intervalLabel, relativeTime, safeHref } from '@/services/format';
 import { useAuth } from '@/store';
 
 const props = defineProps<{ id: string }>();
@@ -215,7 +215,7 @@ function rules(s: Source): { label: string; value: string }[] {
         :icon="forgeIcon(forge?.kind)"
         variant="text"
         size="small"
-        :href="`${forge?.webUrl ?? 'https://github.com'}/${source.owner}/${source.repo}`"
+        :href="safeHref(`${forge?.webUrl ?? 'https://github.com'}/${source.owner}/${source.repo}`)"
         target="_blank"
         rel="noopener noreferrer"
         :aria-label="t('detail.openOnForge', { name: forgeName })"
@@ -427,11 +427,12 @@ function rules(s: Source): { label: string; value: string }[] {
                 </td>
                 <td class="text-end">
                   <v-btn
-                    v-if="!a.built"
+                    v-if="!a.built && safeHref(a.downloadUrl)"
                     icon="mdi-download"
                     size="small"
                     variant="text"
-                    :href="a.downloadUrl"
+                    :href="safeHref(a.downloadUrl)"
+                    data-test="download"
                     target="_blank"
                     rel="noopener noreferrer"
                     :aria-label="t('detail.download', { name: forgeName })"

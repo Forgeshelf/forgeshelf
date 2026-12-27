@@ -35,7 +35,7 @@ impl EventPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub id: Uuid,
-    /// None once the source is deleted.
+    /// None once the source is deleted, or moved to another repository.
     pub source_id: Option<Uuid>,
     pub payload: EventPayload,
     pub created_at: DateTime<Utc>,

@@ -221,10 +221,17 @@ async fn the_scope_limits_every_token_even_an_admins() {
         status(&app, Method::PUT, &on_b, &one, Some(source("b"))).await,
         403
     );
-    assert_eq!(
-        status(&app, Method::GET, "/api/v1/sources", &one, None).await,
-        403
-    );
+    // The list holds what the scope reads: that source.
+    let resp = test::call_service(&app, req(Method::GET, "/api/v1/sources", &one, None)).await;
+    assert_eq!(resp.status(), 200);
+    let listed: Value = test::read_body_json(resp).await;
+    let ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [a.as_str()]);
     assert_eq!(
         status(
             &app,

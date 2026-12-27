@@ -72,6 +72,8 @@ services:
       WEB_HTTP_PORT: "${WEB_HTTP_PORT:-8081}"
       # Peers whose X-Forwarded-For is believed: your TLS proxy.
       TRUSTED_PROXIES: "${WEB_TRUSTED_PROXIES:-private_ranges}"
+      # 0: your TLS proxy sends Strict-Transport-Security itself.
+      HSTS: "${WEB_HSTS:-1}"
       API_HOST: "http"
       API_PORT: "8080"
     ports:

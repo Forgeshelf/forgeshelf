@@ -21,7 +21,7 @@ macro_rules! app {
         let dir = $dir.clone();
         test::init_service(
             App::new()
-                .wrap(web_ui::security_headers())
+                .wrap(web_ui::security_headers(true))
                 .route("/health", web::get().to(|| async { "healthy" }))
                 .configure(shelf_http::configure)
                 .configure(move |cfg| web_ui::configure(cfg, &dir)),
@@ -52,6 +52,16 @@ async fn serves_the_interface_with_the_security_headers() {
     assert_eq!(status, 200);
     assert!(body.contains("<title>Forgeshelf</title>"));
     assert_eq!(csp.as_deref(), Some(web_ui::CONTENT_SECURITY_POLICY));
+    let resp = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let header = |name| resp.headers().get(name).map(|v| v.to_str().unwrap());
+    assert_eq!(
+        header("strict-transport-security"),
+        Some(web_ui::STRICT_TRANSPORT_SECURITY)
+    );
+    assert_eq!(
+        header("permissions-policy"),
+        Some(web_ui::PERMISSIONS_POLICY)
+    );
     let (status, body, _) = get!(app, "/assets/app.js");
     assert_eq!((status, body.as_str()), (200, "console.log(1)"));
 }
@@ -88,4 +98,65 @@ async fn a_directory_without_index_is_refused() {
     assert!(web_ui::check_dir(&dir).is_ok());
     std::fs::remove_file(dir.join("index.html")).unwrap();
     assert!(web_ui::check_dir(&dir).is_err());
+}
+
+#[actix_web::test]
+async fn built_files_are_cached_for_good_and_the_index_never() {
+    let dir = web_dir();
+    let app = app!(dir);
+    let cache_control = |uri: &'static str| {
+        let app = &app;
+        async move {
+            let resp =
+                test::call_service(app, test::TestRequest::get().uri(uri).to_request()).await;
+            let status = resp.status().as_u16();
+            let value = resp
+                .headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_owned());
+            (status, value)
+        }
+    };
+    let immutable = Some("public, max-age=31536000, immutable".to_owned());
+    let no_cache = Some("no-cache".to_owned());
+    assert_eq!(cache_control("/assets/app.js").await, (200, immutable));
+    for uri in ["/", "/index.html", "/sources/42"] {
+        assert_eq!(cache_control(uri).await, (200, no_cache.clone()), "{uri}");
+    }
+    // Revalidated: still cached for good.
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri("/assets/app.js").to_request(),
+    )
+    .await;
+    let etag = resp.headers().get("etag").unwrap().clone();
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/assets/app.js")
+            .insert_header(("if-none-match", etag))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 304);
+    assert_eq!(
+        resp.headers().get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    // A chunk of an older build: a plain 404, not the index as a script.
+    assert_eq!(cache_control("/assets/gone.js").await, (404, no_cache));
+}
+
+#[actix_web::test]
+async fn hsts_can_be_left_to_the_tls_proxy() {
+    let dir = web_dir();
+    let app = test::init_service(
+        App::new()
+            .wrap(web_ui::security_headers(false))
+            .configure(move |cfg| web_ui::configure(cfg, &dir)),
+    )
+    .await;
+    let resp = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    assert!(resp.headers().get("strict-transport-security").is_none());
+    assert!(resp.headers().get("content-security-policy").is_some());
 }
