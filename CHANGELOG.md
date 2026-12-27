@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.8.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.7.0...v0.8.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **recipes:** a version stays tied to the package first built for it, also once its release is deleted upstream, recreated under the same tag, or past the kept releases: its package is published with the newest kept release giving that version, and other tags are not built (`versionPublished`, `versionKept`). Upgrading from 0.7.0 switches once to the first package built for versions built in different rounds.
+* **recipes:** re-tagging a release under the same version no longer replaces its published packages: the release whose package of that version is built keeps it, and a newer tag repeating it is skipped (`versionPublished`).
+* **web:** once a browser has loaded the interface over HTTPS, it refuses plain HTTP for that host name for a year. Browsers ignore the header over plain HTTP.
+* **api:** these list endpoints no longer answer 403 to a user without read on the instance: they answer 200 with what the caller's grants reach (an empty list without any grant). The icon endpoint answers 404 instead of 403 for a package the caller cannot read.
+
+### Features
+
+* **web:** let the TLS proxy send Strict-Transport-Security ([68628b2](https://github.com/Forgeshelf/forgeshelf/commit/68628b2d188c9ac31dcb5689cd7b9dabc9af7116)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** send Strict-Transport-Security and Permissions-Policy ([b2ca7ad](https://github.com/Forgeshelf/forgeshelf/commit/b2ca7ad21a72d397c1e940805006de2c9ed7284d))
+
+
+### Bug Fixes
+
+* **api:** filter lists by object grants instead of requiring instance read ([1c98858](https://github.com/Forgeshelf/forgeshelf/commit/1c98858a8f39792b3a668270cae71cdf4a9fa651))
+* **deps:** Update @fontsource-variable/inter (5.3.2 → 6.0.0) ([0075670](https://github.com/Forgeshelf/forgeshelf/commit/0075670245a8fca5268fb3fa76cff14c1374bed7))
+* **deps:** Update @fontsource-variable/inter (5.3.2 → 6.0.0) ([a99ae99](https://github.com/Forgeshelf/forgeshelf/commit/a99ae99f81b8d290fc2b19eb002c8526f61e44ce))
+* **deps:** Update Rust crates ([51d06c3](https://github.com/Forgeshelf/forgeshelf/commit/51d06c3b4c9137a73cabab96880a87e228f5c704))
+* **http:** only take hashed index-v2 paths on F-Droid shelves ([d0807df](https://github.com/Forgeshelf/forgeshelf/commit/d0807df2648ae2b99d248b8e7c1d3b7a3d1bcb55)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **http:** serve F-Droid indexes by hash and revalidate detached signatures ([e524a33](https://github.com/Forgeshelf/forgeshelf/commit/e524a33db073572082e25bdac9898aa22ec0eba6)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* keep package files and published versions across release changes ([c23fdc7](https://github.com/Forgeshelf/forgeshelf/commit/c23fdc7f368e11845bf8e3aa9df53d6f7d0d9667))
+* per-object grants, task stream and cache headers in the web interface ([78fabc1](https://github.com/Forgeshelf/forgeshelf/commit/78fabc1ecf6790dccae23b375438ff3aef86af5f))
+* **persistence:** detach events from a source pointed at another repository ([9958cc0](https://github.com/Forgeshelf/forgeshelf/commit/9958cc0f5ab930f8aacb2f44b4bf87d4b4b6d13f)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **persistence:** keep the assets of releases gone from the forge while listed ([9554a1f](https://github.com/Forgeshelf/forgeshelf/commit/9554a1fc4962856e72aaa941c2a36d3a671d4dd0)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **persistence:** prune removed releases' assets after a grace period, under the blob lock ([b048125](https://github.com/Forgeshelf/forgeshelf/commit/b04812570486da6c8338dff341ba4cf925e1b8bf)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **persistence:** put forge-computed digests before live releases again ([c864770](https://github.com/Forgeshelf/forgeshelf/commit/c8647705c41e9a1e777bf2065cf925a1195f6ffb)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **persistence:** serialize snapshot pruning with publications on PostgreSQL ([230db4a](https://github.com/Forgeshelf/forgeshelf/commit/230db4a88b660dc8c464d4a7e321b012d95e684c)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **persistence:** serve a file from a live release before a removed one ([8e2867e](https://github.com/Forgeshelf/forgeshelf/commit/8e2867e4c13ab1d95e3c040f6f7c30202aa5b323)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **recipes:** keep a published version's package when a newer tag repeats it ([98ac77e](https://github.com/Forgeshelf/forgeshelf/commit/98ac77ed61f6c7f95f0aa2ee920fc94c9ea92d18)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **recipes:** keep a version published when the release holding it leaves ([d575db4](https://github.com/Forgeshelf/forgeshelf/commit/d575db4029c0c544f05d4dbeb7b507e0e5dd944a)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **recipes:** keep every number of an Alpine version suffix ([5bc9418](https://github.com/Forgeshelf/forgeshelf/commit/5bc94189e7e120614204b4c12964f716162de946)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **recipes:** tie each version to the release that built it first ([a822394](https://github.com/Forgeshelf/forgeshelf/commit/a822394156ca6dff663501ceac446d932c17b0de)), refs [#70](https://github.com/Forgeshelf/forgeshelf/issues/70)
+* **web:** accept the same values to turn HSTS off in Caddy ([a7abe0e](https://github.com/Forgeshelf/forgeshelf/commit/a7abe0eea45bd02981ec190eafb88f7f133ebf9d)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** keep built files immutable when the server revalidates them ([ccc586c](https://github.com/Forgeshelf/forgeshelf/commit/ccc586cd7959c6c0739c2fac9d0fba3fa3da30ee)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** link only to http(s) download and forge addresses ([9c2f359](https://github.com/Forgeshelf/forgeshelf/commit/9c2f359c1028632915412b28067acb9f7993cda8)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** open no task stream after leaving the Tasks page ([71183f4](https://github.com/Forgeshelf/forgeshelf/commit/71183f4e970207e858dae0d04a87349dd1f7d603)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** pick up a new front end after an upgrade ([cf9913f](https://github.com/Forgeshelf/forgeshelf/commit/cf9913f7a7e54408a35e18a375986e031eee0267)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** reload missed task updates after the stream reconnects ([ddd887a](https://github.com/Forgeshelf/forgeshelf/commit/ddd887accbdf1f6f24546f44d11728f00c772105)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** rely on the tasks answer alone before opening the stream ([4ccaae4](https://github.com/Forgeshelf/forgeshelf/commit/4ccaae4a2924189c877e9c62bcb9ef25906c6aa2)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** show the Users page to instance administrators by grant ([38187d7](https://github.com/Forgeshelf/forgeshelf/commit/38187d7ef6e7ea2de8b0a03ac5bc8eb01c0e81f2)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+* **web:** stop asking for the task stream when it is refused ([d99a419](https://github.com/Forgeshelf/forgeshelf/commit/d99a419f8ba3bbb0ad5b97815aa21766a8bb366d)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+
+
+### Performance
+
+* **persistence:** index events by source and date ([df3ad8d](https://github.com/Forgeshelf/forgeshelf/commit/df3ad8dc888c988828d08a34e92798587c8b9c12)), refs [#72](https://github.com/Forgeshelf/forgeshelf/issues/72)
+
 ## [0.7.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.6.0...v0.7.0) (2026-12-25)
 
 
