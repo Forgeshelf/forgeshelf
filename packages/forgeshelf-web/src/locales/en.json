@@ -781,7 +781,6 @@
     },
     "warning": {
       "checksNotBoundToTag": "These checks do not tie the files to the release's tag: someone able to upload release assets, without the signing key, could attach an older signed version under a new tag. Use a keyless identity or an attestation ref with refs/tags/{'{'}tag{'}'}, or require the tag in the minisign trusted comment.",
-      "distributionPackage": "Debian, Ubuntu or Fedora ship a package named {name}: installing this one replaces theirs, and an upgrade of theirs may replace it back.",
       "otherSources": "{sources} also publishes a package named {name}: clients get whichever has the higher version. | {sources} also publish a package named {name}: clients get whichever has the higher version.",
       "otherAndHiddenSources": "{sources} and another source also publish a package named {name}: clients get whichever has the higher version. | {sources} and {n} other sources also publish a package named {name}: clients get whichever has the higher version.",
       "hiddenSources": "Another source also publishes a package named {name}: clients get whichever has the higher version. | {n} other sources also publish a package named {name}: clients get whichever has the higher version."

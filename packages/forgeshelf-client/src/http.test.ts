@@ -108,7 +108,7 @@ describe('ForgeshelfClient', () => {
       tag: 'v1.0.0',
       preview: { architecture: 'amd64', files: [], debControl: 'Package: tool', debScripts: [], rpm: {}, rpmScripts: [] },
       warnings: [
-        { code: 'distributionPackage', name: 'tool' },
+        { code: 'checksNotBoundToTag' },
         { code: 'otherSources', name: 'tool', sources: ['acme/a'], hidden: 2 },
       ],
     };

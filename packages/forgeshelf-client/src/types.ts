@@ -671,8 +671,6 @@ export interface RecipeView extends SourceRecipe {
 
 /** What a recipe may get wrong without being invalid. */
 export type RecipeWarning =
-  /** Debian, Ubuntu or Fedora ship a package of that name. */
-  | { code: 'distributionPackage'; name: string }
   /** Other sources publish a package of that name. */
   | {
       code: 'otherSources';

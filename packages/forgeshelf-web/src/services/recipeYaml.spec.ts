@@ -87,7 +87,7 @@ describe('recipe YAML', () => {
       revision: 3,
       updatedAt: '2026-12-14T00:00:00Z',
       editable: true,
-      warnings: [{ code: 'distributionPackage', name: 'tool' }],
+      warnings: [{ code: 'checksNotBoundToTag' }],
     };
     expect(recipeToYaml(view)).toBe('packageName: "tool"\nassets:\n  - pattern: "amd64"\n    architecture: "amd64"\n');
   });
