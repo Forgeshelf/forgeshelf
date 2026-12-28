@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2](https://github.com/Forgeshelf/forgeshelf/compare/v0.8.1...v0.8.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deps:** Update Rust crates ([7227878](https://github.com/Forgeshelf/forgeshelf/commit/72278785b09894f3fc9dc87631c70e63b3c37f18))
+* **deps:** Update Rust crates ([11233ac](https://github.com/Forgeshelf/forgeshelf/commit/11233ac4582cf83312e08ddf24158654e0e525fb))
+
 ## [0.8.1](https://github.com/Forgeshelf/forgeshelf/compare/v0.8.0...v0.8.1) (2026-12-27)
 
 
