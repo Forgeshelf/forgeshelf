@@ -19,7 +19,7 @@ use shelf_core::repository::{
     EnvironmentRepository, ForgeRepository, PackageMetaRepository, PersistenceError,
     ReleaseRepository, ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
-use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
+use shelf_core::shelf::{Shelf, ShelfContent, ShelfPackage, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
 use shelf_formats::apt::{self, AptPackage, Suite};
 use shelf_formats::deb::DebControl;
@@ -59,6 +59,7 @@ pub enum PublishError {
 pub enum PublishOutcome {
     Published {
         packages: usize,
+        duplicates: Vec<Duplicate>,
     },
     Unchanged,
     /// Headers still to index: the previous snapshot stays current, signed
@@ -72,6 +73,91 @@ pub enum PublishOutcome {
     /// Unchanged, its apt `Valid-Until` renewed: the current snapshot
     /// signed again, in place.
     Resigned,
+}
+
+/// The same package from several sources of a channel: apt and dnf pick
+/// one, Alpine and pacman list only one, AppImage's `latest/` goes to the
+/// newest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Duplicate {
+    /// `name version (arch)`, or the AppImage's `latest/<name>-<arch>.AppImage`.
+    pub package: String,
+    /// `owner/repo` of each source, sorted.
+    pub sources: Vec<String>,
+}
+
+/// Architectures a package of any architecture is listed under.
+const ANY_ARCH: [&str; 3] = ["all", "noarch", "any"];
+
+/// The packages of a channel that several of its sources publish. An
+/// architecture-independent package (`all`, `noarch`, `any`) is listed
+/// under every architecture, so it collides with each of them.
+pub fn duplicates(format: ShelfFormat, packages: &[ShelfPackage]) -> Vec<Duplicate> {
+    use std::collections::{BTreeMap, BTreeSet};
+    type Sources<'a> = BTreeMap<Uuid, &'a str>;
+    // (name, version) or the AppImage address, then architecture.
+    let mut by_package: BTreeMap<String, BTreeMap<&str, Sources<'_>>> = BTreeMap::new();
+    for p in packages {
+        let (key, arch) = if format == ShelfFormat::AppImage {
+            let (name, _) = shelf_formats::appimage::name_and_version(&p.asset.name);
+            (format!("latest/{name}-{}.AppImage", p.summary.arch), "")
+        } else {
+            (
+                format!("{} {}", p.summary.name, p.summary.version),
+                p.summary.arch.as_str(),
+            )
+        };
+        by_package
+            .entry(key)
+            .or_default()
+            .entry(arch)
+            .or_default()
+            .insert(p.source_id, &p.repo);
+    }
+    let mut found = Vec::new();
+    for (key, arches) in by_package {
+        let any: Sources<'_> = arches
+            .iter()
+            .filter(|(arch, _)| ANY_ARCH.contains(arch))
+            .flat_map(|(_, sources)| sources.clone())
+            .collect();
+        let specific: Vec<(&str, Sources<'_>)> = arches
+            .iter()
+            .filter(|(arch, _)| !ANY_ARCH.contains(arch))
+            .map(|(arch, sources)| (*arch, sources.clone()))
+            .collect();
+        let groups: Vec<(&str, Sources<'_>)> = if specific.is_empty() {
+            let arch = arches.keys().next().copied().unwrap_or_default();
+            vec![(arch, any)]
+        } else {
+            specific
+                .into_iter()
+                .map(|(arch, mut sources)| {
+                    sources.extend(any.clone());
+                    (arch, sources)
+                })
+                .collect()
+        };
+        for (arch, sources) in groups {
+            if sources.len() < 2 {
+                continue;
+            }
+            found.push(Duplicate {
+                package: if arch.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{key} ({arch})")
+                },
+                sources: sources
+                    .into_values()
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            });
+        }
+    }
+    found
 }
 
 /// Every repository the publisher needs.
@@ -340,6 +426,7 @@ impl<R: PublishRepository> Publisher<R> {
             ShelfFormat::AppImage => self.appimage_files(&content).await?,
         };
         let packages = content.packages.len();
+        let duplicates = duplicates(shelf.format, &content.packages);
         repo.publish_snapshot(NewSnapshot {
             shelf_id: shelf.id,
             channel,
@@ -349,7 +436,10 @@ impl<R: PublishRepository> Publisher<R> {
             valid_until: self.apt_valid_until(shelf, now),
         })
         .await?;
-        Ok(PublishOutcome::Published { packages })
+        Ok(PublishOutcome::Published {
+            packages,
+            duplicates,
+        })
     }
 
     fn fingerprint(
@@ -904,5 +994,110 @@ pub fn fdroid_repo_path(root: &str, channel: Channel) -> String {
     match channel {
         Channel::Stable => format!("{root}/repo"),
         Channel::Prerelease => format!("{root}/prerelease/repo"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use shelf_core::model::PackageFormat;
+    use shelf_core::package::PackageSummary;
+    use shelf_core::release::Asset;
+
+    use super::*;
+
+    fn package(source: u128, repo: &str, file: &str, name: &str, version: &str) -> ShelfPackage {
+        ShelfPackage {
+            source_id: Uuid::from_u128(source),
+            forge_id: Uuid::nil(),
+            repo: repo.into(),
+            tag: version.into(),
+            published_at: Utc::now(),
+            asset: Asset {
+                id: Uuid::now_v7(),
+                forge_asset_id: file.into(),
+                name: file.into(),
+                size: 1,
+                sha256: "a".repeat(64),
+                sha256_claimed: false,
+                download_url: String::new(),
+                content_type: None,
+                format: PackageFormat::AppImage,
+            },
+            summary: PackageSummary {
+                name: name.into(),
+                version: version.into(),
+                arch: "x86_64".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn duplicates_are_the_same_package_from_several_sources() {
+        let packages = [
+            package(1, "a/tool", "tool-1.0.rpm", "tool", "1.0"),
+            package(1, "a/tool", "tool-2.0.rpm", "tool", "2.0"),
+            package(2, "b/tool", "tool-1.0.rpm", "tool", "1.0"),
+            package(3, "c/other", "other-1.0.rpm", "other", "1.0"),
+        ];
+        assert_eq!(
+            duplicates(ShelfFormat::Rpm, &packages),
+            [Duplicate {
+                package: "tool 1.0 (x86_64)".into(),
+                sources: vec!["a/tool".into(), "b/tool".into()],
+            }]
+        );
+        // One source publishing a version twice is not a duplicate.
+        assert!(duplicates(ShelfFormat::Rpm, &packages[..2]).is_empty());
+    }
+
+    #[test]
+    fn a_package_of_any_architecture_collides_with_every_architecture() {
+        let mut noarch = package(2, "b/tool", "tool-1.0.apk", "tool", "1.0");
+        noarch.summary.arch = "noarch".into();
+        let mut aarch64 = package(3, "c/tool", "tool-1.0.apk", "tool", "1.0");
+        aarch64.summary.arch = "aarch64".into();
+        let packages = [
+            package(1, "a/tool", "tool-1.0.apk", "tool", "1.0"),
+            noarch.clone(),
+            aarch64,
+        ];
+        let found = duplicates(ShelfFormat::Alpine, &packages);
+        assert_eq!(
+            found,
+            [
+                Duplicate {
+                    package: "tool 1.0 (aarch64)".into(),
+                    sources: vec!["b/tool".into(), "c/tool".into()],
+                },
+                Duplicate {
+                    package: "tool 1.0 (x86_64)".into(),
+                    sources: vec!["a/tool".into(), "b/tool".into()],
+                },
+            ]
+        );
+        let mut other = noarch.clone();
+        other.source_id = Uuid::from_u128(9);
+        other.repo = "z/tool".into();
+        assert_eq!(
+            duplicates(ShelfFormat::Alpine, &[noarch.clone(), other]),
+            [Duplicate {
+                package: "tool 1.0 (noarch)".into(),
+                sources: vec!["b/tool".into(), "z/tool".into()],
+            }]
+        );
+        assert!(duplicates(ShelfFormat::Alpine, &[noarch]).is_empty());
+    }
+
+    #[test]
+    fn appimages_collide_on_their_latest_address() {
+        let packages = [
+            package(1, "a/tool", "Tool-1.0-x86_64.AppImage", "", ""),
+            package(2, "b/tool", "Tool-2.0-x86_64.AppImage", "", ""),
+        ];
+        let found = duplicates(ShelfFormat::AppImage, &packages);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].package.starts_with("latest/"), "{found:?}");
+        assert!(found[0].package.ends_with("-x86_64.AppImage"), "{found:?}");
+        assert_eq!(found[0].sources, ["a/tool", "b/tool"]);
     }
 }

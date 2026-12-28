@@ -18,6 +18,7 @@ pub use events::EventBus;
 pub use indexer::{DEFAULT_BATCH, DEFAULT_CONCURRENCY, IndexSummary, Indexer};
 pub use poller::{MAX_PAUSE, PollOutcome, PollSummary, Poller, ReleaseSink};
 pub use publisher::{
-    ChannelOutcome, GENERATOR_VERSION, PublishError, PublishOutcome, PublishRepository, Publisher,
+    ChannelOutcome, Duplicate, GENERATOR_VERSION, PublishError, PublishOutcome, PublishRepository,
+    Publisher, duplicates,
 };
 pub use sink::{DbReleaseSink, release_data};

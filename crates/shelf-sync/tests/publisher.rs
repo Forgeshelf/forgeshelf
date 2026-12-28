@@ -137,7 +137,10 @@ async fn channels_are_published_once_complete_and_only_when_changed() {
             .publish(&apt, Channel::Stable, Utc::now())
             .await
             .unwrap(),
-        PublishOutcome::Published { packages: 1 }
+        PublishOutcome::Published {
+            packages: 1,
+            duplicates: vec![]
+        }
     );
     let first = repo
         .current_snapshot(apt.id, Channel::Stable)
@@ -198,7 +201,10 @@ async fn channels_are_published_once_complete_and_only_when_changed() {
             .publish(&apt, Channel::Stable, Utc::now())
             .await
             .unwrap(),
-        PublishOutcome::Published { packages: 2 }
+        PublishOutcome::Published {
+            packages: 2,
+            duplicates: vec![]
+        }
     );
     let second = repo
         .current_snapshot(apt.id, Channel::Stable)
@@ -226,50 +232,98 @@ async fn every_shelf_and_channel_is_published() {
             (
                 "alpine",
                 "stable",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
             (
                 "alpine",
                 "prerelease",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
             (
                 "appimage",
                 "stable",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
             (
                 "appimage",
                 "prerelease",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
-            ("apt", "stable", PublishOutcome::Published { packages: 0 }),
+            (
+                "apt",
+                "stable",
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
+            ),
             (
                 "apt",
                 "prerelease",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
-            ("arch", "stable", PublishOutcome::Published { packages: 0 }),
+            (
+                "arch",
+                "stable",
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
+            ),
             (
                 "arch",
                 "prerelease",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
             (
                 "fdroid",
                 "stable",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
             (
                 "fdroid",
                 "prerelease",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
-            ("rpm", "stable", PublishOutcome::Published { packages: 0 }),
+            (
+                "rpm",
+                "stable",
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
+            ),
             (
                 "rpm",
                 "prerelease",
-                PublishOutcome::Published { packages: 0 }
+                PublishOutcome::Published {
+                    packages: 0,
+                    duplicates: vec![]
+                }
             ),
         ]
     );
@@ -331,7 +385,10 @@ async fn a_failing_channel_does_not_stop_the_others() {
         .unwrap();
     assert_eq!(
         rpm_stable.2.as_ref().unwrap(),
-        &PublishOutcome::Published { packages: 0 }
+        &PublishOutcome::Published {
+            packages: 0,
+            duplicates: vec![]
+        }
     );
 }
 
@@ -432,7 +489,13 @@ async fn android_packages_make_an_fdroid_index() {
         .publish(&fdroid, Channel::Stable, Utc::now())
         .await
         .unwrap();
-    assert_eq!(outcome, PublishOutcome::Published { packages: 2 });
+    assert_eq!(
+        outcome,
+        PublishOutcome::Published {
+            packages: 2,
+            duplicates: vec![]
+        }
+    );
 
     let snapshot = repo
         .current_snapshot(fdroid.id, Channel::Stable)
@@ -732,4 +795,62 @@ async fn apt_metadata_expires_and_is_signed_again_halfway() {
     );
     let refreshed = forever.refresh_environments(much_later).await.unwrap();
     assert!(matches!(refreshed.as_slice(), [(_, _, Ok(false))]));
+}
+
+#[tokio::test]
+async fn the_same_package_from_two_sources_is_reported() {
+    let repo = Arc::new(repo().await);
+    let first = source(&repo).await;
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let second = repo
+        .create_source(
+            github.id,
+            SourceInput {
+                owner: "fork".into(),
+                repo: "cli".into(),
+                enabled: true,
+                private: false,
+                rules: SelectionRules {
+                    formats: vec![PackageFormat::Deb],
+                    architectures: vec![],
+                    include_pattern: None,
+                    exclude_pattern: None,
+                    keep_releases: None,
+                    include_prereleases: false,
+                },
+                poll_interval_secs: 3600,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    repo.sync_releases(first, vec![release("v1", 'a'), release("v2", 'c')])
+        .await
+        .unwrap();
+    repo.sync_releases(second, vec![release("v1", 'b')])
+        .await
+        .unwrap();
+    index(&repo, first, 'a', "1.0").await;
+    index(&repo, first, 'c', "2.0").await;
+    index(&repo, second, 'b', "1.0").await;
+    let signer = Signer::generate("test <t@example.test>").unwrap();
+    let publisher = Publisher::new(repo.clone(), signer);
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        publisher
+            .publish(&apt, Channel::Stable, Utc::now())
+            .await
+            .unwrap(),
+        PublishOutcome::Published {
+            packages: 3,
+            duplicates: vec![shelf_sync::Duplicate {
+                package: "gh 1.0 (amd64)".into(),
+                sources: vec!["cli/cli".into(), "fork/cli".into()],
+            }],
+        }
+    );
 }

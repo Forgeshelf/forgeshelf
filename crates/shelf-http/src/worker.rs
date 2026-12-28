@@ -302,9 +302,19 @@ pub async fn publish_round(
             channel.as_str()
         );
         match outcome {
-            Ok(PublishOutcome::Published { packages }) => {
+            Ok(PublishOutcome::Published {
+                packages,
+                duplicates,
+            }) => {
                 published += 1;
                 task.info(format!("published {name}: {packages} packages"));
+                for d in duplicates {
+                    task.warn(format!(
+                        "{name}: {} is published by {}: clients get only one of them",
+                        d.package,
+                        d.sources.join(", ")
+                    ));
+                }
             }
             Ok(PublishOutcome::Waiting {
                 pending,
