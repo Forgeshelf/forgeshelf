@@ -84,6 +84,17 @@ impl RecipeRepository for SeaOrmRepository {
             .transpose()
     }
 
+    async fn recipe_updated_at(&self, source_id: Uuid) -> Result<Option<chrono::DateTime<Utc>>> {
+        recipe::Entity::find_by_id(source_id)
+            .select_only()
+            .column(recipe::Column::UpdatedAt)
+            .filter(recipe::Column::DeletedAt.is_null())
+            .into_tuple()
+            .one(self.connection())
+            .await
+            .map_err(map_db_err)
+    }
+
     async fn list_recipes(&self) -> Result<Vec<SourceRecipe>> {
         recipe::Entity::find()
             .filter(recipe::Column::DeletedAt.is_null())

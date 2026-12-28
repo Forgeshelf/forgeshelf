@@ -3591,8 +3591,16 @@ mod recipes {
             PersistenceError::NotFound
         );
 
+        assert_eq!(repo.recipe_updated_at(src).await.unwrap(), None);
         let first = repo.set_recipe(src, recipe("tool")).await.unwrap();
         assert_eq!(first.revision, 1);
+        assert_eq!(
+            repo.recipe_updated_at(src)
+                .await
+                .unwrap()
+                .map(|d| d.timestamp_micros()),
+            Some(first.updated_at.timestamp_micros())
+        );
         repo.record_poll(
             src,
             Utc::now(),

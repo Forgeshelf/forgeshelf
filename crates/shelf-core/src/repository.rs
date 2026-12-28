@@ -215,6 +215,9 @@ pub struct BuiltAsset {
 pub trait RecipeRepository: Send + Sync {
     /// The recipe of a source, if it has one.
     async fn find_recipe(&self, source_id: Uuid) -> Result<Option<SourceRecipe>>;
+    /// When the recipe of a source last changed, if it has one, without
+    /// reading the recipe itself.
+    async fn recipe_updated_at(&self, source_id: Uuid) -> Result<Option<DateTime<Utc>>>;
     /// Every recipe.
     async fn list_recipes(&self) -> Result<Vec<SourceRecipe>>;
     /// Create or replace the recipe of a source. A change raises its
@@ -389,8 +392,13 @@ pub trait SnapshotRepository: Send + Sync {
     async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary>;
     /// Path and blob SHA-256 of the files whose path ends with one of
     /// `suffixes` (each blob once) in every stored snapshot and environment
-    /// version: what a client can still be served, a rollback included.
-    async fn listed_files(&self, suffixes: &[&str]) -> Result<Vec<(String, String)>>;
+    /// version, of `shelf` only when set: what a client can still be
+    /// served, a rollback included.
+    async fn listed_files(
+        &self,
+        shelf: Option<Uuid>,
+        suffixes: &[&str],
+    ) -> Result<Vec<(String, String)>>;
 }
 
 #[async_trait]

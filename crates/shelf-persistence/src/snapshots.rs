@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::SeaOrmRepository;
 use crate::db::{map_db_err, parse_enum};
-use crate::entity::{blob, environment_version, snapshot};
+use crate::entity::{blob, environment, environment_version, snapshot};
 
 fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
@@ -344,19 +344,34 @@ impl SnapshotRepository for SeaOrmRepository {
         Ok(summary)
     }
 
-    async fn listed_files(&self, suffixes: &[&str]) -> Result<Vec<(String, String)>> {
+    async fn listed_files(
+        &self,
+        shelf: Option<Uuid>,
+        suffixes: &[&str],
+    ) -> Result<Vec<(String, String)>> {
         let db = self.connection();
-        let mut manifests: Vec<Value> = snapshot::Entity::find()
+        let mut snapshots = snapshot::Entity::find()
             .select_only()
-            .column(snapshot::Column::Manifest)
-            .into_tuple()
-            .all(db)
-            .await
-            .map_err(map_db_err)?;
-        manifests.extend(
-            environment_version::Entity::find()
+            .column(snapshot::Column::Manifest);
+        let mut versions = environment_version::Entity::find()
+            .select_only()
+            .column(environment_version::Column::Manifest);
+        if let Some(shelf) = shelf {
+            snapshots = snapshots.filter(snapshot::Column::ShelfId.eq(shelf));
+            let environments: Vec<Uuid> = environment::Entity::find()
                 .select_only()
-                .column(environment_version::Column::Manifest)
+                .column(environment::Column::Id)
+                .filter(environment::Column::ShelfId.eq(shelf))
+                .into_tuple()
+                .all(db)
+                .await
+                .map_err(map_db_err)?;
+            versions =
+                versions.filter(environment_version::Column::EnvironmentId.is_in(environments));
+        }
+        let mut manifests: Vec<Value> = snapshots.into_tuple().all(db).await.map_err(map_db_err)?;
+        manifests.extend(
+            versions
                 .into_tuple::<Value>()
                 .all(db)
                 .await

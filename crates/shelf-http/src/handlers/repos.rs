@@ -527,6 +527,11 @@ fn is_sha256(s: &str) -> bool {
 /// The file `sha` as a source the shelf aggregates publishes it, with that
 /// source: a shelf's readers never reach files of other shelves by their
 /// hash, and the file is fetched as that source's, never as another's.
+/// Only a file the current indexes of the shelf list, or that a source's
+/// rules select now (enabled, format, channel and prereleases, patterns,
+/// kept releases), or else that an older snapshot or environment version
+/// of the shelf still lists, is served. Each step is cached: legitimate
+/// requests stop at the first.
 async fn shelf_asset(
     ctx: &RepoContext,
     shelf: &Shelf,
@@ -534,7 +539,47 @@ async fn shelf_asset(
     sha: &str,
     prefer_proven: bool,
 ) -> Result<Option<(Asset, Source)>, ApiError> {
-    let sources = shelf_core::shelf::shelf_sources(shelf, &**ctx.repo, &**ctx.repo).await?;
+    let Some(digest) = digest(sha) else {
+        return Ok(None);
+    };
+    let holders: std::collections::HashSet<_> = ctx
+        .repo
+        .asset_origins(&[sha.to_owned()])
+        .await?
+        .into_iter()
+        .map(|o| o.source_id)
+        .collect();
+    let sources: Vec<Source> = shelf_core::shelf::shelf_sources(shelf, &**ctx.repo, &**ctx.repo)
+        .await?
+        .into_iter()
+        .filter(|s| holders.contains(&s.id))
+        .collect();
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    let (listed, memoised) = listed_now(ctx, shelf, &digest, false).await?;
+    let sources = if listed {
+        sources
+    } else {
+        let mut selecting = Vec::new();
+        for source in sources.iter() {
+            if selected(ctx, source, format).await?.contains(&digest) {
+                selecting.push(source.id);
+            }
+        }
+        if !selecting.is_empty() {
+            sources
+                .into_iter()
+                .filter(|s| selecting.contains(&s.id))
+                .collect()
+        } else if (memoised && listed_now(ctx, shelf, &digest, true).await?.0)
+            || listed_kept(ctx, shelf, &digest).await?
+        {
+            sources
+        } else {
+            return Ok(None);
+        }
+    };
     let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
     // With `prefer_proven`, a source that verified the cached file first:
     // another one listing the same digest may not give that file.
@@ -567,6 +612,239 @@ async fn shelf_asset(
         .into_iter()
         .find(|s| s.id == source_id)
         .map(|source| (asset, source)))
+}
+
+type Digest = [u8; 32];
+
+fn digest(hex: &str) -> Option<Digest> {
+    let mut out = [0; 32];
+    if hex.len() != 64 {
+        return None;
+    }
+    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Package digests each index lists, by the index's blob digest (a blob
+/// never changes); the oldest index goes first when full.
+#[derive(Default)]
+struct ListedCache {
+    lists: std::collections::HashMap<Digest, std::sync::Arc<std::collections::HashSet<Digest>>>,
+    order: std::collections::VecDeque<Digest>,
+    hashes: usize,
+}
+
+/// Indexes, and package digests over all of them, [`LISTED`] holds.
+const LISTED_INDEXES: usize = 4096;
+const LISTED_HASHES: usize = 1 << 20;
+
+static LISTED: std::sync::LazyLock<std::sync::Mutex<ListedCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How long the scan of a shelf's older indexes, and a source's selected
+/// digests, are reused.
+const MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+type Memo<K, V> =
+    std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<K, (std::time::Instant, V)>>>;
+
+/// Index files of every snapshot and environment version of a shelf.
+static KEPT: Memo<uuid::Uuid, std::sync::Arc<Vec<(String, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Index files of the current snapshots and environment versions of a
+/// shelf.
+static CURRENT: Memo<uuid::Uuid, std::sync::Arc<Vec<(String, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Digests no snapshot or environment version of a shelf listed.
+static UNLISTED: Memo<(uuid::Uuid, Digest), ()> = std::sync::LazyLock::new(Default::default);
+
+/// Digests a source selects in a format, with the source's `updated_at`.
+static SELECTED: Memo<(uuid::Uuid, String), Selection> = std::sync::LazyLock::new(Default::default);
+
+/// The source's `updated_at` and its recipe's, then the digests.
+type Selection = (
+    (
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ),
+    std::sync::Arc<std::collections::HashSet<Digest>>,
+);
+
+/// Memo entries kept, by kind: they start over when full.
+const MEMO_ENTRIES: usize = 4096;
+
+fn memo_get<K: std::hash::Hash + Eq, V: Clone>(memo: &Memo<K, V>, key: &K) -> Option<V> {
+    memo.lock()
+        .expect("memo lock")
+        .get(key)
+        .filter(|(at, _)| at.elapsed() < MEMO_TTL)
+        .map(|(_, v)| v.clone())
+}
+
+fn memo_put<K: std::hash::Hash + Eq, V>(memo: &Memo<K, V>, key: K, value: V) {
+    let mut memo = memo.lock().expect("memo lock");
+    if memo.len() >= MEMO_ENTRIES {
+        memo.retain(|_, (at, _)| at.elapsed() < MEMO_TTL);
+        if memo.len() >= MEMO_ENTRIES {
+            memo.clear();
+        }
+    }
+    memo.insert(key, (std::time::Instant::now(), value));
+}
+
+/// Whether the index at `path`, blob `blob`, lists `sha`.
+async fn index_lists(
+    ctx: &RepoContext,
+    path: &str,
+    blob: &str,
+    sha: &Digest,
+) -> Result<bool, ApiError> {
+    let Some(key) = digest(blob) else {
+        return Ok(false);
+    };
+    let known = LISTED.lock().expect("listed lock").lists.get(&key).cloned();
+    if let Some(list) = known {
+        return Ok(list.contains(sha));
+    }
+    let Some(hashes) = ctx
+        .repo
+        .blob(blob)
+        .await?
+        .and_then(|bytes| shelf_formats::listed_hashes(path, &bytes))
+    else {
+        log::warn!("index {path} (blob {blob}) cannot be read");
+        return Ok(false);
+    };
+    let list: std::collections::HashSet<Digest> = hashes.iter().filter_map(|h| digest(h)).collect();
+    let found = list.contains(sha);
+    let mut cache = LISTED.lock().expect("listed lock");
+    if !cache.lists.contains_key(&key) {
+        cache.hashes += list.len();
+        cache.lists.insert(key, std::sync::Arc::new(list));
+        cache.order.push_back(key);
+        while cache.lists.len() > LISTED_INDEXES || cache.hashes > LISTED_HASHES {
+            let Some(oldest) = cache.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = cache.lists.remove(&oldest) {
+                cache.hashes -= gone.len();
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn index_files(files: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
+    let suffixes = shelf_formats::index_suffixes();
+    files
+        .iter()
+        .filter(|(path, _)| suffixes.iter().any(|s| path.ends_with(s.as_str())))
+        .map(|(path, blob)| (path.clone(), blob.clone()))
+        .collect()
+}
+
+/// Whether the current snapshot of a channel, or the current version of
+/// an environment, of the shelf lists `sha`.
+/// Their list is memoised unless `fresh`; the answer says whether the
+/// memoised list was used, which a publication since may have outdated.
+async fn listed_now(
+    ctx: &RepoContext,
+    shelf: &Shelf,
+    sha: &Digest,
+    fresh: bool,
+) -> Result<(bool, bool), ApiError> {
+    let memoised = if fresh {
+        None
+    } else {
+        memo_get(&CURRENT, &shelf.id)
+    };
+    let from_memo = memoised.is_some();
+    let indexes = match memoised {
+        Some(indexes) => indexes,
+        None => {
+            let mut indexes = Vec::new();
+            for channel in Channel::ALL.iter().copied() {
+                if let Some(snapshot) = ctx.repo.current_snapshot(shelf.id, channel).await? {
+                    indexes.extend(index_files(&snapshot.files));
+                }
+            }
+            for env in ctx.repo.list_environments(shelf.id).await? {
+                if let Some(version) = ctx.repo.environment_versions(env.id, 1).await?.pop() {
+                    indexes.extend(index_files(&version.files));
+                }
+            }
+            let indexes = std::sync::Arc::new(indexes);
+            memo_put(&CURRENT, shelf.id, std::sync::Arc::clone(&indexes));
+            indexes
+        }
+    };
+    for (path, blob) in indexes.iter() {
+        if index_lists(ctx, path, blob, sha).await? {
+            return Ok((true, from_memo));
+        }
+    }
+    Ok((false, from_memo))
+}
+
+/// Whether an older snapshot or environment version of the shelf lists
+/// `sha`: a file its rules no longer select stays served while a client
+/// may hold an index naming it.
+/// A digest none lists is remembered as such for a while, so that
+/// requests for it do not read indexes again and again.
+async fn listed_kept(ctx: &RepoContext, shelf: &Shelf, sha: &Digest) -> Result<bool, ApiError> {
+    if memo_get(&UNLISTED, &(shelf.id, *sha)).is_some() {
+        return Ok(false);
+    }
+    let indexes = match memo_get(&KEPT, &shelf.id) {
+        Some(indexes) => indexes,
+        None => {
+            let suffixes = shelf_formats::index_suffixes();
+            let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
+            let indexes =
+                std::sync::Arc::new(ctx.repo.listed_files(Some(shelf.id), &suffixes).await?);
+            memo_put(&KEPT, shelf.id, std::sync::Arc::clone(&indexes));
+            indexes
+        }
+    };
+    for (path, blob) in indexes.iter() {
+        if index_lists(ctx, path, blob, sha).await? {
+            return Ok(true);
+        }
+    }
+    memo_put(&UNLISTED, (shelf.id, *sha), ());
+    Ok(false)
+}
+
+/// The digests `source` selects in `format`, in either channel.
+async fn selected(
+    ctx: &RepoContext,
+    source: &Source,
+    format: PackageFormat,
+) -> Result<std::sync::Arc<std::collections::HashSet<Digest>>, ApiError> {
+    use shelf_core::repository::RecipeRepository;
+    let key = (source.id, format.as_str().to_owned());
+    // A recipe change (its built packages) leaves the source as it was;
+    // its date alone, as a stored recipe may no longer parse.
+    let recipe = ctx.repo.recipe_updated_at(source.id).await?;
+    let version = (source.updated_at, recipe);
+    if let Some((seen, digests)) = memo_get(&SELECTED, &key)
+        && seen == version
+    {
+        return Ok(digests);
+    }
+    let releases = ctx.repo.list_releases(source.id).await?;
+    let digests: std::collections::HashSet<Digest> = Channel::ALL
+        .iter()
+        .flat_map(|channel| shelf_core::shelf::select(source, &releases, format, *channel))
+        .filter_map(|s| digest(&s.asset.sha256))
+        .collect();
+    let digests = std::sync::Arc::new(digests);
+    memo_put(&SELECTED, key, (version, std::sync::Arc::clone(&digests)));
+    Ok(digests)
 }
 
 /// `pool/<xx>/<sha256>/<file name>`: the package file, from the binary
