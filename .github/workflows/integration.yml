@@ -56,15 +56,15 @@ jobs:
           - "test:ldap"
           - "test:storage:s3"
     steps:
-      - uses: "actions/checkout@v7"
-      - uses: "jetify-com/devbox-install-action@v0.16.0"
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+      - uses: "jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e" # v0.16.0
         with:
           enable-cache: "true"
           devbox-version: "${{ env.DEVBOX_VERSION }}"
       # The dependencies of the debug backend, cached with the Playwright
       # job's (workspace crates are rebuilt), saved from main only so pull
       # requests do not crowd main's entries out.
-      - uses: "Swatinem/rust-cache@v2"
+      - uses: "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0" # v2.9.3
         with:
           shared-key: "backend"
           cache-on-failure: "true"
