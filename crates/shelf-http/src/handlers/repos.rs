@@ -365,12 +365,12 @@ async fn serve(
         }
     };
     // A channel, or else an environment of the shelf.
-    let (files, published_at, environment) = match channel.parse::<Channel>() {
+    let (files, signed_at, environment) = match channel.parse::<Channel>() {
         Ok(channel) => {
             let Some(snapshot) = ctx.repo.current_snapshot(shelf.id, channel).await? else {
                 return Ok(not_ready());
             };
-            (snapshot.files, snapshot.published_at, Err(channel))
+            (snapshot.files, snapshot.signed_at, Err(channel))
         }
         Err(_) => {
             let env = ctx
@@ -381,7 +381,7 @@ async fn serve(
             let Some(version) = ctx.repo.environment_versions(env.id, 1).await?.pop() else {
                 return Ok(not_ready());
             };
-            (version.files, version.promoted_at, Ok(env.id))
+            (version.files, version.signed_at, Ok(env.id))
         }
     };
     // The stable address of the newest AppImage: latest.json names it.
@@ -440,7 +440,7 @@ async fn serve(
         path,
         sha: &sha,
         immutable,
-        modified: published_at.into(),
+        modified: signed_at.into(),
     };
     // Conditional requests are answered from the manifest alone, without
     // reading the blob.

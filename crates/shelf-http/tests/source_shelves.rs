@@ -882,7 +882,10 @@ async fn only_public_shelves_decide_and_a_failure_keeps_the_mark() {
     let private_waiting: Vec<shelf_sync::ChannelOutcome> = vec![(
         alpine,
         channel,
-        Ok(shelf_sync::PublishOutcome::Waiting { pending: 1 }),
+        Ok(shelf_sync::PublishOutcome::Waiting {
+            pending: 1,
+            resigned: false,
+        }),
     )];
     assert!(
         shelf_http::visibility::settle_private_sources(

@@ -7,8 +7,8 @@ use shelf_core::model::{Channel, ForgeKind, PackageFormat, ShelfFormat};
 use shelf_core::package::{PackageSummary, ParsedMeta};
 use shelf_core::release::{AssetData, ReleaseData};
 use shelf_core::repository::{
-    ForgeRepository, PackageMetaRepository, ReleaseRepository, ShelfRepository, SnapshotRepository,
-    SourceRepository,
+    EnvironmentRepository, ForgeRepository, PackageMetaRepository, ReleaseRepository,
+    ShelfRepository, SnapshotRepository, SourceRepository,
 };
 use shelf_core::source::{SelectionRules, SourceInput};
 use shelf_formats::deb::DebControl;
@@ -119,7 +119,10 @@ async fn channels_are_published_once_complete_and_only_when_changed() {
             .publish(&apt, Channel::Stable, Utc::now())
             .await
             .unwrap(),
-        PublishOutcome::Waiting { pending: 1 }
+        PublishOutcome::Waiting {
+            pending: 1,
+            resigned: false
+        }
     );
     assert!(
         repo.current_snapshot(apt.id, Channel::Stable)
@@ -176,7 +179,10 @@ async fn channels_are_published_once_complete_and_only_when_changed() {
             .publish(&apt, Channel::Stable, Utc::now())
             .await
             .unwrap(),
-        PublishOutcome::Waiting { pending: 1 }
+        PublishOutcome::Waiting {
+            pending: 1,
+            resigned: false
+        }
     );
     assert_eq!(
         repo.current_snapshot(apt.id, Channel::Stable)
@@ -489,4 +495,241 @@ async fn android_packages_make_an_fdroid_index() {
         v1["packages"]["org.example.app"][0]["versionCode"], 2,
         "newest first"
     );
+}
+
+async fn valid_until(
+    repo: &SeaOrmRepository,
+    files: &std::collections::BTreeMap<String, String>,
+    path: &str,
+) -> Option<chrono::DateTime<Utc>> {
+    let release = repo.blob(&text(files, path)).await.unwrap().unwrap();
+    shelf_formats::apt::release_valid_until(&String::from_utf8(release).unwrap())
+}
+
+#[tokio::test]
+async fn a_channel_failing_to_publish_is_signed_again_all_the_same() {
+    use chrono::Duration;
+    let repo = Arc::new(repo().await);
+    let src = source(&repo).await;
+    repo.sync_releases(src, vec![release("v1", 'a')])
+        .await
+        .unwrap();
+    index(&repo, src, 'a', "1.0").await;
+    let signer = Signer::generate("test <t@example.test>").unwrap();
+    let publisher = Publisher::new(repo.clone(), signer).with_apt_valid_days(Some(8));
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let now = Utc::now();
+    publisher.publish(&apt, Channel::Stable, now).await.unwrap();
+    // A new release whose stored header cannot be read: publishing fails.
+    repo.sync_releases(src, vec![release("v2", 'b'), release("v1", 'a')])
+        .await
+        .unwrap();
+    let key = shelf_formats::parser_versions()
+        .key(PackageFormat::Deb, &"b".repeat(64), src)
+        .unwrap();
+    repo.store_package_meta(
+        &key,
+        ParsedMeta {
+            summary: PackageSummary {
+                name: "gh".into(),
+                version: "2.0".into(),
+                arch: "amd64".into(),
+            },
+            data: "\"not a header\"".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let later = now + Duration::days(5);
+    let err = publisher
+        .publish(&apt, Channel::Stable, later)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, shelf_sync::PublishError::Meta(..)), "{err}");
+    let current = repo
+        .current_snapshot(apt.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.packages, 1);
+    let until = valid_until(&repo, &current.files, "dists/stable/Release").await;
+    assert!(
+        until.is_some_and(|u| (u - (later + Duration::days(8))).num_seconds().abs() <= 2),
+        "{until:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_channel_waiting_for_headers_is_signed_again_all_the_same() {
+    use chrono::Duration;
+    let repo = Arc::new(repo().await);
+    let src = source(&repo).await;
+    repo.sync_releases(src, vec![release("v1", 'a')])
+        .await
+        .unwrap();
+    index(&repo, src, 'a', "1.0").await;
+    let signer = Signer::generate("test <t@example.test>").unwrap();
+    let publisher = Publisher::new(repo.clone(), signer).with_apt_valid_days(Some(8));
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let now = Utc::now();
+    publisher.publish(&apt, Channel::Stable, now).await.unwrap();
+    // A new release whose header is not indexed yet.
+    repo.sync_releases(src, vec![release("v2", 'b'), release("v1", 'a')])
+        .await
+        .unwrap();
+    let later = now + Duration::days(5);
+    assert_eq!(
+        publisher
+            .publish(&apt, Channel::Stable, later)
+            .await
+            .unwrap(),
+        PublishOutcome::Waiting {
+            pending: 1,
+            resigned: true
+        }
+    );
+    let current = repo
+        .current_snapshot(apt.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    let until = valid_until(&repo, &current.files, "dists/stable/Release").await;
+    assert!(
+        until.is_some_and(|u| (u - (later + Duration::days(8))).num_seconds().abs() <= 2),
+        "{until:?}"
+    );
+}
+
+#[tokio::test]
+async fn apt_metadata_expires_and_is_signed_again_halfway() {
+    use chrono::Duration;
+    let repo = Arc::new(repo().await);
+    let src = source(&repo).await;
+    repo.sync_releases(src, vec![release("v1", 'a')])
+        .await
+        .unwrap();
+    index(&repo, src, 'a', "1.0").await;
+    let signer = Signer::generate("test <t@example.test>").unwrap();
+    let publisher = Publisher::new(repo.clone(), signer.clone()).with_apt_valid_days(Some(8));
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let close = |a: Option<chrono::DateTime<Utc>>, b: chrono::DateTime<Utc>| {
+        a.is_some_and(|a| (a - b).num_seconds().abs() <= 2)
+    };
+
+    let now = Utc::now();
+    assert!(matches!(
+        publisher.publish(&apt, Channel::Stable, now).await.unwrap(),
+        PublishOutcome::Published { .. }
+    ));
+    let first = repo
+        .current_snapshot(apt.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    let until = valid_until(&repo, &first.files, "dists/stable/Release").await;
+    assert!(close(until, now + Duration::days(8)), "{until:?}");
+
+    // Signed again once half the validity is gone, with the same packages.
+    let soon = now + Duration::days(3);
+    assert_eq!(
+        publisher
+            .publish(&apt, Channel::Stable, soon)
+            .await
+            .unwrap(),
+        PublishOutcome::Unchanged
+    );
+    let later = now + Duration::days(5);
+    assert_eq!(
+        publisher
+            .publish(&apt, Channel::Stable, later)
+            .await
+            .unwrap(),
+        PublishOutcome::Resigned
+    );
+    // In place: the kept snapshots are not pushed out.
+    let second = repo
+        .current_snapshot(apt.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.id, first.id);
+    assert_eq!(second.fingerprint, first.fingerprint);
+    assert_eq!(second.signed_at, later);
+    assert!(close(second.valid_until, later + Duration::days(8)));
+    let until = valid_until(&repo, &second.files, "dists/stable/Release").await;
+    assert!(close(until, later + Duration::days(8)), "{until:?}");
+    let packages = "dists/stable/main/binary-amd64/Packages";
+    assert_eq!(second.files.get(packages), first.files.get(packages));
+    assert_ne!(
+        second.files.get("dists/stable/InRelease"),
+        first.files.get("dists/stable/InRelease")
+    );
+
+    // Environments are signed again in place.
+    let env = repo
+        .create_environment(apt.id, "prod", Channel::Stable)
+        .await
+        .unwrap();
+    let promoted = publisher.promote(&apt, &env, None, later).await.unwrap();
+    let until = valid_until(&repo, &promoted.files, "dists/prod/Release").await;
+    assert!(close(until, later + Duration::days(8)), "{until:?}");
+    let refreshed = publisher
+        .refresh_environments(later + Duration::days(1))
+        .await
+        .unwrap();
+    assert!(matches!(refreshed.as_slice(), [(_, _, Ok(false))]));
+    let much_later = later + Duration::days(4);
+    let refreshed = publisher.refresh_environments(much_later).await.unwrap();
+    assert!(matches!(refreshed.as_slice(), [(_, _, Ok(true))]));
+    let versions = repo.environment_versions(env.id, 10).await.unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].id, promoted.id);
+    let until = valid_until(&repo, &versions[0].files, "dists/prod/Release").await;
+    assert!(close(until, much_later + Duration::days(8)), "{until:?}");
+    assert_eq!(
+        versions[0]
+            .files
+            .get("dists/prod/main/binary-amd64/Packages"),
+        promoted.files.get("dists/prod/main/binary-amd64/Packages")
+    );
+
+    // Without the setting, Valid-Until goes at the next round.
+    let forever = Publisher::new(repo.clone(), signer);
+    assert!(matches!(
+        forever
+            .publish(&apt, Channel::Stable, much_later)
+            .await
+            .unwrap(),
+        PublishOutcome::Published { .. }
+    ));
+    let third = repo
+        .current_snapshot(apt.id, Channel::Stable)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        valid_until(&repo, &third.files, "dists/stable/Release").await,
+        None
+    );
+    let refreshed = forever.refresh_environments(much_later).await.unwrap();
+    assert!(matches!(refreshed.as_slice(), [(_, _, Ok(true))]));
+    let versions = repo.environment_versions(env.id, 1).await.unwrap();
+    assert_eq!(
+        valid_until(&repo, &versions[0].files, "dists/prod/Release").await,
+        None
+    );
+    let refreshed = forever.refresh_environments(much_later).await.unwrap();
+    assert!(matches!(refreshed.as_slice(), [(_, _, Ok(false))]));
 }

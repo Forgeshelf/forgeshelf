@@ -1856,6 +1856,7 @@ mod snapshots {
         );
 
         let snap = |fingerprint: &str, release: &str| NewSnapshot {
+            valid_until: None,
             shelf_id: apt.id,
             channel: Channel::Stable,
             fingerprint: fingerprint.into(),
@@ -1913,6 +1914,53 @@ mod snapshots {
                 .unwrap()
                 .is_none()
         );
+
+        // Signed again in place: the same snapshot, new files and dates.
+        // PostgreSQL truncates the column to microseconds.
+        assert_eq!(
+            second.signed_at.timestamp_micros(),
+            second.published_at.timestamp_micros()
+        );
+        let signed = chrono::Utc::now() + chrono::Duration::days(1);
+        let until = signed + chrono::Duration::days(8);
+        repo.resign_snapshot(
+            second.id,
+            vec![
+                ("dists/stable/Release".into(), b"Release two again".to_vec()),
+                (
+                    "dists/stable/main/binary-amd64/Packages".into(),
+                    b"Package: x\n".to_vec(),
+                ),
+            ],
+            signed,
+            Some(until),
+        )
+        .await
+        .unwrap();
+        let resigned = repo
+            .current_snapshot(apt.id, Channel::Stable)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resigned.id, second.id);
+        assert_eq!(resigned.published_at, second.published_at);
+        assert_eq!(resigned.signed_at.timestamp(), signed.timestamp());
+        assert_eq!(
+            resigned.valid_until.map(|u| u.timestamp()),
+            Some(until.timestamp())
+        );
+        assert_eq!(
+            repo.blob(&resigned.files["dists/stable/Release"])
+                .await
+                .unwrap()
+                .unwrap(),
+            b"Release two again"
+        );
+        assert!(matches!(
+            repo.resign_snapshot(uuid::Uuid::now_v7(), vec![], signed, None)
+                .await,
+            Err(shelf_core::repository::PersistenceError::NotFound)
+        ));
     }
     #[tokio::test]
     async fn pruning_keeps_the_last_snapshots_of_each_channel_and_their_blobs() {
@@ -1923,6 +1971,7 @@ mod snapshots {
             .unwrap()
             .unwrap();
         let snap = |channel: Channel, release: String| NewSnapshot {
+            valid_until: None,
             shelf_id: apt.id,
             channel,
             fingerprint: release.clone(),
@@ -2016,6 +2065,7 @@ mod snapshots {
             let repo = repo.clone();
             tokio::spawn(async move {
                 repo.publish_snapshot(NewSnapshot {
+                    valid_until: None,
                     shelf_id: apt.id,
                     channel: Channel::Stable,
                     fingerprint: "f".into(),
@@ -2154,6 +2204,7 @@ mod concurrency {
                 let repo = repo.clone();
                 tokio::spawn(async move {
                     repo.publish_snapshot(NewSnapshot {
+                        valid_until: None,
                         shelf_id: apt.id,
                         channel: Channel::Stable,
                         fingerprint: format!("f{i}"),
@@ -2762,6 +2813,7 @@ mod environments {
         );
 
         let promote = |release: &'static str, source: VersionSource| NewEnvironmentVersion {
+            valid_until: None,
             environment_id: prod.id,
             source,
             packages: 1,
@@ -2811,6 +2863,36 @@ mod environments {
                 .await
                 .unwrap()
         );
+
+        let signed = Utc::now() + chrono::Duration::days(1);
+        let until = signed + chrono::Duration::days(8);
+        repo.resign_environment_version(
+            second.id,
+            vec![("dists/prod/Release".into(), b"Release two again".to_vec())],
+            signed,
+            Some(until),
+        )
+        .await
+        .unwrap();
+        let current = repo
+            .environment_versions(prod.id, 1)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(current.id, second.id);
+        assert_eq!(current.promoted_at, second.promoted_at);
+        assert_eq!(current.signed_at.timestamp(), signed.timestamp());
+        assert_eq!(
+            current.valid_until.map(|u| u.timestamp()),
+            Some(until.timestamp())
+        );
+        assert_ne!(current.files, second.files);
+        assert!(matches!(
+            repo.resign_environment_version(Uuid::now_v7(), vec![], signed, None)
+                .await,
+            Err(PersistenceError::NotFound)
+        ));
 
         // No snapshot lists these blobs: environments keep them.
         repo.prune_snapshots(20).await.unwrap();
@@ -2909,6 +2991,7 @@ mod shelf_crud {
         assert_eq!(repo.shelf_source_ids(team.id).await.unwrap(), [source]);
 
         repo.publish_snapshot(NewSnapshot {
+            valid_until: None,
             shelf_id: team.id,
             channel: Channel::Stable,
             fingerprint: "f".into(),

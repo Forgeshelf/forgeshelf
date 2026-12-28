@@ -35,6 +35,11 @@ pub struct Snapshot {
     pub files: BTreeMap<String, String>,
     pub packages: usize,
     pub published_at: DateTime<Utc>,
+    /// When its metadata was last signed: `published_at`, or a later
+    /// signature renewing an apt `Valid-Until`. Served as `Last-Modified`.
+    pub signed_at: DateTime<Utc>,
+    /// The apt `Valid-Until` of its `Release`, if any.
+    pub valid_until: Option<DateTime<Utc>>,
 }
 
 /// A snapshot to publish, with the bytes of its files.
@@ -46,4 +51,6 @@ pub struct NewSnapshot {
     pub packages: usize,
     /// Served path to content.
     pub files: Vec<(String, Vec<u8>)>,
+    /// The apt `Valid-Until` of its `Release`, if any.
+    pub valid_until: Option<DateTime<Utc>>,
 }

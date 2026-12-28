@@ -16,7 +16,7 @@ This page explains how the pieces fit and why they were designed this way. [refe
 | Each snapshot carries a **fingerprint** of its content and signing keys | An unchanged shelf is not republished. |
 | **Channels** `stable` and `prerelease` | Clients choose whether they get prereleases. |
 | Only metadata is signed (`repo_gpgcheck=1`, `gpgcheck=0`) | Packages are not re-signed, so they never need to be downloaded to publish them. |
-| **Immutable snapshots**, with **environments** (`preprod`, `prod`) pointing to one | Promotion and rollback are atomic. On rollback the `Date:` of the Release is refreshed, otherwise apt refuses an older Release. |
+| **Immutable snapshots**, with **environments** (`preprod`, `prod`) pointing to one | Promotion and rollback are atomic. On rollback the `Date:` of the Release is refreshed, otherwise apt refuses an older Release. With an apt `Valid-Until`, only the signatures of the current snapshot and environment versions are renewed in place. |
 | Atomic switch, `InRelease` replaced last | Clients never see a broken state. |
 | A **task queue** with step-by-step logs streamed to the interface | Synchronisation is visible while it runs. |
 | Access statistics counted by the application | No reverse-proxy log parsing. |

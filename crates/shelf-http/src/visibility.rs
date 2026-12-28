@@ -161,7 +161,9 @@ pub async fn settle_private_sources(
             continue;
         }
         match outcome {
-            Ok(PublishOutcome::Waiting { pending: headers }) => {
+            Ok(PublishOutcome::Waiting {
+                pending: headers, ..
+            }) => {
                 if !pending.is_empty() && warn_due(shelf.id, *channel) {
                     log::warn!(
                         "{} {} {} waits for {headers} package headers: its index may still list sources made private until its next complete publication (their files are refused)",

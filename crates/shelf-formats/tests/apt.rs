@@ -33,6 +33,7 @@ fn suite() -> Suite {
         component: "main".into(),
         description: "Packages from GitHub releases".into(),
         date: chrono::Utc.with_ymd_and_hms(2026, 12, 9, 0, 0, 0).unwrap(),
+        valid_until: None,
     }
 }
 
@@ -175,4 +176,29 @@ async fn write_repository_for_apt() {
         std::fs::write(path, f.bytes).unwrap();
     }
     std::fs::write(format!("{out}/public.key"), signer.public_key_armored()).unwrap();
+}
+
+#[test]
+fn a_release_may_carry_valid_until() {
+    let signer = Signer::generate("t <t@example.test>").unwrap();
+    let mut suite = suite();
+    let until = chrono::Utc.with_ymd_and_hms(2026, 12, 16, 0, 0, 0).unwrap();
+    suite.valid_until = Some(until);
+    let map = |files: Vec<shelf_formats::File>| -> HashMap<String, Vec<u8>> {
+        files.into_iter().map(|f| (f.path, f.bytes)).collect()
+    };
+    let files = map(build_suite(&suite, &[], &signer).unwrap());
+    let release = text(&files, "dists/stable/Release");
+    assert!(release.contains(
+        "Date: Wed, 09 Dec 2026 00:00:00 UTC\nValid-Until: Wed, 16 Dec 2026 00:00:00 UTC\n"
+    ));
+    assert_eq!(
+        shelf_formats::apt::release_valid_until(&release),
+        Some(until)
+    );
+    let files = map(build_suite(&self::suite(), &[], &signer).unwrap());
+    assert_eq!(
+        shelf_formats::apt::release_valid_until(&text(&files, "dists/stable/Release")),
+        None
+    );
 }

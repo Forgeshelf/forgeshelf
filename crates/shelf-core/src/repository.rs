@@ -363,6 +363,15 @@ pub trait SnapshotRepository: Send + Sync {
     /// Store the blobs (each once) and the snapshot in one transaction:
     /// clients switch from the previous snapshot to this one atomically.
     async fn publish_snapshot(&self, snapshot: NewSnapshot) -> Result<Snapshot>;
+    /// Replace the files of a snapshot, signed again at `signed_at` (a new
+    /// `Valid-Until`), storing the blobs (each once); `NotFound` if gone.
+    async fn resign_snapshot(
+        &self,
+        snapshot_id: Uuid,
+        files: Vec<(String, Vec<u8>)>,
+        signed_at: DateTime<Utc>,
+        valid_until: Option<DateTime<Utc>>,
+    ) -> Result<()>;
     /// A blob by SHA-256.
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>>;
     /// Whether one of the `recent` last snapshots of this shelf channel lists
@@ -531,6 +540,15 @@ pub trait EnvironmentRepository: Send + Sync {
         &self,
         version: NewEnvironmentVersion,
     ) -> Result<EnvironmentVersion>;
+    /// Replace the files of a version, signed again at `signed_at` (a new
+    /// `Valid-Until`), storing the blobs (each once); `NotFound` if gone.
+    async fn resign_environment_version(
+        &self,
+        version_id: Uuid,
+        files: Vec<(String, Vec<u8>)>,
+        signed_at: DateTime<Utc>,
+        valid_until: Option<DateTime<Utc>>,
+    ) -> Result<()>;
     /// The `limit` latest versions, newest first; the first is current.
     async fn environment_versions(
         &self,

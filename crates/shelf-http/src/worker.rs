@@ -293,7 +293,7 @@ pub async fn publish_round(
     if !private.is_empty() {
         crate::visibility::settle_private_sources(publisher.repo(), &private, &outcomes).await;
     }
-    let (mut published, mut failed) = (0, 0);
+    let (mut published, mut resigned, mut failed) = (0, 0, 0);
     for (shelf, channel, outcome) in outcomes {
         let name = format!(
             "{}/{} {}",
@@ -306,8 +306,21 @@ pub async fn publish_round(
                 published += 1;
                 task.info(format!("published {name}: {packages} packages"));
             }
-            Ok(PublishOutcome::Waiting { pending }) => {
+            Ok(PublishOutcome::Waiting {
+                pending,
+                resigned: again,
+            }) => {
                 log::debug!("{name} waits for {pending} headers");
+                if again {
+                    resigned += 1;
+                    task.info(format!(
+                        "signed {name} again, waiting for {pending} headers"
+                    ));
+                }
+            }
+            Ok(PublishOutcome::Resigned) => {
+                resigned += 1;
+                task.info(format!("signed {name} again"));
             }
             Ok(PublishOutcome::Unchanged | PublishOutcome::Unsupported) => {}
             Err(e) => {
@@ -316,8 +329,33 @@ pub async fn publish_round(
             }
         }
     }
-    Ok(
-        (published + failed > 0)
-            .then(|| format!("{published} channels published, {failed} failed")),
-    )
+    match publisher.refresh_environments(Utc::now()).await {
+        Ok(outcomes) => {
+            for (shelf, env, outcome) in outcomes {
+                let name = format!("{}/{} {}", shelf.format.as_str(), shelf.slug, env.name);
+                match outcome {
+                    Ok(true) => {
+                        resigned += 1;
+                        task.info(format!("signed {name} again"));
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        failed += 1;
+                        task.error(format!("signing {name} again failed: {e}"));
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            failed += 1;
+            task.error(format!("signing the environments again failed: {e}"));
+        }
+    }
+    Ok((published + resigned + failed > 0).then(|| {
+        if resigned == 0 {
+            format!("{published} channels published, {failed} failed")
+        } else {
+            format!("{published} channels published, {resigned} signed again, {failed} failed")
+        }
+    }))
 }

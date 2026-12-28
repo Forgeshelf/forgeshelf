@@ -38,6 +38,7 @@ fn from_row(row: snapshot::Model) -> Result<Snapshot> {
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
+    let published_at = row.published_at.ok_or_else(|| bad("published_at"))?;
     Ok(Snapshot {
         id: row.id,
         shelf_id: row.shelf_id,
@@ -51,8 +52,18 @@ fn from_row(row: snapshot::Model) -> Result<Snapshot> {
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(0),
-        published_at: row.published_at.ok_or_else(|| bad("published_at"))?,
+        published_at,
+        signed_at: date(&m["signedAt"]).unwrap_or(published_at),
+        valid_until: date(&m["validUntil"]),
     })
+}
+
+/// A date of a manifest (RFC 3339), if set.
+pub(crate) fn date(value: &Value) -> Option<chrono::DateTime<Utc>> {
+    value
+        .as_str()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .map(|d| d.with_timezone(&Utc))
 }
 
 /// PostgreSQL advisory lock key: publications hold it shared while they
@@ -151,6 +162,8 @@ impl SnapshotRepository for SeaOrmRepository {
             "fingerprint": new.fingerprint,
             "packages": new.packages,
             "files": files,
+            "signedAt": now.to_rfc3339(),
+            "validUntil": new.valid_until.map(|v| v.to_rfc3339()),
         });
         let row = snapshot::ActiveModel {
             id: Set(Uuid::now_v7()),
@@ -166,6 +179,32 @@ impl SnapshotRepository for SeaOrmRepository {
             .map_err(map_db_err)?;
         txn.commit().await.map_err(map_db_err)?;
         from_row(row)
+    }
+
+    async fn resign_snapshot(
+        &self,
+        snapshot_id: Uuid,
+        files: Vec<(String, Vec<u8>)>,
+        signed_at: chrono::DateTime<Utc>,
+        valid_until: Option<chrono::DateTime<Utc>>,
+    ) -> Result<()> {
+        let txn = self.begin_write_read_committed().await?;
+        let files = store_blobs(&txn, files, Utc::now()).await?;
+        let row = snapshot::Entity::find_by_id(snapshot_id)
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let mut manifest = row.manifest.clone();
+        manifest["files"] = json!(files);
+        manifest["signedAt"] = json!(signed_at.to_rfc3339());
+        manifest["validUntil"] = json!(valid_until.map(|v| v.to_rfc3339()));
+        let mut row: snapshot::ActiveModel = row.into();
+        row.manifest = Set(manifest);
+        sea_orm::ActiveModelTrait::update(row, &txn)
+            .await
+            .map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)
     }
 
     async fn recently_published(
