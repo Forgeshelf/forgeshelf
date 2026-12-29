@@ -75,7 +75,8 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    /// Tests taking lookup slots run one at a time.
+    /// Tests taking lookup slots run one at a time: any test using the
+    /// guard's waiting lookup slots must hold it.
     static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
@@ -156,6 +157,58 @@ mod tests {
             started.warnings[0].contains("http://localhost:3000"),
             "{:?}",
             started.warnings
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_free_lookup_slot_is_a_warning() {
+        use shelf_forge::test_hooks::{FakeLookup, fake_lookup};
+        let _slots = SLOTS.lock().await;
+        let public: std::net::IpAddr = "140.82.112.3".parse().unwrap();
+        fake_lookup(
+            "hung.forges.test",
+            FakeLookup::new(Duration::from_secs(7), vec![public]),
+        );
+        fake_lookup(
+            "drained.forges.test",
+            FakeLookup::new(Duration::ZERO, vec![public]),
+        );
+        let strict = Guard::strict();
+        let hung: Vec<_> = (0..shelf_forge::WAITING_LOOKUP_SLOTS)
+            .map(|_| {
+                let strict = strict.clone();
+                tokio::spawn(async move {
+                    strict
+                        .check_resolved_conclusively("http://hung.forges.test/")
+                        .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = forge_guards(
+            &["https://slots.forges.test"],
+            Some("socks5://127.0.0.2:1080"),
+            DEADLINE,
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.warnings.len(), 1, "{:?}", started.warnings);
+        assert!(
+            started.warnings[0].contains("no lookup slot was free"),
+            "{:?}",
+            started.warnings
+        );
+        for h in hung {
+            h.await.unwrap().unwrap();
+        }
+        let drained = futures_util::future::join_all(
+            (0..shelf_forge::WAITING_LOOKUP_SLOTS)
+                .map(|_| strict.check_resolved_conclusively("http://drained.forges.test/")),
+        )
+        .await;
+        assert!(
+            drained.iter().all(|c| matches!(c, Ok(Checked::Clear))),
+            "{drained:?}"
         );
     }
 

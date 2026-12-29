@@ -49,6 +49,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 shelf-forge = { workspace = true, features = ["test-hooks"] }
+tokio = { workspace = true, features = ["test-util"] }
 flate2.workspace = true
 tar.workspace = true
 rsa.workspace = true
