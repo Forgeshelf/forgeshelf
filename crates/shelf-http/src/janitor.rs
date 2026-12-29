@@ -79,36 +79,15 @@ impl Janitor {
     /// in any format's index, read one blob at a time; None when an index
     /// cannot be read.
     async fn listed(&self) -> Result<Option<HashSet<String>>, CacheError> {
-        let arch_db = format!("/{}.db", shelf_formats::arch::REPO);
-        let suffixes = [
-            "/Packages",
-            "-primary.xml.gz",
-            &arch_db,
-            "/packages.json",
-            "index-v2.json",
-            "index.json",
-        ];
+        let suffixes = shelf_formats::index_suffixes();
+        let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
         let mut listed = HashSet::new();
-        for (path, sha) in self.snapshots.listed_files(&suffixes).await? {
-            let hashes = self.snapshots.blob(&sha).await?.and_then(|bytes| {
-                if path.ends_with("/Packages") {
-                    Some(
-                        shelf_formats::apt::listed_hashes(&bytes)
-                            .map(str::to_owned)
-                            .collect(),
-                    )
-                } else if path.ends_with("-primary.xml.gz") {
-                    shelf_formats::rpm_repo::listed_hashes(&bytes)
-                } else if path.ends_with(&arch_db) {
-                    shelf_formats::arch::listed_hashes(&bytes)
-                } else if path.ends_with("/packages.json") {
-                    shelf_formats::alpine::listed_hashes(&bytes)
-                } else if path.ends_with("index-v2.json") {
-                    shelf_formats::fdroid::listed_hashes(&bytes)
-                } else {
-                    shelf_formats::appimage::listed_hashes(&bytes)
-                }
-            });
+        for (path, sha) in self.snapshots.listed_files(None, &suffixes).await? {
+            let hashes = self
+                .snapshots
+                .blob(&sha)
+                .await?
+                .and_then(|bytes| shelf_formats::listed_hashes(&path, &bytes));
             match hashes {
                 Some(hashes) => listed.extend(hashes),
                 None => {

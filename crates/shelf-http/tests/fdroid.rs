@@ -73,6 +73,7 @@ async fn the_index_is_served_at_the_repo_paths_clients_add() {
     shelf_core::repository::SnapshotRepository::publish_snapshot(
         &repo,
         shelf_core::snapshot::NewSnapshot {
+            valid_until: None,
             shelf_id: fdroid.id,
             channel: shelf_core::model::Channel::Stable,
             fingerprint: "newer".into(),

@@ -627,6 +627,8 @@
     "checksumsHint": "Regular expression naming the release's checksum file (^SHA256SUMS$), or, when each asset has its own, its name with {'{'}asset{'}'} for the asset's ({'{'}asset{'}'}.sha256sum) or {'{'}stem{'}'} for it without its archive extension ({'{'}stem{'}'}.sha256sum).",
     "minisignKey": "Minisign public key",
     "minisignKeyHint": "RW…, 56 characters: the release holds a .minisig file named after the signed file.",
+    "minisignTag": "The trusted comment must name the release's tag",
+    "minisignWithTag": "minisign (tag)",
     "cosignKey": "Cosign public key",
     "cosignKeyHint": "PEM public key: the release holds a .sig file named after the signed file, as cosign sign-blob writes it.",
     "attestation": "GitHub attestation",
@@ -778,7 +780,7 @@
       }
     },
     "warning": {
-      "distributionPackage": "Debian, Ubuntu or Fedora ship a package named {name}: installing this one replaces theirs, and an upgrade of theirs may replace it back.",
+      "checksNotBoundToTag": "These checks do not tie the files to the release's tag: someone able to upload release assets, without the signing key, could attach an older signed version under a new tag. Use a keyless identity or an attestation ref with refs/tags/{'{'}tag{'}'}, or require the tag in the minisign trusted comment.",
       "otherSources": "{sources} also publishes a package named {name}: clients get whichever has the higher version. | {sources} also publish a package named {name}: clients get whichever has the higher version.",
       "otherAndHiddenSources": "{sources} and another source also publish a package named {name}: clients get whichever has the higher version. | {sources} and {n} other sources also publish a package named {name}: clients get whichever has the higher version.",
       "hiddenSources": "Another source also publishes a package named {name}: clients get whichever has the higher version. | {n} other sources also publish a package named {name}: clients get whichever has the higher version."

@@ -53,6 +53,11 @@ pub struct EnvironmentVersion {
     pub files: BTreeMap<String, String>,
     pub promoted_at: DateTime<Utc>,
     pub promoted_by: Option<Uuid>,
+    /// When its metadata was last signed: `promoted_at`, or a later
+    /// signature renewing an apt `Valid-Until`. Served as `Last-Modified`.
+    pub signed_at: DateTime<Utc>,
+    /// The apt `Valid-Until` of its `Release`, if any.
+    pub valid_until: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +79,8 @@ pub struct NewEnvironmentVersion {
     pub packages: usize,
     pub files: Vec<(String, Vec<u8>)>,
     pub promoted_by: Option<Uuid>,
+    /// The apt `Valid-Until` of its `Release`, if any.
+    pub valid_until: Option<DateTime<Utc>>,
 }
 
 /// A limit asking `environment_versions` for every version.
@@ -119,6 +126,8 @@ mod tests {
             files: Default::default(),
             promoted_at: Utc::now(),
             promoted_by: None,
+            signed_at: Utc::now(),
+            valid_until: None,
         }
     }
 

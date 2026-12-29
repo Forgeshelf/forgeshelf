@@ -44,8 +44,6 @@ pub struct RecipeView {
     rename_all_fields = "camelCase"
 )]
 pub enum WarningView {
-    /// Debian, Ubuntu or Fedora ship a package of this name.
-    DistributionPackage { name: String },
     /// Other sources publish a package of this name: those the caller may
     /// read, and how many others.
     OtherSources {
@@ -53,6 +51,8 @@ pub enum WarningView {
         sources: Vec<String>,
         hidden: usize,
     },
+    /// The upstream checks do not tie the files to the release's tag.
+    ChecksNotBoundToTag,
 }
 
 async fn warnings(
@@ -64,8 +64,8 @@ async fn warnings(
 ) -> Result<Vec<WarningView>, ApiError> {
     let name = recipe.package_name.clone();
     let mut warnings = Vec::new();
-    if shelf_core::recipe::distribution_package(&name) {
-        warnings.push(WarningView::DistributionPackage { name: name.clone() });
+    if recipe.verify.as_ref().is_some_and(|v| !v.bound_to_tag()) {
+        warnings.push(WarningView::ChecksNotBoundToTag);
     }
     let others = repo.sources_publishing(&name, id).await?;
     if !others.is_empty() {

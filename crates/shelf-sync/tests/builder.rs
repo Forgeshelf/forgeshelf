@@ -1669,6 +1669,39 @@ async fn checksums_and_signatures_are_checked_before_building() {
 }
 
 #[tokio::test]
+async fn a_minisign_tag_binds_the_signature_to_the_release() {
+    const INPUT: &str = "tool_linux_amd64.tar.gz";
+    let archive = tar_gz(&[("tool", ELF)]);
+    let sums = format!("{}  {INPUT}\n", hex(&archive)).into_bytes();
+    let mut recipe = recipe();
+    for (comment, expected) in [
+        ("SHA256SUMS\ttool v1", Ok(())),
+        (
+            "SHA256SUMS\ttool v0",
+            Err("does not name the release's tag v1"),
+        ),
+    ] {
+        let (key, sig) = minisign_file(&sums, comment);
+        recipe.verify = Some(shelf_core::recipe::Verify {
+            checksums: Some("SHA256SUMS".into()),
+            minisign_key: Some(key),
+            minisign_tag: true,
+            ..Default::default()
+        });
+        let assets = vec![
+            (INPUT, archive.clone(), None),
+            ("SHA256SUMS", sums.clone(), None),
+            ("SHA256SUMS.minisig", sig.into_bytes(), None),
+        ];
+        match (build_checked(recipe.clone(), assets).await, expected) {
+            (Ok(built), Ok(())) => assert_eq!(built, ["tool_1-1_amd64.deb"]),
+            (Err(failure), Err(message)) => assert!(failure.contains(message), "{failure}"),
+            (got, _) => panic!("{comment}: {got:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_cosign_signature_of_the_input_is_checked() {
     use base64::Engine;
     use p256::ecdsa::signature::Signer;

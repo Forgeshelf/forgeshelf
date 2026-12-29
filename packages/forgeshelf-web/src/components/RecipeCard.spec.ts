@@ -26,7 +26,7 @@ const stored: RecipeView = {
   updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
   editable: true,
   warnings: [
-    { code: 'distributionPackage', name: 'tool' },
+    { code: 'checksNotBoundToTag' },
     { code: 'otherSources', name: 'tool', sources: ['acme/a'], hidden: 2 },
   ],
 };
@@ -64,7 +64,7 @@ describe('RecipeCard', () => {
     expect(assets).toContain('amd64');
     expect(assets).toContain('linux_arm64\\.tar\\.gz$');
     const warnings = wrapper.get('[data-test="recipe-warnings"]').text();
-    expect(warnings).toContain('Debian, Ubuntu or Fedora ship a package named tool');
+    expect(warnings).toContain("do not tie the files to the release's tag");
     expect(warnings).toContain('acme/a and 2 other sources also publish a package named tool');
     expect(wrapper.find('[data-test="edit-recipe"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="remove-recipe"]').exists()).toBe(true);
@@ -98,6 +98,15 @@ describe('RecipeCard', () => {
     const summary = wrapper.get('[data-test="recipe-summary"]').text();
     expect(summary).toContain('Upstream verification');
     expect(summary).toContain('checksums (^SHA256SUMS$) + minisign');
+  });
+
+  it('tells when minisign must name the tag', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({
+      ...stored,
+      verify: { minisignKey: `RW${'Q'.repeat(54)}`, minisignTag: true },
+    });
+    const wrapper = await mountCard();
+    expect(wrapper.get('[data-test="recipe-summary"]').text()).toContain('minisign (tag)');
   });
 
   it('sums up keyless and attestation checks', async () => {

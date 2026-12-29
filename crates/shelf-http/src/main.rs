@@ -318,7 +318,8 @@ async fn main() -> std::io::Result<()> {
             .with_public_url(config.public_url.clone())
             .with_jar_signer(signing.jar.clone())
             .with_source_shelves(config.source_shelves)
-            .with_passphrase(config.signing_key_passphrase.as_ref().map(|p| p.0.clone())),
+            .with_passphrase(config.signing_key_passphrase.as_ref().map(|p| p.0.clone()))
+            .with_apt_valid_days(config.apt_valid_days),
     );
     let publisher_data = web::Data::from(publisher.clone());
 

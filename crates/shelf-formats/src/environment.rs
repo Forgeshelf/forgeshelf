@@ -11,15 +11,18 @@ use shelf_signing::jar::JarSigner;
 use shelf_signing::{Signer, SigningError};
 
 use crate::File;
+use crate::apt::release_date;
 use crate::output::sha256_hex;
 
 /// APT: `dists/<from>/…` becomes `dists/<to>/…`; `Release` names the new
-/// suite and date and is signed again (`Release.gpg`, `InRelease`).
+/// suite, date and `Valid-Until` (none without `valid_until`) and is
+/// signed again (`Release.gpg`, `InRelease`).
 pub fn retarget_apt(
     files: &[(String, Vec<u8>)],
     from: &str,
     to: &str,
     date: DateTime<Utc>,
+    valid_until: Option<DateTime<Utc>>,
     signer: &Signer,
 ) -> Result<Vec<File>, SigningError> {
     let from_prefix = format!("dists/{from}/");
@@ -42,15 +45,18 @@ pub fn retarget_apt(
     let release = release.ok_or_else(|| SigningError::Sign("no Release file to promote".into()))?;
     let release: String = release
         .lines()
-        .map(|line| {
+        .filter(|line| !line.starts_with("Valid-Until: "))
+        .flat_map(|line| {
             if line.starts_with("Suite: ") {
-                format!("Suite: {to}")
+                vec![format!("Suite: {to}")]
             } else if line.starts_with("Codename: ") {
-                format!("Codename: {to}")
+                vec![format!("Codename: {to}")]
             } else if line.starts_with("Date: ") {
-                format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S UTC"))
+                let mut lines = vec![format!("Date: {}", release_date(date))];
+                lines.extend(valid_until.map(|v| format!("Valid-Until: {}", release_date(v))));
+                lines
             } else {
-                line.to_owned()
+                vec![line.to_owned()]
             }
         })
         .map(|line| line + "\n")

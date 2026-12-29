@@ -73,6 +73,7 @@ const form = reactive({
   alpineConflicts: '',
   checksums: '',
   minisignKey: '',
+  minisignTag: false,
   cosignKey: '',
   withAttestation: false,
   attestationRepository: '',
@@ -127,6 +128,7 @@ function fill(r: Recipe | null) {
     ...Object.fromEntries(RELATION_KEYS.map((key) => [key, (r?.[key] ?? []).join('\n')])),
     checksums: r?.verify?.checksums ?? '',
     minisignKey: r?.verify?.minisignKey ?? '',
+    minisignTag: !!r?.verify?.minisignTag,
     cosignKey: r?.verify?.cosignKey ?? '',
     withAttestation: !!r?.verify?.attestation,
     attestationRepository: r?.verify?.attestation?.repository ?? '',
@@ -336,6 +338,7 @@ function toRecipe(): Recipe {
     minisignKey: text(form.minisignKey),
     cosignKey: text(form.cosignKey),
   };
+  if (form.minisignTag && verify.minisignKey) verify.minisignTag = true;
   if (withSigstore.value) {
     verify.sigstore = {
       bundle: form.sigstoreBundle.trim(),
@@ -668,6 +671,15 @@ function submit() {
                 density="comfortable"
                 spellcheck="false"
                 data-test="recipe-minisign-key"
+              />
+              <v-checkbox
+                v-model="form.minisignTag"
+                :label="t('recipe.minisignTag')"
+                :disabled="!form.minisignKey.trim()"
+                color="accent"
+                density="compact"
+                hide-details
+                data-test="recipe-minisign-tag"
               />
             </v-col>
             <v-col cols="12">

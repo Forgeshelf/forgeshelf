@@ -13,11 +13,9 @@ function text(warning: Parameters<typeof warningText>[0], locale: 'en' | 'fr' = 
 }
 
 describe('warningText', () => {
-  it('explains a package name the distributions ship', () => {
-    expect(text({ code: 'distributionPackage', name: 'curl' })).toBe(
-      'Debian, Ubuntu or Fedora ship a package named curl: installing this one replaces theirs, and an upgrade of theirs may replace it back.'
-    );
-    expect(text({ code: 'distributionPackage', name: 'curl' }, 'fr')).toContain('un paquet nommé curl');
+  it('explains checks not bound to the tag', () => {
+    expect(text({ code: 'checksNotBoundToTag' })).toContain("do not tie the files to the release's tag");
+    expect(text({ code: 'checksNotBoundToTag' }, 'fr')).toContain('refs/tags/{tag}');
   });
 
   it.each([

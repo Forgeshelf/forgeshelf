@@ -284,3 +284,67 @@ async fn rpm_and_fdroid_environments_have_their_paths() {
     assert_eq!(index["repo"]["address"], "/fdroid/prod/repo");
     assert_eq!(text(&app, "/fdroid/staging/repo/entry.jar").await.0, 404);
 }
+
+#[actix_web::test]
+async fn metadata_signed_again_is_served_as_modified() {
+    use actix_web::http::header;
+    use shelf_core::model::Channel;
+    use shelf_core::repository::EnvironmentRepository;
+    let repo = common::repo().await;
+    let key = common::test_key();
+    let publisher = shelf_sync::Publisher::new(Arc::new(repo.clone()), key.signer)
+        .with_jar_signer(key.jar)
+        .with_apt_valid_days(Some(8));
+    let now = Utc::now();
+    publisher.publish_all(now).await.unwrap();
+    let apt = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    let env = repo
+        .create_environment(apt.id, "prod", Channel::Stable)
+        .await
+        .unwrap();
+    publisher.promote(&apt, &env, None, now).await.unwrap();
+    let app = common::app(repo.clone()).await;
+    let get = |path: &str, since: Option<&str>| {
+        let mut r = test::TestRequest::get().uri(path);
+        if let Some(since) = since {
+            r = r.insert_header((header::IF_MODIFIED_SINCE, since.to_owned()));
+        }
+        r.to_request()
+    };
+
+    let paths = ["/apt/dists/prod/InRelease", "/apt/dists/stable/InRelease"];
+    let mut modified = Vec::new();
+    for path in paths {
+        let resp = test::call_service(&app, get(path, None)).await;
+        assert_eq!(resp.status(), 200, "{path}");
+        let last = resp
+            .headers()
+            .get(header::LAST_MODIFIED)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let resp = test::call_service(&app, get(path, Some(&last))).await;
+        assert_eq!(resp.status(), 304, "{path}: unchanged");
+        modified.push(last);
+    }
+
+    // Halfway through the validity, both are signed again in place.
+    let later = now + chrono::Duration::days(5);
+    publisher.publish_all(later).await.unwrap();
+    publisher.refresh_environments(later).await.unwrap();
+    let until = format!(
+        "Valid-Until: {}",
+        shelf_formats::apt::release_date(later + chrono::Duration::days(8))
+    );
+    for (path, last) in paths.into_iter().zip(&modified) {
+        let resp = test::call_service(&app, get(path, Some(last))).await;
+        assert_eq!(resp.status(), 200, "{path}: signed again since");
+        let body = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+        assert!(body.contains(&until), "{path}: {body}");
+    }
+}

@@ -2649,3 +2649,106 @@ async fn one_origin_starts_a_bounded_number_of_downloads() {
     .await;
     assert!(done.is_ok(), "the downloads end");
 }
+
+#[actix_web::test]
+async fn the_pool_serves_only_what_the_shelf_selects_or_still_lists() {
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{ShelfRepository, SnapshotRepository};
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let source = repo.list_sources().await.unwrap()[0].clone();
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let get = || test::TestRequest::get().uri(&pool(&digest)).to_request();
+    let input = |enabled: bool, exclude: Option<&str>, prereleases: bool| SourceInput {
+        owner: "o".into(),
+        repo: "r".into(),
+        enabled,
+        private: false,
+        rules: SelectionRules {
+            formats: vec![PackageFormat::Deb],
+            architectures: vec![],
+            include_pattern: None,
+            exclude_pattern: exclude.map(str::to_owned),
+            keep_releases: None,
+            include_prereleases: prereleases,
+        },
+        poll_interval_secs: 3600,
+    };
+
+    // Left out by the source's rules: not served, nothing downloaded.
+    for (enabled, exclude) in [(false, None), (true, Some("amd64"))] {
+        repo.update_source(source.id, input(enabled, exclude, false))
+            .await
+            .unwrap();
+        let resp = test::call_service(&app, get()).await;
+        assert_eq!(resp.status(), 404, "enabled {enabled}, exclude {exclude:?}");
+    }
+    assert_eq!(forge.downloads(), 0);
+
+    // A prerelease, in neither channel until the source takes them.
+    repo.update_source(source.id, input(true, None, false))
+        .await
+        .unwrap();
+    let mut release = repo.list_releases(source.id).await.unwrap()[0].clone();
+    release.prerelease = true;
+    repo.sync_releases(
+        source.id,
+        vec![ReleaseData {
+            forge_release_id: release.forge_release_id.clone(),
+            tag: release.tag.clone(),
+            name: None,
+            prerelease: true,
+            published_at: release.published_at,
+            assets: vec![AssetData {
+                forge_asset_id: "a".into(),
+                name: "tool_1_amd64.deb".into(),
+                size: package().len() as u64,
+                sha256: digest.clone(),
+                sha256_claimed: false,
+                download_url: URL.into(),
+                content_type: None,
+                format: PackageFormat::Deb,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+    let resp = test::call_service(&app, get()).await;
+    assert_eq!(resp.status(), 404, "a prerelease the source does not take");
+    repo.update_source(source.id, input(true, None, true))
+        .await
+        .unwrap();
+    let resp = test::call_service(&app, get()).await;
+    assert_eq!(resp.status(), 200, "taken in the prerelease channel");
+    test::read_body(resp).await;
+
+    // No longer selected, but listed by a snapshot of the shelf: served.
+    repo.update_source(source.id, input(false, None, true))
+        .await
+        .unwrap();
+    let resp = test::call_service(&app, get()).await;
+    assert_eq!(resp.status(), 404);
+    let default = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    repo.publish_snapshot(shelf_core::snapshot::NewSnapshot {
+        valid_until: None,
+        shelf_id: default.id,
+        channel: Channel::Stable,
+        fingerprint: "f".into(),
+        packages: 1,
+        files: vec![(
+            "dists/stable/main/binary-amd64/Packages".into(),
+            format!("Package: tool\nFilename: x\nSize: 1\nSHA256: {digest}\n").into_bytes(),
+        )],
+    })
+    .await
+    .unwrap();
+    let resp = test::call_service(&app, get()).await;
+    assert_eq!(resp.status(), 200, "still listed");
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+}

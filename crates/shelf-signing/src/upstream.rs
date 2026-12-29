@@ -19,12 +19,14 @@ fn bad(message: impl Into<String>) -> BadSignature {
 /// prehashed kind), the global signature over the trusted comment, and
 /// the file the trusted comment names (`file:<name>`, as minisign writes
 /// it), if any: a signature moved to another file (another version or
-/// architecture) does not count.
+/// architecture) does not count. With `tag`, the trusted comment must name
+/// it, between characters a tag cannot hold.
 pub fn verify_minisign(
     public_key: &str,
     signature: &str,
     data: &[u8],
     file_name: &str,
+    tag: Option<&str>,
 ) -> Result<(), BadSignature> {
     use ed25519_dalek::{Signature, Verifier};
     let (key_id, key) = minisign_key(public_key)?;
@@ -73,12 +75,25 @@ pub fn verify_minisign(
         .split('\t')
         .find_map(|part| part.strip_prefix("file:"))
         .map(|named| named.rsplit(['/', '\\']).next().unwrap_or(named));
-    match named {
-        Some(named) if named != file_name => Err(BadSignature(format!(
+    if let Some(named) = named
+        && named != file_name
+    {
+        return Err(BadSignature(format!(
             "the minisign signature is for {named}, not {file_name}"
+        )));
+    }
+    match tag {
+        Some(tag) if !names_tag(trusted, tag) => Err(BadSignature(format!(
+            "the minisign trusted comment does not name the release's tag {tag}"
         ))),
         _ => Ok(()),
     }
+}
+
+/// Whether `comment` holds `tag` as a word between whitespace (or the
+/// comment's ends): `v1.2` is not in `v1.2.3`, nor in `tag=v1.2`.
+fn names_tag(comment: &str, tag: &str) -> bool {
+    !tag.is_empty() && comment.split_whitespace().any(|word| word == tag)
 }
 
 /// A minisign public key: its 8-byte key id and its Ed25519 key.
@@ -180,12 +195,44 @@ mod tests {
     }
 
     #[test]
+    fn a_minisign_tag_must_be_named_whole_in_the_trusted_comment() {
+        let signed = |trusted: &str| {
+            let (key, sig) = minisign(false);
+            let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+            let mut lines: Vec<String> = sig.lines().map(str::to_owned).collect();
+            let raw = STANDARD.decode(&lines[1]).unwrap();
+            let mut comment = raw[10..].to_vec();
+            comment.extend(trusted.as_bytes());
+            use ed25519_dalek::Signer;
+            lines[2] = format!("trusted comment: {trusted}");
+            lines[3] = STANDARD.encode(k.sign(&comment).to_bytes());
+            (key, lines.join("\n"))
+        };
+        let (key, sig) = signed("timestamp:1\tfile:SHA256SUMS\ttool v1.2.3");
+        verify_minisign(&key, &sig, DATA, "SHA256SUMS", Some("v1.2.3")).unwrap();
+        for other in ["v1.2", "1.2.3", "v1.2.3.1"] {
+            let err = verify_minisign(&key, &sig, DATA, "SHA256SUMS", Some(other)).unwrap_err();
+            assert!(
+                err.0.contains("does not name the release's tag"),
+                "{other}: {err}"
+            );
+        }
+        let (key, sig) = minisign(false);
+        assert!(verify_minisign(&key, &sig, DATA, "SHA256SUMS", Some("v1")).is_err());
+        assert!(names_tag("tool\tv1.0", "v1.0"));
+        assert!(names_tag("v1.0", "v1.0"));
+        assert!(!names_tag("release=v1.0", "v1.0"));
+        assert!(!names_tag("v1.0-rc1", "v1.0"));
+        assert!(!names_tag("anything", ""));
+    }
+
+    #[test]
     fn minisign_signatures_are_checked() {
         for prehashed in [false, true] {
             let (key, sig) = minisign(prehashed);
             assert_eq!(key.len(), 56);
-            verify_minisign(&key, &sig, DATA, "SHA256SUMS").unwrap();
-            let err = verify_minisign(&key, &sig, b"other", "SHA256SUMS").unwrap_err();
+            verify_minisign(&key, &sig, DATA, "SHA256SUMS", None).unwrap();
+            let err = verify_minisign(&key, &sig, b"other", "SHA256SUMS", None).unwrap_err();
             assert!(err.0.contains("does not match"), "{err}");
         }
         let (key, sig) = minisign(false);
@@ -203,7 +250,7 @@ mod tests {
             lines[3] = STANDARD.encode(k.sign(&comment).to_bytes());
             lines.join("\n")
         };
-        verify_minisign(&key, &at_path, DATA, "SHA256SUMS").unwrap();
+        verify_minisign(&key, &at_path, DATA, "SHA256SUMS", None).unwrap();
         // Without a file in the trusted comment, nothing to compare.
         let (_, bare) = minisign(false);
         let bare = {
@@ -218,17 +265,17 @@ mod tests {
             lines[3] = STANDARD.encode(k.sign(&comment).to_bytes());
             lines.join("\n")
         };
-        verify_minisign(&key, &bare, DATA, "anything").unwrap();
+        verify_minisign(&key, &bare, DATA, "anything", None).unwrap();
         // Moved to another file, the signature does not count.
         assert!(
-            verify_minisign(&key, &sig, DATA, "SHA256SUMS-1.0")
+            verify_minisign(&key, &sig, DATA, "SHA256SUMS-1.0", None)
                 .unwrap_err()
                 .0
                 .contains("is for SHA256SUMS, not SHA256SUMS-1.0")
         );
         let tampered = sig.replace("file:SHA256SUMS", "file:EVIL");
         assert!(
-            verify_minisign(&key, &tampered, DATA, "SHA256SUMS")
+            verify_minisign(&key, &tampered, DATA, "SHA256SUMS", None)
                 .unwrap_err()
                 .0
                 .contains("trusted comment")
@@ -241,7 +288,7 @@ mod tests {
             STANDARD.encode(p)
         };
         assert!(
-            verify_minisign(&other_key([9; 8]), &sig, DATA, "SHA256SUMS")
+            verify_minisign(&other_key([9; 8]), &sig, DATA, "SHA256SUMS", None)
                 .unwrap_err()
                 .0
                 .contains("another minisign key")
@@ -252,7 +299,8 @@ mod tests {
                 &other_key([1, 2, 3, 4, 5, 6, 7, 8]),
                 &sig,
                 DATA,
-                "SHA256SUMS"
+                "SHA256SUMS",
+                None
             )
             .unwrap_err()
             .0

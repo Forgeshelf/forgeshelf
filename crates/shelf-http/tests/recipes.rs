@@ -613,14 +613,29 @@ async fn previews_show_the_packages_and_warn_about_names() {
     );
     assert_eq!(body["warnings"], json!([]));
 
+    // A name the distributions ship is refused.
     let mut curl = recipe();
     curl["packageName"] = json!("curl");
     let resp = test::call_service(&app, post_preview(id, &token, &curl)).await;
+    assert_eq!(resp.status(), 400);
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(
-        body["warnings"],
-        json!([{ "code": "distributionPackage", "name": "curl" }])
+    assert!(
+        body["error"].as_str().unwrap().contains("such as curl-bin"),
+        "{body}"
     );
+
+    let mut unbound = recipe();
+    unbound["verify"] = json!({ "checksums": "^SHA256SUMS$" });
+    let resp = test::call_service(&app, post_preview(id, &token, &unbound)).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["warnings"], json!([{ "code": "checksNotBoundToTag" }]));
+    unbound["verify"]["sigstore"] = json!({
+        "bundle": "{asset}.sigstore.json",
+        "identity": "https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/{tag}",
+    });
+    let resp = test::call_service(&app, post_preview(id, &token, &unbound)).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["warnings"], json!([]));
 
     let mut bad = recipe();
     bad["packageName"] = json!("Bad");
@@ -945,4 +960,87 @@ async fn keyless_checks_are_saved_and_attestations_need_github() {
     assert!(body.to_string().contains("needs a GitHub source"), "{body}");
     let resp = test::call_service(&app, put(id, &admin, &attested)).await;
     assert_eq!(resp.status(), 200);
+}
+
+/// A recipe stored before distribution names were refused: shown, reported
+/// as invalid by its builds, and fixed by renaming it.
+#[actix_web::test]
+async fn a_recipe_stored_under_a_distribution_name_is_reported_then_renamed() {
+    let (repo, id, forge, store, builder) = built_setup().await;
+    let published = |repo: SeaOrmRepository| async move {
+        repo.list_releases(id)
+            .await
+            .unwrap()
+            .iter()
+            .flat_map(|r| &r.assets)
+            .filter(|a| a.is_built())
+            .map(|a| a.name.clone())
+            .collect::<Vec<_>>()
+    };
+    builder.build_pending(Utc::now()).await.unwrap();
+    assert_eq!(published(repo.clone()).await, ["tool_1.0-1_amd64.deb"]);
+    let mut curl = recipe();
+    curl["packageName"] = json!("curl");
+    repo.set_recipe(id, serde_json::from_value(curl.clone()).unwrap())
+        .await
+        .unwrap();
+    // What it built leaves the indexes.
+    assert!(published(repo.clone()).await.is_empty());
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let cache = common::cache_over(store.clone(), forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_with_builder(repo.clone(), cache, forge, builder.clone()).await;
+    let get = |uri: String| {
+        test::TestRequest::get()
+            .uri(&uri)
+            .insert_header(("authorization", format!("Bearer {token}")))
+            .to_request()
+    };
+
+    let resp = test::call_service(&app, call("GET", id, &token)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["packageName"], "curl");
+    let resp = test::call_service(&app, get("/api/v1/sources".into())).await;
+    assert_eq!(resp.status(), 200);
+
+    let summary = builder.build_pending(Utc::now()).await.unwrap();
+    assert!(summary.built.is_empty());
+    assert!(
+        summary.failed.iter().any(|f| f.contains("curl-bin")),
+        "{:?}",
+        summary.failed
+    );
+    let resp = test::call_service(&app, get(format!("/api/v1/sources/{id}/builds"))).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body[0]["status"], "skipped", "{body}");
+    assert_eq!(body[0]["reason"]["code"], "invalidRecipe", "{body}");
+    assert!(
+        body[0]["reason"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("repositories ship"),
+        "{body}"
+    );
+
+    // Saving it again under that name is refused; a new name builds.
+    let resp = test::call_service(&app, put(id, &token, &curl)).await;
+    assert_eq!(resp.status(), 400);
+    curl["packageName"] = json!("curl-bin");
+    curl["binaryName"] = json!("tool");
+    let resp = test::call_service(&app, put(id, &token, &curl)).await;
+    assert_eq!(resp.status(), 200);
+    let summary = builder.build_pending(Utc::now()).await.unwrap();
+    assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+    assert!(
+        summary.built.iter().any(|b| b.starts_with("curl-bin_")),
+        "{:?}",
+        summary.built
+    );
+    // Only the renamed package is published: the old one stays out.
+    let names = published(repo.clone()).await;
+    assert!(
+        !names.is_empty() && names.iter().all(|n| n.starts_with("curl-bin_")),
+        "{names:?}"
+    );
 }

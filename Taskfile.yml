@@ -184,7 +184,7 @@ tasks:
       - "bun scripts/recipe-e2e.ts"
 
   distro:packages:
-    desc: "Regénère la liste des paquets des distributions (avertissements des recettes) depuis Debian, Ubuntu, popcon et Fedora (podman, réseau)"
+    desc: "Regénère les listes des paquets des distributions et de leurs répertoires (noms refusés aux recettes) depuis Debian, Ubuntu, popcon, Fedora, Alpine et Arch Linux (podman, réseau)"
     cmds:
       - "scripts/distro-packages.sh"
 

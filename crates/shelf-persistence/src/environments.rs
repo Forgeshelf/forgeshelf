@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::SeaOrmRepository;
 use crate::db::{map_db_err, parse_enum};
 use crate::entity::{environment, environment_version};
-use crate::snapshots::store_blobs;
+use crate::snapshots::{date, store_blobs};
 
 fn env_from_row(row: environment::Model) -> Result<Environment> {
     Ok(Environment {
@@ -73,6 +73,8 @@ fn version_from_row(row: environment_version::Model) -> Result<EnvironmentVersio
         files,
         promoted_at: row.promoted_at,
         promoted_by: row.promoted_by,
+        signed_at: date(&m["signedAt"]).unwrap_or(row.promoted_at),
+        valid_until: date(&m["validUntil"]),
     })
 }
 
@@ -165,6 +167,8 @@ impl EnvironmentRepository for SeaOrmRepository {
         let mut manifest = source;
         manifest["packages"] = new.packages.into();
         manifest["files"] = json!(files);
+        manifest["signedAt"] = json!(now.to_rfc3339());
+        manifest["validUntil"] = json!(new.valid_until.map(|v| v.to_rfc3339()));
         let row = environment_version::ActiveModel {
             id: Set(Uuid::now_v7()),
             environment_id: Set(new.environment_id),
@@ -177,6 +181,30 @@ impl EnvironmentRepository for SeaOrmRepository {
         .map_err(map_db_err)?;
         txn.commit().await.map_err(map_db_err)?;
         version_from_row(row)
+    }
+
+    async fn resign_environment_version(
+        &self,
+        version_id: Uuid,
+        files: Vec<(String, Vec<u8>)>,
+        signed_at: chrono::DateTime<Utc>,
+        valid_until: Option<chrono::DateTime<Utc>>,
+    ) -> Result<()> {
+        let txn = self.begin_write_read_committed().await?;
+        let files = store_blobs(&txn, files, Utc::now()).await?;
+        let row = environment_version::Entity::find_by_id(version_id)
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
+        let mut manifest = row.manifest.clone();
+        manifest["files"] = json!(files);
+        manifest["signedAt"] = json!(signed_at.to_rfc3339());
+        manifest["validUntil"] = json!(valid_until.map(|v| v.to_rfc3339()));
+        let mut row: environment_version::ActiveModel = row.into();
+        row.manifest = Set(manifest);
+        row.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)
     }
 
     async fn environment_versions(

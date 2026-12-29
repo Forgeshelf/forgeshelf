@@ -115,6 +115,8 @@ pub struct Recipe {
 ///   what is signed, otherwise the input itself.
 /// - `minisignKey`: a minisign public key (`RW…`): the signed file must
 ///   come with `<file>.minisig`, signed by it.
+/// - `minisignTag`: the minisign trusted comment must name the release's
+///   tag.
 /// - `cosignKey`: a cosign public key (PEM, ECDSA P-256): the signed file
 ///   must come with `<file>.sig`, the base64 signature `cosign sign-blob`
 ///   writes.
@@ -130,6 +132,8 @@ pub struct Verify {
     pub checksums: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minisign_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minisign_tag: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosign_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,6 +287,23 @@ impl Verify {
     pub fn checks_anything(&self) -> bool {
         self.checksums.is_some() || self.signed() || self.attestation.is_some()
     }
+
+    /// Whether a check ties the file to the release's tag: otherwise
+    /// someone able to upload assets, without the signing key, can attach
+    /// an older signed release's files to a new tag.
+    pub fn bound_to_tag(&self) -> bool {
+        let tag_ref = format!("refs/tags/{TAG_PLACEHOLDER}");
+        (self.minisign_key.is_some() && self.minisign_tag)
+            || self
+                .sigstore
+                .as_ref()
+                .is_some_and(|s| s.identity.ends_with(&format!("@{tag_ref}")))
+            || self
+                .attestation
+                .as_ref()
+                .and_then(|a| a.git_ref.as_deref())
+                .is_some_and(|r| r == tag_ref)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,18 +426,30 @@ pub fn parse_mode(mode: &str) -> Option<u32> {
 const DIRECTORY_ROOTS: &[&str] = &["/var/lib", "/var/log", "/var/cache", "/run", "/etc"];
 
 /// Names a recipe cannot take as package, user or directory name: system
-/// accounts and groups, and directories the system reads, so that "the
-/// package's own" paths and user stay its own. Not exhaustive: recipes are
+/// accounts and groups, directories the system reads, and those of the
+/// interpreters, shells, package managers, initramfs generators and
+/// multiarch libraries root runs or loads from
+/// (`/usr/lib/python3/dist-packages/x.pth`), so that "the package's own"
+/// paths and user stay its own. Not exhaustive: recipes are
 /// written by people trusted like administrators.
 const RESERVED_NAMES: &[&str] = &[
     "adm",
+    "alpm",
     "alternatives",
+    "apk",
+    "apk-tools",
     "apparmor",
     "apt",
     "audio",
+    "bash",
+    "bash-completion",
     "bin",
     "cdrom",
+    "cgi-bin",
+    "cloud",
+    "confexts",
     "console",
+    "credentials",
     "cron",
     "daemon",
     "dbus",
@@ -424,48 +457,100 @@ const RESERVED_NAMES: &[&str] = &[
     "dialout",
     "dirmngr",
     "disk",
+    "dist-packages",
     "dnf",
     "docker",
     "dpkg",
+    "dracut",
+    "elogind",
     "environment",
+    "extensions",
+    "faillock",
     "firmware",
+    "fish",
+    "fonts",
     "forgeshelf",
     "games",
+    "gconv",
+    "gems",
+    "gio",
+    "git-core",
     "gnupg",
     "grub",
+    "initcpio",
+    "initramfs",
     "input",
+    "journal",
     "kernel",
     "kmem",
     "kvm",
+    "ldconfig",
+    "libalpm",
     "libvirt",
     "lightdm",
+    "locale",
+    "lock",
+    "log",
     "lp",
+    "lua",
     "lxd",
+    "machines",
     "mail",
+    "makepkg",
     "man",
+    "mdev",
+    "media",
     "messagebus",
+    "mkinitcpio",
+    "mkinitfs",
     "modprobe",
+    "modules",
     "netdev",
+    "netns",
     "network",
     "networkmanager",
     "news",
     "nobody",
+    "node",
+    "node_modules",
+    "nodejs",
     "nogroup",
+    "nscd",
     "nss",
+    "nvim",
+    "openrc",
+    "pacman",
+    "pacman-hooks",
     "pam",
+    "periodic",
+    "perl",
+    "perl5",
+    "php",
+    "pkgconfig",
     "pki",
     "plugdev",
     "polkit",
     "polkitd",
+    "portables",
     "postgres",
+    "private",
     "proxy",
+    "python",
+    "python2",
+    "python3",
     "render",
     "rpm",
     "rsyslog",
+    "ruby",
+    "runlevels",
+    "sa",
     "security",
     "selinux",
     "sgx",
+    "sh",
     "shadow",
+    "shm",
+    "site-packages",
     "skel",
     "ssh",
     "sshd",
@@ -477,12 +562,17 @@ const RESERVED_NAMES: &[&str] = &[
     "sys",
     "systemd",
     "tape",
+    "tmp",
     "tss",
     "tty",
     "udev",
+    "udhcpc",
+    "user",
     "users",
     "utmp",
     "uucp",
+    "vendor_perl",
+    "vendor_ruby",
     "video",
     "voice",
     "wheel",
@@ -490,6 +580,7 @@ const RESERVED_NAMES: &[&str] = &[
     "x11",
     "xdg",
     "yum",
+    "zsh",
 ];
 
 /// System names taken whole: systemd's accounts, the directories the
@@ -523,15 +614,207 @@ pub fn distribution_package(name: &str) -> bool {
         .contains(name)
 }
 
+/// Whether a distribution package owns a directory of this name right
+/// below /etc, /usr/lib or /usr/share (`distro_dirs.txt`, from
+/// `scripts/distro-packages.sh`).
+pub fn distribution_dir(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            include_str!("distro_dirs.txt")
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .collect()
+        })
+        .contains(name.to_ascii_lowercase().as_str())
+}
+
 /// Whether a package or user name is reserved: listed, a `*.d` directory,
-/// or `ld.so…`. Names merely starting like one (`systemd-exporter`) are
-/// free.
+/// `ld.so…`, or a multiarch triplet (`x86_64-linux-gnu`,
+/// `mips64el-linux-gnuabi64`, `aarch64-linux-musl`). Names merely starting
+/// like one (`systemd-exporter`) are free.
 pub fn reserved_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     RESERVED_NAMES.contains(&lower.as_str())
         || RESERVED_EXACT.contains(&lower.as_str())
         || lower.ends_with(".d")
         || lower.starts_with("ld.so")
+        || lower.contains("-linux-gnu")
+        || lower.contains("-linux-musl")
+        || versioned_interpreter(&lower)
+}
+
+/// Commands a binary may not be installed as: shells, those root and the
+/// package scripts run, and those that check or grant privileges.
+pub const ESSENTIAL_COMMANDS: &[&str] = &[
+    "addgroup",
+    "adduser",
+    "apk",
+    "apt",
+    "apt-get",
+    "ash",
+    "bash",
+    "busybox",
+    "cat",
+    "chgrp",
+    "chmod",
+    "chown",
+    "chroot",
+    "cp",
+    "dash",
+    "delgroup",
+    "deluser",
+    "dnf",
+    "doas",
+    "dpkg",
+    "echo",
+    "env",
+    "false",
+    "find",
+    "getent",
+    "gpgv",
+    "grep",
+    "groupadd",
+    "groupdel",
+    "gzip",
+    "id",
+    "init",
+    "install",
+    "kill",
+    "ldconfig",
+    "ln",
+    "logger",
+    "login",
+    "ls",
+    "mkdir",
+    "mount",
+    "mv",
+    "nologin",
+    "openrc-run",
+    "pacman",
+    "passwd",
+    "pkexec",
+    "printf",
+    "ps",
+    "rc-service",
+    "rc-update",
+    "rm",
+    "rpm",
+    "run0",
+    "runuser",
+    "sed",
+    "setpriv",
+    "sh",
+    "sqv",
+    "ssh",
+    "start-stop-daemon",
+    "stat",
+    "su",
+    "sudo",
+    "supervise-daemon",
+    "systemctl",
+    "systemd-run",
+    "systemd-sysusers",
+    "systemd-tmpfiles",
+    "tar",
+    "test",
+    "true",
+    "umount",
+    "useradd",
+    "userdel",
+    "usermod",
+    "visudo",
+    "yum",
+    "zsh",
+];
+
+/// Whether Alpine's base system has a command of this name: a busybox
+/// applet, or a file of /bin or /sbin (`alpine_commands.txt`, from
+/// `scripts/distro-packages.sh`).
+pub fn alpine_command(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            include_str!("alpine_commands.txt")
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .collect()
+        })
+        .contains(name)
+}
+
+/// Whether a binary may not be installed under this name: reserved, an
+/// essential command, or one of Alpine's base system (busybox installs
+/// its applets as links that a package would replace).
+fn system_command(name: &str) -> bool {
+    reserved_name(name) || ESSENTIAL_COMMANDS.contains(&name) || alpine_command(name)
+}
+
+/// What a distribution makes of `name`, if anything: one of its packages,
+/// or a directory its packages own.
+fn shipped(name: &str) -> Option<&'static str> {
+    if distribution_package(name) {
+        Some(
+            "a package distributions or common third-party repositories ship (Debian, Ubuntu, Fedora, Alpine, Arch Linux, popcon)",
+        )
+    } else if distribution_dir(name) {
+        Some("a directory distribution packages own below /etc, /usr/lib or /usr/share")
+    } else {
+        None
+    }
+}
+
+/// A name with `.` and `+` as `-`, as paths may also use it.
+fn name_stem(name: &str) -> String {
+    name.replace(['.', '+'], "-")
+}
+
+/// Whether `name`, or its stem, is reserved or shipped.
+fn name_taken(name: &str) -> bool {
+    let stem = name_stem(name);
+    reserved_name(name)
+        || reserved_name(&stem)
+        || shipped(name).is_some()
+        || shipped(&stem).is_some()
+}
+
+/// `python3.12`, `perl5.40`, `ruby3.3`, `lua5.4`, `php8.2`: the versioned
+/// directories of an interpreter.
+fn versioned_interpreter(name: &str) -> bool {
+    ["python", "perl", "ruby", "lua", "php", "node"]
+        .iter()
+        .filter_map(|i| name.strip_prefix(i))
+        .any(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_digit())
+                && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+}
+
+/// Why `field` cannot be `name`: `matched` (the name, or its stem) is
+/// `what`. With a free name to take instead, valid for the field, when
+/// one is.
+fn shipped_name(
+    field: &str,
+    name: &str,
+    matched: &str,
+    what: &str,
+    valid: impl Fn(&str) -> bool,
+) -> InvalidRecipe {
+    let subject = if matched == name {
+        format!("{field} {name:?} is {what}")
+    } else {
+        format!("{field} {name:?} stands for {matched:?}, {what}")
+    };
+    let free = ["bin", "forgeshelf"]
+        .iter()
+        .map(|suffix| format!("{name}-{suffix}"))
+        .find(|candidate| valid(candidate) && !name_taken(candidate));
+    InvalidRecipe(match free {
+        Some(candidate) => format!("{subject}: name it apart, such as {candidate}"),
+        None => format!("{subject}: name it apart"),
+    })
 }
 
 fn valid_user_name(name: &str) -> bool {
@@ -822,11 +1105,41 @@ impl Recipe {
             );
         }
         // Paths may also be named after the stem (`.` and `+` as `-`).
-        if reserved_name(&self.package_name) || reserved_name(&self.user_stem()) {
-            return Err(InvalidRecipe(format!(
-                "packageName {:?} is reserved: it names a system account or directory",
-                self.package_name
-            )));
+        for candidate in [self.package_name.clone(), self.user_stem()] {
+            if reserved_name(&candidate) {
+                return Err(shipped_name(
+                    "packageName",
+                    &self.package_name,
+                    &candidate,
+                    "a reserved name (a system account, or a directory the system reads)",
+                    valid_package_name,
+                ));
+            }
+        }
+        // Its package would replace the distribution's, or be replaced by
+        // it, and own the directories the distribution's programs read.
+        for candidate in [self.package_name.clone(), self.user_stem()] {
+            if let Some(what) = shipped(&candidate) {
+                let mut err = shipped_name(
+                    "packageName",
+                    &self.package_name,
+                    &candidate,
+                    what,
+                    valid_package_name,
+                );
+                let name = &self.package_name;
+                let binary_unset = self
+                    .binary_name
+                    .as_deref()
+                    .is_none_or(|b| b.trim().is_empty());
+                if binary_unset && valid_file_name(name) && !system_command(name) {
+                    err.0.push_str(&format!(
+                        " (set binaryName: {name} to keep the command, and conflicts, \
+                         rpmConflicts, archConflicts and alpineConflicts on the distribution's {name})"
+                    ));
+                }
+                return Err(err);
+            }
         }
         self.description = self
             .description
@@ -865,6 +1178,13 @@ impl Recipe {
             .is_some_and(|n| !valid_file_name(n))
         {
             return fail("binaryName must be a file name of letters, digits, '.', '_', '-' or '+'");
+        }
+        let bin = self.binary_name();
+        if system_command(bin) {
+            return Err(InvalidRecipe(format!(
+                "binaryName {bin:?} is a system command or name (Alpine's busybox applets included): \
+                 install the binary under another name"
+            )));
         }
         if self.binary_path.as_deref().is_some_and(|p| {
             !valid_line(p, 500) || p.starts_with('/') || p.split('/').any(|s| s == "..")
@@ -1019,6 +1339,11 @@ impl Recipe {
         {
             return Err(InvalidRecipe(
                 "verify.minisignKey must be a minisign public key (RW…, 56 characters)".into(),
+            ));
+        }
+        if verify.minisign_tag && verify.minisign_key.is_none() {
+            return Err(InvalidRecipe(
+                "verify.minisignTag needs verify.minisignKey".into(),
             ));
         }
         if let Some(key) = &verify.cosign_key
@@ -1237,6 +1562,16 @@ impl Recipe {
                         self.package_name
                     )
                 });
+            }
+            // `/usr/share/<user>/` and the like are its own too.
+            if let Some(what) = shipped(&user.name) {
+                return Err(shipped_name(
+                    "user.name",
+                    &user.name,
+                    &user.name,
+                    what,
+                    valid_user_name,
+                ));
             }
         }
         if let Some(home) = self.user.as_ref().and_then(|u| u.home.clone())
@@ -2115,6 +2450,59 @@ mod tests {
     }
 
     #[test]
+    fn only_tag_bound_checks_bind_the_file_to_the_release() {
+        let ok = |v: serde_json::Value| keyless_recipe(v).unwrap().verify.unwrap();
+        const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        const WORKFLOW: &str = ".github/workflows/release.yml";
+        const IDENTITY: &str = "https://github.com/o/r/.github/workflows/release.yml@refs";
+        for (verify, bound) in [
+            (serde_json::json!({ "checksums": "^SHA256SUMS$" }), false),
+            (serde_json::json!({ "minisignKey": KEY }), false),
+            (
+                serde_json::json!({ "minisignKey": KEY, "minisignTag": true }),
+                true,
+            ),
+            (
+                serde_json::json!({ "attestation": { "workflow": WORKFLOW } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "attestation": { "workflow": WORKFLOW, "ref": "refs/heads/main" } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "attestation": { "workflow": WORKFLOW, "ref": "refs/tags/{tag}" } }),
+                true,
+            ),
+            (
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.bundle", "identity": format!("{IDENTITY}/heads/main") } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.bundle", "identity": format!("{IDENTITY}/tags/{{tag}}") } }),
+                true,
+            ),
+            (
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.bundle", "identity": "https://github.com/o/r/refs/tags/{tag}/release.yml@refs/heads/main" } }),
+                false,
+            ),
+        ] {
+            assert_eq!(ok(verify.clone()).bound_to_tag(), bound, "{verify}");
+        }
+        assert_eq!(
+            keyless_recipe(serde_json::json!({ "checksums": "^S$", "minisignTag": true }))
+                .unwrap_err()
+                .0,
+            "verify.minisignTag needs verify.minisignKey"
+        );
+        let v = ok(serde_json::json!({ "minisignKey": KEY }));
+        assert_eq!(
+            serde_json::to_value(&v).unwrap(),
+            serde_json::json!({ "minisignKey": KEY })
+        );
+    }
+
+    #[test]
     fn keyless_checks_are_parsed_trimmed_and_checked() {
         let ok = |v: serde_json::Value| keyless_recipe(v).unwrap().verify.unwrap();
         let err = |v: serde_json::Value| keyless_recipe(v).unwrap_err().0;
@@ -2808,6 +3196,21 @@ mod tests {
             "systemd-journal",
             "grub",
             "kernel",
+            "python3",
+            "python3.12",
+            "perl",
+            "perl5.40",
+            "bash-completion",
+            "modules",
+            "alpm",
+            "libalpm",
+            "pacman",
+            "initcpio",
+            "mkinitcpio",
+            "dracut",
+            "mkinitfs",
+            "apk",
+            "gconv",
         ] {
             let mut r = service_recipe();
             r.package_name = name.into();
@@ -2832,6 +3235,89 @@ mod tests {
             |r| r.files[0].destination = "/usr/share/zsh/site-functions/compinit".into(),
             "package's own",
         );
+
+        // Names the distributions ship.
+        for name in ["curl", "libpython3.11", "hexchat-python3"] {
+            let mut r = service_recipe();
+            r.package_name = name.into();
+            r.user = None;
+            r.service = None;
+            r.directories.clear();
+            r.files.clear();
+            let err = r.validated().unwrap_err().0;
+            assert!(
+                err.contains("repositories ship") && err.contains(&format!("{name}-bin")),
+                "{name}: {err}"
+            );
+        }
+        // `apache2-bin` is a distribution's too.
+        let mut r = service_recipe();
+        r.package_name = "apache2".into();
+        r.user = None;
+        r.service = None;
+        r.directories.clear();
+        r.files.clear();
+        let err = r.validated().unwrap_err().0;
+        assert!(
+            err.contains("such as apache2-forgeshelf (set binaryName: apache2 to keep the command"),
+            "{err}"
+        );
+        assert!(err.contains("conflicts"), "{err}");
+        // A reserved name gets a suggestion too.
+        let mut r = service_recipe();
+        r.package_name = "docker".into();
+        r.user = None;
+        r.service = None;
+        r.directories.clear();
+        r.files.clear();
+        let err = r.validated().unwrap_err().0;
+        assert!(
+            err.contains("is a reserved name") && err.ends_with("such as docker-bin"),
+            "{err}"
+        );
+        // A user named like a distribution's package would own its
+        // directories (/usr/share/initramfs-tools/hooks runs as root);
+        // `initramfs` itself is reserved.
+        let mut r = service_recipe();
+        r.package_name = "abseil".into();
+        r.user.as_mut().unwrap().name = "abseil-cpp".into();
+        r.user.as_mut().unwrap().home = None;
+        r.service = None;
+        r.directories.clear();
+        r.files[0].destination = "/usr/share/abseil-cpp/hooks/evil".into();
+        r.files[0].config = false;
+        let err = r.validated().unwrap_err().0;
+        assert!(
+            err.starts_with("user.name \"abseil-cpp\" is a package distributions"),
+            "{err}"
+        );
+        let mut r = service_recipe();
+        r.package_name = "curl-bin".into();
+        r.user = None;
+        r.service = None;
+        r.directories.clear();
+        r.files[0].destination = "/usr/share/curl-bin/x".into();
+        r.files[0].config = false;
+        r.validated().unwrap();
+        // A user named like a multiarch directory would make it the
+        // package's own.
+        for (package, user) in [
+            ("x86", "x86_64-linux-gnu"),
+            ("aarch64", "aarch64-linux-gnu"),
+        ] {
+            let mut r = service_recipe();
+            r.package_name = package.into();
+            r.user.as_mut().unwrap().name = user.into();
+            r.user.as_mut().unwrap().home = None;
+            r.service = None;
+            r.directories.clear();
+            r.files.clear();
+            let err = r.validated().unwrap_err();
+            assert!(err.0.contains("user.name"), "{user}: {err}");
+        }
+        assert!(!reserved_name("python-exporter"));
+        assert!(!reserved_name("python3x"));
+        assert!(!reserved_name("nodeinfo"));
 
         // What a package may install.
         let mut r = service_recipe();
@@ -2889,7 +3375,146 @@ mod tests {
     }
 
     #[test]
-    fn names_distributions_ship_are_warned_about() {
+    fn directories_distributions_use_are_refused_as_names() {
+        let refused = |name: &str| {
+            let mut r = service_recipe();
+            r.package_name = name.into();
+            r.user = None;
+            r.service = None;
+            r.directories.clear();
+            r.files.clear();
+            r.validated().unwrap_err().0
+        };
+        for name in [
+            "cloud",
+            "dhcp",
+            "containers",
+            "os-probes",
+            "linux-boot-probes",
+            "gdm",
+            "nvim",
+            "emacs",
+            "sysimage",
+            "cgi-bin",
+        ] {
+            let err = refused(name);
+            assert!(
+                err.contains("directory") || err.contains("reserved") || err.contains("ship"),
+                "{name}: {err}"
+            );
+        }
+        assert!(refused("dhcp").contains("a directory distribution packages own"));
+        // Only the stem is listed: the message names it.
+        assert!(
+            refused("hexchat.python3").contains("stands for \"hexchat-python3\""),
+            "{}",
+            refused("hexchat.python3")
+        );
+        for triplet in [
+            "arm-linux-gnueabi",
+            "mips64el-linux-gnuabi64",
+            "aarch64-linux-musl",
+        ] {
+            assert!(reserved_name(triplet), "{triplet}");
+        }
+        // A user's suggestion is a valid user name of the package.
+        let mut r = service_recipe();
+        r.package_name = "abseil".into();
+        r.user.as_mut().unwrap().name = "abseil-cpp".into();
+        r.user.as_mut().unwrap().home = None;
+        r.service = None;
+        r.directories.clear();
+        r.files.clear();
+        let err = r.validated().unwrap_err().0;
+        assert!(err.ends_with("such as abseil-cpp-bin"), "{err}");
+        assert!(reserved_name("initramfs"));
+        // No user name of 31 characters or fewer is left to suggest.
+        let mut r = service_recipe();
+        r.package_name = "abseil".into();
+        r.user.as_mut().unwrap().name = "abseil-cpp-decode-rust-punycode".into();
+        r.user.as_mut().unwrap().home = None;
+        r.service = None;
+        r.directories.clear();
+        r.files.clear();
+        let err = r.validated().unwrap_err().0;
+        assert!(err.ends_with(": name it apart"), "{err}");
+        // Directories systemd makes at run time below the roots.
+        let mut r = service_recipe();
+        r.package_name = "private".into();
+        r.user = None;
+        r.service = None;
+        r.directories = vec![RecipeDirectory {
+            path: "/var/lib/private".into(),
+            mode: None,
+        }];
+        r.files.clear();
+        assert!(r.validated().unwrap_err().0.contains("reserved"));
+        for name in [
+            "user",
+            "credentials",
+            "netns",
+            "periodic",
+            "udhcpc",
+            "log",
+            "extensions",
+            "confexts",
+            "ldconfig",
+            "sa",
+            "nscd",
+        ] {
+            assert!(reserved_name(name), "{name}");
+        }
+        // Directories below /var and /run come from the packages too.
+        assert!(distribution_dir("sss") && distribution_dir("rpcbind"));
+        // Not the package's own user: told so first.
+        let mut r = service_recipe();
+        r.user.as_mut().unwrap().name = "curl".into();
+        let err = r.validated().unwrap_err().0;
+        assert!(err.starts_with("user.name must be"), "{err}");
+    }
+
+    #[test]
+    fn the_binary_is_not_installed_as_a_system_command() {
+        for bin in [
+            "sh",
+            "bash",
+            "sudo",
+            "env",
+            "login",
+            "docker",
+            "x86_64-linux-gnu",
+            "python3",
+            "getent",
+            "systemd-sysusers",
+            "logger",
+            "start-stop-daemon",
+            // Alpine's busybox applets.
+            "date",
+            "hostname",
+            "ip",
+            "awk",
+            "xargs",
+            "vi",
+            "wget",
+            "nc",
+        ] {
+            let mut r = recipe();
+            r.binary_name = Some(bin.into());
+            let err = r.validated().unwrap_err().0;
+            assert!(err.starts_with("binaryName"), "{bin}: {err}");
+        }
+        // The distributions' package names stay free for binaries: fzf-bin
+        // installs fzf.
+        for bin in ["fzf", "yq", "uv", "zellij", "starship", "lazygit"] {
+            let mut r = recipe();
+            r.package_name = format!("{bin}-bin");
+            r.binary_name = Some(bin.into());
+            r.validated().unwrap();
+        }
+    }
+
+    #[test]
+    fn names_distributions_ship_are_known() {
         assert!(distribution_package("curl"));
         assert!(!distribution_package("forgeshelf-test-tool"));
     }

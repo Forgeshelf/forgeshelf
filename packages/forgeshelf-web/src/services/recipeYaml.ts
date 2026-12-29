@@ -52,6 +52,7 @@ const RECIPE: Shape = {
     shape: {
       checksums: 'string',
       minisignKey: 'string',
+      minisignTag: 'boolean',
       cosignKey: 'string',
       sigstore: {
         shape: {

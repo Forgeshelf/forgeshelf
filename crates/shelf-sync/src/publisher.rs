@@ -19,7 +19,7 @@ use shelf_core::repository::{
     EnvironmentRepository, ForgeRepository, PackageMetaRepository, PersistenceError,
     ReleaseRepository, ShelfRepository, SigningKeyRepository, SnapshotRepository, SourceRepository,
 };
-use shelf_core::shelf::{Shelf, ShelfContent, shelf_content};
+use shelf_core::shelf::{Shelf, ShelfContent, ShelfPackage, shelf_content};
 use shelf_core::snapshot::NewSnapshot;
 use shelf_formats::apt::{self, AptPackage, Suite};
 use shelf_formats::deb::DebControl;
@@ -59,14 +59,105 @@ pub enum PublishError {
 pub enum PublishOutcome {
     Published {
         packages: usize,
+        duplicates: Vec<Duplicate>,
     },
     Unchanged,
-    /// Headers still to index: the previous snapshot stays current.
+    /// Headers still to index: the previous snapshot stays current, signed
+    /// again (`resigned`) when its apt `Valid-Until` was due.
     Waiting {
         pending: usize,
+        resigned: bool,
     },
     /// No generator for the format yet (F-Droid).
     Unsupported,
+    /// Unchanged, its apt `Valid-Until` renewed: the current snapshot
+    /// signed again, in place.
+    Resigned,
+}
+
+/// The same package from several sources of a channel: apt and dnf pick
+/// one, Alpine and pacman list only one, AppImage's `latest/` goes to the
+/// newest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Duplicate {
+    /// `name version (arch)`, or the AppImage's `latest/<name>-<arch>.AppImage`.
+    pub package: String,
+    /// `owner/repo` of each source, sorted.
+    pub sources: Vec<String>,
+}
+
+/// Architectures a package of any architecture is listed under.
+const ANY_ARCH: [&str; 3] = ["all", "noarch", "any"];
+
+/// The packages of a channel that several of its sources publish. An
+/// architecture-independent package (`all`, `noarch`, `any`) is listed
+/// under every architecture, so it collides with each of them.
+pub fn duplicates(format: ShelfFormat, packages: &[ShelfPackage]) -> Vec<Duplicate> {
+    use std::collections::{BTreeMap, BTreeSet};
+    type Sources<'a> = BTreeMap<Uuid, &'a str>;
+    // (name, version) or the AppImage address, then architecture.
+    let mut by_package: BTreeMap<String, BTreeMap<&str, Sources<'_>>> = BTreeMap::new();
+    for p in packages {
+        let (key, arch) = if format == ShelfFormat::AppImage {
+            let (name, _) = shelf_formats::appimage::name_and_version(&p.asset.name);
+            (format!("latest/{name}-{}.AppImage", p.summary.arch), "")
+        } else {
+            (
+                format!("{} {}", p.summary.name, p.summary.version),
+                p.summary.arch.as_str(),
+            )
+        };
+        by_package
+            .entry(key)
+            .or_default()
+            .entry(arch)
+            .or_default()
+            .insert(p.source_id, &p.repo);
+    }
+    let mut found = Vec::new();
+    for (key, arches) in by_package {
+        let any: Sources<'_> = arches
+            .iter()
+            .filter(|(arch, _)| ANY_ARCH.contains(arch))
+            .flat_map(|(_, sources)| sources.clone())
+            .collect();
+        let specific: Vec<(&str, Sources<'_>)> = arches
+            .iter()
+            .filter(|(arch, _)| !ANY_ARCH.contains(arch))
+            .map(|(arch, sources)| (*arch, sources.clone()))
+            .collect();
+        let groups: Vec<(&str, Sources<'_>)> = if specific.is_empty() {
+            let arch = arches.keys().next().copied().unwrap_or_default();
+            vec![(arch, any)]
+        } else {
+            specific
+                .into_iter()
+                .map(|(arch, mut sources)| {
+                    sources.extend(any.clone());
+                    (arch, sources)
+                })
+                .collect()
+        };
+        for (arch, sources) in groups {
+            if sources.len() < 2 {
+                continue;
+            }
+            found.push(Duplicate {
+                package: if arch.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{key} ({arch})")
+                },
+                sources: sources
+                    .into_values()
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            });
+        }
+    }
+    found
 }
 
 /// Every repository the publisher needs.
@@ -112,6 +203,9 @@ pub struct Publisher<R> {
     /// Unlocks the shelves' own keys.
     passphrase: Option<String>,
     shelf_keys: std::sync::Mutex<std::collections::HashMap<String, Keys>>,
+    /// How long an apt `Release` stays valid (`Valid-Until`); for ever
+    /// without it.
+    apt_valid: Option<chrono::Duration>,
 }
 
 /// The keys signing one shelf.
@@ -136,6 +230,38 @@ impl<R: PublishRepository> Publisher<R> {
             source_shelves: true,
             passphrase: None,
             shelf_keys: std::sync::Mutex::default(),
+            apt_valid: None,
+        }
+    }
+
+    /// Dates apt metadata `Valid-Until` this many days after it is signed
+    /// (`FORGESHELF_APT_VALID_DAYS`), signing it again once half of them
+    /// are gone.
+    #[must_use]
+    pub fn with_apt_valid_days(mut self, days: Option<u32>) -> Self {
+        self.apt_valid = days.map(|d| chrono::Duration::days(i64::from(d)));
+        self
+    }
+
+    /// The `Valid-Until` of apt metadata signed at `now`.
+    fn valid_until(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.apt_valid.map(|valid| now + valid)
+    }
+
+    /// The `Valid-Until` of `shelf`'s metadata signed at `now`: apt only.
+    fn apt_valid_until(&self, shelf: &Shelf, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.valid_until(now)
+            .filter(|_| shelf.format == ShelfFormat::Apt)
+    }
+
+    /// Whether apt metadata valid until `until` must be signed again at
+    /// `now`: half its validity gone, longer than configured, or a
+    /// `Valid-Until` no longer wanted, or missing.
+    fn resign_due(&self, until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+        match (self.apt_valid, until) {
+            (None, None) => false,
+            (Some(valid), Some(until)) => until - now <= valid / 2 || until - now > valid,
+            _ => true,
         }
     }
 
@@ -225,7 +351,32 @@ impl<R: PublishRepository> Publisher<R> {
         Ok(self.repo.sync_source_shelves(&wanted, &visibility).await?)
     }
 
+    /// Publishes a channel again if its content changed. Whatever happens,
+    /// the snapshot it serves is signed again when its apt `Valid-Until` is
+    /// due: a publication that keeps failing must not let it expire.
     pub async fn publish(
+        &self,
+        shelf: &Shelf,
+        channel: Channel,
+        now: DateTime<Utc>,
+    ) -> Result<PublishOutcome, PublishError> {
+        let outcome = self.publish_content(shelf, channel, now).await;
+        if outcome.is_err()
+            && let Ok(Some(current)) = self.repo.current_snapshot(shelf.id, channel).await
+            && self.expiring(shelf, &current, now)
+            && let Err(e) = self.resign_snapshot(shelf, &current, now).await
+        {
+            log::error!(
+                "signing {}/{} {} again failed: {e}",
+                shelf.format.as_str(),
+                shelf.slug,
+                channel.as_str()
+            );
+        }
+        outcome
+    }
+
+    async fn publish_content(
         &self,
         shelf: &Shelf,
         channel: Channel,
@@ -233,15 +384,30 @@ impl<R: PublishRepository> Publisher<R> {
     ) -> Result<PublishOutcome, PublishError> {
         let repo = &*self.repo;
         let content = shelf_content(shelf, channel, &self.versions, repo, repo, repo, repo).await?;
+        let current = repo.current_snapshot(shelf.id, channel).await?;
         if !content.is_complete() {
+            // Waiting keeps serving the current snapshot: it must not expire.
+            let resigned = match &current {
+                Some(current) if self.expiring(shelf, current, now) => {
+                    self.resign_snapshot(shelf, current, now).await?;
+                    true
+                }
+                _ => false,
+            };
             return Ok(PublishOutcome::Waiting {
                 pending: content.pending,
+                resigned,
             });
         }
         let keys = self.keys_for(shelf).await?;
         let fingerprint = self.fingerprint(shelf, channel, &content, &keys);
-        let current = repo.current_snapshot(shelf.id, channel).await?;
-        if current.is_some_and(|s| s.fingerprint == fingerprint) {
+        if let Some(current) = current
+            && current.fingerprint == fingerprint
+        {
+            if self.expiring(shelf, &current, now) {
+                self.resign_snapshot(shelf, &current, now).await?;
+                return Ok(PublishOutcome::Resigned);
+            }
             return Ok(PublishOutcome::Unchanged);
         }
 
@@ -260,15 +426,20 @@ impl<R: PublishRepository> Publisher<R> {
             ShelfFormat::AppImage => self.appimage_files(&content).await?,
         };
         let packages = content.packages.len();
+        let duplicates = duplicates(shelf.format, &content.packages);
         repo.publish_snapshot(NewSnapshot {
             shelf_id: shelf.id,
             channel,
             fingerprint,
             packages,
             files: files.into_iter().map(|f| (f.path, f.bytes)).collect(),
+            valid_until: self.apt_valid_until(shelf, now),
         })
         .await?;
-        Ok(PublishOutcome::Published { packages })
+        Ok(PublishOutcome::Published {
+            packages,
+            duplicates,
+        })
     }
 
     fn fingerprint(
@@ -289,6 +460,11 @@ impl<R: PublishRepository> Publisher<R> {
             channel.as_str(),
             self.versions.0,
         ));
+        if let Some(valid) = self.apt_valid
+            && shelf.format == ShelfFormat::Apt
+        {
+            h.update(format!("valid {}\n", valid.num_days()));
+        }
         for p in &content.packages {
             h.update(format!(
                 "{} {} {}\n",
@@ -347,6 +523,7 @@ impl<R: PublishRepository> Publisher<R> {
             component: "main".into(),
             description: format!("{ORIGIN} {} packages from forge releases", channel.as_str()),
             date: now,
+            valid_until: self.valid_until(now),
         };
         Ok(apt::build_suite(&suite, &packages, signer)?)
     }
@@ -563,6 +740,7 @@ impl<R: PublishRepository> Publisher<R> {
                 packages: snapshot.packages,
                 files: derived,
                 promoted_by: by,
+                valid_until: self.apt_valid_until(shelf, now),
             })
             .await?)
     }
@@ -592,8 +770,98 @@ impl<R: PublishRepository> Publisher<R> {
                 packages: previous.packages,
                 files: derived,
                 promoted_by: by,
+                valid_until: self.apt_valid_until(shelf, now),
             })
             .await?)
+    }
+
+    /// Signs the apt environments again whose `Valid-Until` is due (see
+    /// [`Self::with_apt_valid_days`]), in place: the version they serve
+    /// stays the same, dated and signed anew. Whether each was signed again.
+    pub async fn refresh_environments(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(Shelf, Environment, Result<bool, PublishError>)>, PublishError> {
+        let mut outcomes = Vec::new();
+        for shelf in self.repo.list_shelves().await? {
+            if shelf.format != ShelfFormat::Apt {
+                continue;
+            }
+            for env in self.repo.list_environments(shelf.id).await? {
+                let outcome = self.refresh_environment(&shelf, &env, now).await;
+                outcomes.push((shelf.clone(), env, outcome));
+            }
+        }
+        Ok(outcomes)
+    }
+
+    async fn refresh_environment(
+        &self,
+        shelf: &Shelf,
+        env: &Environment,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PublishError> {
+        let Some(version) = self.repo.environment_versions(env.id, 1).await?.pop() else {
+            return Ok(false);
+        };
+        if !self.resign_due(version.valid_until, now) {
+            return Ok(false);
+        }
+        let files = self.read_files(&version.files).await?;
+        let derived = self
+            .environment_files(shelf, &env.name, &env.name, &files, now)
+            .await?;
+        self.repo
+            .resign_environment_version(version.id, derived, now, self.valid_until(now))
+            .await?;
+        Ok(true)
+    }
+
+    /// Whether the current apt snapshot of a channel must be signed again.
+    fn expiring(
+        &self,
+        shelf: &Shelf,
+        current: &shelf_core::snapshot::Snapshot,
+        now: DateTime<Utc>,
+    ) -> bool {
+        shelf.format == ShelfFormat::Apt && self.resign_due(current.valid_until, now)
+    }
+
+    /// Signs the current snapshot of an apt channel again, in place: only
+    /// `Release`, `Release.gpg` and `InRelease` change, so the snapshots
+    /// kept for older clients are not pushed out.
+    async fn resign_snapshot(
+        &self,
+        shelf: &Shelf,
+        current: &shelf_core::snapshot::Snapshot,
+        now: DateTime<Utc>,
+    ) -> Result<(), PublishError> {
+        let keys = self.keys_for(shelf).await?;
+        let suite = current.channel.as_str();
+        let dists = format!("dists/{suite}/");
+        let files = self.read_files(&current.files).await?;
+        let valid_until = self.valid_until(now);
+        let mut signed: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .filter(|(path, _)| !path.starts_with(&dists))
+            .cloned()
+            .collect();
+        signed.extend(
+            shelf_formats::environment::retarget_apt(
+                &files,
+                suite,
+                suite,
+                now,
+                valid_until,
+                &keys.signer,
+            )?
+            .into_iter()
+            .map(|f| (f.path, f.bytes)),
+        );
+        self.repo
+            .resign_snapshot(current.id, signed, now, valid_until)
+            .await?;
+        Ok(())
     }
 
     /// The keys signing `shelf`: its own when it has one, else the
@@ -677,7 +945,9 @@ impl<R: PublishRepository> Publisher<R> {
         use shelf_formats::environment::{retarget_apt, retarget_fdroid, retarget_rpm};
         let keys = self.keys_for(shelf).await?;
         let derived = match shelf.format {
-            ShelfFormat::Apt => retarget_apt(files, from, env, now, &keys.signer)?,
+            ShelfFormat::Apt => {
+                retarget_apt(files, from, env, now, self.valid_until(now), &keys.signer)?
+            }
             ShelfFormat::Rpm => retarget_rpm(files, now, &keys.signer)?,
             ShelfFormat::Fdroid => {
                 let address = format!(
@@ -724,5 +994,110 @@ pub fn fdroid_repo_path(root: &str, channel: Channel) -> String {
     match channel {
         Channel::Stable => format!("{root}/repo"),
         Channel::Prerelease => format!("{root}/prerelease/repo"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use shelf_core::model::PackageFormat;
+    use shelf_core::package::PackageSummary;
+    use shelf_core::release::Asset;
+
+    use super::*;
+
+    fn package(source: u128, repo: &str, file: &str, name: &str, version: &str) -> ShelfPackage {
+        ShelfPackage {
+            source_id: Uuid::from_u128(source),
+            forge_id: Uuid::nil(),
+            repo: repo.into(),
+            tag: version.into(),
+            published_at: Utc::now(),
+            asset: Asset {
+                id: Uuid::now_v7(),
+                forge_asset_id: file.into(),
+                name: file.into(),
+                size: 1,
+                sha256: "a".repeat(64),
+                sha256_claimed: false,
+                download_url: String::new(),
+                content_type: None,
+                format: PackageFormat::AppImage,
+            },
+            summary: PackageSummary {
+                name: name.into(),
+                version: version.into(),
+                arch: "x86_64".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn duplicates_are_the_same_package_from_several_sources() {
+        let packages = [
+            package(1, "a/tool", "tool-1.0.rpm", "tool", "1.0"),
+            package(1, "a/tool", "tool-2.0.rpm", "tool", "2.0"),
+            package(2, "b/tool", "tool-1.0.rpm", "tool", "1.0"),
+            package(3, "c/other", "other-1.0.rpm", "other", "1.0"),
+        ];
+        assert_eq!(
+            duplicates(ShelfFormat::Rpm, &packages),
+            [Duplicate {
+                package: "tool 1.0 (x86_64)".into(),
+                sources: vec!["a/tool".into(), "b/tool".into()],
+            }]
+        );
+        // One source publishing a version twice is not a duplicate.
+        assert!(duplicates(ShelfFormat::Rpm, &packages[..2]).is_empty());
+    }
+
+    #[test]
+    fn a_package_of_any_architecture_collides_with_every_architecture() {
+        let mut noarch = package(2, "b/tool", "tool-1.0.apk", "tool", "1.0");
+        noarch.summary.arch = "noarch".into();
+        let mut aarch64 = package(3, "c/tool", "tool-1.0.apk", "tool", "1.0");
+        aarch64.summary.arch = "aarch64".into();
+        let packages = [
+            package(1, "a/tool", "tool-1.0.apk", "tool", "1.0"),
+            noarch.clone(),
+            aarch64,
+        ];
+        let found = duplicates(ShelfFormat::Alpine, &packages);
+        assert_eq!(
+            found,
+            [
+                Duplicate {
+                    package: "tool 1.0 (aarch64)".into(),
+                    sources: vec!["b/tool".into(), "c/tool".into()],
+                },
+                Duplicate {
+                    package: "tool 1.0 (x86_64)".into(),
+                    sources: vec!["a/tool".into(), "b/tool".into()],
+                },
+            ]
+        );
+        let mut other = noarch.clone();
+        other.source_id = Uuid::from_u128(9);
+        other.repo = "z/tool".into();
+        assert_eq!(
+            duplicates(ShelfFormat::Alpine, &[noarch.clone(), other]),
+            [Duplicate {
+                package: "tool 1.0 (noarch)".into(),
+                sources: vec!["b/tool".into(), "z/tool".into()],
+            }]
+        );
+        assert!(duplicates(ShelfFormat::Alpine, &[noarch]).is_empty());
+    }
+
+    #[test]
+    fn appimages_collide_on_their_latest_address() {
+        let packages = [
+            package(1, "a/tool", "Tool-1.0-x86_64.AppImage", "", ""),
+            package(2, "b/tool", "Tool-2.0-x86_64.AppImage", "", ""),
+        ];
+        let found = duplicates(ShelfFormat::AppImage, &packages);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].package.starts_with("latest/"), "{found:?}");
+        assert!(found[0].package.ends_with("-x86_64.AppImage"), "{found:?}");
+        assert_eq!(found[0].sources, ["a/tool", "b/tool"]);
     }
 }

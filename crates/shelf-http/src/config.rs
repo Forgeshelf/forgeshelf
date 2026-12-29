@@ -169,6 +169,7 @@ impl std::fmt::Debug for Config {
             .field("ldap", &self.ldap)
             .field("external_session_hours", &self.external_session_hours)
             .field("external_token_max_days", &self.external_token_max_days)
+            .field("apt_valid_days", &self.apt_valid_days)
             .field("web_dir", &self.web_dir)
             .field("hsts", &self.hsts)
             .field("sigstore_tuf", &self.sigstore_tuf)
@@ -442,6 +443,9 @@ pub struct Config {
     /// `FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS`: read tokens of such accounts
     /// must expire within this many days (90 by default).
     pub external_token_max_days: u32,
+    /// `FORGESHELF_APT_VALID_DAYS`: apt `Release` files are valid this many
+    /// days (`Valid-Until`), signed again halfway; for ever when unset.
+    pub apt_valid_days: Option<u32>,
     /// `FORGESHELF_WEB_DIR`: directory of the built web interface, served
     /// by the server itself (native packages). Unset by default: the
     /// container images serve the interface with Caddy.
@@ -757,6 +761,20 @@ impl Config {
                     )
                 })?,
         };
+        let apt_valid_days = match lookup("FORGESHELF_APT_VALID_DAYS")
+            .filter(|v| !v.trim().is_empty())
+        {
+            None => None,
+            Some(raw) => Some(
+                raw.trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|d| (1..=365).contains(d))
+                    .ok_or_else(|| {
+                        format!("FORGESHELF_APT_VALID_DAYS must be between 1 and 365, got {raw:?}")
+                    })?,
+            ),
+        };
 
         let forges = forges_config(&lookup)?;
         let web_dir = lookup("FORGESHELF_WEB_DIR")
@@ -802,6 +820,7 @@ impl Config {
             ldap,
             external_session_hours,
             external_token_max_days,
+            apt_valid_days,
             web_dir,
             hsts,
             sigstore_tuf,
@@ -1242,6 +1261,26 @@ mod tests {
             8
         );
         assert!(config(&[DB, JWT, ("FORGESHELF_EXTERNAL_TOKEN_MAX_DAYS", "forever")]).is_err());
+    }
+
+    #[test]
+    fn apt_metadata_expires_only_when_asked() {
+        assert_eq!(config(&[DB, JWT]).unwrap().apt_valid_days, None);
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_APT_VALID_DAYS", "")])
+                .unwrap()
+                .apt_valid_days,
+            None
+        );
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_APT_VALID_DAYS", "7")])
+                .unwrap()
+                .apt_valid_days,
+            Some(7)
+        );
+        for bad in ["0", "366", "week"] {
+            assert!(config(&[DB, JWT, ("FORGESHELF_APT_VALID_DAYS", bad)]).is_err());
+        }
     }
 
     #[test]

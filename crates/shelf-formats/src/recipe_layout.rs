@@ -1635,6 +1635,193 @@ mod tests {
         ]
     }
 
+    /// Every command the generated scripts run is one a recipe's binary
+    /// may not be installed as.
+    #[test]
+    fn the_scripts_run_only_commands_a_binary_cannot_take() {
+        const SHELL: &[&str] = &[
+            "break", "case", "command", "continue", "do", "done", "elif", "else", "esac", "exec",
+            "exit", "export", "fi", "for", "if", "in", "local", "read", "return", "set", "shift",
+            "then", "trap", "unset", "until", "wait", "while",
+        ];
+        // OpenRC's script functions and keywords, pacman's install
+        // functions and dpkg's arguments.
+        const OTHERS: &[&str] = &[
+            "post_install",
+            "post_remove",
+            "post_upgrade",
+            "pre_install",
+            "pre_remove",
+            "pre_upgrade",
+            "abort-deconfigure",
+            "abort-remove",
+            "abort-upgrade",
+            "after",
+            "before",
+            "checkpath",
+            "configure",
+            "depend",
+            "description",
+            "disappear",
+            "ebegin",
+            "eend",
+            "eerror",
+            "einfo",
+            "ewarn",
+            "failed-upgrade",
+            "need",
+            "provide",
+            "purge",
+            "remove",
+            "start_pre",
+            "stop_post",
+            "upgrade",
+            "use",
+        ];
+        // Variables whose value is no command line.
+        const NOT_COMMANDS: &[&str] = &[
+            "command_args",
+            "command_background",
+            "command_user",
+            "description",
+            "directory",
+            "pidfile",
+            "respawn_delay",
+            "respawn_period",
+        ];
+        let mut recipes = vec![
+            recipe(),
+            alpine_recipe(Restart::Always, true),
+            alpine_recipe(Restart::OnFailure, false),
+            alpine_recipe(Restart::No, false),
+        ];
+        let mut bare = alpine_recipe(Restart::No, true);
+        bare.user = None;
+        bare.service = None;
+        recipes.push(bare);
+        let mut no_user = recipe();
+        no_user.user = None;
+        no_user.service = None;
+        recipes.push(no_user);
+        let mut scripts: Vec<String> = Vec::new();
+        for r in &recipes {
+            for s in [deb_scripts(r), rpm_scripts(r)] {
+                scripts.extend(
+                    [
+                        s.before_install,
+                        s.after_install,
+                        s.before_remove,
+                        s.after_remove,
+                    ]
+                    .into_iter()
+                    .flatten(),
+                );
+            }
+            scripts.extend(arch_install(r));
+            scripts.extend(
+                apk_scripts(r)
+                    .named()
+                    .into_iter()
+                    .map(|(_, s)| s.to_owned()),
+            );
+            scripts.extend(openrc_script(r));
+        }
+        assert!(scripts.len() > 20, "{}", scripts.len());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut missing = std::collections::BTreeSet::new();
+        let mut check = |word: &str| {
+            if !word.starts_with(|c: char| c.is_ascii_lowercase())
+                || !word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                || word.starts_with("fs_")
+                || SHELL.contains(&word)
+                || OTHERS.contains(&word)
+            {
+                return;
+            }
+            seen.insert(word.to_owned());
+            if !shelf_core::recipe::ESSENTIAL_COMMANDS.contains(&word) {
+                missing.insert(word.to_owned());
+            }
+        };
+        for script in &scripts {
+            for line in script.lines().map(str::trim) {
+                if line.starts_with('#') {
+                    continue;
+                }
+                let mut line = line.to_owned();
+                for sep in ["||", "&&", "$(", ";", "|", "`", "(", ")", "{", "}", "!"] {
+                    line = line.replace(sep, "\n");
+                }
+                for part in line.lines() {
+                    let mut words = part
+                        .split_whitespace()
+                        .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
+                        .filter(|w| {
+                            !matches!(
+                                *w,
+                                "if" | "then" | "do" | "else" | "elif" | "while" | "until"
+                            )
+                        })
+                        .peekable();
+                    // `NAME=value`: the value is the command line.
+                    let mut first = None;
+                    for word in words.by_ref() {
+                        match word.split_once('=') {
+                            Some((name, value))
+                                if !name.is_empty()
+                                    && name
+                                        .chars()
+                                        .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+                            {
+                                if NOT_COMMANDS.contains(&name) {
+                                    break;
+                                }
+                                let value = value.trim_matches(|c| c == '"' || c == '\'');
+                                if !value.is_empty() {
+                                    first = Some(value);
+                                    break;
+                                }
+                            }
+                            _ => {
+                                first = Some(word);
+                                break;
+                            }
+                        }
+                    }
+                    let Some(mut word) = first else {
+                        continue;
+                    };
+                    // Prefixes run the next word.
+                    loop {
+                        check(word);
+                        let prefix = matches!(word, "exec" | "xargs" | "nice" | "env")
+                            || (word == "command"
+                                && !matches!(words.peek(), Some(&"-v") | Some(&"-V")));
+                        if !prefix {
+                            break;
+                        }
+                        match words.find(|w| !w.starts_with('-')) {
+                            Some(next) => word = next,
+                            None => break,
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?} (seen {seen:?})");
+        for command in [
+            "getent",
+            "install",
+            "systemd-sysusers",
+            "addgroup",
+            "rc-update",
+        ] {
+            assert!(seen.contains(command), "{command} not found in {seen:?}");
+        }
+    }
+
     fn alpine_recipe(restart: Restart, environment: bool) -> Recipe {
         let mut r = recipe();
         r.user = Some(SystemUser {

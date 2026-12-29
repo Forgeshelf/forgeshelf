@@ -591,6 +591,8 @@ export interface RecipeVerify {
   checksums?: string | null;
   /** Minisign public key (`RW…`, 56 characters): `<file>.minisig` must sign the file. */
   minisignKey?: string | null;
+  /** The minisign trusted comment must name the release's tag. */
+  minisignTag?: boolean;
   /** Cosign public key (PEM): `<file>.sig`, the base64 `cosign sign-blob`
    *  signature, must sign the file. */
   cosignKey?: string | null;
@@ -669,8 +671,6 @@ export interface RecipeView extends SourceRecipe {
 
 /** What a recipe may get wrong without being invalid. */
 export type RecipeWarning =
-  /** Debian, Ubuntu or Fedora ship a package of that name. */
-  | { code: 'distributionPackage'; name: string }
   /** Other sources publish a package of that name. */
   | {
       code: 'otherSources';
@@ -679,7 +679,9 @@ export type RecipeWarning =
       sources: string[];
       /** How many others the caller may not read. */
       hidden: number;
-    };
+    }
+  /** The upstream checks do not tie the files to the release's tag. */
+  | { code: 'checksNotBoundToTag' };
 
 /** A file the package would install. */
 export interface RecipePreviewFile {

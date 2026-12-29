@@ -1260,7 +1260,8 @@ impl Builder {
             let sig = self.check_file(job, |n| n == name, "minisign signature")?;
             let sig =
                 String::from_utf8_lossy(&self.download_check(job.source, sig).await?).into_owned();
-            shelf_signing::upstream::verify_minisign(key, &sig, signed, signed_name)
+            let tag = verify.minisign_tag.then_some(job.release.tag.as_str());
+            shelf_signing::upstream::verify_minisign(key, &sig, signed, signed_name, tag)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
         if let Some(key) = &verify.cosign_key {

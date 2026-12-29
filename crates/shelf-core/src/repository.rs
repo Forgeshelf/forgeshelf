@@ -215,6 +215,9 @@ pub struct BuiltAsset {
 pub trait RecipeRepository: Send + Sync {
     /// The recipe of a source, if it has one.
     async fn find_recipe(&self, source_id: Uuid) -> Result<Option<SourceRecipe>>;
+    /// When the recipe of a source last changed, if it has one, without
+    /// reading the recipe itself.
+    async fn recipe_updated_at(&self, source_id: Uuid) -> Result<Option<DateTime<Utc>>>;
     /// Every recipe.
     async fn list_recipes(&self) -> Result<Vec<SourceRecipe>>;
     /// Create or replace the recipe of a source. A change raises its
@@ -363,6 +366,15 @@ pub trait SnapshotRepository: Send + Sync {
     /// Store the blobs (each once) and the snapshot in one transaction:
     /// clients switch from the previous snapshot to this one atomically.
     async fn publish_snapshot(&self, snapshot: NewSnapshot) -> Result<Snapshot>;
+    /// Replace the files of a snapshot, signed again at `signed_at` (a new
+    /// `Valid-Until`), storing the blobs (each once); `NotFound` if gone.
+    async fn resign_snapshot(
+        &self,
+        snapshot_id: Uuid,
+        files: Vec<(String, Vec<u8>)>,
+        signed_at: DateTime<Utc>,
+        valid_until: Option<DateTime<Utc>>,
+    ) -> Result<()>;
     /// A blob by SHA-256.
     async fn blob(&self, sha256: &str) -> Result<Option<Vec<u8>>>;
     /// Whether one of the `recent` last snapshots of this shelf channel lists
@@ -380,8 +392,13 @@ pub trait SnapshotRepository: Send + Sync {
     async fn prune_snapshots(&self, keep: u64) -> Result<PruneSummary>;
     /// Path and blob SHA-256 of the files whose path ends with one of
     /// `suffixes` (each blob once) in every stored snapshot and environment
-    /// version: what a client can still be served, a rollback included.
-    async fn listed_files(&self, suffixes: &[&str]) -> Result<Vec<(String, String)>>;
+    /// version, of `shelf` only when set: what a client can still be
+    /// served, a rollback included.
+    async fn listed_files(
+        &self,
+        shelf: Option<Uuid>,
+        suffixes: &[&str],
+    ) -> Result<Vec<(String, String)>>;
 }
 
 #[async_trait]
@@ -531,6 +548,15 @@ pub trait EnvironmentRepository: Send + Sync {
         &self,
         version: NewEnvironmentVersion,
     ) -> Result<EnvironmentVersion>;
+    /// Replace the files of a version, signed again at `signed_at` (a new
+    /// `Valid-Until`), storing the blobs (each once); `NotFound` if gone.
+    async fn resign_environment_version(
+        &self,
+        version_id: Uuid,
+        files: Vec<(String, Vec<u8>)>,
+        signed_at: DateTime<Utc>,
+        valid_until: Option<DateTime<Utc>>,
+    ) -> Result<()>;
     /// The `limit` latest versions, newest first; the first is current.
     async fn environment_versions(
         &self,

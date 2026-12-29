@@ -62,6 +62,25 @@ pub struct Suite {
     pub component: String,
     pub description: String,
     pub date: DateTime<Utc>,
+    /// `Valid-Until`: apt refuses the suite after it, so that old signed
+    /// metadata cannot be replayed for ever.
+    pub valid_until: Option<DateTime<Utc>>,
+}
+
+/// A `Date` or `Valid-Until` field value.
+pub fn release_date(date: DateTime<Utc>) -> String {
+    date.format("%a, %d %b %Y %H:%M:%S UTC").to_string()
+}
+
+/// The `Valid-Until` of a `Release` file, if it has one.
+pub fn release_valid_until(release: &str) -> Option<DateTime<Utc>> {
+    release
+        .lines()
+        .find_map(|l| l.strip_prefix("Valid-Until: "))
+        .and_then(|v| {
+            chrono::NaiveDateTime::parse_from_str(v.trim(), "%a, %d %b %Y %H:%M:%S UTC").ok()
+        })
+        .map(|d| d.and_utc())
 }
 
 /// Every file of the suite under `dists/<suite>/`: per architecture
@@ -176,14 +195,18 @@ fn release_file(
     arches: &BTreeSet<String>,
     indexed: &[(String, usize, String)],
 ) -> String {
+    let valid_until = suite
+        .valid_until
+        .map(|v| format!("Valid-Until: {}\n", release_date(v)))
+        .unwrap_or_default();
     let mut out = format!(
-        "Origin: {}\nLabel: {}\nSuite: {}\nCodename: {}\nDate: {}\nArchitectures: {}\n\
+        "Origin: {}\nLabel: {}\nSuite: {}\nCodename: {}\nDate: {}\n{valid_until}Architectures: {}\n\
          Components: {}\nDescription: {}\nAcquire-By-Hash: yes\nSHA256:\n",
         suite.origin,
         suite.label,
         suite.suite,
         suite.suite,
-        suite.date.format("%a, %d %b %Y %H:%M:%S UTC"),
+        release_date(suite.date),
         arches.iter().cloned().collect::<Vec<_>>().join(" "),
         suite.component,
         suite.description,

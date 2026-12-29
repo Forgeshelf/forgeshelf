@@ -22,3 +22,7 @@ recipe:
   alpineConflicts: ["yq-go", "yq-python"]
   verify:
     checksums: "^checksums-bsd$"
+    # Signed keylessly by the release workflow run on the tag.
+    sigstore:
+      bundle: "{asset}.bundle"
+      identity: "https://github.com/mikefarah/yq/.github/workflows/release.yml@refs/tags/{tag}"
