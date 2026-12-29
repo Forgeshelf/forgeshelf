@@ -458,7 +458,8 @@ impl SeaOrmRepository {
     /// transaction with the cache proofs the change voids: a failure leaves
     /// all of them as they were. A source no longer as private as
     /// `privacy.expected` (switched meanwhile) is a `Conflict`, and nothing
-    /// changes. Returns the source and the switch made, if any.
+    /// changes, unless it was switched to `privacy.private` already.
+    /// Returns the source and the switch made, if any.
     pub async fn update_source_with_privacy(
         &self,
         id: Uuid,
@@ -473,7 +474,7 @@ impl SeaOrmRepository {
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
         let was_private = existing.private;
-        if privacy.is_some_and(|p| p.expected != was_private) {
+        if privacy.is_some_and(|p| p.expected != was_private && p.private != was_private) {
             return Err(PersistenceError::Conflict(
                 "the source was made private or public meanwhile, reload and retry".into(),
             ));

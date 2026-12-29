@@ -479,6 +479,34 @@ mod sources {
         );
     }
 
+    /// Switched meanwhile to what the caller asks: no conflict, and no
+    /// switch of its own. Switched to the other value: still a conflict.
+    #[tokio::test]
+    async fn a_privacy_already_reached_is_no_conflict() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        // Read public, made private meanwhile.
+        repo.set_source_private(source.id, true).await.unwrap();
+        let before = republish(&repo, source.id).await;
+        let (kept, switched) = repo
+            .update_source_with_privacy(source.id, input("moved"), switch(false, true))
+            .await
+            .unwrap();
+        assert_eq!((kept.repo.as_str(), kept.private), ("moved", true));
+        assert_eq!(switched, None);
+        assert_eq!(republish(&repo, source.id).await, before);
+
+        let stale = repo
+            .update_source_with_privacy(source.id, input("neovim"), switch(false, false))
+            .await;
+        assert!(
+            matches!(stale, Err(PersistenceError::Conflict(_))),
+            "{stale:?}"
+        );
+        assert!(repo.find_source(source.id).await.unwrap().unwrap().private);
+    }
+
     /// Already private: no switch, and no new republication generation.
     #[tokio::test]
     async fn keeping_a_source_private_is_no_switch() {
