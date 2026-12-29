@@ -1369,6 +1369,58 @@ async fn the_janitor_evicts_least_recently_used_files_and_prunes_snapshots() {
 }
 
 #[actix_web::test]
+async fn an_unreadable_index_is_a_janitor_warning() {
+    use shelf_core::model::{Channel, ShelfFormat};
+    use shelf_core::repository::{ShelfRepository, SnapshotRepository};
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let cache = Arc::new(common::test_cache(
+        &repo,
+        Arc::new(common::FileForge::default()),
+    ));
+    let default = repo
+        .find_shelf(ShelfFormat::Apt, "default")
+        .await
+        .unwrap()
+        .unwrap();
+    repo.publish_snapshot(shelf_core::snapshot::NewSnapshot {
+        valid_until: None,
+        shelf_id: default.id,
+        channel: Channel::Stable,
+        fingerprint: "f".into(),
+        packages: 1,
+        files: vec![("repodata/x-primary.xml.gz".into(), b"not gzip".to_vec())],
+    })
+    .await
+    .unwrap();
+    // A release gone from the forge: only the index could tell whether
+    // its asset is still listed.
+    let source = repo.list_sources().await.unwrap()[0].id;
+    repo.sync_releases(source, Vec::new()).await.unwrap();
+    let janitor = shelf_http::janitor::Janitor::new(
+        cache,
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        shelf_core::cache::CachePolicy {
+            max_bytes: None,
+            max_idle: None,
+        },
+    );
+    let after_grace =
+        Utc::now() + chrono::Duration::hours(shelf_http::janitor::REMOVED_GRACE_HOURS + 1);
+    let summary = janitor.run(after_grace).await.unwrap();
+    assert_eq!((summary.built, summary.removed_assets), (0, 0));
+    stored(&repo, &digest).await;
+    assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
+    assert!(
+        summary.warnings[0].contains("repodata/x-primary.xml.gz"),
+        "{}",
+        summary.warnings[0]
+    );
+}
+
+#[actix_web::test]
 async fn statistics_show_usage_hit_rate_and_packages() {
     let digest = sha(&package());
     let repo = repo_with(&digest).await;

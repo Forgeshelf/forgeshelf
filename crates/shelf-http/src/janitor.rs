@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 use shelf_core::cache::CachePolicy;
@@ -18,8 +19,8 @@ use shelf_sync::Builder;
 
 use crate::cache::{CacheError, PackageCache};
 
-/// What one round removed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What one round removed, and what it could not do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JanitorSummary {
     pub evicted_files: u64,
     pub evicted_bytes: u64,
@@ -37,6 +38,8 @@ pub struct JanitorSummary {
     /// Parsed headers of an old parser version or of bytes no asset has,
     /// deleted.
     pub package_meta: u64,
+    /// Steps skipped, for the task's log.
+    pub warnings: Vec<String>,
 }
 
 /// A blob no cache entry names is an orphan once this old: a download in
@@ -72,13 +75,15 @@ pub struct Janitor {
     policy: CachePolicy,
     builder: Option<Arc<Builder>>,
     history: Option<History>,
+    /// A store that cannot list fails the sweep every round: reported once.
+    sweep_reported: AtomicBool,
 }
 
 impl Janitor {
     /// The SHA-256 of every package a kept snapshot or environment lists,
-    /// in any format's index, read one blob at a time; None when an index
-    /// cannot be read.
-    async fn listed(&self) -> Result<Option<HashSet<String>>, CacheError> {
+    /// in any format's index, read one blob at a time; the index that
+    /// cannot be read otherwise.
+    async fn listed(&self) -> Result<Result<HashSet<String>, String>, CacheError> {
         let suffixes = shelf_formats::index_suffixes();
         let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
         let mut listed = HashSet::new();
@@ -90,13 +95,10 @@ impl Janitor {
                 .and_then(|bytes| shelf_formats::listed_hashes(&path, &bytes));
             match hashes {
                 Some(hashes) => listed.extend(hashes),
-                None => {
-                    log::warn!("index {path} (blob {sha}) cannot be read: no package deleted");
-                    return Ok(None);
-                }
+                None => return Ok(Err(format!("index {path} (blob {sha}) cannot be read"))),
             }
         }
-        Ok(Some(listed))
+        Ok(Ok(listed))
     }
 
     pub fn new(
@@ -114,6 +116,7 @@ impl Janitor {
             policy,
             builder: None,
             history: None,
+            sweep_reported: AtomicBool::new(false),
         }
     }
 
@@ -132,6 +135,7 @@ impl Janitor {
     /// One round. Pruning snapshots waits for publications in flight (a lock
     /// they share), so a blob one reuses never goes.
     pub async fn run(&self, now: DateTime<Utc>) -> Result<JanitorSummary, CacheError> {
+        let mut warnings = Vec::new();
         let (evicted_files, evicted_bytes) = self.cache.evict(&self.policy, now).await?;
         // A store that cannot list (an S3 policy without s3:ListBucket)
         // must not stop the rest of the round.
@@ -140,16 +144,24 @@ impl Janitor {
             .sweep(now - chrono::Duration::hours(ORPHAN_AGE_HOURS))
             .await
         {
-            Ok(orphans) => orphans,
+            Ok(orphans) => {
+                self.sweep_reported.store(false, Ordering::Relaxed);
+                orphans
+            }
             Err(e) => {
-                log::warn!("sweeping unfinished downloads skipped: {e}");
+                let warning = format!("sweeping unfinished downloads skipped: {e}");
+                if self.sweep_reported.swap(true, Ordering::Relaxed) {
+                    log::warn!("janitor: {warning}");
+                } else {
+                    warnings.push(warning);
+                }
                 0
             }
         };
         let snapshots = self.snapshots.prune_snapshots(KEPT_SNAPSHOTS).await?;
         // After the snapshots: those just pruned no longer hold anything.
         let (built, removed_assets) = match self.listed().await? {
-            Some(listed) => {
+            Ok(listed) => {
                 let built = match &self.builder {
                     Some(builder) => {
                         let pruned = builder.prune(&listed).await.map_err(CacheError::Build)?;
@@ -167,7 +179,12 @@ impl Janitor {
                     .await?;
                 (built, removed)
             }
-            None => (0, 0),
+            Err(unreadable) => {
+                warnings.push(format!(
+                    "{unreadable}: no built package or asset of a removed release deleted"
+                ));
+                (0, 0)
+            }
         };
         let tasks = self
             .tasks
@@ -199,6 +216,7 @@ impl Janitor {
             removed_assets,
             events,
             package_meta,
+            warnings,
         })
     }
 }
