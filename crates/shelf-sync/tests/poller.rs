@@ -386,6 +386,46 @@ async fn the_database_sink_stores_package_assets() {
     assert_eq!(stored[0].assets[0].name, "bat_0.25.0_amd64.deb");
 }
 
+/// A list fetched before the source moved is dropped: its releases never
+/// reach the repository it watches now.
+#[tokio::test]
+async fn the_database_sink_drops_a_list_of_the_former_repository() {
+    use shelf_core::repository::ReleaseRepository;
+    use shelf_sync::DbReleaseSink;
+
+    let conn = connect("sqlite::memory:").await.unwrap();
+    run_migrations(&conn).await.unwrap();
+    let repo = SeaOrmRepository::new(conn);
+    let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+    let sink = DbReleaseSink::new(
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        Arc::new(repo.clone()),
+        shelf_sync::EventBus::default(),
+    );
+    let input = |name: &str| SourceInput {
+        owner: "o".into(),
+        repo: name.into(),
+        enabled: true,
+        private: false,
+        rules: SelectionRules {
+            formats: vec![PackageFormat::Deb],
+            architectures: vec![],
+            include_pattern: None,
+            exclude_pattern: None,
+            keep_releases: None,
+            include_prereleases: false,
+        },
+        poll_interval_secs: 3600,
+    };
+    let polled = repo.create_source(github.id, input("old")).await.unwrap();
+    repo.update_source(polled.id, input("new")).await.unwrap();
+
+    let refused = sink.store(&polled, vec![release("1")]).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(repo.list_releases(polled.id).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn only_releases_after_the_first_import_become_events() {
     use shelf_core::event::EventPayload;

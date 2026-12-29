@@ -657,6 +657,26 @@ fn mark_republish(
         )
 }
 
+/// The source rows still watching the repository `source` was read with.
+fn watching(source: &Source) -> sea_orm::Condition {
+    sea_orm::Condition::all()
+        .add(source::Column::ForgeId.eq(source.forge_id))
+        .add(source::Column::Owner.eq(source.owner.as_str()))
+        .add(source::Column::Repo.eq(source.repo.as_str()))
+}
+
+/// `source`, locked until the transaction ends, if it still watches the
+/// repository it was read with.
+async fn lock_if_watching(txn: &sea_orm::DatabaseTransaction, source: &Source) -> Result<bool> {
+    Ok(source::Entity::find_by_id(source.id)
+        .filter(watching(source))
+        .lock(sea_orm::sea_query::LockType::NoKeyUpdate)
+        .one(txn)
+        .await
+        .map_err(map_db_err)?
+        .is_some())
+}
+
 fn source_from_row(row: source::Model) -> Result<Source> {
     Ok(Source {
         id: row.id,
@@ -799,26 +819,46 @@ impl SourceRepository for SeaOrmRepository {
 
     async fn record_poll(
         &self,
-        id: Uuid,
+        source: &Source,
         at: chrono::DateTime<Utc>,
         record: PollRecord,
     ) -> Result<()> {
-        let existing = source::Entity::find_by_id(id)
-            .one(&self.conn)
+        let txn = self.begin_write().await?;
+        let Some(row) = source::Entity::find_by_id(source.id)
+            .filter(watching(source))
+            .lock(sea_orm::sea_query::LockType::NoKeyUpdate)
+            .one(&txn)
             .await
             .map_err(map_db_err)?
-            .ok_or(PersistenceError::NotFound)?;
-        let mut row: source::ActiveModel = existing.into();
-        row.last_polled_at = Set(Some(at));
+        else {
+            let exists = source::Entity::find_by_id(source.id)
+                .one(&txn)
+                .await
+                .map_err(map_db_err)?
+                .is_some();
+            return if exists {
+                Ok(())
+            } else {
+                Err(PersistenceError::NotFound)
+            };
+        };
+        // Edited during the poll: the ETag it cleared stays cleared, so the
+        // next poll fetches the full list under the new rules.
+        let edited = row.updated_at.timestamp_micros() != source.updated_at.timestamp_micros();
+        let mut active: source::ActiveModel = row.into();
+        active.last_polled_at = Set(Some(at));
         match record {
-            PollRecord::Unchanged => row.last_error = Set(None),
+            PollRecord::Unchanged => active.last_error = Set(None),
             PollRecord::Changed { etag } => {
-                row.etag = Set(etag);
-                row.last_error = Set(None);
+                if !edited {
+                    active.etag = Set(etag);
+                }
+                active.last_error = Set(None);
             }
-            PollRecord::Failed { message } => row.last_error = Set(Some(message)),
+            PollRecord::Failed { message } => active.last_error = Set(Some(message)),
         }
-        row.update(&self.conn).await.map_err(map_db_err)?;
+        active.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
         Ok(())
     }
 }
@@ -1212,6 +1252,98 @@ async fn live_copies<C: sea_orm::ConnectionTrait>(
     Ok(live)
 }
 
+async fn sync_releases_in(
+    txn: &sea_orm::DatabaseTransaction,
+    source_id: Uuid,
+    releases: Vec<ReleaseData>,
+) -> Result<SyncReport> {
+    let existing = release::Entity::find()
+        .filter(release::Column::SourceId.eq(source_id))
+        .all(txn)
+        .await
+        .map_err(map_db_err)?;
+    let mut report = SyncReport {
+        initial: existing.is_empty(),
+        ..SyncReport::default()
+    };
+
+    for data in &releases {
+        match existing
+            .iter()
+            .find(|r| r.forge_release_id == data.forge_release_id)
+        {
+            Some(row) => {
+                let fields_changed = row.removed_at.is_some()
+                    || row.tag != data.tag
+                    || row.name != data.name
+                    || row.prerelease != data.prerelease
+                    // PostgreSQL keeps microseconds: compare at that precision.
+                    || row.published_at.timestamp_micros() != data.published_at.timestamp_micros();
+                if fields_changed {
+                    let mut active: release::ActiveModel = row.clone().into();
+                    active.tag = Set(data.tag.clone());
+                    active.name = Set(data.name.clone());
+                    active.prerelease = Set(data.prerelease);
+                    active.published_at = Set(data.published_at);
+                    active.removed_at = Set(None);
+                    active.update(txn).await.map_err(map_db_err)?;
+                }
+                let assets_changed = sync_assets(txn, row.id, &data.assets).await?;
+                if fields_changed || assets_changed {
+                    report.updated += 1;
+                }
+            }
+            None => {
+                let id = Uuid::now_v7();
+                release::ActiveModel {
+                    id: Set(id),
+                    source_id: Set(source_id),
+                    forge_release_id: Set(data.forge_release_id.clone()),
+                    tag: Set(data.tag.clone()),
+                    name: Set(data.name.clone()),
+                    prerelease: Set(data.prerelease),
+                    published_at: Set(data.published_at),
+                    created_at: Set(Utc::now()),
+                    removed_at: Set(None),
+                }
+                .insert(txn)
+                .await
+                .map_err(map_db_err)?;
+                for asset in &data.assets {
+                    new_asset_row(id, asset)
+                        .insert(txn)
+                        .await
+                        .map_err(map_db_err)?;
+                }
+                report.added.push(data.tag.clone());
+            }
+        }
+    }
+
+    let gone: Vec<&release::Model> = existing
+        .iter()
+        .filter(|r| r.removed_at.is_none())
+        .filter(|r| {
+            !releases
+                .iter()
+                .any(|d| d.forge_release_id == r.forge_release_id)
+        })
+        .collect();
+    if !gone.is_empty() {
+        report.removed = gone.len();
+        // Kept, hidden, with their assets: a kept snapshot or environment
+        // version may still list them. The janitor deletes them after.
+        release::Entity::update_many()
+            .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
+            .filter(release::Column::Id.is_in(gone.iter().map(|r| r.id)))
+            .exec(txn)
+            .await
+            .map_err(map_db_err)?;
+    }
+
+    Ok(report)
+}
+
 #[async_trait]
 impl ReleaseRepository for SeaOrmRepository {
     async fn sync_releases(
@@ -1220,92 +1352,23 @@ impl ReleaseRepository for SeaOrmRepository {
         releases: Vec<ReleaseData>,
     ) -> Result<SyncReport> {
         let txn = self.begin_write().await?;
-        let existing = release::Entity::find()
-            .filter(release::Column::SourceId.eq(source_id))
-            .all(&txn)
-            .await
-            .map_err(map_db_err)?;
-        let mut report = SyncReport {
-            initial: existing.is_empty(),
-            ..SyncReport::default()
-        };
-
-        for data in &releases {
-            match existing
-                .iter()
-                .find(|r| r.forge_release_id == data.forge_release_id)
-            {
-                Some(row) => {
-                    let fields_changed = row.removed_at.is_some()
-                        || row.tag != data.tag
-                        || row.name != data.name
-                        || row.prerelease != data.prerelease
-                        // PostgreSQL keeps microseconds: compare at that precision.
-                        || row.published_at.timestamp_micros() != data.published_at.timestamp_micros();
-                    if fields_changed {
-                        let mut active: release::ActiveModel = row.clone().into();
-                        active.tag = Set(data.tag.clone());
-                        active.name = Set(data.name.clone());
-                        active.prerelease = Set(data.prerelease);
-                        active.published_at = Set(data.published_at);
-                        active.removed_at = Set(None);
-                        active.update(&txn).await.map_err(map_db_err)?;
-                    }
-                    let assets_changed = sync_assets(&txn, row.id, &data.assets).await?;
-                    if fields_changed || assets_changed {
-                        report.updated += 1;
-                    }
-                }
-                None => {
-                    let id = Uuid::now_v7();
-                    release::ActiveModel {
-                        id: Set(id),
-                        source_id: Set(source_id),
-                        forge_release_id: Set(data.forge_release_id.clone()),
-                        tag: Set(data.tag.clone()),
-                        name: Set(data.name.clone()),
-                        prerelease: Set(data.prerelease),
-                        published_at: Set(data.published_at),
-                        created_at: Set(Utc::now()),
-                        removed_at: Set(None),
-                    }
-                    .insert(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-                    for asset in &data.assets {
-                        new_asset_row(id, asset)
-                            .insert(&txn)
-                            .await
-                            .map_err(map_db_err)?;
-                    }
-                    report.added.push(data.tag.clone());
-                }
-            }
-        }
-
-        let gone: Vec<&release::Model> = existing
-            .iter()
-            .filter(|r| r.removed_at.is_none())
-            .filter(|r| {
-                !releases
-                    .iter()
-                    .any(|d| d.forge_release_id == r.forge_release_id)
-            })
-            .collect();
-        if !gone.is_empty() {
-            report.removed = gone.len();
-            // Kept, hidden, with their assets: a kept snapshot or environment
-            // version may still list them. The janitor deletes them after.
-            release::Entity::update_many()
-                .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
-                .filter(release::Column::Id.is_in(gone.iter().map(|r| r.id)))
-                .exec(&txn)
-                .await
-                .map_err(map_db_err)?;
-        }
-
+        let report = sync_releases_in(&txn, source_id, releases).await?;
         txn.commit().await.map_err(map_db_err)?;
         Ok(report)
+    }
+
+    async fn sync_polled_releases(
+        &self,
+        source: &Source,
+        releases: Vec<ReleaseData>,
+    ) -> Result<Option<SyncReport>> {
+        let txn = self.begin_write().await?;
+        if !lock_if_watching(&txn, source).await? {
+            return Ok(None);
+        }
+        let report = sync_releases_in(&txn, source.id, releases).await?;
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(Some(report))
     }
 
     async fn find_asset_by_sha256(
@@ -1734,23 +1797,44 @@ fn event_from_row(row: event::Model) -> Result<Event> {
     })
 }
 
+async fn insert_events<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    events: Vec<NewEvent>,
+) -> Result<Vec<Event>> {
+    let mut stored = Vec::with_capacity(events.len());
+    for new in events {
+        let row = event::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            kind: Set(new.payload.kind().to_owned()),
+            source_id: Set(new.source_id),
+            payload: Set(payload_to_json(&new.payload)),
+            created_at: Set(Utc::now()),
+        }
+        .insert(conn)
+        .await
+        .map_err(map_db_err)?;
+        stored.push(event_from_row(row)?);
+    }
+    Ok(stored)
+}
+
 #[async_trait]
 impl EventRepository for SeaOrmRepository {
     async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>> {
-        let mut stored = Vec::with_capacity(events.len());
-        for new in events {
-            let row = event::ActiveModel {
-                id: Set(Uuid::now_v7()),
-                kind: Set(new.payload.kind().to_owned()),
-                source_id: Set(new.source_id),
-                payload: Set(payload_to_json(&new.payload)),
-                created_at: Set(Utc::now()),
-            }
-            .insert(&self.conn)
-            .await
-            .map_err(map_db_err)?;
-            stored.push(event_from_row(row)?);
+        insert_events(&self.conn, events).await
+    }
+
+    async fn record_polled_events(
+        &self,
+        source: &Source,
+        events: Vec<NewEvent>,
+    ) -> Result<Vec<Event>> {
+        let txn = self.begin_write().await?;
+        if !lock_if_watching(&txn, source).await? {
+            return Ok(Vec::new());
         }
+        let stored = insert_events(&txn, events).await?;
+        txn.commit().await.map_err(map_db_err)?;
         Ok(stored)
     }
 

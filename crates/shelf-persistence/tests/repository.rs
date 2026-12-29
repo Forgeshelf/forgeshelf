@@ -718,11 +718,12 @@ mod polls {
             },
             poll_interval_secs: 3600,
         };
-        let id = repo.create_source(github.id, input).await.unwrap().id;
+        let source = repo.create_source(github.id, input.clone()).await.unwrap();
+        let id = source.id;
         let at = Utc::now();
 
         repo.record_poll(
-            id,
+            &source,
             at,
             PollRecord::Changed {
                 etag: Some("e1".into()),
@@ -741,7 +742,7 @@ mod polls {
         );
 
         repo.record_poll(
-            id,
+            &source,
             at,
             PollRecord::Failed {
                 message: "boom".into(),
@@ -755,13 +756,163 @@ mod polls {
             (Some("e1"), Some("boom"))
         );
 
-        repo.record_poll(id, at, PollRecord::Unchanged)
+        repo.record_poll(&source, at, PollRecord::Unchanged)
             .await
             .unwrap();
         let s = repo.find_source(id).await.unwrap().unwrap();
         assert_eq!(
             (s.etag.as_deref(), s.last_error.as_deref()),
             (Some("e1"), None)
+        );
+
+        // Edited during the poll: its ETag is not kept, the edit cleared it.
+        let read = repo.find_source(id).await.unwrap().unwrap();
+        let mut rules = input.clone();
+        rules.rules.keep_releases = Some(3);
+        repo.update_source(id, rules).await.unwrap();
+        repo.record_poll(
+            &read,
+            at,
+            PollRecord::Changed {
+                etag: Some("e2".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!((s.etag.as_deref(), s.last_error.as_deref()), (None, None));
+        repo.record_poll(
+            &s,
+            at,
+            PollRecord::Changed {
+                etag: Some("e3".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            repo.find_source(id).await.unwrap().unwrap().etag.as_deref(),
+            Some("e3")
+        );
+
+        // A poll of the repository it watched before: nothing recorded.
+        let mut moved = input;
+        moved.repo = "moved".into();
+        repo.update_source(id, moved).await.unwrap();
+        repo.record_poll(
+            &source,
+            at + chrono::Duration::hours(1),
+            PollRecord::Changed {
+                etag: Some("old".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!(s.etag, None, "a move forgets the ETag");
+        assert_eq!(
+            s.last_polled_at.map(|t| t.timestamp()),
+            Some(at.timestamp())
+        );
+        repo.delete_source(id).await.unwrap();
+        assert_eq!(
+            repo.record_poll(&s, at, PollRecord::Unchanged).await,
+            Err(shelf_core::repository::PersistenceError::NotFound)
+        );
+    }
+
+    /// Releases and news fetched from the repository a source watched
+    /// before it moved are dropped.
+    #[tokio::test]
+    async fn a_poll_of_the_former_repository_stores_nothing() {
+        use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
+        use shelf_core::release::ReleaseData;
+        use shelf_core::repository::{EventRepository, ReleaseRepository};
+
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let input = SourceInput {
+            owner: "o".into(),
+            repo: "r".into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let polled = repo.create_source(github.id, input.clone()).await.unwrap();
+        let release = |id: &str| ReleaseData {
+            forge_release_id: id.into(),
+            tag: format!("v{id}"),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![],
+        };
+        let news = || {
+            vec![NewEvent {
+                source_id: Some(polled.id),
+                payload: EventPayload::ReleasePublished(ReleasePublished {
+                    owner: "o".into(),
+                    repo: "r".into(),
+                    tag: "v2".into(),
+                    name: None,
+                    prerelease: false,
+                    published_at: Utc::now(),
+                    packages: 0,
+                    url: None,
+                }),
+            }]
+        };
+        assert!(
+            repo.sync_polled_releases(&polled, vec![release("1")])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            repo.record_polled_events(&polled, news())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut moved = input;
+        moved.repo = "moved".into();
+        repo.update_source(polled.id, moved).await.unwrap();
+        assert_eq!(
+            repo.sync_polled_releases(&polled, vec![release("1"), release("2")])
+                .await
+                .unwrap(),
+            None
+        );
+        let tags: Vec<_> = repo
+            .list_releases(polled.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.tag)
+            .collect();
+        assert_eq!(tags, ["v1"]);
+        assert!(
+            repo.record_polled_events(&polled, news())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            repo.list_events(10, Some(&[polled.id]))
+                .await
+                .unwrap()
+                .is_empty(),
+            "the move detached the first one, none came after"
         );
     }
 }
@@ -3838,7 +3989,7 @@ mod recipes {
             Some(first.updated_at.timestamp_micros())
         );
         repo.record_poll(
-            src,
+            &repo.find_source(src).await.unwrap().unwrap(),
             Utc::now(),
             PollRecord::Changed {
                 etag: Some("\"e\"".into()),
