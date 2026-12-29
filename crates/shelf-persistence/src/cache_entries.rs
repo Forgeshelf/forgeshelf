@@ -207,24 +207,46 @@ impl CacheRepository for SeaOrmRepository {
         Ok(exists)
     }
 
-    async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()> {
-        cache_entry::Entity::update_many()
+    async fn record_cache_hit(
+        &self,
+        sha256: &str,
+        storage_key: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let updated = cache_entry::Entity::update_many()
             .col_expr(cache_entry::Column::LastAccessAt, Expr::value(at))
             .col_expr(
                 cache_entry::Column::HitCount,
                 Expr::col(cache_entry::Column::HitCount).add(1),
             )
             .filter(cache_entry::Column::Sha256.eq(sha256))
+            .filter(cache_entry::Column::StorageKey.eq(storage_key))
             .exec(self.connection())
             .await
             .map_err(map_db_err)?;
-        Ok(())
+        Ok(updated.rows_affected > 0)
     }
 
     async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool> {
         let deleted = cache_entry::Entity::delete_many()
             .filter(cache_entry::Column::Sha256.eq(sha256))
             .filter(cache_entry::Column::StorageKey.eq(storage_key))
+            .exec(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        Ok(deleted.rows_affected > 0)
+    }
+
+    async fn evict_cache_entry(
+        &self,
+        sha256: &str,
+        storage_key: &str,
+        hit_count: u64,
+    ) -> Result<bool> {
+        let deleted = cache_entry::Entity::delete_many()
+            .filter(cache_entry::Column::Sha256.eq(sha256))
+            .filter(cache_entry::Column::StorageKey.eq(storage_key))
+            .filter(cache_entry::Column::HitCount.eq(i64::try_from(hit_count).unwrap_or(i64::MAX)))
             .exec(self.connection())
             .await
             .map_err(map_db_err)?;

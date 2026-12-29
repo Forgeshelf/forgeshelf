@@ -81,7 +81,7 @@ pub fn preview(recipe: &Recipe, upstream: &str, revision: u32, repository: &str)
         .map_or("amd64", |a| a.architecture.as_str())
         .to_owned();
     let extras = vec![Vec::new(); recipe.files.len()];
-    let files = recipe_layout::files(recipe, repository, Vec::new(), extras)
+    let files = recipe_layout::files(recipe, repository, &[], &extras)
         .into_iter()
         .enumerate()
         .map(|(n, f)| {

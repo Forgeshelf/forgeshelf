@@ -77,6 +77,41 @@ async fn releases_get_their_hashes_from_checksum_files() {
 }
 
 #[tokio::test]
+async fn listing_stops_on_endless_pages_of_drafts_and_oversized_answers() {
+    let server = MockServer::start().await;
+    let drafts: Vec<_> = (0..50)
+        .map(|i| release(&server, 100 + i, "draft", false, true))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/repos/acme/tool/releases"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(drafts)))
+        .mount(&server)
+        .await;
+    let forge = Forgejo::new(&server.uri(), None).unwrap();
+    let err = forge
+        .list_releases(&RepoRef::new("acme", "tool"), None, 5)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("pages"), "{err}");
+    let pages = server.received_requests().await.unwrap().len();
+    assert_eq!(pages, 40, "twice the pages the release cap needs, at most");
+
+    let huge = MockServer::start().await;
+    Mock::given(path("/api/v1/repos/acme/tool/releases"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(vec![b' '; (16 << 20) + 1], "application/json"),
+        )
+        .mount(&huge)
+        .await;
+    let forge = Forgejo::new(&huge.uri(), None).unwrap();
+    let err = forge
+        .list_releases(&RepoRef::new("acme", "tool"), None, 5)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+}
+
+#[tokio::test]
 async fn the_token_only_goes_to_the_forge_host() {
     let forge_server = MockServer::start().await;
     let other = MockServer::start().await;

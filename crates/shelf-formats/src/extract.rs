@@ -644,6 +644,40 @@ mod tests {
         assert!(zip_too_large(&earlier));
     }
 
+    /// A zip entry declaring fewer bytes than it holds.
+    fn lying_zip(declared: u32, data: &[u8]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("tool", options).unwrap();
+        writer.write_all(data).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        for (signature, at) in [(b"PK\x03\x04", 22), (b"PK\x01\x02", 24)] {
+            let start = bytes.windows(4).position(|w| w == signature).unwrap();
+            bytes[start + at..start + at + 4].copy_from_slice(&declared.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// The declared sizes counted against the limit are the real ones:
+    /// the zip reader refuses an entry holding more.
+    #[test]
+    fn zip_entries_hold_no_more_than_they_declare() {
+        let mut big = ELF.to_vec();
+        big.resize(4 << 20, 0);
+        let err = extract_bounded(
+            "tool.zip",
+            &lying_zip(64, &big),
+            None,
+            "tool",
+            &[],
+            1 << 20,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("declared"), "{err}");
+    }
+
     #[test]
     fn truncated_entries_are_refused() {
         let mut cut = tar(&[("tool", ELF)]);

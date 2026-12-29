@@ -8,6 +8,7 @@ use serde::Deserialize;
 use shelf_core::model::ForgeKind;
 use shelf_core::range::RangeReader;
 
+use crate::body::read_capped;
 use crate::guard::Guard;
 use crate::origin::Origin;
 use crate::range::HttpRangeReader;
@@ -485,29 +486,6 @@ fn next_link(headers: &HeaderMap) -> Option<String> {
                     .to_owned()
             })
     })
-}
-
-/// A response body, at most `max` bytes, whatever the server announces.
-async fn read_capped(
-    resp: reqwest::Response,
-    max: usize,
-    what: &str,
-) -> Result<Vec<u8>, ForgeError> {
-    use futures_util::StreamExt;
-    let too_large = || ForgeError::Decode(format!("{what} too large"));
-    if resp.content_length().is_some_and(|l| l > max as u64) {
-        return Err(too_large());
-    }
-    let mut body = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
-        if body.len() + chunk.len() > max {
-            return Err(too_large());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 #[derive(Deserialize)]

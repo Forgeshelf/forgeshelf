@@ -945,9 +945,10 @@ fn forges_config(lookup: &impl Fn(&str) -> Option<String>) -> Result<Vec<ForgeCo
         let known = well_known_forge(&name);
         let kind = match get("KIND").as_deref() {
             Some("forgejo" | "gitea") => ForgeKind::Forgejo,
+            Some("gitlab") => ForgeKind::Gitlab,
             Some(other) => {
                 return Err(format!(
-                    "FORGESHELF_FORGE_{key}_KIND must be forgejo or gitea, not {other:?}"
+                    "FORGESHELF_FORGE_{key}_KIND must be forgejo, gitea or gitlab, not {other:?}"
                 ));
             }
             None => known
@@ -1331,6 +1332,25 @@ mod tests {
         assert_eq!(c.forges[2].token.as_deref(), Some("t0ken-s3cret"));
         assert!(!format!("{c:?}").contains("t0ken-s3cret"));
         assert!(config(&[DB, JWT, ("FORGESHELF_FORGES", "github")]).is_err());
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_FORGES", "work"),
+            ("FORGESHELF_FORGE_WORK_KIND", "gitlab"),
+            ("FORGESHELF_FORGE_WORK_URL", "https://gitlab.example.org"),
+        ])
+        .unwrap();
+        assert_eq!(c.forges[0].kind, ForgeKind::Gitlab);
+        assert_eq!(c.forges[0].url, "https://gitlab.example.org");
+        let err = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_FORGES", "work"),
+            ("FORGESHELF_FORGE_WORK_KIND", "github"),
+            ("FORGESHELF_FORGE_WORK_URL", "https://git.example.org"),
+        ])
+        .unwrap_err();
+        assert!(err.contains("forgejo, gitea or gitlab"), "{err}");
         assert!(
             config(&[DB, JWT, ("FORGESHELF_FORGES", "other")]).is_err(),
             "kind and URL needed"

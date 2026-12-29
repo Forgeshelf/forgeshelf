@@ -2,6 +2,7 @@
 //! `control.tar.gz` and `data.tar.gz`. The output only depends on its
 //! input: entries are sorted, owned by root and dated `mtime`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::recipe_layout::{self, RecipeBuild, description};
@@ -11,11 +12,11 @@ use crate::output::gzip;
 
 /// A file installed by the package.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DebFile {
+pub struct DebFile<'a> {
     /// Absolute path, such as `/usr/bin/tool`.
     pub path: String,
     pub mode: u32,
-    pub data: Vec<u8>,
+    pub data: Cow<'a, [u8]>,
 }
 
 /// Default maintainer of built packages.
@@ -57,7 +58,7 @@ fn tar_header(kind: tar::EntryType, mode: u32, size: u64, mtime: u64) -> tar::He
 
 /// A tar archive of `files`, relative to `./`, with every parent directory. Paths
 /// longer than a tar header holds get a GNU long name entry, as dpkg reads.
-fn tar_into<W: std::io::Write>(out: W, files: &[DebFile], mtime: u64) -> std::io::Result<W> {
+fn tar_into<W: std::io::Write>(out: W, files: &[DebFile<'_>], mtime: u64) -> std::io::Result<W> {
     let dirs: BTreeSet<String> = files
         .iter()
         .flat_map(|f| std::path::Path::new(&f.path).ancestors().skip(1))
@@ -71,7 +72,7 @@ fn tar_into<W: std::io::Write>(out: W, files: &[DebFile], mtime: u64) -> std::io
         let mut dir = tar_header(tar::EntryType::Directory, 0o755, 0, mtime);
         builder.append_data(&mut dir, format!("{path}/"), std::io::empty())?;
     }
-    let mut sorted: Vec<&DebFile> = files.iter().collect();
+    let mut sorted: Vec<&DebFile<'_>> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     for file in sorted {
         let mut header = tar_header(
@@ -83,7 +84,7 @@ fn tar_into<W: std::io::Write>(out: W, files: &[DebFile], mtime: u64) -> std::io
         builder.append_data(
             &mut header,
             file.path.trim_start_matches('/'),
-            file.data.as_slice(),
+            &file.data[..],
         )?;
     }
     builder.into_inner()
@@ -110,8 +111,8 @@ fn ar_member(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
 /// computed here) and files.
 pub fn build_deb(
     fields: &[(&str, String)],
-    files: &[DebFile],
-    scripts: &[DebFile],
+    files: &[DebFile<'_>],
+    scripts: &[DebFile<'_>],
     mtime: u64,
 ) -> Result<Vec<u8>, FormatError> {
     let installed_kib: u64 = files
@@ -127,7 +128,7 @@ pub fn build_deb(
     let mut control = vec![DebFile {
         path: "/control".into(),
         mode: 0o644,
-        data: control_text(&fields).into_bytes(),
+        data: Cow::Owned(control_text(&fields).into_bytes()),
     }];
     control.extend_from_slice(scripts);
 
@@ -220,7 +221,7 @@ pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> 
         control.push(DebFile {
             path: "/conffiles".into(),
             mode: 0o644,
-            data: conffiles.into_bytes(),
+            data: Cow::Owned(conffiles.into_bytes()),
         });
     }
     let scripts = recipe_layout::deb_scripts(recipe);
@@ -234,7 +235,7 @@ pub fn build_recipe_deb(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError> 
             control.push(DebFile {
                 path: format!("/{name}"),
                 mode: 0o755,
-                data: body.into_bytes(),
+                data: Cow::Owned(body.into_bytes()),
             });
         }
     }
@@ -300,8 +301,8 @@ mod tests {
             revision: 1,
             architecture: "amd64",
             repository: "owner/tool",
-            binary: b"\x7fELF program".to_vec(),
-            extras: vec![],
+            binary: b"\x7fELF program",
+            extras: &[],
             mtime: 1_700_000_000,
         })
         .unwrap()
@@ -414,8 +415,8 @@ mod tests {
             revision: 1,
             architecture: "amd64",
             repository: "owner/tool",
-            binary: b"\x7fELF program".to_vec(),
-            extras: vec![b"port = 1\n".to_vec()],
+            binary: b"\x7fELF program",
+            extras: &[b"port = 1\n".to_vec()],
             mtime: 1_700_000_000,
         })
         .unwrap();

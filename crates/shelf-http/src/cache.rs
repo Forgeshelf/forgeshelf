@@ -701,14 +701,15 @@ impl PackageCache {
         for (entry, unproven) in selected {
             // The index first: a request that misses the entry downloads
             // again rather than reading a blob being deleted. An entry
-            // replaced meanwhile, or proven meanwhile, is left alone.
+            // replaced meanwhile, proven meanwhile, or hit meanwhile (a
+            // request records its hit before reading) is left alone.
             let deleted = if unproven {
                 self.index
                     .delete_unproven_cache_entry(&entry.sha256, &entry.storage_key)
                     .await?
             } else {
                 self.index
-                    .delete_cache_entry(&entry.sha256, &entry.storage_key)
+                    .evict_cache_entry(&entry.sha256, &entry.storage_key, entry.hit_count)
                     .await?
             };
             if !deleted {
@@ -827,11 +828,6 @@ impl PackageCache {
         self.serve_range(origin, asset, 0..asset.size).await
     }
 
-    /// Delete a stored file outside the cache index (a built package).
-    pub async fn delete_stored(&self, key: &str) -> Result<(), CacheError> {
-        Ok(self.store.delete(key).await?)
-    }
-
     /// When `asset` entered the cache, if it is there for `origin` (no
     /// side effect).
     pub async fn cached_at(
@@ -945,9 +941,15 @@ impl PackageCache {
                 .await?;
             return Ok(None);
         }
-        self.index
-            .record_cache_hit(&entry.sha256, Utc::now())
-            .await?;
+        // Recorded before reading: an eviction that listed the entry earlier
+        // then leaves it, and one that came first makes this a miss.
+        if !self
+            .index
+            .record_cache_hit(&entry.sha256, &entry.storage_key, Utc::now())
+            .await?
+        {
+            return Ok(None);
+        }
         let body = self
             .store
             .read(&entry.storage_key, range.clone())

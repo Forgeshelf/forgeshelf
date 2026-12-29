@@ -16,7 +16,7 @@ pub use builder::{
 };
 pub use events::EventBus;
 pub use indexer::{DEFAULT_BATCH, DEFAULT_CONCURRENCY, IndexSummary, Indexer};
-pub use poller::{PollOutcome, PollSummary, Poller, ReleaseSink};
+pub use poller::{MAX_PAUSE, PollOutcome, PollSummary, Poller, ReleaseSink};
 pub use publisher::{
     ChannelOutcome, GENERATOR_VERSION, PublishError, PublishOutcome, PublishRepository, Publisher,
 };

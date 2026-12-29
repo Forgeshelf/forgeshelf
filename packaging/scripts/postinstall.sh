@@ -31,10 +31,9 @@ if [ -f "$CONFIG" ]; then
     chown root:forgeshelf "$CONFIG"
     chmod 0640 "$CONFIG"
     generate JWT_SECRET 32 >/dev/null
-    password="$(generate FORGESHELF_ADMIN_PASSWORD 12)"
-    if [ -n "$password" ]; then
-        echo "Forgeshelf: first administrator \"admin\", password $password"
-        echo "  (in $CONFIG; change it from the interface after signing in)"
+    if [ -n "$(generate FORGESHELF_ADMIN_PASSWORD 12)" ]; then
+        echo "Forgeshelf: first administrator \"admin\", password generated in $CONFIG"
+        echo "  (FORGESHELF_ADMIN_PASSWORD; change it from the interface after signing in)"
     fi
 fi
 

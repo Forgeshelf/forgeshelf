@@ -171,6 +171,9 @@ pub struct Builder {
     /// Failed builds and reports, by key (a built id, or what was
     /// reported), with when to try again.
     failures: Mutex<HashMap<String, Failure>>,
+    /// Held while a built file is stored and recorded, and while pruning
+    /// decides which files go: a file a build is storing is never deleted.
+    blobs: tokio::sync::Mutex<()>,
 }
 
 /// A failed build or a report, kept until `retry_at`.
@@ -384,6 +387,9 @@ fn failure_key(source_id: Uuid, built_id: &str) -> String {
 /// A package written in memory, with its file name.
 type Written = (Vec<u8>, String);
 
+/// Each format's package, written or not.
+type Packaged = Vec<(PackageFormat, String, Result<Written, String>)>;
+
 /// What building one input gave: per format, its id and the package or
 /// the error.
 type Built = Vec<(PackageFormat, String, Result<Asset, String>)>;
@@ -417,6 +423,7 @@ impl Builder {
             store,
             trust_root: Arc::new(TrustRoot::embedded()),
             failures: Mutex::new(HashMap::new()),
+            blobs: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -1008,15 +1015,27 @@ impl Builder {
         job: &Job<'_>,
         wanted: Vec<(PackageFormat, String)>,
     ) -> Result<Built, String> {
+        let deadline = tokio::time::Instant::now() + BUILD_TIMEOUT;
+        let too_long = || format!("took more than {} s", BUILD_TIMEOUT.as_secs());
+        let (data, binary_sha) = tokio::time::timeout_at(deadline, async {
+            let data = self.download(job.source, job.input).await?;
+            let binary_sha = self.verify(job, &data).await?;
+            Ok::<_, String>((data, binary_sha))
+        })
+        .await
+        .map_err(|_| too_long())??;
         let cancelled = Arc::new(AtomicBool::new(false));
-        let written =
-            tokio::time::timeout(BUILD_TIMEOUT, self.prepare(job, wanted, cancelled.clone()))
-                .await
-                .unwrap_or_else(|_| {
-                    // The packaging thread checks this between its steps.
-                    cancelled.store(true, Ordering::Relaxed);
-                    Err(format!("took more than {} s", BUILD_TIMEOUT.as_secs()))
-                })?;
+        let mut packaging = Self::package(job, wanted, data, binary_sha, cancelled.clone());
+        let written = match tokio::time::timeout_at(deadline, &mut packaging).await {
+            Ok(joined) => joined.map_err(|e| format!("build interrupted: {e}"))??,
+            Err(_) => {
+                // The packaging thread checks this between its steps: wait
+                // for it, so that cut builds never pile up in the background.
+                cancelled.store(true, Ordering::Relaxed);
+                let _ = packaging.await;
+                return Err(too_long());
+            }
+        };
         let mut out = Vec::new();
         for (format, id, result) in written {
             let stored = match result {
@@ -1028,15 +1047,15 @@ impl Builder {
         Ok(out)
     }
 
-    /// Download the input once and write the packages of `wanted`.
-    async fn prepare(
-        &self,
+    /// Write the packages of `wanted` from the downloaded input, on a
+    /// blocking thread that checks `cancelled` between its steps.
+    fn package(
         job: &Job<'_>,
         wanted: Vec<(PackageFormat, String)>,
+        data: Vec<u8>,
+        binary_sha: Option<String>,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<Vec<(PackageFormat, String, Result<Written, String>)>, String> {
-        let data = self.download(job.source, job.input).await?;
-        let binary_sha = self.verify(job, &data).await?;
+    ) -> tokio::task::JoinHandle<Result<Packaged, String>> {
         let recipe = job.recipe.recipe.clone();
         let upstream = upstream_version(&job.release.tag);
         let revision = job.recipe.revision;
@@ -1068,33 +1087,21 @@ impl Builder {
                 return Err("cancelled".to_owned());
             }
             let name = &recipe.package_name;
-            let count = wanted.len();
-            let (mut binary, mut extras) = (Some(binary), Some(extras));
-            let built: Vec<(PackageFormat, String, Result<Written, String>)> = wanted
+            let built: Packaged = wanted
                 .into_iter()
-                .enumerate()
-                .map(|(n, (format, id))| {
-                    // Copies for all but the last format, which takes them.
-                    let last = n + 1 == count;
-                    let take = |v: &mut Option<Vec<u8>>| {
-                        if last {
-                            v.take().unwrap_or_default()
-                        } else {
-                            v.clone().unwrap_or_default()
-                        }
-                    };
+                .map(|(format, id)| {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return (format, id, Err("cancelled".to_owned()));
+                    }
+                    // Every format borrows the binary and the extra files.
                     let build = RecipeBuild {
                         recipe: &recipe,
                         upstream: &upstream,
                         revision,
                         architecture: &architecture,
                         repository: &repository,
-                        binary: take(&mut binary),
-                        extras: if last {
-                            extras.take().unwrap_or_default()
-                        } else {
-                            extras.clone().unwrap_or_default()
-                        },
+                        binary: &binary,
+                        extras: &extras,
                         mtime,
                     };
                     let result = match format {
@@ -1141,8 +1148,6 @@ impl Builder {
                 .collect();
             Ok::<_, String>(built)
         })
-        .await
-        .map_err(|e| format!("build interrupted: {e}"))?
     }
 
     /// The one raw asset of the release `matches` names, for the checks.
@@ -1385,6 +1390,7 @@ impl Builder {
             .get(format)
             .ok_or_else(|| format!("no parser for {}", format.as_str()))?;
         let key = built_key(&sha256);
+        let _blobs = self.blobs.lock().await;
         self.store.put(&key, bytes).await?;
         let content_type = match format {
             PackageFormat::Rpm => "application/x-rpm",
@@ -1435,6 +1441,42 @@ impl Builder {
             }
         }
         recorded.map_err(|e| e.to_string())
+    }
+
+    /// Delete the source `id` with its built files, under the lock builds
+    /// store files with: a build of the source cannot record a file the
+    /// deletion misses, and another source storing the same bytes keeps
+    /// its file. Once the source is deleted, returns the files left
+    /// behind, with why, rather than an error.
+    pub async fn delete_source(
+        &self,
+        id: Uuid,
+    ) -> Result<Vec<(String, String)>, shelf_core::repository::PersistenceError> {
+        let _blobs = self.blobs.lock().await;
+        let built_keys = |built: Vec<shelf_core::repository::BuiltAsset>, only: Option<Uuid>| {
+            built
+                .into_iter()
+                .filter(|b| only.is_none_or(|id| b.source_id == id))
+                .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
+                .collect::<HashSet<String>>()
+        };
+        let keys = built_keys(self.repo.list_built_assets().await?, Some(id));
+        self.repo.delete_source(id).await?;
+        // The source is gone: what follows can only leave files behind.
+        let used = match self.repo.list_built_assets().await {
+            Ok(built) => built_keys(built, None),
+            Err(e) => {
+                let why = format!("left behind, the built assets could not be read: {e}");
+                return Ok(keys.into_iter().map(|k| (k, why.clone())).collect());
+            }
+        };
+        let mut failed = Vec::new();
+        for key in keys.iter().filter(|k| !used.contains(*k)) {
+            if let Err(e) = self.store.delete(key).await {
+                failed.push((key.clone(), e));
+            }
+        }
+        Ok(failed)
     }
 
     /// Delete the built packages no source publishes any more and no kept
@@ -1490,18 +1532,30 @@ impl Builder {
             );
         }
 
-        let (keep, gone): (Vec<_>, Vec<_>) = built
+        let gone: Vec<_> = built
             .into_iter()
-            .partition(|b| published.contains(&b.asset.id) || listed.contains(&b.asset.sha256));
-        let kept_hashes: HashSet<&str> = keep.iter().map(|b| b.asset.sha256.as_str()).collect();
+            .filter(|b| !(published.contains(&b.asset.id) || listed.contains(&b.asset.sha256)))
+            .collect();
         let mut summary = PruneBuilt::default();
-        for b in gone {
+        let _blobs = self.blobs.lock().await;
+        for b in &gone {
             self.repo
                 .delete_built_asset(b.asset.id)
                 .await
                 .map_err(|e| e.to_string())?;
-            // Two recipes may build the same bytes: the file goes with the last.
-            if !kept_hashes.contains(b.asset.sha256.as_str())
+        }
+        // Read again under the lock: two recipes may build the same bytes,
+        // and a build may have recorded them since the list above.
+        let still: HashSet<String> = self
+            .repo
+            .list_built_assets()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|b| b.asset.sha256)
+            .collect();
+        for b in gone {
+            if !still.contains(&b.asset.sha256)
                 && let Some(key) = b.asset.built_storage_key()
             {
                 self.store.delete(key).await?;

@@ -29,6 +29,9 @@ use crate::types::{
 
 const PAGE: usize = 50;
 const MAX_RELEASES: usize = 1000;
+/// Pages read at most: a server answering full pages of drafts, or the
+/// same page whatever is asked, must not be read forever.
+const MAX_PAGES: usize = 2 * MAX_RELEASES / PAGE;
 
 pub struct Forgejo {
     /// API calls: with the token, when set.
@@ -50,8 +53,8 @@ pub struct Forgejo {
     guard: Guard,
     /// Keeps anonymous downloads off internal addresses, the forge's too.
     anonymous_guard: Guard,
-    /// Parsed checksum files, by attachment id: read once.
-    checksum_files: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// Parsed checksum files, by repository and attachment id: read once.
+    checksum_files: Mutex<crate::body::Memo<HashMap<String, String>>>,
 }
 
 #[derive(Deserialize)]
@@ -196,9 +199,7 @@ impl Forgejo {
             .await
             .map_err(|e| ForgeError::Network(e.without_url().to_string()))?;
         check_status(resp.status())?;
-        resp.json()
-            .await
-            .map_err(|e| ForgeError::Decode(e.without_url().to_string()))
+        crate::body::json(resp).await
     }
 
     /// The checksum files of `release`, parsed (each read once).
@@ -213,7 +214,7 @@ impl Forgejo {
             .iter()
             .filter(|a| checksums::is_checksum_file(&a.name))
         {
-            let key = format!("{repo}/{}", asset.id);
+            let key = (repo.to_string(), asset.id.to_string());
             if let Some(parsed) = self.checksum_files.lock().expect("checksum lock").get(&key) {
                 out.push(parsed.clone());
                 continue;
@@ -224,10 +225,11 @@ impl Forgejo {
             match self.read_small(repo, &asset.browser_download_url).await {
                 Ok(text) => {
                     let parsed = checksums::parse(&asset.name, &text);
-                    self.checksum_files
-                        .lock()
-                        .expect("checksum lock")
-                        .insert(key, parsed.clone());
+                    crate::body::remember(
+                        &mut self.checksum_files.lock().expect("checksum lock"),
+                        key,
+                        parsed.clone(),
+                    );
                     out.push(parsed);
                 }
                 Err(e) => log::warn!("checksum file {} unreadable: {e}", asset.name),
@@ -260,7 +262,8 @@ impl Forge for Forgejo {
     ) -> Result<ReleaseList, ForgeError> {
         let mut api_releases: Vec<ApiRelease> = Vec::new();
         let mut stable = 0;
-        for page in 1.. {
+        let mut complete = false;
+        for page in 1..=MAX_PAGES {
             let url = format!(
                 "{}/api/v1/repos/{}/{}/releases?draft=false&limit={PAGE}&page={page}",
                 self.base_url, repo.owner, repo.repo
@@ -280,10 +283,25 @@ impl Forge for Forgejo {
                 }
             }
             if last || stable >= max_releases.max(1) || api_releases.len() >= MAX_RELEASES {
+                complete = true;
                 break;
             }
         }
+        if !complete {
+            return Err(crate::body::too_many_pages(repo, MAX_PAGES));
+        }
         api_releases.truncate(MAX_RELEASES);
+        let listed: std::collections::HashSet<String> = api_releases
+            .iter()
+            .flat_map(|r| &r.assets)
+            .filter(|a| checksums::is_checksum_file(&a.name))
+            .map(|a| a.id.to_string())
+            .collect();
+        crate::body::keep_listed(
+            &mut self.checksum_files.lock().expect("checksum lock"),
+            &repo.to_string(),
+            &listed,
+        );
         let mut releases = Vec::with_capacity(api_releases.len());
         for release in api_releases {
             let files = self.checksum_files(repo, &release).await;

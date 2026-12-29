@@ -3,7 +3,10 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, QueryOrder};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
+};
 use shelf_core::notify::{ChannelInput, NotificationChannel};
 use shelf_core::repository::{NotificationRepository, PersistenceError, Result};
 use uuid::Uuid;
@@ -105,10 +108,25 @@ impl NotificationRepository for SeaOrmRepository {
         at: DateTime<Utc>,
         error: Option<String>,
     ) -> Result<()> {
-        let mut model = self.channel_row(id).await?.into_active_model();
-        model.last_sent_at = Set(Some(at));
-        model.last_error = Set(error);
-        model.update(self.connection()).await.map_err(map_db_err)?;
+        let updated = notification_channel::Entity::update_many()
+            .col_expr(
+                notification_channel::Column::LastSentAt,
+                Expr::value(Some(at)),
+            )
+            .col_expr(notification_channel::Column::LastError, Expr::value(error))
+            .filter(notification_channel::Column::Id.eq(id))
+            .filter(
+                Condition::any()
+                    .add(notification_channel::Column::LastSentAt.is_null())
+                    .add(notification_channel::Column::LastSentAt.lte(at)),
+            )
+            .exec(self.connection())
+            .await
+            .map_err(map_db_err)?;
+        if updated.rows_affected == 0 {
+            // Gone, or a later outcome is there already.
+            self.channel_row(id).await?;
+        }
         Ok(())
     }
 }

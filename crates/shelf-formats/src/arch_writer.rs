@@ -104,7 +104,7 @@ pub fn build_recipe_arch(build: RecipeBuild<'_>) -> Result<Vec<u8>, FormatError>
         .map(|d| d.to_string_lossy().trim_start_matches('/').to_owned())
         .filter(|d| !d.is_empty())
         .collect();
-    let mut sorted: Vec<&recipe_layout::PackageFile> = files.iter().collect();
+    let mut sorted: Vec<&recipe_layout::PackageFile<'_>> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
 
     let mtime = build.mtime;
@@ -259,8 +259,8 @@ mod tests {
             revision: 2,
             architecture: "amd64",
             repository: "acme/tool",
-            binary: b"\x7fELF program".to_vec(),
-            extras: vec![],
+            binary: b"\x7fELF program",
+            extras: &[],
             mtime: 1_700_000_000,
         })
         .unwrap()

@@ -846,6 +846,19 @@ mod events {
             assert_eq!(count, expected);
         }
     }
+
+    #[tokio::test]
+    async fn events_older_than_the_cutoff_are_pruned() {
+        let repo = repo().await;
+        repo.record_events(vec![published("v1"), published("v2")])
+            .await
+            .unwrap();
+        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        assert_eq!(repo.prune_events(hour_ago).await.unwrap(), 0);
+        let later = Utc::now() + chrono::Duration::seconds(1);
+        assert_eq!(repo.prune_events(later).await.unwrap(), 2);
+        assert!(repo.list_events(10, None).await.unwrap().is_empty());
+    }
 }
 
 mod package_index {
@@ -928,6 +941,48 @@ mod package_index {
             },
             data: format!(r#"{{"Package":"{name}"}}"#),
         }
+    }
+
+    #[tokio::test]
+    async fn headers_of_old_parsers_or_gone_bytes_are_pruned_after_the_grace() {
+        let repo = repo().await;
+        let a = source_with(
+            &repo,
+            "a",
+            true,
+            vec![asset("a-deb", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = |sha: char, version: u32| shelf_core::package::MetaKey {
+            format: PackageFormat::Deb,
+            parser_version: version,
+            sha256: sha.to_string().repeat(64),
+            scope: a,
+        };
+        repo.store_package_meta(&key('a', 1), parsed("kept"))
+            .await
+            .unwrap();
+        repo.store_package_meta(&key('a', 0), parsed("old parser"))
+            .await
+            .unwrap();
+        repo.store_package_meta(&key('z', 1), parsed("no asset"))
+            .await
+            .unwrap();
+
+        let earlier = Utc::now() - Duration::hours(1);
+        assert_eq!(
+            repo.prune_package_meta(&versions(), earlier).await.unwrap(),
+            0,
+            "within the grace"
+        );
+        let later = Utc::now() + Duration::seconds(1);
+        assert_eq!(
+            repo.prune_package_meta(&versions(), later).await.unwrap(),
+            2
+        );
+        assert!(repo.package_meta(&key('a', 1)).await.unwrap().is_some());
+        assert!(repo.package_meta(&key('a', 0)).await.unwrap().is_none());
+        assert!(repo.package_meta(&key('z', 1)).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1925,6 +1980,47 @@ mod cache_entries {
     }
 
     #[tokio::test]
+    async fn an_entry_hit_since_it_was_listed_is_not_evicted() {
+        let repo = repo().await;
+        let sha = "a".repeat(64);
+        let t0 = Utc::now();
+        let listed = repo
+            .commit_cache_entry(&sha, 1234, "packages/aa/x", &origin("a"), t0)
+            .await
+            .unwrap();
+        assert!(
+            !repo
+                .record_cache_hit(&sha, "packages/aa/other", t0)
+                .await
+                .unwrap(),
+            "another blob: not this entry"
+        );
+        assert!(
+            repo.record_cache_hit(&sha, "packages/aa/x", t0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .evict_cache_entry(&sha, "packages/aa/x", listed.hit_count)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repo.evict_cache_entry(&sha, "packages/aa/x", listed.hit_count + 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .record_cache_hit(&sha, "packages/aa/x", t0)
+                .await
+                .unwrap(),
+            "gone: the request downloads again"
+        );
+    }
+
+    #[tokio::test]
     async fn entries_are_committed_hit_and_deleted() {
         let repo = repo().await;
         let sha = "a".repeat(64);
@@ -1944,8 +2040,12 @@ mod cache_entries {
         assert_eq!(again.storage_key, "packages/aa/x");
 
         let t1 = t0 + Duration::minutes(5);
-        repo.record_cache_hit(&sha, t1).await.unwrap();
-        repo.record_cache_hit(&sha, t1).await.unwrap();
+        repo.record_cache_hit(&sha, "packages/aa/x", t1)
+            .await
+            .unwrap();
+        repo.record_cache_hit(&sha, "packages/aa/x", t1)
+            .await
+            .unwrap();
         let entry = repo.find_cache_entry(&sha).await.unwrap().unwrap();
         assert_eq!(entry.hit_count, 2);
         assert_eq!(entry.last_access_at.timestamp(), t1.timestamp());
@@ -2229,7 +2329,7 @@ mod cache_entries {
                 .await
                 .unwrap();
         }
-        repo.record_cache_hit(&"b".repeat(64), t0 + Duration::hours(1))
+        repo.record_cache_hit(&"b".repeat(64), "b", t0 + Duration::hours(1))
             .await
             .unwrap();
         let order: Vec<String> = repo
@@ -2368,6 +2468,22 @@ mod notifications {
         repo.record_delivery(hook.id, Utc::now(), None)
             .await
             .unwrap();
+        assert!(
+            repo.find_channel(hook.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+        // An outcome older than the recorded one is ignored.
+        repo.record_delivery(
+            hook.id,
+            Utc::now() - chrono::Duration::minutes(5),
+            Some("HTTP 503".into()),
+        )
+        .await
+        .unwrap();
         assert!(
             repo.find_channel(hook.id)
                 .await

@@ -3,15 +3,18 @@
 //! `tmpfiles.d` and systemd files the recipe describes. The package scripts
 //! are generated here too, from those declarations only.
 
+use std::borrow::Cow;
+
 use shelf_core::recipe::{Recipe, Restart, parse_mode};
 
-/// A file the package installs.
+/// A file the package installs: the binary and the archive's files are
+/// borrowed, so that building several formats copies none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageFile {
+pub struct PackageFile<'a> {
     /// Absolute path.
     pub path: String,
     pub mode: u32,
-    pub data: Vec<u8>,
+    pub data: Cow<'a, [u8]>,
     /// A configuration file: upgrades keep the administrator's changes.
     pub config: bool,
 }
@@ -157,9 +160,9 @@ pub struct RecipeBuild<'a> {
     pub architecture: &'a str,
     /// The repository the binary comes from, `owner/repo`.
     pub repository: &'a str,
-    pub binary: Vec<u8>,
+    pub binary: &'a [u8],
     /// The content of each of `recipe.files`, in order.
-    pub extras: Vec<Vec<u8>>,
+    pub extras: &'a [Vec<u8>],
     /// Release date, as seconds since the epoch.
     pub mtime: u64,
 }
@@ -176,23 +179,23 @@ pub fn description(recipe: &Recipe, repository: &str) -> String {
 
 /// Every file of the package. `extras` holds the content of each of
 /// `recipe.files`, in order.
-pub fn files(
+pub fn files<'a>(
     recipe: &Recipe,
     repository: &str,
-    binary: Vec<u8>,
-    extras: Vec<Vec<u8>>,
-) -> Vec<PackageFile> {
+    binary: &'a [u8],
+    extras: &'a [Vec<u8>],
+) -> Vec<PackageFile<'a>> {
     let mut files = vec![PackageFile {
         path: format!("/usr/bin/{}", recipe.binary_name()),
         mode: 0o755,
-        data: binary,
+        data: Cow::Borrowed(binary),
         config: false,
     }];
     for (file, data) in recipe.files.iter().zip(extras) {
         files.push(PackageFile {
             path: file.destination.clone(),
             mode: file.mode.as_deref().and_then(parse_mode).unwrap_or(0o644),
-            data,
+            data: Cow::Borrowed(data),
             // Below /etc, a file is the administrator's to edit.
             config: file.config || file.destination.starts_with("/etc/"),
         });
@@ -210,7 +213,7 @@ pub fn files(
             files.push(PackageFile {
                 path,
                 mode: 0o644,
-                data: content.into_bytes(),
+                data: Cow::Owned(content.into_bytes()),
                 config: false,
             });
         }
@@ -228,7 +231,7 @@ pub fn files(
         files.push(PackageFile {
             path: format!("/usr/share/doc/{}/copyright", recipe.package_name),
             mode: 0o644,
-            data: copyright.into_bytes(),
+            data: Cow::Owned(copyright.into_bytes()),
             config: false,
         });
     }
@@ -743,18 +746,18 @@ pub fn openrc_script(recipe: &Recipe) -> Option<String> {
 /// Every file of an Alpine package: those of [`files`] but the systemd
 /// ones (`sysusers.d`, `tmpfiles.d`, the unit), which the scripts and the
 /// OpenRC script replace.
-pub fn alpine_files(
+pub fn alpine_files<'a>(
     recipe: &Recipe,
     repository: &str,
-    binary: Vec<u8>,
-    extras: Vec<Vec<u8>>,
-) -> Vec<PackageFile> {
+    binary: &'a [u8],
+    extras: &'a [Vec<u8>],
+) -> Vec<PackageFile<'a>> {
     let systemd = [
         sysusers_path(recipe),
         tmpfiles_path(recipe),
         format!("/usr/lib/systemd/system/{}", unit_name(recipe)),
     ];
-    let mut files: Vec<PackageFile> = files(recipe, repository, binary, extras)
+    let mut files: Vec<PackageFile<'a>> = files(recipe, repository, binary, extras)
         .into_iter()
         .filter(|f| !systemd.contains(&f.path))
         .collect();
@@ -762,7 +765,7 @@ pub fn alpine_files(
         files.push(PackageFile {
             path: openrc_path(recipe),
             mode: 0o755,
-            data: script.into_bytes(),
+            data: Cow::Owned(script.into_bytes()),
             // Below /etc: apk keeps the administrator's changes.
             config: true,
         });
@@ -1069,12 +1072,8 @@ mod tests {
 
     #[test]
     fn files_hold_the_binary_the_extras_and_the_generated_ones() {
-        let files = files(
-            &recipe(),
-            "acme/tool",
-            b"\x7fELF".to_vec(),
-            vec![b"port = 1".to_vec()],
-        );
+        let extras = [b"port = 1".to_vec()];
+        let files = files(&recipe(), "acme/tool", b"\x7fELF", &extras);
         let paths: Vec<(&str, u32, bool)> = files
             .iter()
             .map(|f| (f.path.as_str(), f.mode, f.config))

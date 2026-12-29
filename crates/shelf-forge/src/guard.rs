@@ -32,7 +32,78 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// proxy's, run together.
 static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Those of `check_resolved_waiting`, apart: saves cannot starve deliveries.
-static WAITING_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static WAITING_LOOKUPS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(WAITING_LOOKUP_SLOTS);
+/// The lookup slots `check_resolved_waiting` shares.
+pub const WAITING_LOOKUP_SLOTS: usize = 2;
+
+/// The addresses of `host`.
+async fn lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(fake) = test_hooks::find(host) {
+        return Ok(fake.run().await);
+    }
+    tokio::net::lookup_host((host, 0))
+        .await
+        .map(|a| a.map(|a| a.ip()).collect())
+}
+
+/// Lookups answered by the tests themselves, after a delay of their choice.
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    use std::collections::HashMap;
+    use std::net::IpAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// The answer of a faked lookup, and how many of those sharing it ran
+    /// at once at most.
+    #[derive(Default)]
+    pub struct FakeLookup {
+        pub delay: Duration,
+        pub addrs: Vec<IpAddr>,
+        running: AtomicUsize,
+        most: AtomicUsize,
+    }
+
+    impl FakeLookup {
+        pub fn new(delay: Duration, addrs: Vec<IpAddr>) -> Arc<Self> {
+            Arc::new(Self {
+                delay,
+                addrs,
+                ..Self::default()
+            })
+        }
+
+        pub fn most_at_once(&self) -> usize {
+            self.most.load(Ordering::SeqCst)
+        }
+
+        pub(crate) async fn run(&self) -> Vec<IpAddr> {
+            let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            self.running.fetch_sub(1, Ordering::SeqCst);
+            self.addrs.clone()
+        }
+    }
+
+    static FAKES: Mutex<Option<HashMap<String, Arc<FakeLookup>>>> = Mutex::new(None);
+
+    /// Lookups of `host` answer as `fake` says from now on.
+    pub fn fake_lookup(host: &str, fake: Arc<FakeLookup>) {
+        FAKES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(host.to_owned(), fake);
+    }
+
+    pub(crate) fn find(host: &str) -> Option<Arc<FakeLookup>> {
+        FAKES.lock().unwrap().as_ref()?.get(host).cloned()
+    }
+}
 
 /// What a check that may not conclude found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +329,18 @@ impl Guard {
         self.resolved(url, true).await
     }
 
+    /// As `check_resolved_waiting`, with a turn the caller takes so that
+    /// no more of its checks run than there are slots: the lookup gives it
+    /// back with its slot, when it really ends, even after the 5 s the
+    /// check waits for it.
+    pub async fn check_resolved_in_turn(
+        &self,
+        url: &str,
+        turn: tokio::sync::SemaphorePermit<'static>,
+    ) -> Result<(), ForgeError> {
+        self.inspect_with(url, true, Some(turn)).await.map(|_| ())
+    }
+
     /// As `check_resolved_waiting`, telling a check that passed from one
     /// that could not conclude: no lookup slot, a lookup failing or timing
     /// out, the proxy's name not resolving.
@@ -275,6 +358,15 @@ impl Guard {
     }
 
     async fn inspect(&self, url: &str, wait: bool) -> Result<Checked, ForgeError> {
+        self.inspect_with(url, wait, None).await
+    }
+
+    async fn inspect_with(
+        &self,
+        url: &str,
+        wait: bool,
+        turn: Option<tokio::sync::SemaphorePermit<'static>>,
+    ) -> Result<Checked, ForgeError> {
         self.check(url)?;
         let Some((parsed, host)) = Url::parse(url)
             .ok()
@@ -304,14 +396,13 @@ impl Guard {
                 async {
                     match literal {
                         Some(ip) => Ok(vec![ip]),
-                        None => tokio::net::lookup_host((host.as_str(), 0))
-                            .await
-                            .map(|a| a.map(|a| a.ip()).collect::<Vec<IpAddr>>()),
+                        None => lookup(&host).await,
                     }
                 },
                 proxy_addresses(ips, &names)
             );
             drop(permit);
+            drop(turn);
             (host, addrs, proxies)
         });
         let Ok(Ok((host, addrs, (proxies, missing)))) =

@@ -5,8 +5,10 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
-use sea_orm::sea_query::OnConflict;
-use sea_orm::{ColumnTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect,
+};
 use shelf_core::model::PackageFormat;
 use shelf_core::package::{
     IndexJob, IndexState, MAX_INDEX_ATTEMPTS, MetaKey, PackageSummary, ParsedMeta, ParserVersions,
@@ -311,5 +313,41 @@ impl PackageMetaRepository for SeaOrmRepository {
                 }
             })
             .collect()
+    }
+
+    async fn prune_package_meta(
+        &self,
+        versions: &ParserVersions,
+        before: DateTime<Utc>,
+    ) -> Result<u64> {
+        let used = Query::select()
+            .expr(Expr::val(1))
+            .from(asset::Entity)
+            .and_where(
+                Expr::col((asset::Entity, asset::Column::Sha256))
+                    .equals((package_meta::Entity, package_meta::Column::Sha256)),
+            )
+            .to_owned();
+        let mut unneeded = Condition::any().add(Expr::not_exists(used));
+        if !versions.0.is_empty() {
+            let current = versions
+                .0
+                .iter()
+                .fold(Condition::any(), |any, (format, version)| {
+                    any.add(
+                        Condition::all()
+                            .add(package_meta::Column::Format.eq(format.as_str()))
+                            .add(package_meta::Column::ParserVersion.eq(version_i32(*version))),
+                    )
+                });
+            unneeded = unneeded.add(current.not());
+        }
+        Ok(package_meta::Entity::delete_many()
+            .filter(package_meta::Column::UpdatedAt.lt(before))
+            .filter(unneeded)
+            .exec(self.connection())
+            .await
+            .map_err(map_db_err)?
+            .rows_affected)
     }
 }

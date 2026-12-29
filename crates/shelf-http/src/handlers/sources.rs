@@ -332,8 +332,7 @@ pub async fn update(
 pub async fn delete(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
-    repo: web::Data<SeaOrmRepository>,
-    cache: web::Data<crate::cache::PackageCache>,
+    builder: web::Data<shelf_sync::Builder>,
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     let id = id.into_inner();
@@ -341,27 +340,12 @@ pub async fn delete(
         .await?;
     // Built packages go with the source: their files are not in the
     // cache, so nothing else would ever delete them.
-    let built: Vec<String> = repo
-        .list_built_assets()
-        .await?
-        .into_iter()
-        .filter(|b| b.source_id == id)
-        .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
-        .collect();
-    repo.delete_source(id).await.map_err(|e| match e {
+    let failed = builder.delete_source(id).await.map_err(|e| match e {
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     })?;
-    let still_used: std::collections::HashSet<String> = repo
-        .list_built_assets()
-        .await?
-        .into_iter()
-        .filter_map(|b| b.asset.built_storage_key().map(str::to_owned))
-        .collect();
-    for key in built.iter().filter(|k| !still_used.contains(*k)) {
-        if let Err(e) = cache.delete_stored(key).await {
-            log::warn!("deleting built package {key} of source {id}: {e}");
-        }
+    for (key, e) in failed {
+        log::warn!("deleting built package {key} of source {id}: {e}");
     }
     log::info!("source {id} deleted by {}", auth.actor());
     Ok(HttpResponse::NoContent().finish())

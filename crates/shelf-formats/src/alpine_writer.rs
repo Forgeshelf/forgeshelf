@@ -11,6 +11,7 @@
 //! apk checks while installing. The output only depends on its input:
 //! entries are sorted, owned by root and dated `mtime`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Write;
 
@@ -61,16 +62,16 @@ fn bad_tar(e: std::io::Error) -> FormatError {
 }
 
 /// A file installed by the package.
-struct ApkFile {
+struct ApkFile<'a> {
     /// Relative path, such as `usr/bin/tool`.
     path: String,
     mode: u32,
-    data: Vec<u8>,
+    data: Cow<'a, [u8]>,
 }
 
 /// The data stream: a gzipped tar of `files` with their parent
 /// directories, each regular file preceded by its SHA-1 PAX header.
-fn data_stream(files: &[ApkFile], mtime: u64) -> Result<Vec<u8>, FormatError> {
+fn data_stream(files: &[ApkFile<'_>], mtime: u64) -> Result<Vec<u8>, FormatError> {
     let dirs: BTreeSet<String> = files
         .iter()
         .flat_map(|f| std::path::Path::new(&f.path).ancestors().skip(1))
@@ -84,7 +85,7 @@ fn data_stream(files: &[ApkFile], mtime: u64) -> Result<Vec<u8>, FormatError> {
             .append_data(&mut dir, format!("{path}/"), std::io::empty())
             .map_err(bad_tar)?;
     }
-    let mut sorted: Vec<&ApkFile> = files.iter().collect();
+    let mut sorted: Vec<&ApkFile<'_>> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     for file in sorted {
         let record = pax_record("APK-TOOLS.checksum.SHA1", &hex(&Sha1::digest(&file.data)));
@@ -109,7 +110,7 @@ fn data_stream(files: &[ApkFile], mtime: u64) -> Result<Vec<u8>, FormatError> {
             mtime,
         );
         builder
-            .append_data(&mut header, &file.path, file.data.as_slice())
+            .append_data(&mut header, &file.path, &file.data[..])
             .map_err(bad_tar)?;
     }
     builder
@@ -212,19 +213,15 @@ fn build_streams(build: &RecipeBuild<'_>) -> Result<(Vec<u8>, Vec<u8>), FormatEr
             build.architecture
         ))
     })?;
-    let files: Vec<ApkFile> = recipe_layout::alpine_files(
-        recipe,
-        build.repository,
-        build.binary.clone(),
-        build.extras.clone(),
-    )
-    .into_iter()
-    .map(|f| ApkFile {
-        path: f.path.trim_start_matches('/').to_owned(),
-        mode: f.mode,
-        data: f.data,
-    })
-    .collect();
+    let files: Vec<ApkFile> =
+        recipe_layout::alpine_files(recipe, build.repository, build.binary, build.extras)
+            .into_iter()
+            .map(|f| ApkFile {
+                path: f.path.trim_start_matches('/').to_owned(),
+                mode: f.mode,
+                data: f.data,
+            })
+            .collect();
     let installed_size: u64 = files.iter().map(|f| f.data.len() as u64).sum();
     let data = data_stream(&files, build.mtime)?;
     let datahash = hex(&Sha256::digest(&data));
@@ -291,8 +288,8 @@ mod tests {
             revision: 2,
             architecture: "amd64",
             repository: "owner/tool",
-            binary: b"\x7fELF program".to_vec(),
-            extras: vec![],
+            binary: b"\x7fELF program",
+            extras: &[],
             mtime: 1_700_000_000,
         }
     }
@@ -337,7 +334,7 @@ mod tests {
         assert_eq!(p.origin, "tool");
         assert_eq!(p.build_date, Some(1_700_000_000));
         assert_eq!(p.depends, ["ca-certificates", "musl>=1.2", "!oldtool"]);
-        let copyright_len = recipe_layout::files(&r, "owner/tool", vec![], vec![])[1]
+        let copyright_len = recipe_layout::files(&r, "owner/tool", &[], &[])[1]
             .data
             .len() as u64;
         assert_eq!(p.installed_size, Some(12 + copyright_len));

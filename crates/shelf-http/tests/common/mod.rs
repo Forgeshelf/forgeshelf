@@ -156,6 +156,17 @@ async fn build_with(
             .collect();
         shelf_forge::ForgeSet::new(entries).unwrap()
     };
+    // The server always has a builder: without one of the test's, one
+    // over a store of its own (nothing is built there).
+    let builder = builder.unwrap_or_else(|| {
+        Arc::new(shelf_sync::Builder::new(
+            Arc::new(repo.clone()),
+            forge.clone(),
+            Arc::new(
+                shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap(),
+            ),
+        ))
+    });
     let repo_notify = repo.clone();
     let repo_publish = repo.clone();
     let icons = shelf_http::icons::IconCache::new(
@@ -202,9 +213,7 @@ async fn build_with(
                 if let Some(trigger) = trigger {
                     cfg.app_data(web::Data::new(trigger));
                 }
-                if let Some(builder) = builder {
-                    cfg.app_data(web::Data::from(builder));
-                }
+                cfg.app_data(web::Data::from(builder));
             })
             .configure(shelf_http::configure),
     )

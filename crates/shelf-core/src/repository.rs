@@ -245,6 +245,8 @@ pub trait EventRepository: Send + Sync {
         since: DateTime<Utc>,
         sources: Option<&[Uuid]>,
     ) -> Result<u64>;
+    /// Delete the events recorded before `before`; returns how many.
+    async fn prune_events(&self, before: DateTime<Utc>) -> Result<u64>;
 }
 
 #[async_trait]
@@ -274,6 +276,14 @@ pub trait PackageMetaRepository: Send + Sync {
     async fn package_meta(&self, key: &MetaKey) -> Result<Option<String>>;
     /// Indexing state of each key; keys without an entry are `Pending`.
     async fn index_states(&self, keys: &[MetaKey]) -> Result<Vec<IndexState>>;
+    /// Delete the entries last written before `before` that nothing needs
+    /// any more: from a parser version other than the current one of their
+    /// format, or for bytes no asset has. Returns how many.
+    async fn prune_package_meta(
+        &self,
+        versions: &ParserVersions,
+        before: DateTime<Utc>,
+    ) -> Result<u64>;
 }
 
 #[async_trait]
@@ -427,12 +437,26 @@ pub trait CacheRepository: Send + Sync {
         origin: &CacheOrigin,
         at: DateTime<Utc>,
     ) -> Result<bool>;
-    /// A request served from the cache.
-    async fn record_cache_hit(&self, sha256: &str, at: DateTime<Utc>) -> Result<()>;
+    /// A request served from the cache, from the blob `storage_key`; false
+    /// when the entry is gone or names another blob (replaced meanwhile).
+    async fn record_cache_hit(
+        &self,
+        sha256: &str,
+        storage_key: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool>;
     /// Forgets the entry of `sha256` if it still points at `storage_key`
     /// (it may have been replaced meanwhile), and its proofs; whether it did.
     async fn delete_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
-    /// Same, only while no origin verified it.
+    /// Same, only while it has served no request since it counted
+    /// `hit_count`: a file a request is about to read stays.
+    async fn evict_cache_entry(
+        &self,
+        sha256: &str,
+        storage_key: &str,
+        hit_count: u64,
+    ) -> Result<bool>;
+    /// Same as `delete_cache_entry`, only while no origin verified it.
     async fn delete_unproven_cache_entry(&self, sha256: &str, storage_key: &str) -> Result<bool>;
     /// Forgets the proofs of the origins no source watches any more.
     async fn prune_cache_proofs(&self) -> Result<u64>;
@@ -459,7 +483,9 @@ pub trait NotificationRepository: Send + Sync {
     async fn update_channel(&self, id: Uuid, input: ChannelInput) -> Result<NotificationChannel>;
     /// `NotFound` if the channel is gone.
     async fn delete_channel(&self, id: Uuid) -> Result<()>;
-    /// The outcome of a delivery: `error` None for a success.
+    /// The outcome of a delivery: `error` None for a success. Ignored when
+    /// the channel already holds one recorded later (deliveries finish in
+    /// any order).
     async fn record_delivery(
         &self,
         id: Uuid,

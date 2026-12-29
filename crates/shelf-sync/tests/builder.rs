@@ -1095,6 +1095,39 @@ async fn a_format_the_source_drops_is_pruned() {
 }
 
 #[tokio::test]
+async fn deleting_a_source_deletes_its_built_files() {
+    let f = fixture(1, |forge| {
+        vec![release(
+            "v1.0",
+            1,
+            vec![raw(
+                forge,
+                "tool_linux_amd64.tar.gz",
+                tar_gz(&[("tool", ELF)]),
+                None,
+            )],
+        )]
+    })
+    .await;
+    f.builder.build_pending(Utc::now()).await.unwrap();
+    let key = f.repo.list_built_assets().await.unwrap()[0]
+        .asset
+        .built_storage_key()
+        .unwrap()
+        .to_owned();
+    assert!(f.store.0.lock().unwrap().contains_key(&key));
+
+    let failed = f.builder.delete_source(f.source).await.unwrap();
+    assert!(failed.is_empty());
+    assert!(f.repo.find_source(f.source).await.unwrap().is_none());
+    assert!(!f.store.0.lock().unwrap().contains_key(&key));
+    assert!(matches!(
+        f.builder.delete_source(f.source).await,
+        Err(shelf_core::repository::PersistenceError::NotFound)
+    ));
+}
+
+#[tokio::test]
 async fn a_recipe_no_longer_valid_is_not_built_and_keeps_its_packages() {
     let f = fixture(5, |forge| {
         vec![release(
