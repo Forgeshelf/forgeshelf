@@ -773,7 +773,10 @@ impl SourceRepository for SeaOrmRepository {
 
     async fn delete_source(&self, id: Uuid) -> Result<()> {
         let txn = self.begin_write().await?;
+        // Locked: a concurrent move commits before or after, never between
+        // this read and the proofs forgotten.
         let existing = source::Entity::find_by_id(id)
+            .lock_exclusive()
             .one(&txn)
             .await
             .map_err(map_db_err)?
