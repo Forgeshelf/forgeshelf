@@ -22,6 +22,8 @@ mod tasks;
 pub use db::{connect, run_migrations};
 pub use migration::Migrator;
 pub use notifications::{ChannelSealing, UnreadableChannel};
-pub use repository::{PrivacySwitch, RepublishMark, SeaOrmRepository};
+pub use repository::{
+    ExpectedSource, PrivacySwitch, RepublishMark, SOURCE_CHANGED, SeaOrmRepository,
+};
 pub use sea_orm::DatabaseConnection;
 pub use snapshots::BLOB_LOCK;

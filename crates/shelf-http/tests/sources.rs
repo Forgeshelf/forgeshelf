@@ -763,3 +763,52 @@ async fn a_refused_move_leaves_the_source_public() {
         (json!("neovim"), json!(false))
     );
 }
+
+/// A `PUT` carrying the `updatedAt` it edited: refused once the source
+/// changed since, so a stale form never points it back.
+#[actix_web::test]
+async fn a_stale_update_is_refused() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let token = common::token(&admin);
+    let app = common::app(repo).await;
+    let t = Some(token.as_str());
+    let mut body = neovim();
+    body["private"] = json!(false);
+    let resp = test::call_service(
+        &app,
+        req(Method::POST, "/api/v1/sources", t, Some(body.clone())),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let read: Value = test::read_body_json(resp).await;
+    let uri = format!("/api/v1/sources/{}", read["id"].as_str().unwrap());
+
+    let mut moved = body.clone();
+    moved["repo"] = json!("moved");
+    moved["updatedAt"] = read["updatedAt"].clone();
+    let resp = test::call_service(&app, req(Method::PUT, &uri, t, Some(moved))).await;
+    assert_eq!(resp.status(), 200);
+    let current: Value = test::read_body_json(resp).await;
+
+    let mut stale = body.clone();
+    stale["updatedAt"] = read["updatedAt"].clone();
+    let resp = test::call_service(&app, req(Method::PUT, &uri, t, Some(stale))).await;
+    assert_eq!(resp.status(), 409);
+    let error: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        error["error"],
+        json!("the source was changed meanwhile, reload and retry")
+    );
+    let resp = test::call_service(&app, req(Method::GET, &uri, t, None)).await;
+    let kept: Value = test::read_body_json(resp).await;
+    assert_eq!(kept["repo"], json!("moved"));
+    assert_eq!(kept["updatedAt"], current["updatedAt"]);
+
+    let mut fresh = body;
+    fresh["repo"] = json!("moved");
+    fresh["enabled"] = json!(false);
+    fresh["updatedAt"] = kept["updatedAt"].clone();
+    let resp = test::call_service(&app, req(Method::PUT, &uri, t, Some(fresh))).await;
+    assert_eq!(resp.status(), 200);
+}

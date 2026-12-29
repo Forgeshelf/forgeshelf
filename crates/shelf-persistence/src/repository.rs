@@ -451,7 +451,7 @@ impl SeaOrmRepository {
     /// Sets whether a source is private, and nothing else: a concurrent
     /// edit of its other fields is kept.
     pub async fn set_source_private(&self, id: Uuid, private: bool) -> Result<()> {
-        set_private(&self.conn, id, private, Utc::now()).await
+        set_private(&self.conn, id, private, version_now()).await
     }
 
     /// `update_source`, and with `privacy`, whether it is private, in one
@@ -459,12 +459,14 @@ impl SeaOrmRepository {
     /// all of them as they were. A source no longer as private as
     /// `privacy.expected` (switched meanwhile) is a `Conflict`, and nothing
     /// changes, unless it was switched to `privacy.private` already.
+    /// A source that no longer matches `expected` is a `Conflict` too.
     /// Returns the source and the switch made, if any.
     pub async fn update_source_with_privacy(
         &self,
         id: Uuid,
         input: SourceInput,
         privacy: Option<PrivacySwitch>,
+        expected: Option<&ExpectedSource>,
     ) -> Result<(Source, Option<bool>)> {
         let txn = self.begin_write().await?;
         let existing = source::Entity::find_by_id(id)
@@ -473,6 +475,9 @@ impl SeaOrmRepository {
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        if expected.is_some_and(|e| !e.matches(&existing)) {
+            return Err(PersistenceError::Conflict(SOURCE_CHANGED.into()));
+        }
         let was_private = existing.private;
         if privacy.is_some_and(|p| p.expected != was_private && p.private != was_private) {
             return Err(PersistenceError::Conflict(
@@ -583,6 +588,26 @@ pub struct PrivacySwitch {
     pub private: bool,
 }
 
+pub const SOURCE_CHANGED: &str = "the source was changed meanwhile, reload and retry";
+
+/// What the caller read of a source before deciding an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedSource {
+    pub owner: String,
+    pub repo: String,
+    /// The version the client edited, when it sent one.
+    pub updated_at: Option<chrono::DateTime<Utc>>,
+}
+
+impl ExpectedSource {
+    fn matches(&self, row: &source::Model) -> bool {
+        (row.owner.as_str(), row.repo.as_str()) == (self.owner.as_str(), self.repo.as_str())
+            && self
+                .updated_at
+                .is_none_or(|at| at.timestamp_micros() == row.updated_at.timestamp_micros())
+    }
+}
+
 /// A source made private, as read before a publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepublishMark {
@@ -653,6 +678,12 @@ fn source_from_row(row: source::Model) -> Result<Source> {
     })
 }
 
+/// A source's `updated_at`, which clients send back as the version they
+/// edited: at the precision every backend keeps.
+fn version_now() -> chrono::DateTime<Utc> {
+    chrono::SubsecRound::trunc_subsecs(Utc::now(), 6)
+}
+
 /// Copy the editable fields of `input` into `row`. Callers validate first,
 /// so the numeric conversions cannot overflow.
 fn apply_input(row: &mut source::ActiveModel, input: SourceInput) {
@@ -671,7 +702,7 @@ fn apply_input(row: &mut source::ActiveModel, input: SourceInput) {
         .map(|n| i32::try_from(n).unwrap_or(i32::MAX)));
     row.include_prereleases = Set(rules.include_prereleases);
     row.poll_interval_secs = Set(i32::try_from(input.poll_interval_secs).unwrap_or(i32::MAX));
-    row.updated_at = Set(Utc::now());
+    row.updated_at = Set(version_now());
 }
 
 #[async_trait]
@@ -724,7 +755,10 @@ impl SourceRepository for SeaOrmRepository {
     }
 
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source> {
-        Ok(self.update_source_with_privacy(id, input, None).await?.0)
+        Ok(self
+            .update_source_with_privacy(id, input, None, None)
+            .await?
+            .0)
     }
 
     async fn delete_source(&self, id: Uuid) -> Result<()> {

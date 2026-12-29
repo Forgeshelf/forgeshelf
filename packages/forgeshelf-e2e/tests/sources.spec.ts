@@ -68,6 +68,35 @@ test('a source opens on its detail page', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Sources' })).toBeVisible();
 });
 
+test('a source changed while its form is open is not overwritten', async ({ page }) => {
+  const repo = `stale-${Date.now()}`;
+  await signIn(page, '/sources');
+  await page.getByTestId('add-source').click();
+  await page.getByTestId('repository').locator('input').fill(`example/${repo}`);
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('snackbar')).toContainText('added');
+  const row = page.getByRole('row', { name: new RegExp(`example/${repo}`) });
+  await row.getByTestId('edit-source').click();
+
+  // Moved by someone else meanwhile.
+  const sources = await (await page.request.get('/api/v1/sources')).json();
+  const source = sources.find((s: { repo: string }) => s.repo === repo);
+  const moved = await page.request.put(`/api/v1/sources/${source.id}`, {
+    headers: { 'X-Forgeshelf-Csrf': '1' },
+    data: { owner: 'example', repo: `${repo}-moved`, formats: ['deb'] },
+  });
+  expect(moved.ok()).toBe(true);
+
+  await page.getByTestId('format-rpm').click();
+  await page.getByTestId('save-source').click();
+  await expect(page.getByTestId('source-error')).toHaveText(
+    'This source was changed meanwhile. Reload the page and edit it again.'
+  );
+  const kept = await (await page.request.get(`/api/v1/sources/${source.id}`)).json();
+  expect(kept.repo).toBe(`${repo}-moved`);
+  expect(kept.formats).toEqual(['deb']);
+});
+
 test('the dashboard counts the sources and links to them', async ({ page }) => {
   const repo = `dash-${Date.now()}`;
   await signIn(page);

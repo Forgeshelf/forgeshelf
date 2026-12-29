@@ -300,7 +300,7 @@ mod sources {
     use shelf_core::model::{ForgeKind, PackageFormat};
     use shelf_core::repository::{CacheRepository, PersistenceError, SourceRepository};
     use shelf_core::source::{SelectionRules, SourceInput};
-    use shelf_persistence::{PrivacySwitch, SeaOrmRepository};
+    use shelf_persistence::{ExpectedSource, PrivacySwitch, SeaOrmRepository};
     use uuid::Uuid;
 
     use super::repo;
@@ -399,7 +399,7 @@ mod sources {
         repo.create_source(github, input("taken")).await.unwrap();
 
         let refused = repo
-            .update_source_with_privacy(moving.id, input("taken"), switch(false, true))
+            .update_source_with_privacy(moving.id, input("taken"), switch(false, true), None)
             .await;
         assert!(matches!(refused, Err(PersistenceError::UniqueViolation(_))));
         let kept = repo.find_source(moving.id).await.unwrap().unwrap();
@@ -421,7 +421,7 @@ mod sources {
         .await
         .unwrap();
         let (moved, switched) = repo
-            .update_source_with_privacy(moving.id, input("moved"), switch(false, true))
+            .update_source_with_privacy(moving.id, input("moved"), switch(false, true), None)
             .await
             .unwrap();
         assert_eq!((moved.repo.as_str(), moved.private), ("moved", true));
@@ -463,7 +463,7 @@ mod sources {
         .unwrap();
         // Read private, made public meanwhile.
         let stale = repo
-            .update_source_with_privacy(source.id, input("moved"), switch(true, true))
+            .update_source_with_privacy(source.id, input("moved"), switch(true, true), None)
             .await;
         assert!(
             matches!(stale, Err(PersistenceError::Conflict(_))),
@@ -490,7 +490,7 @@ mod sources {
         repo.set_source_private(source.id, true).await.unwrap();
         let before = republish(&repo, source.id).await;
         let (kept, switched) = repo
-            .update_source_with_privacy(source.id, input("moved"), switch(false, true))
+            .update_source_with_privacy(source.id, input("moved"), switch(false, true), None)
             .await
             .unwrap();
         assert_eq!((kept.repo.as_str(), kept.private), ("moved", true));
@@ -498,13 +498,76 @@ mod sources {
         assert_eq!(republish(&repo, source.id).await, before);
 
         let stale = repo
-            .update_source_with_privacy(source.id, input("neovim"), switch(false, false))
+            .update_source_with_privacy(source.id, input("neovim"), switch(false, false), None)
             .await;
         assert!(
             matches!(stale, Err(PersistenceError::Conflict(_))),
             "{stale:?}"
         );
         assert!(repo.find_source(source.id).await.unwrap().unwrap().private);
+    }
+
+    /// An update decided from an older read: a source pointed elsewhere
+    /// since, or of another version than the one the client edited, is a
+    /// conflict and keeps what it holds.
+    #[tokio::test]
+    async fn a_stale_update_is_a_conflict() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let read = repo.create_source(github, input("neovim")).await.unwrap();
+        let expected = |r: &shelf_core::source::Source, versioned: bool| ExpectedSource {
+            owner: r.owner.clone(),
+            repo: r.repo.clone(),
+            updated_at: versioned.then_some(r.updated_at),
+        };
+        let moved = repo
+            .update_source_with_privacy(read.id, input("moved"), None, Some(&expected(&read, true)))
+            .await
+            .unwrap()
+            .0;
+
+        for versioned in [false, true] {
+            let stale = repo
+                .update_source_with_privacy(
+                    read.id,
+                    input("neovim"),
+                    None,
+                    Some(&expected(&read, versioned)),
+                )
+                .await;
+            assert!(
+                matches!(stale, Err(PersistenceError::Conflict(_))),
+                "{stale:?}"
+            );
+        }
+        assert_eq!(
+            repo.find_source(read.id).await.unwrap().unwrap().repo,
+            "moved"
+        );
+
+        let mut disabled = input("moved");
+        disabled.enabled = false;
+        let current = repo
+            .update_source_with_privacy(read.id, disabled, None, Some(&expected(&moved, true)))
+            .await
+            .unwrap()
+            .0;
+        assert!(!current.enabled);
+        let stale = repo
+            .update_source_with_privacy(
+                read.id,
+                input("moved"),
+                None,
+                Some(&expected(&moved, true)),
+            )
+            .await;
+        assert!(
+            matches!(stale, Err(PersistenceError::Conflict(_))),
+            "{stale:?}"
+        );
+        let stored = repo.find_source(read.id).await.unwrap().unwrap();
+        assert!(!stored.enabled);
+        assert_eq!(stored.updated_at, current.updated_at);
     }
 
     /// Already private: no switch, and no new republication generation.
@@ -516,7 +579,7 @@ mod sources {
         repo.set_source_private(source.id, true).await.unwrap();
         let before = republish(&repo, source.id).await;
         let (kept, switched) = repo
-            .update_source_with_privacy(source.id, input("neovim"), switch(true, true))
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, true), None)
             .await
             .unwrap();
         assert!(kept.private);
@@ -533,7 +596,7 @@ mod sources {
         repo.set_source_private(source.id, true).await.unwrap();
         let before = republish(&repo, source.id).await;
         let (public, switched) = repo
-            .update_source_with_privacy(source.id, input("neovim"), switch(true, false))
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, false), None)
             .await
             .unwrap();
         assert_eq!(switched, Some(false));
@@ -569,7 +632,7 @@ mod sources {
         .unwrap();
         let mut changed = input("neovim");
         changed.enabled = false;
-        repo.update_source_with_privacy(source.id, changed, switch(false, true))
+        repo.update_source_with_privacy(source.id, changed, switch(false, true), None)
             .await
             .unwrap();
         assert!(
@@ -588,7 +651,7 @@ mod sources {
         let source = repo.create_source(github, input("neovim")).await.unwrap();
         repo.set_source_private(source.id, true).await.unwrap();
         let (updated, switched) = repo
-            .update_source_with_privacy(source.id, input("neovim"), None)
+            .update_source_with_privacy(source.id, input("neovim"), None, None)
             .await
             .unwrap();
         assert!(updated.private);

@@ -129,8 +129,13 @@ function choose(id: string | null) {
   includePrereleases.value = false;
 }
 
+/** The `updatedAt` of the source the form was filled from: the server
+ *  refuses the save once the source changed since. */
+const editedVersion = ref<string | null>(null);
+
 function reset() {
   const s = props.source;
+  editedVersion.value = s?.updatedAt ?? null;
   forgeName.value = (s ? forges.value.find((f) => f.id === s.forgeId)?.name : forges.value[0]?.name) ?? '';
   repository.value = s ? `${s.owner}/${s.repo}` : '';
   formats.value = s ? [...s.formats] : ['deb'];
@@ -300,6 +305,7 @@ function submit() {
       keepReleases.value === null || (keepReleases.value as unknown) === '' ? null : Number(keepReleases.value),
     includePrereleases: includePrereleases.value,
     pollIntervalSecs: pollIntervalSecs.value,
+    ...(props.source && editedVersion.value ? { updatedAt: editedVersion.value } : {}),
   }, chosen.value?.recipe ?? null);
 }
 </script>
