@@ -1015,7 +1015,7 @@ fn walkdirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 /// An S3 endpoint accepting connections and never answering.
-async fn silent_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) {
+async fn silent_s3_config() -> (shelf_storage::StorageConfig, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -1024,16 +1024,95 @@ async fn silent_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) 
             held.push(socket);
         }
     });
-    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::S3 {
+    let config = shelf_storage::StorageConfig::S3 {
         bucket: "cache".into(),
         region: Some("us-east-1".into()),
         endpoint: Some(format!("http://127.0.0.1:{port}")),
         prefix: "forgeshelf".into(),
         access_key_id: Some("key".into()),
         secret_access_key: Some("secret".into()),
-    })
+    };
+    (config, server)
+}
+
+async fn silent_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) {
+    let (config, server) = silent_s3_config().await;
+    (shelf_storage::BlobStore::open(&config).unwrap(), server)
+}
+
+/// A silent store its circuit breaker cut off, for an hour.
+async fn cut_off_s3() -> (shelf_storage::BlobStore, tokio::task::JoinHandle<()>) {
+    let (config, server) = silent_s3_config().await;
+    let store = shelf_storage::BlobStore::open_with(
+        &config,
+        Duration::from_millis(200),
+        1,
+        Duration::from_secs(3600),
+    )
     .unwrap();
+    assert!(store.size("k").await.is_err());
+    assert!(store.cut_off().is_some());
     (store, server)
+}
+
+#[actix_web::test]
+async fn a_miss_while_the_store_is_cut_off_asks_to_retry_later() {
+    let (store, server) = cut_off_s3().await;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()));
+    let app = common::app_with(repo.clone(), None, cache).await;
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get().uri(&pool(&digest)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 503);
+    let retry: u64 = resp
+        .headers()
+        .get("retry-after")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((3500..=3600).contains(&retry), "{retry}");
+    assert_eq!(forge.downloads(), 0, "the forge is not asked");
+    server.abort();
+}
+
+#[actix_web::test]
+async fn a_built_package_while_the_store_is_cut_off_asks_to_retry_later() {
+    let (store, server) = cut_off_s3().await;
+    let digest = sha(&package());
+    let repo = repo_with(&digest).await;
+    let forge = Arc::new(common::FileForge::default());
+    let cache = common::cache_over(store, forge.clone(), Arc::new(repo.clone()));
+    let asset = shelf_core::release::Asset {
+        id: uuid::Uuid::now_v7(),
+        forge_asset_id: shelf_core::recipe::built_asset_id(1, PackageFormat::Deb, "amd64", &digest),
+        name: "tool_1.0-1_amd64.deb".into(),
+        size: 1,
+        sha256: digest.clone(),
+        sha256_claimed: false,
+        download_url: format!(
+            "{}{}",
+            shelf_core::recipe::BUILT_PREFIX,
+            shelf_storage::built_key(&digest)
+        ),
+        content_type: None,
+        format: PackageFormat::Deb,
+    };
+    assert!(asset.built_storage_key().is_some());
+    match cache.serve(&origin(), &asset).await {
+        Err(shelf_http::cache::CacheError::Storage(e)) => assert!(e.retry_after().is_some()),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("served from a store cut off"),
+    }
+    assert_eq!(forge.downloads(), 0);
+    server.abort();
 }
 
 async fn settled(cache: &shelf_http::cache::PackageCache) {

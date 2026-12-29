@@ -39,8 +39,11 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// Longest wait for the store to take a write, the end of a blob or a new
-/// writer: past it, the file is served without being cached.
-pub const STORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// writer: past it, the file is served without being cached. Beyond the
+/// store's own timeout, so that the store's fires first and counts toward
+/// its circuit breaker.
+pub const STORE_TIMEOUT: std::time::Duration =
+    shelf_storage::STORE_TIMEOUT.saturating_add(std::time::Duration::from_secs(5));
 /// Longest wait for the store to remove a blob left by a download.
 const DISCARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -569,15 +572,23 @@ fn forget(map: &InflightMap, key: &InflightKey, inflight: &Arc<Inflight>) {
 #[derive(Debug, Clone)]
 enum OpenFailure {
     NotFound,
-    Size { announced: u64, expected: u64 },
+    Size {
+        announced: u64,
+        expected: u64,
+    },
     Forge(String),
     Internal(String),
     Timeout,
+    /// The store is cut off: retry after that many seconds.
+    Busy(u64),
 }
 
 impl From<CacheError> for OpenFailure {
     fn from(e: CacheError) -> Self {
         match e {
+            CacheError::Storage(e) if e.retry_after().is_some() => {
+                Self::Busy(e.retry_after().unwrap_or(1))
+            }
             CacheError::Forge(ForgeError::NotFound) => Self::NotFound,
             CacheError::Size {
                 announced,
@@ -607,6 +618,9 @@ impl From<OpenFailure> for CacheError {
             OpenFailure::Forge(reason) => Self::Open(reason),
             OpenFailure::Internal(reason) => Self::Internal(reason),
             OpenFailure::Timeout => Self::Timeout,
+            OpenFailure::Busy(secs) => Self::Storage(shelf_storage::StorageError::Unavailable(
+                std::time::Duration::from_secs(secs),
+            )),
         }
     }
 }
@@ -896,6 +910,10 @@ impl PackageCache {
                 // request. Joining a download in flight costs nothing.
                 if let Some(secs) = failed_lately(&self.spool.failures, &key) {
                     return Err(CacheError::Backoff(secs));
+                }
+                // The download would not be cached: the forge is not asked.
+                if let Some(left) = self.store.cut_off() {
+                    return Err(shelf_storage::StorageError::Unavailable(left).into());
                 }
                 let (inflight, started) = self.start(key, asset, client).await?;
                 if started {

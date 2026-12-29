@@ -949,6 +949,10 @@ async fn pool(
 
 fn cache_error(e: CacheError) -> ApiError {
     match e {
+        CacheError::Storage(e) if e.retry_after().is_some() => {
+            let secs = e.retry_after().unwrap_or(1);
+            ApiError::Busy(e.to_string(), secs)
+        }
         CacheError::Forge(shelf_forge::ForgeError::NotFound) => {
             ApiError::BadGateway("the forge no longer has this file".into())
         }
@@ -1142,6 +1146,14 @@ impl Served<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_cut_off_asks_to_retry_later() {
+        let e = CacheError::Storage(shelf_storage::StorageError::Unavailable(
+            std::time::Duration::from_millis(1500),
+        ));
+        assert!(matches!(cache_error(e), ApiError::Busy(_, 2)));
+    }
 
     #[test]
     fn content_addressed_paths_name_their_hash() {
