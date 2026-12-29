@@ -100,6 +100,15 @@ describe('RecipeCard', () => {
     expect(summary).toContain('checksums (^SHA256SUMS$) + minisign');
   });
 
+  it('tells when minisign must name the tag', async () => {
+    vi.spyOn(client, 'getRecipe').mockResolvedValue({
+      ...stored,
+      verify: { minisignKey: `RW${'Q'.repeat(54)}`, minisignTag: true },
+    });
+    const wrapper = await mountCard();
+    expect(wrapper.get('[data-test="recipe-summary"]').text()).toContain('minisign (tag)');
+  });
+
   it('sums up keyless and attestation checks', async () => {
     const identity = 'https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/v1';
     vi.spyOn(client, 'getRecipe').mockResolvedValue({

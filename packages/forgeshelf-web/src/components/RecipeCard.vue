@@ -78,7 +78,7 @@ const summary = computed(() => {
   if (r.verify) {
     const checks = [
       r.verify.checksums ? t('recipe.verifyChecksums', { pattern: r.verify.checksums }) : null,
-      r.verify.minisignKey ? 'minisign' : null,
+      r.verify.minisignKey ? (r.verify.minisignTag ? t('recipe.minisignWithTag') : 'minisign') : null,
       r.verify.cosignKey ? 'cosign' : null,
       attestationSummary(r.verify.attestation),
       r.verify.sigstore ? `sigstore (${r.verify.sigstore.identity})` : null,

@@ -627,6 +627,8 @@
     "checksumsHint": "Expression régulière désignant le fichier de sommes de contrôle de la release (^SHA256SUMS$), ou, si chaque fichier a le sien, son nom avec {'{'}asset{'}'} pour celui du fichier ({'{'}asset{'}'}.sha256sum) ou {'{'}stem{'}'} pour ce nom sans extension d'archive ({'{'}stem{'}'}.sha256sum).",
     "minisignKey": "Clé publique minisign",
     "minisignKeyHint": "RW…, 56 caractères : la release contient un fichier .minisig nommé d'après le fichier signé.",
+    "minisignTag": "Le commentaire de confiance doit nommer le tag de la release",
+    "minisignWithTag": "minisign (tag)",
     "cosignKey": "Clé publique cosign",
     "cosignKeyHint": "Clé publique PEM : la release contient un fichier .sig nommé d'après le fichier signé, tel que l'écrit cosign sign-blob.",
     "attestation": "Attestation GitHub",
@@ -778,7 +780,7 @@
       }
     },
     "warning": {
-      "checksNotBoundToTag": "Ces vérifications ne lient pas les fichiers au tag de la release : quelqu'un pouvant déposer des fichiers dans les releases, sans la clé de signature, pourrait joindre une ancienne version signée à un nouveau tag. Utilisez une identité keyless ou une ref d'attestation avec refs/tags/{'{'}tag{'}'}.",
+      "checksNotBoundToTag": "Ces vérifications ne lient pas les fichiers au tag de la release : quelqu'un pouvant déposer des fichiers dans les releases, sans la clé de signature, pourrait joindre une ancienne version signée à un nouveau tag. Utilisez une identité keyless ou une ref d'attestation avec refs/tags/{'{'}tag{'}'}, ou exigez le tag dans le commentaire de confiance minisign.",
       "distributionPackage": "Debian, Ubuntu ou Fedora fournissent un paquet nommé {name} : installer celui-ci remplace le leur, et une mise à jour du leur peut le remplacer à nouveau.",
       "otherSources": "{sources} publie aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute. | {sources} publient aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute.",
       "otherAndHiddenSources": "{sources} et une autre source publient aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute. | {sources} et {n} autres sources publient aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute.",

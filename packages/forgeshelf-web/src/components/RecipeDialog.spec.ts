@@ -37,6 +37,7 @@ const full: Recipe = {
   verify: {
     checksums: '^SHA256SUMS$',
     minisignKey: `RW${'Q'.repeat(54)}`,
+    minisignTag: true,
     cosignKey: '-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----',
   },
   user: { name: 'tool', home: '/var/lib/tool' },

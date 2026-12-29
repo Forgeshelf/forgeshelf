@@ -591,6 +591,8 @@ export interface RecipeVerify {
   checksums?: string | null;
   /** Minisign public key (`RW…`, 56 characters): `<file>.minisig` must sign the file. */
   minisignKey?: string | null;
+  /** The minisign trusted comment must name the release's tag. */
+  minisignTag?: boolean;
   /** Cosign public key (PEM): `<file>.sig`, the base64 `cosign sign-blob`
    *  signature, must sign the file. */
   cosignKey?: string | null;

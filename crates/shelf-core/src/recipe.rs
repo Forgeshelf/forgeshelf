@@ -115,6 +115,8 @@ pub struct Recipe {
 ///   what is signed, otherwise the input itself.
 /// - `minisignKey`: a minisign public key (`RW…`): the signed file must
 ///   come with `<file>.minisig`, signed by it.
+/// - `minisignTag`: the minisign trusted comment must name the release's
+///   tag.
 /// - `cosignKey`: a cosign public key (PEM, ECDSA P-256): the signed file
 ///   must come with `<file>.sig`, the base64 signature `cosign sign-blob`
 ///   writes.
@@ -130,6 +132,8 @@ pub struct Verify {
     pub checksums: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minisign_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minisign_tag: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosign_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,9 +293,11 @@ impl Verify {
     /// an older signed release's files to a new tag.
     pub fn bound_to_tag(&self) -> bool {
         let tag_ref = format!("refs/tags/{TAG_PLACEHOLDER}");
-        self.sigstore
-            .as_ref()
-            .is_some_and(|s| s.identity.ends_with(&format!("@{tag_ref}")))
+        (self.minisign_key.is_some() && self.minisign_tag)
+            || self
+                .sigstore
+                .as_ref()
+                .is_some_and(|s| s.identity.ends_with(&format!("@{tag_ref}")))
             || self
                 .attestation
                 .as_ref()
@@ -1034,6 +1040,11 @@ impl Recipe {
         {
             return Err(InvalidRecipe(
                 "verify.minisignKey must be a minisign public key (RW…, 56 characters)".into(),
+            ));
+        }
+        if verify.minisign_tag && verify.minisign_key.is_none() {
+            return Err(InvalidRecipe(
+                "verify.minisignTag needs verify.minisignKey".into(),
             ));
         }
         if let Some(key) = &verify.cosign_key
@@ -2132,10 +2143,16 @@ mod tests {
     #[test]
     fn only_tag_bound_checks_bind_the_file_to_the_release() {
         let ok = |v: serde_json::Value| keyless_recipe(v).unwrap().verify.unwrap();
+        const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
         const WORKFLOW: &str = ".github/workflows/release.yml";
         const IDENTITY: &str = "https://github.com/o/r/.github/workflows/release.yml@refs";
         for (verify, bound) in [
             (serde_json::json!({ "checksums": "^SHA256SUMS$" }), false),
+            (serde_json::json!({ "minisignKey": KEY }), false),
+            (
+                serde_json::json!({ "minisignKey": KEY, "minisignTag": true }),
+                true,
+            ),
             (
                 serde_json::json!({ "attestation": { "workflow": WORKFLOW } }),
                 false,
@@ -2163,6 +2180,17 @@ mod tests {
         ] {
             assert_eq!(ok(verify.clone()).bound_to_tag(), bound, "{verify}");
         }
+        assert_eq!(
+            keyless_recipe(serde_json::json!({ "checksums": "^S$", "minisignTag": true }))
+                .unwrap_err()
+                .0,
+            "verify.minisignTag needs verify.minisignKey"
+        );
+        let v = ok(serde_json::json!({ "minisignKey": KEY }));
+        assert_eq!(
+            serde_json::to_value(&v).unwrap(),
+            serde_json::json!({ "minisignKey": KEY })
+        );
     }
 
     #[test]
