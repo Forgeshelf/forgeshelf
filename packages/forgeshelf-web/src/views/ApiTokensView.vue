@@ -42,12 +42,11 @@ const revoking = ref(false);
 const EXPIRIES: (number | null)[] = [30, 90, 365, null];
 const LEVELS: GrantLevel[] = ['read', 'maintain', 'admin'];
 
-/** What the signed-in user holds: a token can be given nothing more. An
- *  instance admin holds everything. */
+/** What the signed-in user holds: a token can be given nothing more. */
 const perms = computed(() => {
   const p = auth.user?.permissions;
   return {
-    instance: auth.isAdmin ? ('admin' as GrantLevel) : (p?.instance ?? null),
+    instance: p?.instance ?? null,
     shelves: p?.shelves ?? {},
     sources: p?.sources ?? {},
   };
@@ -83,6 +82,9 @@ const expiries = computed(() => {
 function defaultExpiry(): number | null {
   return maxDays.value === null ? 90 : Math.min(90, maxDays.value);
 }
+
+/** The server lists the tokens of every account to administrators only. */
+const othersTokens = computed(() => tokens.value.some((tk) => tk.createdBy.id !== auth.user?.id));
 
 const complete = computed(
   () => name.value.trim() !== '' && rows.value.length > 0 && rows.value.every((r) => r.object === 'instance' || r.id),
@@ -261,7 +263,7 @@ function date(iso: string | null, fallback: string): string {
       <thead>
         <tr>
           <th>{{ t('tokens.name') }}</th>
-          <th v-if="auth.isAdmin">{{ t('apiTokens.createdBy') }}</th>
+          <th v-if="othersTokens">{{ t('apiTokens.createdBy') }}</th>
           <th>{{ t('tokens.status.label') }}</th>
           <th>{{ t('apiTokens.scope') }}</th>
           <th>{{ t('tokens.createdAt') }}</th>
@@ -273,7 +275,7 @@ function date(iso: string | null, fallback: string): string {
       <tbody>
         <tr v-for="token in tokens" :key="token.id" :data-test="`api-token-${token.name}`">
           <td class="font-weight-medium">{{ token.name }}</td>
-          <td v-if="auth.isAdmin" class="text-body-2" data-test="api-token-creator">{{ token.createdBy.username }}</td>
+          <td v-if="othersTokens" class="text-body-2" data-test="api-token-creator">{{ token.createdBy.username }}</td>
           <td>
             <v-chip size="small" variant="tonal" :color="status(token).color">{{ status(token).label }}</v-chip>
           </td>

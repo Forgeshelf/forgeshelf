@@ -250,7 +250,7 @@ function channelLabel(channel: ShelfChannel): string {
   <div class="d-flex align-center flex-wrap ga-2 mb-2">
     <h1 class="text-h4">{{ t('repositories.title') }}</h1>
     <v-spacer />
-    <v-btn v-if="auth.isAdmin" color="accent" prepend-icon="mdi-plus" data-test="create-shelf" @click="openShelf(null)">
+    <v-btn v-if="auth.canAdminInstance" color="accent" prepend-icon="mdi-plus" data-test="create-shelf" @click="openShelf(null)">
       {{ t('shelves.create') }}
     </v-btn>
   </div>
@@ -474,7 +474,7 @@ function channelLabel(channel: ShelfChannel): string {
           </v-btn>
           <v-spacer />
           <v-btn
-            v-if="auth.isAdmin && shelf.slug !== 'default'"
+            v-if="auth.canAdminInstance && shelf.slug !== 'default'"
             variant="text"
             size="small"
             color="error"

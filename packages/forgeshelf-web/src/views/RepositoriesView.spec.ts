@@ -255,6 +255,26 @@ describe('RepositoriesView', () => {
     expect(remove).toHaveBeenCalledWith('team');
   });
 
+  it('lets administrators by grant create and delete repositories', async () => {
+    signInAs({ instance: 'admin' }, 'user');
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt', { id: 'team', slug: 'team', name: 'Team' })]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="create-shelf"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="shelf-apt-team"]').find('[data-test="delete-shelf"]').exists()).toBe(true);
+  });
+
+  it('keeps creation and deletion from shelf administrators', async () => {
+    signInAs({ instance: 'read', shelves: { team: 'admin' } });
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('apt', { id: 'team', slug: 'team', name: 'Team' })]);
+    vi.spyOn(client, 'getSigningKey').mockResolvedValue(key);
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-test="create-shelf"]').exists()).toBe(false);
+    const card = wrapper.get('[data-test="shelf-apt-team"]');
+    expect(card.find('[data-test="toggle-key"]').exists()).toBe(true);
+    expect(card.find('[data-test="delete-shelf"]').exists()).toBe(false);
+  });
+
   it('switches a repository to a key of its own', async () => {
     signInAs({ instance: 'admin' });
     vi.spyOn(client, 'listShelves').mockResolvedValue([shelf('fdroid')]);

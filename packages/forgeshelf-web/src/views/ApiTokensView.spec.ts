@@ -72,11 +72,11 @@ describe('ApiTokensView', () => {
     expect(wrapper.get('[data-test="api-token-ci"]').text()).toContain('1 minute ago');
     expect(wrapper.get('[data-test="api-token-old"]').text()).toContain('Revoked');
     expect(wrapper.get('[data-test="api-token-old"]').find('[data-test="revoke-api-token"]').exists()).toBe(false);
-    // Only admins see every token, hence their creator.
+    // All the user's own: no creator to tell apart.
     expect(wrapper.find('[data-test="api-token-creator"]').exists()).toBe(false);
   });
 
-  it('shows the creator to admins', async () => {
+  it('shows the creator when the list holds tokens of other accounts', async () => {
     vi.spyOn(client, 'listApiTokens').mockResolvedValue([token('ci', { createdBy: { id: 'u2', username: 'bob' } })]);
     const wrapper = await mountView({ instance: 'admin' });
     expect(wrapper.get('[data-test="api-token-creator"]').text()).toBe('bob');

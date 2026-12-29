@@ -1,10 +1,14 @@
-import type { Permissions } from '@forgeshelf/client';
+import type { Permissions, User } from '@forgeshelf/client';
 import { createPinia, setActivePinia } from 'pinia';
 
 import useAuth from '@/store/AuthStore';
 
-/** A fresh store with a signed-in user: an administrator by default. */
-export function signInAs(permissions: Partial<Permissions> = { instance: 'admin' }) {
+/** A fresh store with a signed-in user: an administrator by default. The
+ *  role follows the instance grant unless given. */
+export function signInAs(
+  permissions: Partial<Permissions> = { instance: 'admin' },
+  role: User['role'] = permissions.instance === 'admin' ? 'admin' : 'user',
+) {
   setActivePinia(createPinia());
   const auth = useAuth();
   auth.$patch({
@@ -13,7 +17,7 @@ export function signInAs(permissions: Partial<Permissions> = { instance: 'admin'
       id: 'u1',
       username: 'alice',
       displayName: 'Alice',
-      role: permissions.instance === 'admin' ? 'admin' : 'user',
+      role,
       permissions: { instance: null, shelves: {}, sources: {}, ...permissions },
       provider: null,
       tokenMaxDays: null,
