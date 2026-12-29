@@ -778,6 +778,7 @@
       }
     },
     "warning": {
+      "checksNotBoundToTag": "Ces vérifications ne lient pas les fichiers au tag de la release : quelqu'un pouvant déposer des fichiers dans les releases, sans la clé de signature, pourrait joindre une ancienne version signée à un nouveau tag. Utilisez une identité keyless ou une ref d'attestation avec refs/tags/{'{'}tag{'}'}.",
       "distributionPackage": "Debian, Ubuntu ou Fedora fournissent un paquet nommé {name} : installer celui-ci remplace le leur, et une mise à jour du leur peut le remplacer à nouveau.",
       "otherSources": "{sources} publie aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute. | {sources} publient aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute.",
       "otherAndHiddenSources": "{sources} et une autre source publient aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute. | {sources} et {n} autres sources publient aussi un paquet nommé {name} : les clients reçoivent celui dont la version est la plus haute.",

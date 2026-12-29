@@ -7,6 +7,9 @@ export function warningText(warning: RecipeWarning, t: Translate, locale: string
   if (warning.code === 'distributionPackage') {
     return t('recipe.warning.distributionPackage', { name: warning.name }, 1);
   }
+  if (warning.code === 'checksNotBoundToTag') {
+    return t('recipe.warning.checksNotBoundToTag', {}, 1);
+  }
   const { name, sources, hidden } = warning;
   if (sources.length === 0) {
     return t('recipe.warning.hiddenSources', { name, n: hidden }, hidden);

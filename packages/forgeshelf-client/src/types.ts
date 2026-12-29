@@ -679,7 +679,9 @@ export type RecipeWarning =
       sources: string[];
       /** How many others the caller may not read. */
       hidden: number;
-    };
+    }
+  /** The upstream checks do not tie the files to the release's tag. */
+  | { code: 'checksNotBoundToTag' };
 
 /** A file the package would install. */
 export interface RecipePreviewFile {

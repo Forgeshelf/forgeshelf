@@ -283,6 +283,21 @@ impl Verify {
     pub fn checks_anything(&self) -> bool {
         self.checksums.is_some() || self.signed() || self.attestation.is_some()
     }
+
+    /// Whether a check ties the file to the release's tag: otherwise
+    /// someone able to upload assets, without the signing key, can attach
+    /// an older signed release's files to a new tag.
+    pub fn bound_to_tag(&self) -> bool {
+        let tag_ref = format!("refs/tags/{TAG_PLACEHOLDER}");
+        self.sigstore
+            .as_ref()
+            .is_some_and(|s| s.identity.ends_with(&format!("@{tag_ref}")))
+            || self
+                .attestation
+                .as_ref()
+                .and_then(|a| a.git_ref.as_deref())
+                .is_some_and(|r| r == tag_ref)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2112,6 +2127,42 @@ mod tests {
         }))
         .unwrap()
         .validated()
+    }
+
+    #[test]
+    fn only_tag_bound_checks_bind_the_file_to_the_release() {
+        let ok = |v: serde_json::Value| keyless_recipe(v).unwrap().verify.unwrap();
+        const WORKFLOW: &str = ".github/workflows/release.yml";
+        const IDENTITY: &str = "https://github.com/o/r/.github/workflows/release.yml@refs";
+        for (verify, bound) in [
+            (serde_json::json!({ "checksums": "^SHA256SUMS$" }), false),
+            (
+                serde_json::json!({ "attestation": { "workflow": WORKFLOW } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "attestation": { "workflow": WORKFLOW, "ref": "refs/heads/main" } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "attestation": { "workflow": WORKFLOW, "ref": "refs/tags/{tag}" } }),
+                true,
+            ),
+            (
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.bundle", "identity": format!("{IDENTITY}/heads/main") } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.bundle", "identity": format!("{IDENTITY}/tags/{{tag}}") } }),
+                true,
+            ),
+            (
+                serde_json::json!({ "sigstore": { "bundle": "{asset}.bundle", "identity": "https://github.com/o/r/refs/tags/{tag}/release.yml@refs/heads/main" } }),
+                false,
+            ),
+        ] {
+            assert_eq!(ok(verify.clone()).bound_to_tag(), bound, "{verify}");
+        }
     }
 
     #[test]

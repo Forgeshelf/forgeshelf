@@ -622,6 +622,19 @@ async fn previews_show_the_packages_and_warn_about_names() {
         json!([{ "code": "distributionPackage", "name": "curl" }])
     );
 
+    let mut unbound = recipe();
+    unbound["verify"] = json!({ "checksums": "^SHA256SUMS$" });
+    let resp = test::call_service(&app, post_preview(id, &token, &unbound)).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["warnings"], json!([{ "code": "checksNotBoundToTag" }]));
+    unbound["verify"]["sigstore"] = json!({
+        "bundle": "{asset}.sigstore.json",
+        "identity": "https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/{tag}",
+    });
+    let resp = test::call_service(&app, post_preview(id, &token, &unbound)).await;
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["warnings"], json!([]));
+
     let mut bad = recipe();
     bad["packageName"] = json!("Bad");
     let resp = test::call_service(&app, post_preview(id, &token, &bad)).await;

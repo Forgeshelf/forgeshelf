@@ -20,6 +20,11 @@ describe('warningText', () => {
     expect(text({ code: 'distributionPackage', name: 'curl' }, 'fr')).toContain('un paquet nommé curl');
   });
 
+  it('explains checks not bound to the tag', () => {
+    expect(text({ code: 'checksNotBoundToTag' })).toContain("do not tie the files to the release's tag");
+    expect(text({ code: 'checksNotBoundToTag' }, 'fr')).toContain('refs/tags/{tag}');
+  });
+
   it.each([
     [['acme/a'], 0, 'acme/a also publishes a package named tool'],
     [['acme/a', 'acme/b'], 0, 'acme/a and acme/b also publish a package named tool'],

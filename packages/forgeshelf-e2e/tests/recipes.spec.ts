@@ -89,6 +89,8 @@ test('a recipe is imported from YAML, verifies upstream and is exported again', 
   await expect(page.getByTestId('snackbar')).toContainText('Recipe saved (revision 1)');
   await expect(page.getByTestId('recipe-summary')).toContainText('checksums (^SHA256SUMS$)');
   await expect(page.getByTestId('recipe-assets')).toContainText('amd64 (alpine)');
+  // Checksums alone do not tie the files to the release's tag.
+  await expect(page.getByTestId('recipe-warnings')).toContainText("do not tie the files to the release's tag");
 
   // The stored recipe exported, ready to share.
   await page.getByTestId('export-recipe').click();
@@ -139,6 +141,7 @@ test('a recipe checks a keyless signature and a GitHub attestation', async ({ pa
   await expect(page.getByTestId('recipe-summary')).toContainText(
     `checksums ({asset}.sha256) + attestation (example/${repo}, release.yml, refs/tags/{tag}) + sigstore (${identity})`
   );
+  await expect(page.getByTestId('recipe-warnings')).toHaveCount(0);
 
   // The server keeps both.
   const sources = (await (await page.request.get('/api/v1/sources')).json()) as { id: string; owner: string; repo: string }[];
