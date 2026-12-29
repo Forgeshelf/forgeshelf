@@ -8,6 +8,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt};
@@ -66,6 +67,10 @@ impl StorageConfig {
     }
 }
 
+/// Longest a store call (a whole call with its retries, or one read or
+/// write of a stream) may take: a stalled store fails instead of hanging.
+pub const STORE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// The blob store of the binary cache.
 #[derive(Clone)]
 pub struct BlobStore {
@@ -75,6 +80,10 @@ pub struct BlobStore {
 
 impl BlobStore {
     pub fn open(config: &StorageConfig) -> Result<Self, StorageError> {
+        Self::open_with_timeout(config, STORE_TIMEOUT)
+    }
+
+    fn open_with_timeout(config: &StorageConfig, timeout: Duration) -> Result<Self, StorageError> {
         // Tokio executor and reqwest transport for the HTTP services (S3);
         // idempotent.
         opendal::install_default();
@@ -116,6 +125,13 @@ impl BlobStore {
             }
             StorageConfig::Memory => Operator::new(services::Memory::default())?,
         };
+        // After the retries: bounds a call as a whole, and never replays a
+        // write cut short.
+        let op = op.layer(
+            opendal::layers::TimeoutLayer::new()
+                .with_timeout(timeout)
+                .with_io_timeout(timeout),
+        );
         Ok(Self {
             op,
             description: config.describe(),
@@ -228,5 +244,34 @@ impl BlobWriter {
     /// Gives up: nothing (or a partial object the caller deletes) is left.
     pub async fn abort(mut self) -> Result<(), StorageError> {
         Ok(self.inner.abort().await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stalled_store_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let config = StorageConfig::S3 {
+            bucket: "stalled".into(),
+            region: Some("us-east-1".into()),
+            endpoint: Some(format!("http://{addr}")),
+            prefix: String::new(),
+            access_key_id: Some("key".into()),
+            secret_access_key: Some("secret".into()),
+        };
+        let store = BlobStore::open_with_timeout(&config, Duration::from_millis(300)).unwrap();
+        let started = std::time::Instant::now();
+        assert!(store.size("some/key").await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

@@ -137,6 +137,9 @@ struct Job<'a> {
     formats: Vec<PackageFormat>,
 }
 
+/// Size of the parts a built package is written to the store in.
+const PUT_PART: usize = 8 << 20;
+
 /// Where a built package goes; the store in production.
 #[async_trait]
 pub trait BuiltStore: Send + Sync {
@@ -148,9 +151,17 @@ pub trait BuiltStore: Send + Sync {
 impl BuiltStore for BlobStore {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
         let mut writer = self.writer(key).await.map_err(|e| e.to_string())?;
-        if let Err(e) = writer.write(Bytes::from(bytes)).await {
-            let _ = writer.abort().await;
-            return Err(e.to_string());
+        let bytes = Bytes::from(bytes);
+        // One part at a time: each write is bounded by the store's timeout
+        // on its own, not the whole package at once.
+        let mut start = 0;
+        while start < bytes.len() {
+            let end = (start + PUT_PART).min(bytes.len());
+            if let Err(e) = writer.write(bytes.slice(start..end)).await {
+                let _ = writer.abort().await;
+                return Err(e.to_string());
+            }
+            start = end;
         }
         writer.finish().await.map(|_| ()).map_err(|e| e.to_string())
     }

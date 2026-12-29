@@ -2657,3 +2657,13 @@ async fn a_keyless_cosign_bundle_of_the_input_is_checked() {
         "{failure}"
     );
 }
+
+#[tokio::test]
+async fn a_large_package_is_stored_whole_in_parts() {
+    let store = shelf_storage::BlobStore::open(&shelf_storage::StorageConfig::Memory).unwrap();
+    let bytes: Vec<u8> = (0..(20 << 20) + 1).map(|i| (i % 251) as u8).collect();
+    BuiltStore::put(&store, "built/aa/x", bytes.clone())
+        .await
+        .unwrap();
+    assert!(store.read_all("built/aa/x").await.unwrap() == bytes);
+}
