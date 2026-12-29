@@ -13,28 +13,29 @@ use shelf_persistence::SeaOrmRepository;
 use shelf_persistence::entity::source;
 use uuid::Uuid;
 
+fn input(name: &str, private: bool) -> SourceInput {
+    SourceInput {
+        owner: "acme".into(),
+        repo: name.into(),
+        enabled: true,
+        private,
+        rules: SelectionRules {
+            formats: vec![PackageFormat::Deb],
+            architectures: vec![],
+            include_pattern: None,
+            exclude_pattern: None,
+            keep_releases: None,
+            include_prereleases: false,
+        },
+        poll_interval_secs: 3600,
+    }
+}
+
 /// A source as an upgrade leaves it: public, never checked.
 async fn old_source(repo: &SeaOrmRepository, name: &str, private: bool) -> Uuid {
     let github = repo.find_forge(ForgeKind::Github).await.unwrap();
     let id = repo
-        .create_source(
-            github.id,
-            SourceInput {
-                owner: "acme".into(),
-                repo: name.into(),
-                enabled: true,
-                private,
-                rules: SelectionRules {
-                    formats: vec![PackageFormat::Deb],
-                    architectures: vec![],
-                    include_pattern: None,
-                    exclude_pattern: None,
-                    keep_releases: None,
-                    include_prereleases: false,
-                },
-                poll_interval_secs: 3600,
-            },
-        )
+        .create_source(github.id, input(name, private))
         .await
         .unwrap()
         .id;
@@ -153,6 +154,48 @@ async fn existing_sources_become_private_unless_reported_public_once() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// The check answers after a maintainer decided: a source made public, or
+/// pointed elsewhere, keeps that choice; one whose rules alone changed
+/// still gets the answer.
+#[actix_web::test]
+async fn the_check_never_undoes_a_choice_made_meanwhile() {
+    use shelf_persistence::PrivacySwitch;
+    let repo = common::repo().await;
+    let public = old_source(&repo, "public", true).await;
+    let moved = old_source(&repo, "moving", false).await;
+    let edited = old_source(&repo, "edited", false).await;
+    let decide = |expected, private| Some(PrivacySwitch { expected, private });
+    repo.update_source_with_privacy(public, input("public", false), decide(true, false), None)
+        .await
+        .unwrap();
+    repo.update_source_with_privacy(moved, input("moved", false), decide(false, false), None)
+        .await
+        .unwrap();
+    let mut rules = input("edited", false);
+    rules.enabled = false;
+    repo.update_source_with_privacy(edited, rules, decide(false, false), None)
+        .await
+        .unwrap();
+
+    for id in [public, moved, edited] {
+        repo.record_visibility_check(id, true).await.unwrap();
+    }
+    let private = |id: Uuid| {
+        let repo = repo.clone();
+        async move { repo.find_source(id).await.unwrap().unwrap().private }
+    };
+    assert!(!private(public).await);
+    assert!(!private(moved).await);
+    assert!(private(edited).await);
+
+    // Moved without a decision: checked again.
+    repo.update_source(moved, input("elsewhere", false))
+        .await
+        .unwrap();
+    repo.record_visibility_check(moved, true).await.unwrap();
+    assert!(private(moved).await);
 }
 
 #[actix_web::test]

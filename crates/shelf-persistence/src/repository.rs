@@ -489,11 +489,21 @@ impl SeaOrmRepository {
             existing.owner.clone(),
             existing.repo.clone(),
         );
+        let moves =
+            (input.owner.as_str(), input.repo.as_str()) != (before.1.as_str(), before.2.as_str());
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
         // Changed below, by `set_private` (`set_source_private` too) or by
         // `record_visibility_check` only.
         row.private = sea_orm::ActiveValue::Unchanged(was_private);
+        // Decided now, for the repository it watches from now on: the check
+        // of sources from before private sources must not undo it.
+        if privacy.is_some_and(|p| moves || p.private != p.expected) {
+            row.visibility_checked = Set(true);
+        } else if privacy.is_none() && moves {
+            // Moved without deciding: the next start asks the forge.
+            row.visibility_checked = Set(false);
+        }
         // New rules may need releases the last list did not include (more
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);
