@@ -18,6 +18,22 @@ use shelf_persistence::entity::{
 use shelf_persistence::{Migrator, connect, run_migrations};
 use uuid::Uuid;
 
+/// Rolls the schema back to just before migration `name`.
+async fn down_to_before(conn: &sea_orm::DatabaseConnection, name: &str) {
+    use sea_orm_migration::MigratorTrait;
+    let names: Vec<String> = shelf_persistence::Migrator::migrations()
+        .iter()
+        .map(|m| m.name().to_owned())
+        .collect();
+    let at = names
+        .iter()
+        .position(|n| n == name)
+        .expect("known migration");
+    shelf_persistence::Migrator::down(conn, Some((names.len() - at) as u32))
+        .await
+        .unwrap();
+}
+
 async fn sqlite() -> DatabaseConnection {
     let conn = connect("sqlite::memory:").await.unwrap();
     run_migrations(&conn).await.unwrap();
@@ -76,6 +92,7 @@ async fn insert_user(conn: &DatabaseConnection) -> user::Model {
         provider: sea_orm::ActiveValue::Set(None),
         external_id: sea_orm::ActiveValue::Set(None),
         role_pinned: sea_orm::ActiveValue::Set(false),
+        session_epoch: sea_orm::ActiveValue::Set(0),
     }
     .insert(conn)
     .await
@@ -351,8 +368,7 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
 /// Upgrading to the scripts keeping markers in a directory of root's
 /// raises the revision of every recipe in use, once.
 async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
-    // Before m0021 to m0024.
-    Migrator::down(conn, Some(4)).await.unwrap();
+    down_to_before(conn, "m0021_rebuild_recipe_packages").await;
     let used = insert_source(conn, "used").await;
     let removed = insert_source(conn, "removed").await;
     for (source, deleted_at) in [(&used, None), (&removed, Some(Utc::now()))] {
@@ -416,8 +432,7 @@ async fn the_publication_floor_migration_runs_again(conn: &DatabaseConnection) {
 /// proven, each origin verifies its own on its next request. A proof goes
 /// with its entry.
 async fn files_cached_before_the_proofs_are_proven_by_no_origin(conn: &DatabaseConnection) {
-    // Before m0023 and m0024.
-    Migrator::down(conn, Some(2)).await.unwrap();
+    down_to_before(conn, "m0023_cache_proofs").await;
     let source = insert_source(conn, "before").await;
     let sha = "d".repeat(64);
     let now = Utc::now();

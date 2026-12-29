@@ -74,6 +74,23 @@ impl SeaOrmRepository {
     }
 }
 
+/// The active administrators, locked in id order until the transaction
+/// ends: two concurrent demotions cannot both see the other one still
+/// there (PostgreSQL; SQLite transactions writing run one at a time).
+pub(crate) async fn locked_active_admins(txn: &sea_orm::DatabaseTransaction) -> Result<Vec<Uuid>> {
+    Ok(user::Entity::find()
+        .filter(user::Column::Role.eq(Role::Admin.as_str()))
+        .filter(user::Column::DisabledAt.is_null())
+        .order_by_asc(user::Column::Id)
+        .lock_exclusive()
+        .all(txn)
+        .await
+        .map_err(map_db_err)?
+        .into_iter()
+        .map(|u| u.id)
+        .collect())
+}
+
 pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
     Ok(User {
         id: row.id,
@@ -89,6 +106,7 @@ pub(crate) fn user_from_row(row: user::Model) -> Result<User> {
             _ => None,
         },
         role_pinned: row.role_pinned,
+        session_epoch: row.session_epoch,
     })
 }
 
@@ -134,6 +152,7 @@ impl UserRepository for SeaOrmRepository {
             provider: sea_orm::ActiveValue::Set(None),
             external_id: sea_orm::ActiveValue::Set(None),
             role_pinned: sea_orm::ActiveValue::Set(false),
+            session_epoch: Set(0),
         }
         .insert(&self.conn)
         .await
@@ -178,6 +197,7 @@ impl UserRepository for SeaOrmRepository {
             provider: Set(Some(new.identity.provider)),
             external_id: Set(Some(new.identity.subject)),
             role_pinned: Set(false),
+            session_epoch: Set(0),
         }
         .insert(&self.conn)
         .await
@@ -189,13 +209,15 @@ impl UserRepository for SeaOrmRepository {
         &self,
         user_id: Uuid,
         identity: Option<ExternalIdentity>,
+        clear_password: bool,
     ) -> Result<User> {
+        let txn = self.begin_write().await?;
         let row = user::Entity::find_by_id(user_id)
-            .one(&self.conn)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
-        let txn = self.begin_write().await?;
         // Unlinked or linked elsewhere: the old provider's grants go.
         if let Some(old) = row.provider.clone()
             && identity.as_ref().is_none_or(|i| i.provider != old)
@@ -208,11 +230,33 @@ impl UserRepository for SeaOrmRepository {
                 .await
                 .map_err(map_db_err)?;
         }
-        let mut active: user::ActiveModel = row.into();
-        active.provider = Set(identity.as_ref().map(|i| i.provider.clone()));
-        active.external_id = Set(identity.map(|i| i.subject));
-        active.updated_at = Set(Utc::now());
-        let row = active.update(&txn).await.map_err(map_db_err)?;
+        let mut update = user::Entity::update_many();
+        if clear_password && identity.is_some() {
+            update = update.col_expr(user::Column::PasswordHash, Expr::value(String::new()));
+        }
+        update
+            .col_expr(
+                user::Column::Provider,
+                Expr::value(identity.as_ref().map(|i| i.provider.clone())),
+            )
+            .col_expr(
+                user::Column::ExternalId,
+                Expr::value(identity.map(|i| i.subject)),
+            )
+            .col_expr(user::Column::UpdatedAt, Expr::value(Utc::now()))
+            .col_expr(
+                user::Column::SessionEpoch,
+                sea_orm::ExprTrait::add(Expr::col(user::Column::SessionEpoch), 1),
+            )
+            .filter(user::Column::Id.eq(user_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        let row = user::Entity::find_by_id(user_id)
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .ok_or(PersistenceError::NotFound)?;
         txn.commit().await.map_err(map_db_err)?;
         user_from_row(row)
     }
@@ -223,17 +267,34 @@ impl UserRepository for SeaOrmRepository {
         update: UserUpdate,
         at: chrono::DateTime<Utc>,
     ) -> Result<User> {
+        let txn = self.begin_write().await?;
+        let admins = locked_active_admins(&txn).await?;
         let row = user::Entity::find_by_id(id)
-            .one(&self.conn)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        if update.password_hash.is_some() && update.local_password_only && row.provider.is_some() {
+            return Err(PersistenceError::Conflict(
+                "the account was linked to an identity meanwhile".into(),
+            ));
+        }
+        let stays_admin = update.role == Role::Admin && !update.disabled;
+        if !stays_admin && admins == [id] {
+            return Err(PersistenceError::LastAdmin);
+        }
         let disabled_at = match (update.disabled, row.disabled_at) {
             (true, Some(since)) => Some(since),
             (true, None) => Some(at),
             (false, _) => None,
         };
+        let ends_sessions = update.password_hash.is_some() || disabled_at != row.disabled_at;
+        let epoch = row.session_epoch;
         let mut active: user::ActiveModel = row.into();
+        if ends_sessions {
+            active.session_epoch = Set(epoch + 1);
+        }
         active.display_name = Set(update.display_name);
         active.role = Set(update.role.as_str().to_owned());
         active.disabled_at = Set(disabled_at);
@@ -244,7 +305,25 @@ impl UserRepository for SeaOrmRepository {
         if let Some(pinned) = update.role_pinned {
             active.role_pinned = Set(pinned);
         }
-        user_from_row(active.update(&self.conn).await.map_err(map_db_err)?)
+        let row = active.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        user_from_row(row)
+    }
+
+    async fn end_sessions(&self, id: Uuid) -> Result<()> {
+        let done = user::Entity::update_many()
+            .col_expr(
+                user::Column::SessionEpoch,
+                sea_orm::ExprTrait::add(Expr::col(user::Column::SessionEpoch), 1),
+            )
+            .filter(user::Column::Id.eq(id))
+            .exec(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        if done.rows_affected == 0 {
+            return Err(PersistenceError::NotFound);
+        }
+        Ok(())
     }
 }
 

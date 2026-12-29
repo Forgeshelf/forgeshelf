@@ -1,5 +1,6 @@
 //! Rules from an identity provider's groups to a role or grants:
-//! instance administrators only. They apply at the next sign-in.
+//! instance administrators only. A new rule applies at the next sign-in;
+//! a deleted one is taken back at once.
 
 use actix_web::{HttpResponse, web};
 use chrono::{DateTime, Utc};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::handlers::error::ApiError;
+use crate::handlers::tokens::reload;
 use crate::rbac::Rbac;
 
 /// Providers rules may name.
@@ -51,10 +53,19 @@ pub struct RuleView {
     object_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<&'static str>,
+    /// An LDAP rule naming a group by its short name: it matches that name
+    /// in any branch of the directory. New rules name the full DN.
+    deprecated: bool,
     created_at: DateTime<Utc>,
 }
 
+/// An LDAP rule naming its group by short name.
+pub fn is_deprecated(rule: &GroupRule) -> bool {
+    rule.provider == crate::ldap::PROVIDER && !crate::ldap::is_dn(&rule.group)
+}
+
 fn view(rule: GroupRule) -> RuleView {
+    let deprecated = is_deprecated(&rule);
     let (role, object, object_id, level) = match rule.gives {
         RuleGives::Admin => (Some("admin"), None, None, None),
         RuleGives::Grant(object, level) => (
@@ -72,6 +83,7 @@ fn view(rule: GroupRule) -> RuleView {
         object,
         object_id,
         level,
+        deprecated,
         created_at: rule.created_at,
     }
 }
@@ -97,7 +109,8 @@ pub async fn list(
     ))
 }
 
-/// `POST /api/v1/group-rules`: 201.
+/// `POST /api/v1/group-rules`: 201; 409 when a rule already gives the same
+/// to the same group (LDAP DNs compared normalized).
 pub async fn create(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -111,9 +124,18 @@ pub async fn create(
             "provider must be oidc, github or ldap",
         ));
     }
-    let group = body.group.trim();
+    let group = if body.provider == crate::ldap::PROVIDER {
+        shelf_core::group_rule::trim_unescaped(&body.group)
+    } else {
+        body.group.trim()
+    };
     if !(1..=200).contains(&group.chars().count()) {
         return Err(ApiError::bad_request("group must be 1 to 200 characters"));
+    }
+    if body.provider == crate::ldap::PROVIDER && !crate::ldap::is_dn(group) {
+        return Err(ApiError::bad_request(
+            "an LDAP rule names the group's full DN (cn=…,ou=…,dc=…)",
+        ));
     }
     let gives = match (
         body.role.as_deref(),
@@ -158,6 +180,19 @@ pub async fn create(
             ));
         }
     };
+    if gives == RuleGives::Admin {
+        crate::handlers::users::require_admin_role(&auth)?;
+    }
+    let key = shelf_core::group_rule::group_key(&body.provider, group);
+    if repo.list_group_rules().await?.iter().any(|r| {
+        r.provider == body.provider
+            && r.gives == gives
+            && shelf_core::group_rule::group_key(&r.provider, &r.group) == key
+    }) {
+        return Err(ApiError::Conflict(
+            "a rule already gives this to this group".into(),
+        ));
+    }
     let rule = repo.create_group_rule(&body.provider, group, gives).await?;
     log::info!(
         "group rule {} ({} {}) created by {}",
@@ -169,7 +204,8 @@ pub async fn create(
     Ok(HttpResponse::Created().json(view(rule)))
 }
 
-/// `DELETE /api/v1/group-rules/{id}`: 204.
+/// `DELETE /api/v1/group-rules/{id}`: 204. What the rule gave is taken
+/// back at once (`delete_group_rule`).
 pub async fn delete(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -178,10 +214,28 @@ pub async fn delete(
 ) -> Result<HttpResponse, ApiError> {
     require_admin(&auth, &rbac).await?;
     let id = id.into_inner();
-    if repo.delete_group_rule(id).await? {
-        log::info!("group rule {id} deleted by {}", auth.actor());
-        Ok(HttpResponse::NoContent().finish())
-    } else {
-        Err(ApiError::not_found("rule not found"))
+    let rule = repo
+        .list_group_rules()
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| ApiError::not_found("rule not found"))?;
+    if rule.gives == RuleGives::Admin {
+        crate::handlers::users::require_admin_role(&auth)?;
     }
+    let removal = repo
+        .delete_group_rule(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("rule not found"))?;
+    log::info!(
+        "group rule {id} deleted by {}: {} grants taken back, demoted: {:?}",
+        auth.actor(),
+        removal.grants,
+        removal.demoted
+    );
+    if let Some(kept) = &removal.kept {
+        log::warn!("group rule {id}: {kept} stays administrator, the last one");
+    }
+    reload(&rbac, &repo).await?;
+    Ok(HttpResponse::NoContent().finish())
 }

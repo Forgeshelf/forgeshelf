@@ -19,6 +19,22 @@ async fn repo() -> SeaOrmRepository {
     SeaOrmRepository::new(conn)
 }
 
+/// Rolls the schema back to just before migration `name`.
+async fn down_to_before(conn: &sea_orm::DatabaseConnection, name: &str) {
+    use sea_orm_migration::MigratorTrait;
+    let names: Vec<String> = shelf_persistence::Migrator::migrations()
+        .iter()
+        .map(|m| m.name().to_owned())
+        .collect();
+    let at = names
+        .iter()
+        .position(|n| n == name)
+        .expect("known migration");
+    shelf_persistence::Migrator::down(conn, Some((names.len() - at) as u32))
+        .await
+        .unwrap();
+}
+
 fn admin() -> NewUser {
     NewUser {
         username: "admin".into(),
@@ -55,6 +71,209 @@ async fn usernames_are_unique() {
         repo.create_user(admin()).await.unwrap_err(),
         PersistenceError::UniqueViolation("this username is already taken".into())
     );
+}
+
+#[tokio::test]
+async fn password_changes_disabling_and_logouts_bump_the_session_epoch() {
+    use shelf_core::user::UserUpdate;
+    let repo = repo().await;
+    let user = repo
+        .create_user(NewUser {
+            role: Role::User,
+            ..admin()
+        })
+        .await
+        .unwrap();
+    assert_eq!(user.session_epoch, 0);
+    let update = |disabled: bool, password: Option<&str>| UserUpdate {
+        display_name: "Renamed".into(),
+        role: Role::User,
+        disabled,
+        password_hash: password.map(Into::into),
+        role_pinned: None,
+        local_password_only: false,
+    };
+    let at = chrono::Utc::now();
+    let epoch = |u: shelf_core::user::User| u.session_epoch;
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(false, None), at)
+                .await
+                .unwrap()
+        ),
+        0
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(false, Some("h")), at)
+                .await
+                .unwrap()
+        ),
+        1
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(true, None), at)
+                .await
+                .unwrap()
+        ),
+        2
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(true, None), at)
+                .await
+                .unwrap()
+        ),
+        2
+    );
+    assert_eq!(
+        epoch(
+            repo.update_user(user.id, update(false, None), at)
+                .await
+                .unwrap()
+        ),
+        3
+    );
+    repo.end_sessions(user.id).await.unwrap();
+    assert_eq!(
+        repo.find_user(user.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_epoch,
+        4
+    );
+    assert_eq!(
+        repo.end_sessions(uuid::Uuid::now_v7()).await.unwrap_err(),
+        PersistenceError::NotFound
+    );
+}
+
+#[tokio::test]
+async fn the_last_active_administrator_stays_even_under_concurrent_demotions() {
+    use shelf_core::user::UserUpdate;
+    let repo = repo().await;
+    let first = repo.create_user(admin()).await.unwrap();
+    let second = repo
+        .create_user(NewUser {
+            username: "second".into(),
+            ..admin()
+        })
+        .await
+        .unwrap();
+    let demote = |name: &str| UserUpdate {
+        display_name: name.into(),
+        role: Role::User,
+        disabled: false,
+        password_hash: None,
+        role_pinned: None,
+        local_password_only: false,
+    };
+    let at = chrono::Utc::now();
+    let (a, b) = tokio::join!(
+        repo.update_user(first.id, demote("a"), at),
+        repo.update_user(second.id, demote("b"), at),
+    );
+    let refused = [&a, &b]
+        .iter()
+        .filter(|r| matches!(r, Err(PersistenceError::LastAdmin)))
+        .count();
+    assert_eq!(refused, 1, "{a:?} {b:?}");
+    let admins = repo
+        .list_users()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|u| u.is_admin())
+        .count();
+    assert_eq!(admins, 1);
+
+    let last = if a.is_err() { first.id } else { second.id };
+    let disable = UserUpdate {
+        disabled: true,
+        role: Role::Admin,
+        ..demote("c")
+    };
+    assert_eq!(
+        repo.update_user(last, disable, at).await.unwrap_err(),
+        PersistenceError::LastAdmin
+    );
+}
+
+#[tokio::test]
+async fn provider_rules_never_demote_the_last_active_administrator() {
+    use shelf_core::group_rule::ProviderAccess;
+    let repo = repo().await;
+    let only = repo.create_user(admin()).await.unwrap();
+    let kept = repo
+        .apply_provider_access(only.id, "oidc", &ProviderAccess::default())
+        .await
+        .unwrap();
+    assert_eq!(kept.role, Role::Admin);
+    let other = repo
+        .create_user(NewUser {
+            username: "other".into(),
+            ..admin()
+        })
+        .await
+        .unwrap();
+    let demoted = repo
+        .apply_provider_access(other.id, "oidc", &ProviderAccess::default())
+        .await
+        .unwrap();
+    assert_eq!(demoted.role, Role::User);
+}
+
+#[tokio::test]
+async fn a_link_clears_the_password_and_a_later_local_one_is_refused() {
+    use shelf_core::user::{ExternalIdentity, UserUpdate};
+    let repo = repo().await;
+    let user = repo
+        .create_user(NewUser {
+            role: Role::User,
+            ..admin()
+        })
+        .await
+        .unwrap();
+    let identity = |s: &str| ExternalIdentity {
+        provider: "oidc".into(),
+        subject: s.into(),
+    };
+    let kept = repo
+        .link_external_identity(user.id, Some(identity("own")), false)
+        .await
+        .unwrap();
+    assert!(kept.has_password(), "one's own link keeps it");
+    let cleared = repo
+        .link_external_identity(user.id, Some(identity("other")), true)
+        .await
+        .unwrap();
+    assert!(!cleared.has_password());
+    let set = |local_password_only| UserUpdate {
+        display_name: "x".into(),
+        role: Role::User,
+        disabled: false,
+        password_hash: Some("$argon2id$new".into()),
+        role_pinned: None,
+        local_password_only,
+    };
+    assert!(matches!(
+        repo.update_user(user.id, set(true), chrono::Utc::now())
+            .await,
+        Err(PersistenceError::Conflict(_))
+    ));
+    assert!(
+        repo.update_user(user.id, set(false), chrono::Utc::now())
+            .await
+            .unwrap()
+            .has_password()
+    );
+    let unlinked = repo
+        .link_external_identity(user.id, None, true)
+        .await
+        .unwrap();
+    assert!(unlinked.has_password(), "unlinking keeps it");
 }
 
 #[tokio::test]
@@ -2785,7 +3004,7 @@ mod external_accounts {
         // A local account linked, then unlinked.
         let local = repo.create_user(admin()).await.unwrap();
         let linked = repo
-            .link_external_identity(local.id, Some(identity("sub-9")))
+            .link_external_identity(local.id, Some(identity("sub-9")), false)
             .await
             .unwrap();
         assert!(linked.has_password(), "linking keeps the password");
@@ -2798,11 +3017,14 @@ mod external_accounts {
             local.id
         );
         assert!(matches!(
-            repo.link_external_identity(local.id, Some(identity("sub-1")))
+            repo.link_external_identity(local.id, Some(identity("sub-1")), false)
                 .await,
             Err(PersistenceError::UniqueViolation(_))
         ));
-        let unlinked = repo.link_external_identity(local.id, None).await.unwrap();
+        let unlinked = repo
+            .link_external_identity(local.id, None, false)
+            .await
+            .unwrap();
         assert!(unlinked.external.is_none());
     }
 
@@ -2869,9 +3091,139 @@ mod group_rules {
             rules[1].gives,
             RuleGives::Grant(Object::Instance, GrantLevel::Read)
         );
-        assert!(repo.delete_group_rule(admin_rule.id).await.unwrap());
-        assert!(!repo.delete_group_rule(admin_rule.id).await.unwrap());
+        assert!(
+            repo.delete_group_rule(admin_rule.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            repo.delete_group_rule(admin_rule.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(repo.list_group_rules().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_rule_takes_back_what_it_gave() {
+        use shelf_core::access::Subject;
+        use shelf_core::repository::ShelfRepository;
+        use shelf_core::user::{ExternalIdentity, NewExternalUser};
+        let repo = repo().await;
+        let local = repo.create_user(admin()).await.unwrap();
+        let external = |name: &str, provider: &str| NewExternalUser {
+            username: name.into(),
+            display_name: name.into(),
+            role: Role::User,
+            identity: ExternalIdentity {
+                provider: provider.into(),
+                subject: name.into(),
+            },
+        };
+        let alice = repo
+            .create_external_user(external("alice", "oidc"))
+            .await
+            .unwrap();
+        let bob = repo
+            .create_external_user(external("bob", "github"))
+            .await
+            .unwrap();
+        let shelf = Object::Shelf(repo.list_shelves().await.unwrap()[0].id);
+        let read = repo
+            .create_group_rule(
+                "oidc",
+                "dev",
+                RuleGives::Grant(Object::Instance, GrantLevel::Read),
+            )
+            .await
+            .unwrap();
+        let admins = repo
+            .create_group_rule("oidc", "admins", RuleGives::Admin)
+            .await
+            .unwrap();
+        let access = ProviderAccess {
+            role: Role::Admin,
+            grants: vec![
+                (Object::Instance, GrantLevel::Read),
+                (shelf, GrantLevel::Admin),
+            ],
+        };
+        repo.apply_provider_access(alice.id, "oidc", &access)
+            .await
+            .unwrap();
+        repo.apply_provider_access(bob.id, "github", &access)
+            .await
+            .unwrap();
+        let grants_of = |grants: Vec<(shelf_core::access::Grant, String)>, id| {
+            grants
+                .into_iter()
+                .filter(|(g, _)| g.subject == Subject::User(id))
+                .count()
+        };
+
+        let removal = repo.delete_group_rule(read.id).await.unwrap().unwrap();
+        assert_eq!(removal.grants, 1);
+        let grants = repo.list_grants_with_origin().await.unwrap();
+        assert_eq!(
+            grants_of(grants.clone(), alice.id),
+            1,
+            "the shelf grant stays"
+        );
+        assert_eq!(
+            grants_of(grants, bob.id),
+            2,
+            "another provider's grants stay"
+        );
+
+        let removal = repo.delete_group_rule(admins.id).await.unwrap().unwrap();
+        assert_eq!(removal.demoted, ["alice"]);
+        assert_eq!(removal.kept, None);
+        for (id, role) in [
+            (alice.id, Role::User),
+            (bob.id, Role::Admin),
+            (local.id, Role::Admin),
+        ] {
+            assert_eq!(repo.find_user(id).await.unwrap().unwrap().role, role);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_an_admin_rule_keeps_the_last_active_administrator() {
+        use shelf_core::user::{ExternalIdentity, NewExternalUser};
+        let repo = repo().await;
+        let mut ids = Vec::new();
+        for name in ["first", "second"] {
+            let user = repo
+                .create_external_user(NewExternalUser {
+                    username: name.into(),
+                    display_name: name.into(),
+                    role: Role::User,
+                    identity: ExternalIdentity {
+                        provider: "ldap".into(),
+                        subject: name.into(),
+                    },
+                })
+                .await
+                .unwrap();
+            let access = ProviderAccess {
+                role: Role::Admin,
+                grants: vec![],
+            };
+            repo.apply_provider_access(user.id, "ldap", &access)
+                .await
+                .unwrap();
+            ids.push(user.id);
+        }
+        let rule = repo
+            .create_group_rule("ldap", "admins", RuleGives::Admin)
+            .await
+            .unwrap();
+        let removal = repo.delete_group_rule(rule.id).await.unwrap().unwrap();
+        assert_eq!(removal.kept.as_deref(), Some("first"));
+        assert_eq!(removal.demoted, ["second"]);
+        assert!(repo.find_user(ids[0]).await.unwrap().unwrap().is_admin());
     }
 
     #[tokio::test]
@@ -2915,6 +3267,7 @@ mod group_rules {
                 disabled: false,
                 password_hash: None,
                 role_pinned: Some(true),
+                local_password_only: false,
             },
             chrono::Utc::now(),
         )
@@ -3196,9 +3549,7 @@ mod recipes {
         let src = source(&repo).await;
         // As 0.5.1 left it: revision 3 built under a name reserved since,
         // revision 4 renamed but failing to build, and no floor.
-        shelf_persistence::Migrator::down(conn, Some(3))
-            .await
-            .unwrap();
+        super::down_to_before(conn, "m0022_recipe_publish_floor").await;
         row::Entity::insert(row::ActiveModel {
             source_id: Set(src),
             recipe: Set(serde_json::to_value(recipe("tool")).unwrap()),
@@ -3250,9 +3601,7 @@ mod recipes {
         let conn = repo.connection();
         let src = source(&repo).await;
         // On 0.5.1: revision 2 built, then the recipe removed.
-        shelf_persistence::Migrator::down(conn, Some(3))
-            .await
-            .unwrap();
+        super::down_to_before(conn, "m0022_recipe_publish_floor").await;
         row::Entity::insert(row::ActiveModel {
             source_id: Set(src),
             recipe: Set(serde_json::to_value(recipe("tool")).unwrap()),

@@ -248,7 +248,9 @@ async fn administrators_link_and_unlink_external_identities() {
         (user["provider"].as_str(), user["externalSubject"].as_str()),
         (Some("oidc"), Some("s1"))
     );
-    assert_eq!(user["hasPassword"], true);
+    assert_eq!(user["hasPassword"], false, "someone else may know it");
+    let resp = test::call_service(&app, req(Method::GET, "/api/v1/auth/me", &bob_t, None)).await;
+    assert_eq!(resp.status(), 401, "linking ends the account's sessions");
 
     for (body, status) in [
         (link("taken"), 409),
@@ -261,6 +263,13 @@ async fn administrators_link_and_unlink_external_identities() {
     }
 
     let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
+    assert_eq!(resp.status(), 400, "no password left");
+    let password =
+        json!({"displayName": "Bob", "role": "user", "disabled": false, "password": "long enough"});
+    let account = format!("/api/v1/users/{}", bob.id);
+    let resp = test::call_service(&app, req(Method::PUT, &account, &admin_t, Some(password))).await;
+    assert_eq!(resp.status(), 200);
+    let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
     assert_eq!(resp.status(), 200);
     let user: Value = test::read_body_json(resp).await;
     assert_eq!(user["provider"], Value::Null);
@@ -269,4 +278,173 @@ async fn administrators_link_and_unlink_external_identities() {
     let uri = format!("/api/v1/users/{}/identity", sso.id);
     let resp = test::call_service(&app, req(Method::DELETE, &uri, &admin_t, None)).await;
     assert_eq!(resp.status(), 400);
+}
+
+#[actix_web::test]
+async fn an_instance_admin_grant_does_not_reach_the_admin_role() {
+    use shelf_core::access::Object;
+    use shelf_core::model::GrantLevel;
+    use shelf_core::repository::{AccessRepository, UserRepository};
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let deputy = common::create_user(&repo, "deputy", Role::User).await;
+    let other = common::create_user(&repo, "other", Role::User).await;
+    repo.replace_user_grants(
+        deputy.id,
+        vec![(Object::Instance, GrantLevel::Admin)],
+        admin.id,
+    )
+    .await
+    .unwrap();
+    let (admin_t, deputy_t) = (common::token(&admin), common::token(&deputy));
+    let repo_handle = repo.clone();
+    let app = common::app(repo).await;
+    let put = |token: &str, id: uuid::Uuid, role: &str| {
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{id}"),
+            token,
+            Some(json!({"displayName": "x", "role": role, "disabled": false})),
+        )
+    };
+    let app = &app;
+    let status = |r| async move { test::call_service(app, r).await.status() };
+
+    assert_eq!(status(put(&deputy_t, deputy.id, "admin")).await, 403);
+    assert_eq!(status(put(&deputy_t, other.id, "admin")).await, 403);
+    assert_eq!(status(put(&deputy_t, admin.id, "admin")).await, 403);
+    let create = json!({"username": "boss", "password": "long enough", "role": "admin"});
+    assert_eq!(
+        status(req(Method::POST, "/api/v1/users", &deputy_t, Some(create))).await,
+        403
+    );
+    for target in [admin.id, deputy.id, other.id] {
+        let uri = format!("/api/v1/users/{target}/identity");
+        for provider in ["oidc", "ldap"] {
+            let link = json!({"provider": provider, "subject": "alice"});
+            assert_eq!(
+                status(req(Method::PUT, &uri, &deputy_t, Some(link))).await,
+                403,
+                "{provider} link"
+            );
+        }
+        assert_eq!(
+            status(req(Method::DELETE, &uri, &deputy_t, None)).await,
+            403
+        );
+    }
+    let rule = json!({"provider": "oidc", "group": "g", "role": "admin"});
+    assert_eq!(
+        status(req(
+            Method::POST,
+            "/api/v1/group-rules",
+            &deputy_t,
+            Some(rule.clone())
+        ))
+        .await,
+        403
+    );
+
+    // A password on an account from a provider: its rules may promote it.
+    let linked = repo_handle
+        .create_external_user(shelf_core::user::NewExternalUser {
+            username: "sso".into(),
+            display_name: "SSO".into(),
+            role: Role::User,
+            identity: shelf_core::user::ExternalIdentity {
+                provider: "oidc".into(),
+                subject: "sso".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let with_password = |token: &str| {
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{}", linked.id),
+            token,
+            Some(
+                json!({"displayName": "SSO", "role": "user", "disabled": false, "password": "long enough"}),
+            ),
+        )
+    };
+    assert_eq!(status(with_password(&deputy_t)).await, 403);
+    assert_eq!(status(with_password(&admin_t)).await, 200);
+    let local = req(
+        Method::PUT,
+        &format!("/api/v1/users/{}", other.id),
+        &deputy_t,
+        Some(
+            json!({"displayName": "x", "role": "user", "disabled": false, "password": "long enough"}),
+        ),
+    );
+    assert_eq!(
+        status(local).await,
+        200,
+        "a local account stays theirs to manage"
+    );
+
+    // Unpinning a role pinned by an administrator would let provider rules
+    // give the admin role.
+    let pin = |token: &str, pinned: bool| {
+        req(
+            Method::PUT,
+            &format!("/api/v1/users/{}", other.id),
+            token,
+            Some(
+                json!({"displayName": "x", "role": "user", "disabled": false, "rolePinned": pinned}),
+            ),
+        )
+    };
+    assert_eq!(status(pin(&admin_t, true)).await, 200);
+    assert_eq!(status(pin(&deputy_t, false)).await, 403);
+    assert_eq!(status(pin(&deputy_t, true)).await, 200, "unchanged");
+
+    // Ordinary accounts stay theirs to manage, and administrators keep it all.
+    assert_eq!(status(put(&deputy_t, other.id, "user")).await, 200);
+    assert_eq!(status(put(&admin_t, other.id, "admin")).await, 200);
+    let resp = test::call_service(
+        app,
+        req(Method::POST, "/api/v1/group-rules", &admin_t, Some(rule)),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let rule: Value = test::read_body_json(resp).await;
+    let uri = format!("/api/v1/group-rules/{}", rule["id"].as_str().unwrap());
+    assert_eq!(
+        status(req(Method::DELETE, &uri, &deputy_t, None)).await,
+        403
+    );
+    assert_eq!(status(req(Method::DELETE, &uri, &admin_t, None)).await, 204);
+}
+
+#[actix_web::test]
+async fn linking_one_s_own_identity_opens_a_new_session() {
+    let repo = common::repo().await;
+    let admin = common::create_user(&repo, "admin", Role::Admin).await;
+    let old = common::token(&admin);
+    let app = common::app(repo).await;
+    let uri = format!("/api/v1/users/{}/identity", admin.id);
+    let mut token = old.clone();
+    for (method, body) in [
+        (
+            Method::PUT,
+            Some(json!({"provider": "oidc", "subject": "me"})),
+        ),
+        (Method::DELETE, None),
+    ] {
+        let resp = test::call_service(&app, req(method, &uri, &token, body)).await;
+        assert_eq!(resp.status(), 200);
+        let cookie = resp
+            .response()
+            .cookies()
+            .find(|c| c.name() == "forgeshelf_session")
+            .expect("a new session")
+            .value()
+            .to_owned();
+        let me = |t: &str| req(Method::GET, "/api/v1/auth/me", t, None);
+        assert_eq!(test::call_service(&app, me(&token)).await.status(), 401);
+        assert_eq!(test::call_service(&app, me(&cookie)).await.status(), 200);
+        token = cookie;
+    }
 }

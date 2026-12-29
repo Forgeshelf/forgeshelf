@@ -83,13 +83,23 @@ async fn require_maintain(auth: &AuthUser, rbac: &Rbac) -> Result<(), ApiError> 
         .await
 }
 
-/// `GET /api/v1/read-tokens`
+/// Instance administrators see and revoke every read token; maintainers
+/// only their own.
+async fn sees_every_token(auth: &AuthUser, rbac: &Rbac) -> bool {
+    auth.require(rbac, &[Object::Instance], GrantLevel::Admin)
+        .await
+        .is_ok()
+}
+
+/// `GET /api/v1/read-tokens`: the caller's tokens, every token for an
+/// instance administrator.
 pub async fn list(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
     repo: web::Data<SeaOrmRepository>,
 ) -> Result<web::Json<Vec<TokenView>>, ApiError> {
     require_maintain(&auth, &rbac).await?;
+    let everyone = sees_every_token(&auth, &rbac).await;
     let mut scopes = repo.read_token_shelves().await?;
     // Tokens reading every shelf hold an instance grant.
     let everything: std::collections::HashSet<Uuid> =
@@ -105,6 +115,7 @@ pub async fn list(
         repo.list_read_tokens()
             .await?
             .into_iter()
+            .filter(|t| everyone || t.created_by == auth.0.id)
             .map(|t| {
                 let shelves = scopes.remove(&t.id).unwrap_or_default();
                 let all = everything.contains(&t.id);
@@ -176,6 +187,7 @@ pub async fn create(
 }
 
 /// `DELETE /api/v1/read-tokens/{id}`: 204; clients using it lose access.
+/// By its creator or an instance administrator; 404 for anyone else.
 pub async fn revoke(
     auth: AuthUser,
     rbac: web::Data<Rbac>,
@@ -183,7 +195,20 @@ pub async fn revoke(
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     require_maintain(&auth, &rbac).await?;
-    let token = repo.revoke_read_token(id.into_inner(), Utc::now()).await?;
+    let id = id.into_inner();
+    let not_found = || ApiError::not_found("read token not found");
+    let owner = repo
+        .list_read_tokens()
+        .await?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(not_found)?
+        .created_by;
+    // Others' tokens are not even acknowledged.
+    if owner != auth.0.id && !sees_every_token(&auth, &rbac).await {
+        return Err(not_found());
+    }
+    let token = repo.revoke_read_token(id, Utc::now()).await?;
     log::info!(
         "read token {:?} ({}) revoked by {}",
         token.name,

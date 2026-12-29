@@ -5,8 +5,8 @@ use chrono::Utc;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use shelf_core::access::{Grant, Object, Subject};
-use shelf_core::group_rule::{GroupRule, ProviderAccess, RuleGives};
-use shelf_core::model::SubjectKind;
+use shelf_core::group_rule::{GroupRule, ProviderAccess, RuleGives, RuleRemoval};
+use shelf_core::model::{Role, SubjectKind};
 use shelf_core::repository::{PersistenceError, Result};
 use shelf_core::user::User;
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::SeaOrmRepository;
 use crate::db::{map_db_err, parse_enum};
 use crate::entity::{grant, group_rule, user};
-use crate::repository::user_from_row;
+use crate::repository::{locked_active_admins, user_from_row};
 
 fn from_row(row: group_rule::Model) -> Result<GroupRule> {
     let gives = match (
@@ -89,17 +89,74 @@ impl SeaOrmRepository {
         from_row(row)
     }
 
-    /// False when there was no such rule.
-    pub async fn delete_group_rule(&self, id: Uuid) -> Result<bool> {
-        let done = group_rule::Entity::delete_by_id(id)
-            .exec(self.connection())
+    /// Deletes the rule and takes back what it may have given to the
+    /// accounts of its provider, whether another rule gives it too or not:
+    /// their next sign-in (or LDAP check) gives back what their other rules
+    /// do. A grant rule: their grants from the provider on its object at
+    /// its level (a higher one came from another rule). An admin rule: the
+    /// role, unless pinned by hand; if no other active administrator would
+    /// be left, the oldest of them keeps it. `None` when there was no such
+    /// rule. Reload the permissions afterwards.
+    pub async fn delete_group_rule(&self, id: Uuid) -> Result<Option<RuleRemoval>> {
+        let txn = self.begin_write().await?;
+        let admins = locked_active_admins(&txn).await?;
+        let Some(row) = group_rule::Entity::find_by_id(id)
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+        else {
+            return Ok(None);
+        };
+        let rule = from_row(row)?;
+        group_rule::Entity::delete_by_id(id)
+            .exec(&txn)
             .await
             .map_err(map_db_err)?;
-        Ok(done.rows_affected > 0)
+        let mut removal = RuleRemoval::default();
+        match rule.gives {
+            RuleGives::Grant(object, level) => {
+                removal.grants = grant::Entity::delete_many()
+                    .filter(grant::Column::SubjectKind.eq(SubjectKind::User.as_str()))
+                    .filter(grant::Column::Origin.eq(rule.provider.as_str()))
+                    .filter(grant::Column::ObjectKind.eq(object.kind().as_str()))
+                    .filter(grant::Column::ObjectId.eq(object.id()))
+                    .filter(grant::Column::Level.eq(level.as_str()))
+                    .exec(&txn)
+                    .await
+                    .map_err(map_db_err)?
+                    .rows_affected;
+            }
+            RuleGives::Admin => {
+                let mut granted = user::Entity::find()
+                    .filter(user::Column::Provider.eq(rule.provider.as_str()))
+                    .filter(user::Column::Role.eq(Role::Admin.as_str()))
+                    .filter(user::Column::RolePinned.eq(false))
+                    .order_by_asc(user::Column::CreatedAt)
+                    .all(&txn)
+                    .await
+                    .map_err(map_db_err)?;
+                if admins.iter().all(|a| granted.iter().any(|u| u.id == *a))
+                    && let Some(at) = granted.iter().position(|u| admins.contains(&u.id))
+                {
+                    removal.kept = Some(granted.remove(at).username);
+                }
+                let now = Utc::now();
+                for row in granted {
+                    removal.demoted.push(row.username.clone());
+                    let mut active: user::ActiveModel = row.into();
+                    active.role = Set(Role::User.as_str().to_owned());
+                    active.updated_at = Set(now);
+                    active.update(&txn).await.map_err(map_db_err)?;
+                }
+            }
+        }
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(Some(removal))
     }
 
     /// At a sign-in through `provider`: the role from its rules (unless
-    /// pinned by hand), and its grants replaced by those of the rules.
+    /// pinned by hand, or the last active administrator would lose it),
+    /// and its grants replaced by those of the rules.
     /// Grants given by hand stay. Reload the permissions afterwards.
     pub async fn apply_provider_access(
         &self,
@@ -108,12 +165,14 @@ impl SeaOrmRepository {
         access: &ProviderAccess,
     ) -> Result<User> {
         let txn = self.begin_write().await?;
+        let admins = locked_active_admins(&txn).await?;
         let row = user::Entity::find_by_id(user_id)
             .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
-        let row = if row.role_pinned || row.role == access.role.as_str() {
+        let last_admin = admins == [user_id];
+        let row = if row.role_pinned || row.role == access.role.as_str() || last_admin {
             row
         } else {
             let mut active: user::ActiveModel = row.into();

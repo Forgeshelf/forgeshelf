@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { logIn, signIn } from '../fixtures/ui';
+import { signIn, switchTo } from '../fixtures/ui';
 
 test('an administrator creates a maintainer, who sees only what they may use', async ({ page }) => {
   const username = `maint-${Date.now()}`;
@@ -28,9 +28,7 @@ test('an administrator creates a maintainer, who sees only what they may use', a
   await expect(row.getByTestId('grants-summary')).toHaveText('Whole instance · Maintain');
 
   // Their own session: read tokens, but no user administration.
-  await page.getByTestId('user-menu').click();
-  await page.getByText('Sign out').click();
-  await logIn(page, username, password);
+  await switchTo(page, username, password);
   await expect(page.getByRole('link', { name: 'Read tokens' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0);
 });
@@ -54,9 +52,7 @@ test('an administrator by grant sees the Users page', async ({ page }) => {
   await expect(row.getByTestId('grants-summary')).toHaveText('Whole instance · Admin');
 
   // The account keeps the user role: the grant alone opens the page.
-  await page.getByTestId('user-menu').click();
-  await page.getByText('Sign out').click();
-  await logIn(page, username, password);
+  await switchTo(page, username, password);
   await page.getByRole('link', { name: 'Users' }).click();
   await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
   await expect(page.getByTestId(`user-${username}`)).toBeVisible();
@@ -81,6 +77,12 @@ test('an administrator links an account to an identity provider subject', async 
   await expect(page.getByTestId('identity-linked')).toContainText(`sub-${username}`);
   await expect(row.getByTestId('user-provider')).toContainText('OpenID Connect');
 
+  // The link removed the local password: unlinking waits for a new one.
+  await expect(page.getByTestId('unlink-identity')).toBeDisabled();
+  await page.getByTestId('user-password').getByLabel('New password').fill('another e2e password');
+  await page.getByTestId('save-user').click();
+  await expect(page.getByTestId('snackbar')).toContainText(`“${username}”`);
+  await row.getByTestId('edit-user').click();
   await page.getByTestId('unlink-identity').click();
   await expect(page.getByTestId('link-identity')).toBeVisible();
   await expect(row.getByTestId('user-provider')).toHaveCount(0);

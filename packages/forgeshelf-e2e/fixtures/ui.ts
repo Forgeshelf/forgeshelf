@@ -32,3 +32,13 @@ export async function signIn(page: Page, path = '/'): Promise<void> {
   await page.goto(path);
   await logIn(page);
 }
+
+/** Leave the current session without signing out, which would end every
+ *  session of the account (the administrator's, in the other tests), then
+ *  sign in as `username`. */
+export async function switchTo(page: Page, username: string, password: string): Promise<void> {
+  await page.context().clearCookies();
+  await page.evaluate(() => localStorage.removeItem('auth'));
+  await page.goto('/login');
+  await logIn(page, username, password);
+}

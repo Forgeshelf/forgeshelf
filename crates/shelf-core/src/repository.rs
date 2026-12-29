@@ -32,6 +32,9 @@ pub enum PersistenceError {
     /// A concurrent write won; reload and retry.
     #[error("{0}")]
     Conflict(String),
+    /// The change would leave no active administrator.
+    #[error("the last administrator must stay")]
+    LastAdmin,
     /// A stored value does not map to the domain (unknown enum, bad JSON).
     #[error("mapping error: {0}")]
     Mapping(String),
@@ -50,18 +53,28 @@ pub trait UserRepository: Send + Sync {
     /// Every account, by user name.
     async fn list_users(&self) -> Result<Vec<User>>;
     /// `NotFound` if the user is gone. Disabling keeps the first date.
+    /// A new password, disabling or enabling ends the account's sessions.
+    /// `LastAdmin` when no other active administrator would be left,
+    /// checked in the same transaction.
     async fn update_user(&self, id: Uuid, update: UserUpdate, at: DateTime<Utc>) -> Result<User>;
+    /// Bumps the session epoch: every session issued so far is void.
+    /// `NotFound` if the user is gone.
+    async fn end_sessions(&self, id: Uuid) -> Result<()>;
     /// The account linked to this external identity.
     async fn find_user_by_external(&self, identity: &ExternalIdentity) -> Result<Option<User>>;
     /// An account without password, linked to `identity`; `UniqueViolation`
     /// when the user name or the identity is taken.
     async fn create_external_user(&self, user: NewExternalUser) -> Result<User>;
-    /// Links an existing account to an external identity (`None` unlinks);
-    /// `UniqueViolation` when another account has it.
+    /// Links an existing account to an external identity (`None` unlinks),
+    /// which ends its sessions; `UniqueViolation` when another account has
+    /// it.
+    /// With `clear_password`, a link also removes the local password, which
+    /// someone else may know: the provider's rules may promote the account.
     async fn link_external_identity(
         &self,
         user_id: Uuid,
         identity: Option<ExternalIdentity>,
+        clear_password: bool,
     ) -> Result<User>;
 }
 

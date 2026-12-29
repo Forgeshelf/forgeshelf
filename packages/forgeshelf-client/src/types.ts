@@ -350,6 +350,8 @@ export interface GroupRule {
   object?: GrantObject;
   objectId?: string;
   level?: GrantLevel;
+  /** An LDAP rule on a short group name: matches it in any branch. */
+  deprecated: boolean;
   createdAt: string;
 }
 

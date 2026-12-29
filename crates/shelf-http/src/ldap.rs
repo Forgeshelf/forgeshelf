@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, ldap_escape};
+use shelf_core::group_rule::normalize_ldap_group;
 
 use crate::oidc::ProviderIdentity;
 
@@ -89,6 +90,8 @@ pub struct CheckReport {
     pub checked: usize,
     /// User names disabled: gone from the directory or out of the group.
     pub disabled: Vec<String>,
+    /// Gone too, but kept: the last active administrator.
+    pub kept: Vec<String>,
 }
 
 pub struct LdapAuth {
@@ -275,40 +278,19 @@ pub fn user_filter(template: &str, username: &str) -> String {
     template.replace("{username}", &ldap_escape(username))
 }
 
-/// Each group as its full DN and as the value of its first RDN
-/// (`cn=ops,ou=groups,…` gives `ops` too), for rules to name either.
+pub use shelf_core::group_rule::is_dn;
+
+/// The groups' names, normalized (`normalize_ldap_group`). Short-name rules
+/// match their first RDN's value at comparison, never a DN rule.
 pub fn groups(dns: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for dn in dns {
-        if let Some(name) = first_rdn_value(dn)
-            && !out.contains(&name)
-        {
+        let name = normalize_ldap_group(dn);
+        if !out.contains(&name) {
             out.push(name);
-        }
-        if !out.contains(dn) {
-            out.push(dn.clone());
         }
     }
     out
-}
-
-fn first_rdn_value(dn: &str) -> Option<String> {
-    let mut rdn = String::new();
-    let mut escaped = false;
-    for c in dn.chars() {
-        match c {
-            _ if escaped => {
-                rdn.push(c);
-                escaped = false;
-            }
-            '\\' => escaped = true,
-            ',' => break,
-            _ => rdn.push(c),
-        }
-    }
-    let (_, value) = rdn.split_once('=')?;
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 #[cfg(test)]
@@ -329,21 +311,19 @@ mod tests {
     }
 
     #[test]
-    fn groups_are_named_by_dn_and_first_rdn() {
+    fn groups_are_named_by_their_normalized_dn() {
         let dns = vec![
+            "CN=Ops, OU=Groups,dc=example,dc=org".to_owned(),
             "cn=ops,ou=groups,dc=example,dc=org".to_owned(),
             "cn=R\\, D,ou=groups,dc=example,dc=org".to_owned(),
         ];
         assert_eq!(
             groups(&dns),
             [
-                "ops",
                 "cn=ops,ou=groups,dc=example,dc=org",
-                "R, D",
-                "cn=R\\, D,ou=groups,dc=example,dc=org"
+                "cn=r\\, d,ou=groups,dc=example,dc=org"
             ]
         );
-        assert_eq!(first_rdn_value("noequals"), None);
     }
 
     #[test]

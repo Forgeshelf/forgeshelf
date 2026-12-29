@@ -7,18 +7,21 @@ import { createVuetify } from 'vuetify';
 import GroupRules from '@/components/GroupRules.vue';
 import i18n from '@/plugins/i18n';
 import { client } from '@/services/client';
+import { signInAs } from '@/test/session';
 
 const Inline = defineComponent({
   setup: (_, { slots }) => () => h('div', [slots.activator?.({ props: {} }), slots.default?.()]),
 });
 
 function rule(group: string, overrides: Partial<GroupRule> = {}): GroupRule {
-  return { id: `r-${group}`, provider: 'oidc', group, createdAt: new Date().toISOString(), ...overrides };
+  return { id: `r-${group}`, provider: 'oidc', group, deprecated: false, createdAt: new Date().toISOString(), ...overrides };
 }
 
 const targets = [{ value: 'shelf:sh1', title: 'Repository apt/default' }];
 
-async function mountRules(rules: GroupRule[]) {
+async function mountRules(rules: GroupRule[], role: 'admin' | 'user' = 'admin') {
+  const auth = signInAs();
+  auth.$patch({ user: { ...auth.user!, role } });
   vi.spyOn(client, 'listGroupRules').mockResolvedValue(rules);
   const wrapper = mount(GroupRules, {
     props: { targets },
@@ -45,6 +48,15 @@ describe('GroupRules', () => {
     expect(wrapper.get('[data-test="rule-acme/ops"]').text()).toContain('GitHub');
   });
 
+  it('marks LDAP rules on a short name as deprecated', async () => {
+    const wrapper = await mountRules([
+      rule('admins', { provider: 'ldap', role: 'admin', deprecated: true }),
+      rule('cn=ops,ou=groups,dc=example,dc=org', { provider: 'ldap', role: 'admin' }),
+    ]);
+    expect(wrapper.findAll('[data-test="rule-deprecated"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="rule-admins"]').text()).toContain('Short name');
+  });
+
   it('says when there is no rule', async () => {
     const wrapper = await mountRules([]);
     expect(wrapper.get('[data-test="group-rules"]').text()).toContain('No rule');
@@ -67,6 +79,14 @@ describe('GroupRules', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(create).toHaveBeenLastCalledWith({ provider: 'oidc', group: 'admins', role: 'admin' });
+  });
+
+  it('leaves administrator rules to administrators', async () => {
+    const wrapper = await mountRules([rule('admins', { role: 'admin' }), rule('dev', { object: 'instance', level: 'read' })], 'user');
+    expect(wrapper.find('[data-test="rule-admins"] [data-test="delete-rule"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="rule-dev"] [data-test="delete-rule"]').exists()).toBe(true);
+    await wrapper.get('[data-test="create-rule"]').trigger('click');
+    expect(wrapper.get('[data-test="rule-kind"] input[value="admin"]').attributes('disabled')).toBeDefined();
   });
 
   it('deletes a rule after confirmation', async () => {

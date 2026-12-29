@@ -95,6 +95,8 @@ async function saveAccount() {
         ...(f.password ? { password: f.password } : {}),
         ...(editing.value.provider ? { rolePinned: f.rolePinned } : {}),
       });
+      // A new password ends the sessions: the server sent a new one.
+      if (f.password && editing.value.id === auth.user?.id) await auth.resume();
       notify(t('users.saved', { name: editing.value.username }));
     } else {
       await client.createUser({
@@ -316,6 +318,7 @@ function grantLabel(g: Grant): string {
               @click="openGrants(user)"
             />
             <v-btn
+              v-if="auth.isAdmin || user.role !== 'admin'"
               icon="mdi-pencil"
               size="small"
               variant="text"
@@ -354,6 +357,7 @@ function grantLabel(g: Grant): string {
             class="mb-4"
           />
           <v-text-field
+            v-if="!editing?.provider || auth.isAdmin"
             v-model="form.password"
             type="password"
             autocomplete="new-password"
@@ -371,9 +375,9 @@ function grantLabel(g: Grant): string {
               { value: 'admin', title: t('user.roleAdmin') },
             ]"
             :label="t('users.role')"
-            :hint="t('users.roleHint')"
+            :hint="auth.isAdmin ? t('users.roleHint') : t('users.roleAdminsOnly')"
             persistent-hint
-            :disabled="isSelf"
+            :disabled="isSelf || !auth.isAdmin"
             data-test="user-role"
             class="mb-4"
           />
@@ -394,6 +398,7 @@ function grantLabel(g: Grant): string {
             :label="t('users.rolePinned')"
             :hint="t('users.rolePinnedHint')"
             persistent-hint
+            :disabled="!auth.isAdmin"
             data-test="user-role-pinned"
           />
           <template v-if="editing">
@@ -408,7 +413,7 @@ function grantLabel(g: Grant): string {
                 variant="tonal"
                 color="error"
                 :loading="linking"
-                :disabled="!editing.hasPassword"
+                :disabled="!editing.hasPassword || !auth.isAdmin"
                 data-test="unlink-identity"
                 @click="unlinkIdentity"
               >
@@ -418,7 +423,7 @@ function grantLabel(g: Grant): string {
             <p v-if="editing.provider && !editing.hasPassword" class="text-caption text-medium-emphasis mt-1">
               {{ t('users.noPasswordUnlink') }}
             </p>
-            <div v-if="!editing.provider" class="d-flex ga-2 align-start">
+            <div v-if="!editing.provider && auth.isAdmin" class="d-flex ga-2 align-start">
               <v-select
                 v-model="identity.provider"
                 :items="(['oidc', 'github', 'ldap'] as RuleProvider[]).map((p) => ({ value: p, title: providerName(p) }))"

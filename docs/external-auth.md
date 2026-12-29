@@ -7,7 +7,7 @@ Exploration for phase 8b: can Forgeshelf accounts come from an identity provider
 ## Today
 
 - **Local accounts** (`users`): user name, display name, Argon2id password hash, role `admin` or `user`, disabled date.
-- **Sessions**: after `POST /api/v1/auth/login`, a JWT in the httpOnly `forgeshelf_session` cookie, valid `JWT_TTL_HOURS`, carrying only the user id. Every request reloads the user, so a disabled account loses access at once.
+- **Sessions**: after `POST /api/v1/auth/login`, a JWT in the httpOnly `forgeshelf_session` cookie, valid `JWT_TTL_HOURS`, carrying the user id and the account's session epoch. Every request reloads the user, so a disabled account loses access at once. Signing out, a new password, and disabling or enabling the account bump the epoch, which ends every session issued before: a stolen session does not come back when the account is enabled again.
 - **Permissions**: instance administrators pass every check; other users get `grants` (`read`, `maintain`, `admin` on the instance, a shelf or a source), loaded into casbin.
 - **Read tokens** for package clients: HTTP Basic, created by a user (`created_by`), invalid once that user is disabled.
 - **API tokens** for automation: `Authorization: Bearer fsa_…`, limited to their scope and to their creator's current grants, invalid once that user is disabled.
@@ -83,15 +83,21 @@ At each sign-in, Forgeshelf:
 4. keeps the local grants;
 5. reloads the permissions.
 
+With LDAP, a rule names the group's full DN (`cn=ops,ou=groups,dc=example,dc=org`), where case and the spaces around `,` and `=` are ignored (`CN=Ops, OU=Groups, …` is the same group; an escaped space, `\ `, is kept); a short name (`ops`) would match a group of that name in any branch of the directory, so new rules on a short name are refused. Rules created on a short name before keep matching, but are deprecated: the server logs them at startup and the Users page marks them, to be replaced by rules on the DN. Short names will stop matching in a later major version. `FORGESHELF_LDAP_REQUIRED_GROUP` still accepts a short name, with a warning at startup.
+
+Removing a rule takes back at once, from every account of its provider, the grant it gives (on its object, at its level) or the `admin` role (unless pinned by hand, and never from the last active administrator). Accounts that another rule also covers get it back at their next sign-in, or at the daily LDAP check.
+
+Linking an account to an identity removes its local password (unless administrators link their own): the provider's rules may promote the account, and someone else may know that password. Promoting by hand an account whose password others may know gives them the same power, so do not. To unlink later, an administrator sets a new password first.
+
 The provider stays the authority for group-based access; local grants add to it.
 
 ## Removal and sessions
 
 Removing someone at the provider does not reach Forgeshelf by itself:
 
-- **Sessions** last until they expire. External accounts get a shorter lifetime (a setting, 8 hours by default), and a new sign-in is required after it.
+- **Sessions** last until they expire, the user signs out, or an administrator disables the account. External accounts get a shorter lifetime (a setting, 8 hours by default), and a new sign-in is required after it.
 - **Read and API tokens** outlive the session, since package clients and automation cannot sign in. Tokens created by external accounts must have an expiry date, at most a configurable number of days.
-- **Directories (LDAP)**: a daily check looks up each LDAP account, and disables those that are gone or no longer in the required group. That also invalidates their tokens.
+- **Directories (LDAP)**: a daily check looks up each LDAP account, and disables those that are gone or no longer in the required group. That also invalidates their tokens. It never disables the last active administrator, and changes nothing when more than half of the accounts (and more than one) would go, which is what a service account that lost read access would see.
 - **OIDC**: no standard push of removals. Administrators disable accounts on the Users page, and tokens expire on their own. Back-channel logout and SCIM exist, but few providers implement them consistently; leave them for later.
 
 ## Security points
@@ -113,6 +119,7 @@ Removing someone at the provider does not reach Forgeshelf by itself:
   - empty passwords refused before binding, because an empty password makes an unauthenticated bind, which many servers accept;
   - timeouts on every operation;
   - the same sign-in throttling as local accounts.
+  - a known leak: with LDAP configured, the time a sign-in takes tells whether a local account of that name exists. A local name is checked against its password hash (argon2) on the server, while any other name is looked up in the directory over the network, which takes a different time. Equalizing would make every local sign-in wait for the directory, including an administrator's when the directory is down, so it is left as is. The sign-in throttling limits how many names one address can try (20 failures per 15 minutes); keep local accounts few (an administrator for when the directory is unavailable) and their names unguessable if that matters.
 - **Everywhere**:
   - client secrets and the LDAP service password are secret settings, never logged;
   - a failed external sign-in tells the user nothing more than a local one does.

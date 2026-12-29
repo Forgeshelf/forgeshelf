@@ -224,7 +224,7 @@ async fn build_with(
 pub fn token(user: &User) -> String {
     AuthSettings::new(JWT_SECRET, 1)
         .unwrap()
-        .issue(user.id)
+        .issue(user)
         .unwrap()
         .0
 }

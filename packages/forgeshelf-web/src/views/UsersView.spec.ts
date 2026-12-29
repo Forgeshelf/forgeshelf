@@ -100,6 +100,52 @@ describe('UsersView', () => {
     expect(update).toHaveBeenCalledWith('bob', { displayName: 'Bobby', role: 'user', disabled: false });
   });
 
+  it('takes up the new session after changing one s own password', async () => {
+    vi.spyOn(client, 'updateUser').mockResolvedValue(user('alice', { id: 'u1', role: 'admin' }));
+    const expiresAt = new Date(Date.now() + 7_200_000).toISOString();
+    const session = vi.spyOn(client, 'session').mockResolvedValue({
+      expiresAt,
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin', permissions: { instance: 'admin', shelves: {}, sources: {} }, provider: null, tokenMaxDays: null },
+    });
+    const wrapper = await mountView([user('alice', { id: 'u1', role: 'admin' }), user('bob')]);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="user-password"] input').setValue('a new password');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(session).not.toHaveBeenCalled();
+    await wrapper.get('[data-test="user-alice"] [data-test="edit-user"]').trigger('click');
+    await wrapper.get('[data-test="user-password"] input').setValue('a new password');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(session).toHaveBeenCalledOnce();
+  });
+
+  it('leaves administrators and their role to administrators', async () => {
+    const auth = signInAs();
+    vi.spyOn(client, 'listUsers').mockResolvedValue([
+      user('root', { role: 'admin' }),
+      user('bob'),
+      user('sso', { provider: 'oidc', externalSubject: 's1', hasPassword: false }),
+    ]);
+    vi.spyOn(client, 'listSources').mockResolvedValue([source]);
+    vi.spyOn(client, 'listShelves').mockResolvedValue([shelf]);
+    vi.spyOn(client, 'listGroupRules').mockResolvedValue([]);
+    auth.$patch({ user: { ...auth.user!, role: 'user' } });
+    const router = createRouter({ history: createMemoryHistory(), routes });
+    await router.push('/users');
+    const wrapper = mount(UsersView, {
+      global: { plugins: [createVuetify(), i18n, router], stubs: { VDialog: Inline, VSnackbar: Inline } },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-test="user-root"] [data-test="edit-user"]').exists()).toBe(false);
+    await wrapper.get('[data-test="user-bob"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.get('[data-test="user-role"]').classes()).toContain('v-input--disabled');
+    expect(wrapper.find('[data-test="link-identity"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="user-password"]').exists()).toBe(true);
+    await wrapper.get('[data-test="user-sso"] [data-test="edit-user"]').trigger('click');
+    expect(wrapper.find('[data-test="user-password"]').exists()).toBe(false);
+  });
+
   it('replaces the grants of a user', async () => {
     const set = vi.spyOn(client, 'setUserGrants').mockResolvedValue(user('bob'));
     const wrapper = await mountView([user('bob', { grants: [{ object: 'shelf', id: 'sh1', level: 'read' }] })]);

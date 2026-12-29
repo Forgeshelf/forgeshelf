@@ -244,16 +244,38 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         );
 }
 
+/// `http://localhost`, `http://127.0.0.1` or `http://[::1]`, with any port.
+fn is_local_dev_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+        rest.strip_prefix(host).is_some_and(|port| {
+            port.is_empty()
+                || port
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
 /// Unknown `/api/v1/*` routes answer JSON like every other API error.
 async fn api_not_found() -> Result<web::Json<()>, ApiError> {
     Err(ApiError::not_found("resource not found"))
 }
 
-/// CORS: permissive in dev mode, otherwise only the listed origins
-/// (none by default: the front is served from the same origin).
+/// CORS: in dev mode, any `http://localhost` port (a front served apart),
+/// otherwise only the listed origins (none by default: the front is
+/// served from the same origin).
 pub fn build_cors(config: &Config) -> Cors {
     if config.dev_mode {
-        return Cors::permissive();
+        return Cors::default()
+            .allowed_origin_fn(|origin, _| origin.to_str().is_ok_and(is_local_dev_origin))
+            .allowed_methods(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+            .allow_any_header()
+            .expose_headers([request_id::HEADER])
+            .supports_credentials()
+            .max_age(3600);
     }
     config.allowed_origins.iter().fold(
         Cors::default()
@@ -266,4 +288,32 @@ pub fn build_cors(config: &Config) -> Cors {
             .max_age(3600),
         |cors, origin| cors.allowed_origin(origin),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_dev_origin;
+
+    #[test]
+    fn dev_mode_reflects_local_http_origins_only() {
+        for origin in [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:15173",
+            "http://[::1]:8080",
+        ] {
+            assert!(is_local_dev_origin(origin), "{origin}");
+        }
+        for origin in [
+            "https://localhost:5173",
+            "http://localhost.evil.example",
+            "http://localhost:5173.evil.example",
+            "http://localhost:",
+            "http://127.0.0.1.nip.io",
+            "http://evil.example",
+            "null",
+        ] {
+            assert!(!is_local_dev_origin(origin), "{origin}");
+        }
+    }
 }

@@ -14,7 +14,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_FORGES` | `codeberg,gitlab` | Forges besides GitHub, comma-separated names; empty for none. `codeberg` and `gitlab` (gitlab.com) need nothing more |
 | `FORGESHELF_FORGE_<NAME>_KIND`, `_URL`, `_TOKEN` | *(per name)* | For each other forge: `forgejo`, `gitea` or `gitlab`, its web address (`https://git.example.org`) and an optional token (private repositories; read access only, never a maintainer's: see below). `<NAME>` is the name in capitals, dashes as underscores |
 | `FORGESHELF_POLLING` | on | Background polling of the sources (every minute, each source at its own interval); `0` disables it |
-| `FORGESHELF_DEV_MODE` | off | Permissive CORS for local development; refused on a non-loopback `BIND_ADDR` |
+| `FORGESHELF_DEV_MODE` | off | Local development: CORS with credentials for `http://localhost`, `http://127.0.0.1` and `http://[::1]` on any port; refused on a non-loopback `BIND_ADDR` |
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
 | `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
@@ -53,7 +53,7 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_LDAP_USER_FILTER` | `(&(objectClass=person)(uid={username}))` | How users are found; `{username}` is escaped. Match only attributes users cannot change themselves (`uid`, `sAMAccountName`, not a self-service `mail` or `cn`): a name matching another entry would count its failures there |
 | `FORGESHELF_LDAP_SUBJECT_ATTRIBUTE`, `_USERNAME_ATTRIBUTE`, `_NAME_ATTRIBUTE`, `_EMAIL_ATTRIBUTE`, `_GROUP_ATTRIBUTE` | `entryUUID`, `uid`, `cn`, `mail`, `memberOf` | Attributes read; the subject must never change (`objectGUID` with Active Directory; binary values are kept in hexadecimal) |
 | `FORGESHELF_LDAP_NAME` | `LDAP` | Name of the directory on the sign-in page |
-| `FORGESHELF_LDAP_AUTO_CREATE`, `_REQUIRED_GROUP` | off, *(unset)* | Create an account at first sign-in; only members of this group (its `cn` or full DN). A daily check disables accounts gone from the directory or out of the group |
+| `FORGESHELF_LDAP_AUTO_CREATE`, `_REQUIRED_GROUP` | off, *(unset)* | Create an account at first sign-in; only members of this group (its full DN; a short `cn` still works, with a warning at startup, but matches that name in any branch). A daily check disables accounts gone from the directory or out of the group |
 | `FORGESHELF_LDAP_INSECURE` | off | Plain `ldap://` without TLS: tests only, passwords would cross the network in clear |
 | `FORGESHELF_RECIPES` | `admins` | Who writes the [recipes](reference.md#built-packages) building packages from bare binaries: `admins` (instance administrators) or `maintainers` (the maintainers of each source). Packages run as root on clients: open it only to people you trust as administrators |
 | `FORGESHELF_LOCAL_LOGIN` | `all` | `admins`: only administrators sign in with a password, everyone else through the identity provider |

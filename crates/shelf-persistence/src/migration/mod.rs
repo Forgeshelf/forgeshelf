@@ -24,6 +24,7 @@ mod m0021_rebuild_recipe_packages;
 mod m0022_recipe_publish_floor;
 mod m0023_cache_proofs;
 mod m0024_event_source_index;
+mod m0025_user_session_epoch;
 
 pub struct Migrator;
 
@@ -55,6 +56,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0022_recipe_publish_floor::Migration),
             Box::new(m0023_cache_proofs::Migration),
             Box::new(m0024_event_source_index::Migration),
+            Box::new(m0025_user_session_epoch::Migration),
         ]
         .into_iter()
         .map(|m| Box::new(Atomic(m)) as Box<dyn MigrationTrait>)

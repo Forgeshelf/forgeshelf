@@ -5,7 +5,7 @@ use actix_web::web;
 use chrono::Utc;
 use shelf_core::access::Object;
 use shelf_core::model::GrantLevel;
-use shelf_core::repository::UserRepository;
+use shelf_core::repository::{PersistenceError, UserRepository};
 use shelf_core::user::{User, UserUpdate};
 use shelf_persistence::SeaOrmRepository;
 
@@ -14,6 +14,7 @@ use crate::handlers::error::ApiError;
 use crate::handlers::oidc::{Policy, account, apply_rules};
 use crate::handlers::tokens::reload;
 use crate::ldap::{CheckReport, LdapAuth, PROVIDER};
+use crate::oidc::ProviderIdentity;
 use crate::rbac::Rbac;
 use crate::throttle::LoginThrottle;
 
@@ -107,13 +108,50 @@ async fn accept(
         .map(Some)
 }
 
+/// Whether the check would disable too many accounts to be trusted: more
+/// than half of them, and more than one. A service account that lost read
+/// access finds nobody, and would otherwise disable everyone.
+fn too_many_gone(checked: usize, gone: usize) -> bool {
+    gone > 1 && gone * 2 > checked
+}
+
 /// Looks up every active LDAP account: those gone from the directory or
 /// out of the required group are disabled, the others get their group
-/// rules again. A directory that cannot be reached changes nothing.
+/// rules again. A directory that cannot be reached, or that would have most
+/// accounts disabled, changes nothing; the last active administrator is
+/// never disabled.
 pub async fn check_accounts(
     ldap: &LdapAuth,
     repo: &SeaOrmRepository,
     rbac: &Rbac,
+) -> Result<CheckReport, ApiError> {
+    let required = ldap.config().required_group.as_deref();
+    check_accounts_with(repo, rbac, required, ldap).await
+}
+
+/// Where the check finds a subject: the directory, or a stand-in.
+pub trait Directory: Sync {
+    fn find(
+        &self,
+        subject: &str,
+    ) -> impl Future<Output = Result<Option<ProviderIdentity>, crate::ldap::LdapError>> + Send;
+}
+
+impl Directory for LdapAuth {
+    fn find(
+        &self,
+        subject: &str,
+    ) -> impl Future<Output = Result<Option<ProviderIdentity>, crate::ldap::LdapError>> + Send {
+        self.lookup(subject)
+    }
+}
+
+/// `check_accounts` against `directory`.
+pub async fn check_accounts_with(
+    repo: &SeaOrmRepository,
+    rbac: &Rbac,
+    required: Option<&str>,
+    directory: &impl Directory,
 ) -> Result<CheckReport, ApiError> {
     let mut report = CheckReport::default();
     let users: Vec<User> = repo
@@ -122,38 +160,77 @@ pub async fn check_accounts(
         .into_iter()
         .filter(|u| !u.is_disabled() && u.external.as_ref().is_some_and(|e| e.provider == PROVIDER))
         .collect();
-    let required = ldap.config().required_group.as_deref();
+    let mut found = Vec::new();
+    let mut gone = Vec::new();
     for user in users {
         let subject = &user.external.as_ref().expect("filtered").subject;
-        let found = ldap.lookup(subject).await.map_err(|e| {
+        let identity = directory.find(subject).await.map_err(|e| {
             log::error!("{e}");
             ApiError::Unavailable("the directory cannot be reached".into())
         })?;
         report.checked += 1;
-        match found {
-            Some(identity) if required.is_none_or(|g| identity.groups.iter().any(|x| x == g)) => {
-                apply_rules(repo, rbac, &user, &identity.groups).await?;
+        match identity {
+            Some(identity)
+                if required.is_none_or(|g| {
+                    shelf_core::group_rule::in_groups(PROVIDER, g, &identity.groups)
+                }) =>
+            {
+                found.push((user, identity));
             }
-            _ => {
+            _ => gone.push(user),
+        }
+    }
+    if too_many_gone(report.checked, gone.len()) {
+        log::error!(
+            "LDAP check: {} of {} accounts gone from the directory or its group, nothing changed; \
+             check the service account's read access, or disable them by hand",
+            gone.len(),
+            report.checked
+        );
+        return Err(ApiError::Conflict(format!(
+            "{} of {} LDAP accounts would be disabled: nothing changed. Check the service \
+             account's read access, or disable them by hand",
+            gone.len(),
+            report.checked
+        )));
+    }
+    for user in gone {
+        let disabled = repo
+            .update_user(
+                user.id,
+                UserUpdate {
+                    display_name: user.display_name.clone(),
+                    role: user.role,
+                    disabled: true,
+                    password_hash: None,
+                    role_pinned: None,
+                    local_password_only: false,
+                },
+                Utc::now(),
+            )
+            .await;
+        match disabled {
+            Ok(_) => {
                 log::info!(
                     "LDAP: disabling {}, gone from the directory or its group",
                     user.username
                 );
-                repo.update_user(
-                    user.id,
-                    UserUpdate {
-                        display_name: user.display_name.clone(),
-                        role: user.role,
-                        disabled: true,
-                        password_hash: None,
-                        role_pinned: None,
-                    },
-                    Utc::now(),
-                )
-                .await?;
                 report.disabled.push(user.username.clone());
             }
+            Err(PersistenceError::LastAdmin) => {
+                log::warn!(
+                    "LDAP: {} is gone from the directory or its group, but kept: the last active administrator",
+                    user.username
+                );
+                report.kept.push(user.username.clone());
+            }
+            Err(e) => return Err(e.into()),
         }
+    }
+    // After the disablements: an administrator gone from the directory
+    // is not kept as the last one at the expense of one still there.
+    for (user, identity) in found {
+        apply_rules(repo, rbac, &user, &identity.groups).await?;
     }
     if !report.disabled.is_empty() {
         reload(rbac, repo).await?;
@@ -195,8 +272,18 @@ pub fn spawn_daily_check(ldap: web::Data<LdapAuth>, repo: SeaOrmRepository, rbac
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, outcome};
+    use super::{Outcome, outcome, too_many_gone};
     use crate::handlers::error::ApiError;
+
+    #[test]
+    fn a_check_losing_most_accounts_is_not_trusted() {
+        assert!(!too_many_gone(1, 1), "one account gone of one");
+        assert!(!too_many_gone(4, 2), "half");
+        assert!(!too_many_gone(10, 1));
+        assert!(too_many_gone(2, 2));
+        assert!(too_many_gone(5, 3));
+        assert!(!too_many_gone(0, 0));
+    }
 
     #[test]
     fn only_an_enabled_account_clears_the_entry() {

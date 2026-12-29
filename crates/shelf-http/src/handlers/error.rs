@@ -128,6 +128,7 @@ impl From<PersistenceError> for ApiError {
             PersistenceError::NotFound => Self::not_found("resource not found"),
             PersistenceError::UniqueViolation(m) => Self::Conflict(m),
             PersistenceError::Conflict(m) => Self::Conflict(m),
+            PersistenceError::LastAdmin => Self::bad_request("the last administrator must stay"),
             PersistenceError::Mapping(m) | PersistenceError::Db(m) => Self::Internal(m),
         }
     }

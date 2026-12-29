@@ -262,6 +262,16 @@ async fn main() -> std::io::Result<()> {
             );
         }
         log::info!("sign-in against {} ({})", ldap.name, ldap.url);
+        if let Some(group) = ldap
+            .required_group
+            .as_deref()
+            .filter(|g| !shelf_http::ldap::is_dn(g))
+        {
+            log::warn!(
+                "FORGESHELF_LDAP_REQUIRED_GROUP={group:?} is a short name: it matches that group \
+                 in any branch of the directory; name its full DN"
+            );
+        }
         web::Data::new(shelf_http::ldap::LdapAuth::new(ldap))
     });
     let github_data = match config.github_login.clone() {
@@ -383,6 +393,23 @@ async fn main() -> std::io::Result<()> {
 
     let repo = web::Data::new(repo);
     let rbac = web::Data::from(Arc::new(rbac));
+    if ldap_data.is_some() {
+        let rules = repo.list_group_rules().await.unwrap_or_else(|e| {
+            log::error!("reading the group rules to check for short LDAP names failed: {e}");
+            Vec::new()
+        });
+        let short: Vec<String> = rules
+            .into_iter()
+            .filter(shelf_http::handlers::group_rules::is_deprecated)
+            .map(|r| r.group)
+            .collect();
+        if !short.is_empty() {
+            log::warn!(
+                "LDAP group rules naming a short name, deprecated (they match that name in any \
+                 branch of the directory; replace them with rules on the full DN): {short:?}"
+            );
+        }
+    }
     if let Some(ldap) = &ldap_data {
         shelf_http::handlers::ldap::spawn_daily_check(
             ldap.clone(),
