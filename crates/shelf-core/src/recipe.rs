@@ -1188,10 +1188,17 @@ impl Recipe {
         }
         let bin = self.binary_name();
         if system_command(bin) {
-            return Err(InvalidRecipe(format!(
-                "binaryName {bin:?} is a system command or name (Alpine's busybox applets included): \
-                 install the binary under another name"
-            )));
+            return Err(InvalidRecipe(if self.binary_name.is_some() {
+                format!(
+                    "binaryName {bin:?} is a system command or name (Alpine's busybox applets included): \
+                     install the binary under another name"
+                )
+            } else {
+                format!(
+                    "packageName {bin:?} is a system command or name (Alpine's busybox applets included), \
+                     and the binary is installed under it: set binaryName to another name"
+                )
+            }));
         }
         if self.binary_path.as_deref().is_some_and(|p| {
             !valid_line(p, 500) || p.starts_with('/') || p.split('/').any(|s| s == "..")
@@ -3511,6 +3518,20 @@ mod tests {
             r.binary_name = Some(bin.into());
             let err = r.validated().unwrap_err().0;
             assert!(err.starts_with("binaryName"), "{bin}: {err}");
+        }
+        // Without binaryName, the package name is to blame.
+        for name in ["arping", "basename", "cal"] {
+            let mut r = recipe();
+            r.package_name = name.into();
+            r.binary_name = None;
+            let err = r.validated().unwrap_err().0;
+            assert!(err.starts_with(&format!("packageName {name:?}")), "{err}");
+            assert!(
+                err.ends_with(
+                    "and the binary is installed under it: set binaryName to another name"
+                ),
+                "{err}"
+            );
         }
         // The distributions' package names stay free for binaries: fzf-bin
         // installs fzf.
