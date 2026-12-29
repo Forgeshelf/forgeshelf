@@ -6,8 +6,10 @@ import { useI18n } from 'vue-i18n';
 import { client } from '@/services/client';
 import { errorMessage } from '@/services/errors';
 import { relativeTime } from '@/services/format';
+import useAuth from '@/store/AuthStore';
 
 const { t, locale } = useI18n();
+const auth = useAuth();
 
 const running = ref<Task[]>([]);
 const recent = ref<Task[]>([]);
@@ -68,9 +70,6 @@ async function onLog(event: TaskLogEvent) {
 const CLOSED = 2;
 const RETRY_MS = 5000;
 const MAX_RETRY_MS = 60_000;
-/** Refusals in a row, the session still valid, before giving up. */
-const MAX_REFUSALS = 3;
-let refusals = 0;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryMs = RETRY_MS;
 /** The stream dropped since the tasks were loaded. */
@@ -82,7 +81,6 @@ function connect() {
   current.onopen = () => {
     live.value = true;
     retryMs = RETRY_MS;
-    refusals = 0;
     if (missed) void load();
     missed = false;
   };
@@ -91,13 +89,14 @@ function connect() {
     missed = true;
     // The browser retries network errors by itself, but gives up on an
     // HTTP error: a 401 there reaches no request handler, so ask the API
-    // (a 401 signs out), then open a new stream, unless the server keeps
-    // refusing it to a valid session (no read on the instance any more).
+    // (a 401 signs out), then open a new stream as long as the user may
+    // still read the tasks.
     if (current.readyState !== CLOSED) return;
     current.close();
-    void client.me().then(
+    void auth.refresh().then(
       () => {
-        if (++refusals < MAX_REFUSALS) reconnectLater();
+        if (auth.canReadInstance) reconnectLater();
+        else if (!unmounted) loadError.value = t('common.forbidden');
       },
       () => reconnectLater()
     );
