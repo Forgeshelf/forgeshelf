@@ -38,14 +38,19 @@ static WAITING_LOOKUPS: tokio::sync::Semaphore =
 pub const WAITING_LOOKUP_SLOTS: usize = 2;
 
 /// The addresses of `host`.
-async fn lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
+async fn lookup(host: &str) -> std::io::Result<Vec<SocketAddr>> {
     #[cfg(feature = "test-hooks")]
     if let Some(fake) = test_hooks::find(host) {
-        return Ok(fake.run().await);
+        return Ok(fake
+            .run()
+            .await
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, 0))
+            .collect());
     }
     tokio::net::lookup_host((host, 0))
         .await
-        .map(|a| a.map(|a| a.ip()).collect())
+        .map(Iterator::collect)
 }
 
 /// Lookups answered by the tests themselves, after a delay of their choice.
@@ -121,6 +126,9 @@ pub struct Guard {
     /// Resolved although internal, but refused as destinations: a proxy's.
     resolvable: Arc<[String]>,
     proxy: Option<Proxy>,
+    /// The proxy resolves destinations itself (`http://`, `https://`,
+    /// `socks5h://`): it may reach any address they resolve to.
+    remote_resolution: bool,
 }
 
 /// The proxy every connection goes through; its URL may hold credentials.
@@ -244,9 +252,11 @@ impl Guard {
         if numeric_ipv4(&host) {
             return Err("write the proxy's IPv4 address in dotted form (1.2.3.4)".to_owned());
         }
+        let remote_resolution = url.scheme() != "socks5";
         let proxy = reqwest::Proxy::all(url).map_err(|_| "not a proxy address".to_owned())?;
         Ok(Self {
             proxy: Some(Proxy(proxy)),
+            remote_resolution,
             ..self
         }
         .resolving(&host))
@@ -317,8 +327,10 @@ impl Guard {
     }
 
     /// Refuses `url` when its host is, or only resolves to, internal
-    /// addresses. A name that does not resolve passes: the client's
-    /// resolver checks it again when it is used. Busy (`RateLimited`) when
+    /// addresses, or when one of the addresses it would be reached at is
+    /// the proxy's, whatever its other addresses. A name that does not
+    /// resolve passes: the client's resolver checks it again when it is
+    /// used. Busy (`RateLimited`) when
     /// too many lookups are under way.
     pub async fn check_resolved(&self, url: &str) -> Result<(), ForgeError> {
         self.resolved(url, false).await
@@ -396,7 +408,9 @@ impl Guard {
                 async {
                     match literal {
                         Some(ip) => Ok(vec![ip]),
-                        None => lookup(&host).await,
+                        None => lookup(&host)
+                            .await
+                            .map(|a| a.iter().map(SocketAddr::ip).collect()),
                     }
                 },
                 proxy_addresses(ips, &names)
@@ -411,18 +425,8 @@ impl Guard {
             return Ok(Checked::Inconclusive("the lookup timed out".to_owned()));
         };
         let found = addrs.as_deref().unwrap_or_default();
-        if found
-            .iter()
-            .any(|ip| proxies.iter().any(|p| same_host(*p, *ip)))
-        {
-            return Err(ForgeError::Network(format!(
-                "{host} resolves to the proxy's address"
-            )));
-        }
-        if !exempt && !found.is_empty() && found.iter().all(|ip| is_internal(*ip)) {
-            return Err(ForgeError::Network(format!(
-                "{host} resolves to internal addresses only"
-            )));
+        if let Some(reason) = refusal_of(&host, found, &proxies, exempt, self.remote_resolution) {
+            return Err(ForgeError::Network(reason));
         }
         Ok(match (addrs.is_ok(), missing) {
             (false, _) => Checked::Inconclusive(format!("{host} does not resolve")),
@@ -514,35 +518,80 @@ impl Resolve for Resolver {
         let (ips, names) = (self.guard.proxy_ips(), self.guard.proxy_names());
         Box::pin(async move {
             let compare = !own && !(ips.is_empty() && names.is_empty());
-            let (found, proxies) =
-                tokio::join!(tokio::net::lookup_host((host.as_str(), 0)), async {
-                    if compare {
-                        // Connecting to the proxy needs its name resolved anyway.
-                        match proxy_addresses(ips, &names).await {
-                            (_, Some(missing)) => Err(missing),
-                            (proxies, None) => Ok(Some(proxies)),
-                        }
-                    } else {
-                        Ok(None)
+            let (found, proxies) = tokio::join!(lookup(&host), async {
+                if compare {
+                    // Connecting to the proxy needs its name resolved anyway.
+                    match proxy_addresses(ips, &names).await {
+                        (_, Some(missing)) => Err(missing),
+                        (proxies, None) => Ok(Some(proxies)),
                     }
-                });
-            let mut addrs: Vec<SocketAddr> =
-                found?.filter(|a| exempt || !is_internal(a.ip())).collect();
-            if addrs.is_empty() {
-                return Err(format!("{host} resolves to internal addresses only").into());
-            }
-            if let Some(proxies) = proxies? {
-                addrs.retain(|a| !proxies.iter().any(|p| same_host(*p, a.ip())));
-                if addrs.is_empty() {
-                    return Err(format!("{host} resolves to the proxy's address").into());
+                } else {
+                    Ok(None)
                 }
-            }
+            });
+            let found = found?;
+            let proxies = proxies?.unwrap_or_default();
+            let mut addrs = accepted(&host, &found, &proxies, exempt)?;
             if proxied {
                 prefer_ipv4(&mut addrs);
             }
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }
+}
+
+/// Whether `ip` is kept for a host: always when `exempt`, when public
+/// otherwise.
+fn keeps(ip: IpAddr, exempt: bool) -> bool {
+    exempt || !is_internal(ip)
+}
+
+/// Why `host`, resolving to `found`, is refused: it keeps none of them,
+/// or one of those it keeps is the proxy's; one of all of them, when the
+/// proxy resolves `host` itself (`all`) and may pick any.
+fn refusal_of(
+    host: &str,
+    found: &[IpAddr],
+    proxies: &[IpAddr],
+    exempt: bool,
+    all: bool,
+) -> Option<String> {
+    let kept: Vec<IpAddr> = found
+        .iter()
+        .copied()
+        .filter(|ip| keeps(*ip, exempt))
+        .collect();
+    let compared = if all { found } else { &kept };
+    if compared
+        .iter()
+        .any(|ip| proxies.iter().any(|p| same_host(*p, *ip)))
+    {
+        return Some(format!("{host} resolves to the proxy's address"));
+    }
+    (!found.is_empty() && kept.is_empty())
+        .then(|| format!("{host} resolves to internal addresses only"))
+}
+
+/// The addresses the resolver hands out for `host`, as `refusal_of`
+/// judges them.
+fn accepted(
+    host: &str,
+    found: &[SocketAddr],
+    proxies: &[IpAddr],
+    exempt: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    if found.is_empty() {
+        return Err(format!("{host} does not resolve"));
+    }
+    let ips: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
+    if let Some(reason) = refusal_of(host, &ips, proxies, exempt, false) {
+        return Err(reason);
+    }
+    Ok(found
+        .iter()
+        .copied()
+        .filter(|a| keeps(a.ip(), exempt))
+        .collect())
 }
 
 /// The proxy's addresses: those it is given by, and those its names
@@ -844,7 +893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn embedded_forms_of_the_proxy_s_address_are_dropped_by_the_resolver() {
+    async fn embedded_forms_of_the_proxy_s_address_are_refused_by_the_resolver() {
         let nat64 = "64:ff9b::7f00:2";
         let six_to_four = "2002:7f00:2::1";
         let guard = Guard::strict()
@@ -857,6 +906,145 @@ mod tests {
         }
         let elsewhere = Guard::strict().exempting(nat64).resolving("127.0.0.3");
         assert!(resolve(&elsewhere, nat64).await.is_ok());
+    }
+
+    #[test]
+    fn the_resolver_refuses_what_the_up_front_check_refuses() {
+        let ips =
+            |list: &[&str]| -> Vec<IpAddr> { list.iter().map(|a| a.parse().unwrap()).collect() };
+        let at = |ips: &[IpAddr]| -> Vec<SocketAddr> {
+            ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect()
+        };
+        let (internal_proxy, public_proxy) = (ips(&["10.0.0.9"]), ips(&["1.1.1.1"]));
+        for (found, proxy, exempt) in [
+            (ips(&["140.82.112.3", "10.0.0.9"]), &internal_proxy, true),
+            (
+                ips(&["140.82.112.3", "::ffff:10.0.0.9"]),
+                &internal_proxy,
+                true,
+            ),
+            (ips(&["140.82.112.3", "1.1.1.1"]), &public_proxy, false),
+            (ips(&["140.82.112.3", "1.1.1.1"]), &public_proxy, true),
+        ] {
+            let err = accepted("forge.lan", &at(&found), proxy, exempt).unwrap_err();
+            assert!(err.contains("the proxy's address"), "{found:?}: {err}");
+            for all in [false, true] {
+                assert_eq!(
+                    refusal_of("forge.lan", &found, proxy, exempt, all),
+                    Some(err.clone())
+                );
+            }
+        }
+        let internal = ips(&["10.0.0.5", "fd00::5"]);
+        let err = accepted("forge.lan", &at(&internal), &internal_proxy, false).unwrap_err();
+        assert!(err.contains("internal addresses only"), "{err}");
+        assert_eq!(
+            refusal_of("forge.lan", &internal, &internal_proxy, false, false),
+            Some(err)
+        );
+        // Internal addresses are dropped before the comparison, the
+        // proxy's as any other, unless the proxy resolves the host itself.
+        let behind = ips(&["10.0.0.9", "140.82.112.3"]);
+        let err = refusal_of("forge.lan", &behind, &internal_proxy, false, true).unwrap();
+        assert!(err.contains("the proxy's address"), "{err}");
+        for mixed in [behind, ips(&["10.0.0.5", "140.82.112.3"])] {
+            assert_eq!(
+                refusal_of("forge.lan", &mixed, &internal_proxy, false, false),
+                None
+            );
+            assert_eq!(
+                accepted("forge.lan", &at(&mixed), &internal_proxy, false).unwrap(),
+                at(&mixed[1..])
+            );
+        }
+        let other = ips(&["10.0.0.5", "140.82.112.3"]);
+        assert_eq!(
+            refusal_of("forge.lan", &other, &internal_proxy, false, true),
+            None
+        );
+        assert_eq!(
+            accepted("forge.lan", &at(&other), &internal_proxy, true)
+                .unwrap()
+                .len(),
+            2
+        );
+        let scoped = SocketAddr::V6(std::net::SocketAddrV6::new(
+            "fe80::1".parse().unwrap(),
+            0,
+            0,
+            2,
+        ));
+        assert_eq!(
+            accepted("forge.lan", &[scoped], &internal_proxy, true).unwrap(),
+            [scoped]
+        );
+        let err = accepted("forge.lan", &[], &internal_proxy, false).unwrap_err();
+        assert!(err.contains("does not resolve"), "{err}");
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn the_resolver_refuses_a_host_resolving_partly_to_the_proxy() {
+        use test_hooks::{FakeLookup, fake_lookup};
+        let answer = |host: &str, addrs: &[&str]| {
+            fake_lookup(
+                host,
+                FakeLookup::new(
+                    Duration::ZERO,
+                    addrs.iter().map(|a| a.parse().unwrap()).collect(),
+                ),
+            );
+        };
+        answer("partly.guard.test", &["140.82.112.3", "1.1.1.1"]);
+        answer("loopback-proxy.guard.test", &["127.0.0.1", "140.82.112.3"]);
+        answer("loopback-other.guard.test", &["127.0.0.2", "140.82.112.3"]);
+        answer("nothing.guard.test", &[]);
+        let _slots = SLOTS.lock().await;
+        let public = Guard::strict().resolving("1.1.1.1");
+        let allowed = public.clone().exempting("partly.guard.test");
+        for guard in [&public, &allowed] {
+            let err = resolve(guard, "partly.guard.test").await.unwrap_err();
+            assert!(err.contains("the proxy's address"), "{err}");
+            let err = guard
+                .check_resolved("http://partly.guard.test/")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("the proxy's address"), "{err}");
+        }
+        let loopback = Guard::strict().resolving("127.0.0.1");
+        for host in ["loopback-proxy.guard.test", "loopback-other.guard.test"] {
+            let addrs = resolve(&loopback, host).await.unwrap();
+            assert_eq!(addrs, ["140.82.112.3:0".parse().unwrap()], "{host}");
+            assert!(
+                loopback
+                    .check_resolved(&format!("http://{host}/"))
+                    .await
+                    .is_ok(),
+                "{host}"
+            );
+        }
+        let err = resolve(&loopback, "nothing.guard.test").await.unwrap_err();
+        assert!(err.contains("does not resolve"), "{err}");
+
+        // Behind a proxy resolving names itself, every address counts.
+        answer("behind.guard.test", &["10.0.0.9", "140.82.112.3"]);
+        let url = "http://behind.guard.test/";
+        for proxy in ["http://10.0.0.9:3128", "socks5h://10.0.0.9:1080"] {
+            let remote = Guard::strict().proxied_by(proxy).unwrap();
+            let err = remote.check_resolved(url).await.unwrap_err();
+            assert!(
+                err.to_string().contains("the proxy's address"),
+                "{proxy}: {err}"
+            );
+        }
+        let socks = Guard::strict()
+            .proxied_by("socks5://10.0.0.9:1080")
+            .unwrap();
+        assert!(socks.check_resolved(url).await.is_ok());
+        assert_eq!(
+            resolve(&socks, "behind.guard.test").await.unwrap(),
+            ["140.82.112.3:0".parse().unwrap()]
+        );
     }
 
     #[tokio::test]
