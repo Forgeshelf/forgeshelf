@@ -1,5 +1,84 @@
 # Changelog
 
+## [0.9.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.8.2...v0.9.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **recipes:** recipes may no longer name their package or system user like a package Debian, Ubuntu, Fedora, Alpine or Arch Linux ship or that common third-party repositories ship among Debian's most installed (popcon: docker-ce, google-chrome-stable…), or like a directory those packages own below /etc, /usr/lib, /usr/share, /var/lib, /var/log, /var/cache or /run, nor take the newly reserved names (node, lua, php, fish, zsh, sh, fonts, locale, gems, gio, modules, python3.x, pacman, apk, private, user, log, initramfs, multiarch triplets…); binaryName may no longer be a reserved name, a command the package scripts run or that grants privileges, or one of Alpine's busybox applets and base commands (date, ip, awk, vi, wget…). The distributionPackage recipe warning is gone from the API. A stored recipe breaking these rules is no longer built and its packages leave the indexes until it is fixed; the old packages do not come back. Clients that installed the old package must remove it (or reinstall the distribution's) before installing the renamed one, since dpkg, rpm, pacman and apk refuse to overwrite files another package owns.
+* **tokens:** instance maintainers only see and revoke the read tokens they created.
+* **users:** holders of an admin grant on the instance can no longer give the admin role, manage administrator accounts, or add or remove administrator group rules.
+* **group-rules:** deleting a group rule takes its grant or the admin role back at once from every account of its provider, including accounts another rule also covers, until their next sign-in.
+* **auth:** signing out ends every session of the account, on all devices, and a new password set by an administrator signs the account out everywhere.
+* **janitor:** events older than a year are deleted, so the activity feed and GET /api/v1/events no longer list them.
+
+### Features
+
+* **apt:** optional Valid-Until on Release, signed again halfway ([860783c](https://github.com/Forgeshelf/forgeshelf/commit/860783cba186f0c4010d6375ebce109e2f77ee03)), refs [#75](https://github.com/Forgeshelf/forgeshelf/issues/75)
+* **auth:** revoke sessions on logout, password change and disable ([a845276](https://github.com/Forgeshelf/forgeshelf/commit/a84527601140352ded5e23de2ace48202e6380ee))
+* **catalog:** check yq's keyless signature bound to the release tag ([a714297](https://github.com/Forgeshelf/forgeshelf/commit/a714297f04cfc7f8f95753115a14f76e472ba377)), refs [#75](https://github.com/Forgeshelf/forgeshelf/issues/75)
+* **group-rules:** require the full DN in new LDAP rules ([2e512c8](https://github.com/Forgeshelf/forgeshelf/commit/2e512c808e4e51d5e758bcb50b90c75b7abd42d1)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **publisher:** warn about the same package from several sources ([6ea332b](https://github.com/Forgeshelf/forgeshelf/commit/6ea332b71f78490287810014e145f07172513c0b)), refs [#75](https://github.com/Forgeshelf/forgeshelf/issues/75)
+* **recipes:** require the release tag in the minisign trusted comment ([05176f6](https://github.com/Forgeshelf/forgeshelf/commit/05176f6e5c39901a8a23f4e02f4d8fdea4bd9b22)), refs [#75](https://github.com/Forgeshelf/forgeshelf/issues/75)
+* **recipes:** warn when upstream checks are not bound to the release tag ([7b60049](https://github.com/Forgeshelf/forgeshelf/commit/7b6004909c307b5ba541dd5e1536aba218ac95ce)), refs [#75](https://github.com/Forgeshelf/forgeshelf/issues/75)
+* revoke sessions and harden administrator and group-rule checks ([6d9ae18](https://github.com/Forgeshelf/forgeshelf/commit/6d9ae1831a2f0065c7e96ea4e109470baedc01ab))
+
+
+### Bug Fixes
+
+* **cache:** count a cache hit only on the blob the request reads ([752177d](https://github.com/Forgeshelf/forgeshelf/commit/752177df83a4a90d36990cc5f51706d31155452a))
+* **cache:** leave a cached file a request is reading to the next eviction ([640e05b](https://github.com/Forgeshelf/forgeshelf/commit/640e05bc3afe0aad59577e3b37558466bfb29d3a))
+* **cors:** reflect only local origins in dev mode ([d6556cd](https://github.com/Forgeshelf/forgeshelf/commit/d6556cd3dec4276e067e0a3ceb6ff15d5a10151a)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **deps:** Update Rust crates ([730a95e](https://github.com/Forgeshelf/forgeshelf/commit/730a95e5c9fb358a909a80589f06e72e695e4a21))
+* **deps:** Update Rust crates ([8fa2b2d](https://github.com/Forgeshelf/forgeshelf/commit/8fa2b2d21156331a8588afbb73ed1e31af4cdc76))
+* **forge:** bound Forgejo and GitLab release listing and lookup memos ([8e67048](https://github.com/Forgeshelf/forgeshelf/commit/8e67048f2e5ff7d92c22d3d19d735dd1245d8f8d))
+* **forge:** fail a Forgejo or GitLab listing cut at the page cap ([1ea824d](https://github.com/Forgeshelf/forgeshelf/commit/1ea824dd879ccf015a25b17e0a490e5efadddf37))
+* **group-rules:** compare a short name written as an RDN escaped ([bcd5cf3](https://github.com/Forgeshelf/forgeshelf/commit/bcd5cf377aa8f6f6b195f7aa2441ae241a16aed4)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** compare LDAP group DNs as the directory does ([b706ed1](https://github.com/Forgeshelf/forgeshelf/commit/b706ed15cb23fb629349a520e275287251623013)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** ignore only ASCII spaces in is_dn and attribute types ([1d22cf0](https://github.com/Forgeshelf/forgeshelf/commit/1d22cf07bdb48227eae8837c268b561937dc8924)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** keep escaped spaces when normalizing LDAP DNs ([a249316](https://github.com/Forgeshelf/forgeshelf/commit/a249316b420bad2c54ff43616eb3ad87571df0ac)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** match short names against single-RDN groups again ([61e73df](https://github.com/Forgeshelf/forgeshelf/commit/61e73df3f45bc2176bac1e6ebb793f5cac677838)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** never let a first RDN value stand for a DN ([373a6f6](https://github.com/Forgeshelf/forgeshelf/commit/373a6f68ffd07ec2af52b82cca91dbfbd781cd02)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** refuse a rule that duplicates another ([2b7b0a8](https://github.com/Forgeshelf/forgeshelf/commit/2b7b0a8edf3ff75548d88290231c1b5fa538a71d)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** take back what a deleted rule gave ([4a66e2a](https://github.com/Forgeshelf/forgeshelf/commit/4a66e2acfb87fa351c3b061f699fc55a7bdb9349))
+* **group-rules:** tell DNs from short names more strictly ([44a73bb](https://github.com/Forgeshelf/forgeshelf/commit/44a73bbacfe50de8f0259d536a21aa18d2f7f42c)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** trim a first RDN value only of unescaped spaces ([b9af21d](https://github.com/Forgeshelf/forgeshelf/commit/b9af21dc834fdda3b46579ddcd07f9492faa10e4)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** trim OIDC and GitHub rule groups as before ([33c3745](https://github.com/Forgeshelf/forgeshelf/commit/33c37450cc383424556e4a250774bb032288e9ad)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **group-rules:** trim only ASCII spaces around LDAP names ([ff8941f](https://github.com/Forgeshelf/forgeshelf/commit/ff8941fdb1a6eb851b629ba36496af96c820bb47)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **http:** serve pool files only when the shelf selects or lists them ([b4bb55a](https://github.com/Forgeshelf/forgeshelf/commit/b4bb55a6cd37470690810743e55694cab18bcdfe)), refs [#75](https://github.com/Forgeshelf/forgeshelf/issues/75)
+* **janitor:** prune old events and the package headers nothing needs ([730edfc](https://github.com/Forgeshelf/forgeshelf/commit/730edfc46208efe295bfdc4d0af3f321c3c5b1ce))
+* **ldap:** disable gone accounts before applying the rules ([5f781c4](https://github.com/Forgeshelf/forgeshelf/commit/5f781c40e5ce35880933bfee866722ee7937aa66)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **ldap:** log a failure to read the group rules at startup ([481b9cd](https://github.com/Forgeshelf/forgeshelf/commit/481b9cd899f083177ebaa2a7811546d1a9f39d0d)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **ldap:** never let the daily check disable the last administrator ([cad78ca](https://github.com/Forgeshelf/forgeshelf/commit/cad78ca4d2b7a209e45290f5d96a66b76a38c2ee)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **notify:** forget a channel's turns once no attempt waits for them ([6b4f5e4](https://github.com/Forgeshelf/forgeshelf/commit/6b4f5e4cc74da3f4b5260ec1e0ade130c9ffb197))
+* **notify:** give a pending slot back as each delivery finishes ([bd434eb](https://github.com/Forgeshelf/forgeshelf/commit/bd434eb23bbb446a1d0ec09a32c89f1126749c33))
+* **notify:** hold no delivery turn between the attempts of a retry ([995278e](https://github.com/Forgeshelf/forgeshelf/commit/995278ee9b9545ff5bfa049d71934d86d714eb28))
+* **notify:** hold the proxied lookup turn for the lookup only ([74350a6](https://github.com/Forgeshelf/forgeshelf/commit/74350a6f15296c63befbcf1b729525facd106c66))
+* **notify:** keep a proxied lookup turn until the lookup really ends ([9a93d10](https://github.com/Forgeshelf/forgeshelf/commit/9a93d10c1dd350b0ad88f903328456aa846cc21c))
+* **notify:** keep the latest delivery outcome of a channel ([1ee324b](https://github.com/Forgeshelf/forgeshelf/commit/1ee324b0ca818896817a86a2b260b22e9508a082))
+* **notify:** let go of a channel's turns under the map lock ([dd9a5df](https://github.com/Forgeshelf/forgeshelf/commit/dd9a5df1985073318084865ccb074f900abef487))
+* **notify:** retry only the SMTP errors that may pass ([d6f75c3](https://github.com/Forgeshelf/forgeshelf/commit/d6f75c358a7c3f224ccb5d957578f5a0868bf377))
+* **notify:** take turns for the proxied lookup slots, and retry when busy ([63ec57a](https://github.com/Forgeshelf/forgeshelf/commit/63ec57aad6a51e408237f6ae893fe63ad22f5f35))
+* **recipes:** refuse distribution package names, reserve system directories ([19fdaca](https://github.com/Forgeshelf/forgeshelf/commit/19fdaca7b76b90551a7fa91d6d83f53aeb2b3294))
+* robust notifications, builds, forge listings and janitor ([98e269d](https://github.com/Forgeshelf/forgeshelf/commit/98e269d75b0fdff9dc6f47b2fbde00f4c211400e))
+* **signing:** protect the stored copy of a key file set before the passphrase ([c0ce428](https://github.com/Forgeshelf/forgeshelf/commit/c0ce428943dc45930d961402b6361bc105f507bc))
+* **sources:** answer 204 when a deleted source's files cannot be checked ([1defba2](https://github.com/Forgeshelf/forgeshelf/commit/1defba2cf062c746f34ca3ba083991c48bad0817))
+* **sources:** delete a deleted source's built files under the builder's lock ([8fa5eb9](https://github.com/Forgeshelf/forgeshelf/commit/8fa5eb9c68d7411aaec3d138d4aea140632559df))
+* **sources:** list a deleted source's built files under the builder's lock ([ffcc772](https://github.com/Forgeshelf/forgeshelf/commit/ffcc7727947de11ceb880ff4977216167d5ac996))
+* **sync:** build packages outside the indexing and publication loop ([b5e58c7](https://github.com/Forgeshelf/forgeshelf/commit/b5e58c7562f20efe15c77280ca2e87edf14891db))
+* **sync:** never delete a built file a build is storing ([8d91ff3](https://github.com/Forgeshelf/forgeshelf/commit/8d91ff32802dc6f210ab3e19a6952d8451dd7ece))
+* tag-bound upstream checks, refused system names and apt Valid-Until ([b0db4eb](https://github.com/Forgeshelf/forgeshelf/commit/b0db4ebec091735cdef784c4032f9f0352cda380))
+* **tokens:** scope maintainers to their own read tokens ([f57a266](https://github.com/Forgeshelf/forgeshelf/commit/f57a2665930d28e726ab3fab9024a2011ec3d481))
+* **users:** bump the session epoch atomically on identity links ([31abdb0](https://github.com/Forgeshelf/forgeshelf/commit/31abdb08f370853b05b1b4b1415e9e6fe816446a)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **users:** check the last active administrator in the write transaction ([fbc8542](https://github.com/Forgeshelf/forgeshelf/commit/fbc8542b6c10d34e28c3420975fe4eabc68b0399)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **users:** clear the local password when linking an identity ([f752faa](https://github.com/Forgeshelf/forgeshelf/commit/f752faae8b87e4cc18abbee03bc663575c2c4af1)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **users:** keep identity links to administrators and end sessions on link ([ca84e7e](https://github.com/Forgeshelf/forgeshelf/commit/ca84e7eee555ecd1d3a4c570bb152a5384301aa4)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **users:** keep passwords of provider accounts to administrators ([735b57a](https://github.com/Forgeshelf/forgeshelf/commit/735b57a19db39934fea722eb97caccd72cdb0fe3)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **users:** keep role pinning to administrators ([2294007](https://github.com/Forgeshelf/forgeshelf/commit/229400789c56a9ca27accdeca48cf896df814c91)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **users:** keep the admin role to accounts that have it ([e989be0](https://github.com/Forgeshelf/forgeshelf/commit/e989be05ec6325e45caf9936a593f058ce73e603))
+* **users:** open a new session when linking one's own identity ([29d6152](https://github.com/Forgeshelf/forgeshelf/commit/29d61522be4dc5a227042de9a393c54dcb9da6ce)), refs [#73](https://github.com/Forgeshelf/forgeshelf/issues/73)
+* **worker:** start build rounds 10 seconds apart at least ([9b6d243](https://github.com/Forgeshelf/forgeshelf/commit/9b6d2437bef9a4db1a1bfe8d35b0ca81edc9deb1))
+
 ## [0.8.2](https://github.com/Forgeshelf/forgeshelf/compare/v0.8.1...v0.8.2) (2026-12-28)
 
 
