@@ -13,6 +13,7 @@ mod package_index;
 mod read_tokens;
 mod recipes;
 mod repository;
+pub mod secrets;
 mod shelves;
 mod signing_keys;
 mod snapshots;
