@@ -365,6 +365,29 @@ async fn sources_are_unique_per_forge(conn: &DatabaseConnection) {
     assert!(new_source(conn, "neovim").await.insert(conn).await.is_err());
 }
 
+/// Names differing only in case name the same repository: refused by the
+/// database too, on the owner as on the repository.
+async fn sources_are_unique_whatever_the_case(conn: &DatabaseConnection) {
+    insert_source(conn, "neovim").await;
+    let err = new_source(conn, "NeoVim")
+        .await
+        .insert(conn)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err.sql_err(),
+            Some(sea_orm::SqlErr::UniqueConstraintViolation(detail))
+                if detail.contains("uq_sources_repo_nocase")
+        ),
+        "{err}"
+    );
+    let mut owner = new_source(conn, "neovim").await;
+    owner.owner = Set("NeoVim".into());
+    assert!(owner.insert(conn).await.is_err());
+    insert_source(conn, "neovim-qt").await;
+}
+
 /// Upgrading to the scripts keeping markers in a directory of root's
 /// raises the revision of every recipe in use, once.
 async fn recipes_get_a_revision_for_new_scripts(conn: &DatabaseConnection) {
@@ -520,6 +543,11 @@ async fn sqlite_sources_are_unique_per_forge() {
 }
 
 #[tokio::test]
+async fn sqlite_sources_are_unique_whatever_the_case() {
+    sources_are_unique_whatever_the_case(&sqlite().await).await;
+}
+
+#[tokio::test]
 async fn sqlite_recipes_get_a_revision_for_new_scripts() {
     recipes_get_a_revision_for_new_scripts(&sqlite().await).await;
 }
@@ -559,6 +587,7 @@ async fn postgres_scenarios() {
     fresh!(deleting_a_source_cascades);
     fresh!(grants_are_unique_per_subject_and_object);
     fresh!(sources_are_unique_per_forge);
+    fresh!(sources_are_unique_whatever_the_case);
     fresh!(recipes_get_a_revision_for_new_scripts);
     fresh!(the_publication_floor_migration_runs_again);
     fresh!(files_cached_before_the_proofs_are_proven_by_no_origin);

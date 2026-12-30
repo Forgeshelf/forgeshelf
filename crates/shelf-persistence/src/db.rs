@@ -70,3 +70,22 @@ where
     raw.parse()
         .map_err(|e: T::Err| PersistenceError::Mapping(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::unique_violation_message;
+
+    #[test]
+    fn a_repository_watched_in_another_case_is_already_watched() {
+        for detail in [
+            "UNIQUE constraint failed: index 'uq_sources_repo_nocase'",
+            "duplicate key value violates unique constraint \"uq_sources_repo_nocase\"",
+            "UNIQUE constraint failed: sources.forge_id, sources.owner, sources.repo",
+        ] {
+            assert_eq!(
+                unique_violation_message(detail),
+                "this repository is already watched"
+            );
+        }
+    }
+}
