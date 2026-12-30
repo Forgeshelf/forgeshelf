@@ -18,6 +18,8 @@ The `forgeshelf` binary reads its configuration from environment variables. [`.e
 | `FORGESHELF_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS origins outside dev mode; empty means same origin only |
 | `FORGESHELF_SIGNING_KEY_FILE` | *(unset)* | ASCII-armored OpenPGP secret key signing the repositories; without it, the stored key is used, or an Ed25519 key is generated on first start |
 | `FORGESHELF_SIGNING_KEY_PASSPHRASE` | *(unset)* | Unlocks that key file, and protects the key stored in the database (stored unprotected without it) |
+| `FORGESHELF_SECRETS_KEY` | *(unset)* | 32 random bytes in base64 (`openssl rand -base64 32`) that encrypt the notification channel settings in the database (see [Notification secrets](#notification-secrets)); stored in clear without it, with a warning at startup |
+| `FORGESHELF_SECRETS_OLD_KEYS` | *(unset)* | Earlier values of `FORGESHELF_SECRETS_KEY`, comma-separated: they only decrypt, during a key rotation |
 | `FORGESHELF_TRUSTED_PROXY` | off | Take the client address from the right-most `X-Forwarded-For` entry, the one set by the proxy in front, which should replace any value the client sent (login throttling, per-client download limit); `Forwarded` and `X-Real-IP` are ignored. Only when a reverse proxy is the sole way in (set in `docker-compose.yml`) |
 | `FORGESHELF_STORAGE` | `fs` | Where package files are cached: `fs` (a directory) or `s3` (an S3-compatible bucket) |
 | `FORGESHELF_STORAGE_PATH` | `data/cache` | Cache directory with `fs` (`/app/data/cache` in the image) |
@@ -79,7 +81,7 @@ The compose files read these for the web container (Caddy), see [install.md](ins
 
 ## Secrets
 
-`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_FORGE_*_TOKEN`, `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
+`JWT_SECRET`, `FORGESHELF_SIGNING_KEY_PASSPHRASE`, `FORGESHELF_SECRETS_KEY` and `FORGESHELF_SECRETS_OLD_KEYS`, `FORGESHELF_GITHUB_TOKEN`, the S3 credentials and `FORGESHELF_FORGE_*_TOKEN`, `FORGESHELF_OIDC_CLIENT_SECRET`, `FORGESHELF_GITHUB_LOGIN_CLIENT_SECRET` and the passwords in `DATABASE_URL` and `FORGESHELF_SMTP_URL` never appear in the logs: the configuration prints them as `***`.
 
 Every variable can also be read from a file: `JWT_SECRET_FILE=/run/secrets/jwt` stands for `JWT_SECRET` set to the content of that file, without its trailing newline. This keeps secrets out of the environment, with Docker or Kubernetes secrets and systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`). Setting both `NAME` and `NAME_FILE` is an error; an empty `NAME` next to `NAME_FILE` counts as unset.
 
@@ -91,6 +93,15 @@ Two keys are created at the first start and stored in the database:
 - an **RSA 3072** key with a self-signed certificate that signs the F-Droid indexes.
 
 A shelf can sign with keys of its own instead (see [reference.md](reference.md#signing)). All are protected by `FORGESHELF_SIGNING_KEY_PASSPHRASE` when it is set. Setting the passphrase later protects the stored copies at the next start. Clients pin these keys: keep the database (or at least the `signing_keys` table) and the passphrase in your backups.
+
+## Notification secrets
+
+Webhook URLs (which hold the credential of Slack, Discord or Teams webhooks), webhook secrets, ntfy topics and tokens are stored in the database. With `FORGESHELF_SECRETS_KEY`, the settings of every channel are encrypted with it (AES-256-GCM, a random nonce per value, bound to its channel): a copy of the database or of a backup no longer gives them away. The name, kind and delivery status of each channel stay readable. This protects copies of the database, not a compromised server or host while it runs: the server holds the key in memory to deliver.
+
+- **Turning it on**: set the key and restart. Channels stored in clear are encrypted at startup; the log says how many. Without a key, they stay in clear and the server warns at each start.
+- **Backups**: keep the key with your backups, apart from them. A database restored without its key loses the channel settings, not the channels: see below.
+- **Rotation**: move the current key to `FORGESHELF_SECRETS_OLD_KEYS`, set a new `FORGESHELF_SECRETS_KEY` and restart. Every channel is encrypted again with the new key at startup; the old key can be removed once every instance has restarted with the new key. With several instances sharing the database, first add the new key to `FORGESHELF_SECRETS_OLD_KEYS` on every instance and restart them all, then swap the two keys instance by instance: otherwise an instance still on the old key cannot read the channels another one already encrypted with the new key. Each encrypted value names its key by an id derived from the key, which the log prints at startup (`encrypted with key 1a2b3c4d`).
+- **Lost key**: the server still starts. It logs an error for each channel that does not decrypt, naming the channel and the key id it needs; the Notifications page marks those channels, and their deliveries fail with that message. Configure the missing key in `FORGESHELF_SECRETS_OLD_KEYS`, or edit each channel and enter its address, topic and secret again. Removing the key altogether leaves the encrypted channels unreadable in the same way, and they stay encrypted; but channels created or edited from then on are stored in clear, which the server warns about at startup.
 
 ## Forges
 

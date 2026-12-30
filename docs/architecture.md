@@ -103,4 +103,5 @@ casbin uses a `sub, obj, act` model with strict equality. Implied levels are **e
 | Database | **SQLite and PostgreSQL** through sea-orm, with shared migrations, and CI testing both |
 | Client access | **Anonymous and authenticated**: `public` or `private` shelves, HTTP Basic with read tokens |
 | Stack | Actix-web, sea-orm, JWT + argon2, casbin; a bun monorepo with Vue 3 + Vuetify; devbox, Taskfile, prek; two images behind Caddy |
+| Secrets at rest | Notification channel settings encrypted with AES-256-GCM under `FORGESHELF_SECRETS_KEY`, bound to their row, naming their key by an id derived from it so keys rotate; optional, like the signing key passphrase, and applied to stored rows at startup |
 | Licence | MPL-2.0 |
