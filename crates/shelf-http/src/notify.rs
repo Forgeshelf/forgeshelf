@@ -451,6 +451,7 @@ impl Notifier {
         wait: bool,
     ) -> Result<(), Failure> {
         match &channel.input.target {
+            NotifyTarget::Unreadable { reason, .. } => Err(Failure::Failed(unreadable(reason))),
             NotifyTarget::Webhook { url, secret } => {
                 let body = serde_json::to_vec(&json!({
                     "event": "release.published",
@@ -647,6 +648,14 @@ impl Notifier {
 }
 
 /// `sha256=<hex HMAC-SHA256 of the body>`, as GitHub signs webhooks.
+/// Why a channel whose settings do not decrypt cannot deliver.
+pub fn unreadable(reason: &str) -> String {
+    format!(
+        "{reason}: configure the key that encrypted them \
+         (FORGESHELF_SECRETS_OLD_KEYS), or enter the channel settings again"
+    )
+}
+
 pub fn signature(secret: &str, body: &[u8]) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key");
     mac.update(body);

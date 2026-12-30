@@ -174,6 +174,7 @@ impl std::fmt::Debug for Config {
             .field("hsts", &self.hsts)
             .field("sigstore_tuf", &self.sigstore_tuf)
             .field("metrics_token", &self.metrics_token)
+            .field("secrets_keys", &self.secrets_keys)
             .finish()
     }
 }
@@ -323,6 +324,44 @@ fn storage_config(
     }
 }
 
+fn secrets_keys(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<SecretsKeys>, String> {
+    let current = lookup("FORGESHELF_SECRETS_KEY")
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty());
+    let previous: Vec<Secret> = lookup("FORGESHELF_SECRETS_OLD_KEYS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| Secret(k.to_owned()))
+        .collect();
+    // An empty file would leave the secrets in clear without a word.
+    for (value_empty, key) in [
+        (current.is_none(), "FORGESHELF_SECRETS_KEY"),
+        (previous.is_empty(), "FORGESHELF_SECRETS_OLD_KEYS"),
+    ] {
+        if value_empty && lookup(&format!("{key}_FILE")).is_some_and(|f| !f.trim().is_empty()) {
+            return Err(format!("{key}_FILE names an empty file"));
+        }
+    }
+    let Some(current) = current else {
+        if !previous.is_empty() {
+            return Err(
+                "FORGESHELF_SECRETS_OLD_KEYS needs FORGESHELF_SECRETS_KEY, the key that seals"
+                    .to_owned(),
+            );
+        }
+        return Ok(None);
+    };
+    let keys = SecretsKeys {
+        current: Secret(current),
+        previous,
+    };
+    keys.keyring()
+        .map_err(|e| format!("FORGESHELF_SECRETS_KEY or FORGESHELF_SECRETS_OLD_KEYS: {e}"))?;
+    Ok(Some(keys))
+}
+
 /// The value of `key`, or the content of the file named by `{key}_FILE`
 /// (without its trailing newline). Setting both is an error; next to a
 /// file, an empty value counts as unset, as Compose passes unset variables
@@ -463,6 +502,25 @@ pub struct Config {
     /// a Bearer token, and then reports every shelf; without it, only the
     /// public shelves.
     pub metrics_token: Option<Secret>,
+    /// `FORGESHELF_SECRETS_KEY` (or `_FILE`): 32 bytes in base64 that seal
+    /// notification channel secrets in the database; stored in clear
+    /// without it. `FORGESHELF_SECRETS_OLD_KEYS` (comma-separated): earlier
+    /// keys, which only decrypt.
+    pub secrets_keys: Option<SecretsKeys>,
+}
+
+/// The key sealing secrets at rest, and the earlier ones still read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SecretsKeys {
+    pub current: Secret,
+    pub previous: Vec<Secret>,
+}
+
+impl SecretsKeys {
+    pub fn keyring(&self) -> Result<shelf_persistence::secrets::Keyring, String> {
+        let previous: Vec<&str> = self.previous.iter().map(|k| k.0.as_str()).collect();
+        shelf_persistence::secrets::Keyring::new(&self.current.0, &previous)
+    }
 }
 
 /// Where release emails leave from.
@@ -671,6 +729,7 @@ impl Config {
         {
             return Err("FORGESHELF_METRICS_TOKEN_FILE names an empty file".to_owned());
         }
+        let secrets_keys = secrets_keys(&lookup)?;
         let notify_egress = crate::notify::Egress {
             allowed_hosts: lookup("FORGESHELF_NOTIFY_ALLOWED_HOSTS")
                 .map(|raw| {
@@ -825,6 +884,7 @@ impl Config {
             hsts,
             sigstore_tuf,
             metrics_token,
+            secrets_keys,
         };
         config.ensure_dev_bind_is_local()?;
         Ok(config)
@@ -1425,6 +1485,66 @@ mod tests {
                 .unwrap()
                 .metrics_token,
             Some(super::Secret("m3trics".into()))
+        );
+    }
+
+    #[test]
+    fn secrets_keys_are_optional_checked_and_hidden() {
+        const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        const OLD: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+        assert_eq!(config(&[DB, JWT]).unwrap().secrets_keys, None);
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_SECRETS_KEY", "")])
+                .unwrap()
+                .secrets_keys,
+            None
+        );
+        let c = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_SECRETS_KEY", KEY),
+            ("FORGESHELF_SECRETS_OLD_KEYS", &format!(" {OLD} ,")),
+        ])
+        .unwrap();
+        let keys = c.secrets_keys.clone().unwrap();
+        assert_eq!(keys.current, super::Secret(KEY.into()));
+        assert_eq!(keys.previous, vec![super::Secret(OLD.into())]);
+        assert!(keys.keyring().is_ok());
+        let shown = format!("{c:?}");
+        assert!(!shown.contains(KEY) && !shown.contains(OLD));
+
+        let err = config(&[DB, JWT, ("FORGESHELF_SECRETS_KEY", "too-short")]).unwrap_err();
+        assert!(err.contains("openssl rand -base64 32"), "{err}");
+        assert!(!err.contains("too-short"), "{err}");
+        let err = config(&[DB, JWT, ("FORGESHELF_SECRETS_OLD_KEYS", OLD)]).unwrap_err();
+        assert!(err.contains("needs FORGESHELF_SECRETS_KEY"), "{err}");
+
+        let blank = secret_file(" \n");
+        let err = config(&[DB, JWT, ("FORGESHELF_SECRETS_KEY_FILE", &blank)]).unwrap_err();
+        assert!(
+            err.contains("FORGESHELF_SECRETS_KEY_FILE names an empty file"),
+            "{err}"
+        );
+        let err = config(&[
+            DB,
+            JWT,
+            ("FORGESHELF_SECRETS_KEY", KEY),
+            ("FORGESHELF_SECRETS_OLD_KEYS_FILE", &blank),
+        ])
+        .unwrap_err();
+        assert!(
+            err.contains("FORGESHELF_SECRETS_OLD_KEYS_FILE names an empty file"),
+            "{err}"
+        );
+
+        let file = secret_file(&format!("{KEY}\n"));
+        assert_eq!(
+            config(&[DB, JWT, ("FORGESHELF_SECRETS_KEY_FILE", &file)])
+                .unwrap()
+                .secrets_keys
+                .unwrap()
+                .current,
+            super::Secret(KEY.into())
         );
     }
 

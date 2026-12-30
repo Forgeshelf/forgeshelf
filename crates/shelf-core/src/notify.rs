@@ -18,14 +18,19 @@ pub enum NotifyTarget {
     },
     /// An email to these addresses, through the configured SMTP server.
     Email { to: Vec<String> },
+    /// Stored encrypted, and none of the configured keys decrypts it: its
+    /// settings must be entered again. Never stored.
+    #[serde(skip)]
+    Unreadable { kind: String, reason: String },
 }
 
 impl NotifyTarget {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &str {
         match self {
             Self::Webhook { .. } => "webhook",
             Self::Ntfy { .. } => "ntfy",
             Self::Email { .. } => "email",
+            Self::Unreadable { kind, .. } => kind,
         }
     }
 }
@@ -57,6 +62,11 @@ impl std::fmt::Debug for NotifyTarget {
                 .field("token", &token.as_ref().map(|_| "***"))
                 .finish(),
             Self::Email { to } => f.debug_struct("Email").field("to", to).finish(),
+            Self::Unreadable { kind, reason } => f
+                .debug_struct("Unreadable")
+                .field("kind", kind)
+                .field("reason", reason)
+                .finish(),
         }
     }
 }

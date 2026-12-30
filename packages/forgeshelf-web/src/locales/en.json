@@ -488,6 +488,8 @@
     "test": "Send a test",
     "testSent": "Test sent to “{name}”.",
     "testFailed": "Test failed: {error}",
+    "unreadable": "Settings encrypted with a key that is not configured: enter them again, or configure that key.",
+    "unreadableEdit": "The stored settings do not decrypt with the configured keys: enter the address, topic and secret again.",
     "saved": "Channel “{name}” saved.",
     "kind": "Kind",
     "kinds": {

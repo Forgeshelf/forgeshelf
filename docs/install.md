@@ -34,6 +34,7 @@ FORGESHELF_PUBLIC_URL="https://packages.example.org"   # the address clients use
 JWT_SECRET="$(openssl rand -base64 48)"                # write the value, not the command
 FORGESHELF_ADMIN_PASSWORD="…"                          # first start only
 FORGESHELF_SIGNING_KEY_PASSPHRASE="…"                  # protects the signing keys in the database
+FORGESHELF_SECRETS_KEY="$(openssl rand -base64 32)"    # encrypts notification channel settings
 FORGESHELF_GITHUB_TOKEN="github_pat_…"                 # optional
 POSTGRES_PASSWORD="…"                                  # compose.postgres.yml only
 ```
@@ -124,7 +125,7 @@ When clients themselves come from private addresses (an internal deployment), na
 | `forgeshelf-data` | SQLite database (`forgeshelf.db`) with `compose.sqlite.yml`, and the package cache | The database: sources, users, tokens, **signing keys**. The cache downloads again on its own. |
 | `forgeshelf-db` | PostgreSQL data with `compose.postgres.yml` | Same as above |
 
-The signing keys matter most. Clients pin them: the apt and rpm OpenPGP key, and the F-Droid certificate fingerprint. A new key means reconfiguring every client. Back up the database together with `FORGESHELF_SIGNING_KEY_PASSPHRASE`. For SQLite, copy the file while the server is stopped, or use `sqlite3 forgeshelf.db ".backup …"`. For PostgreSQL, use `pg_dump`.
+The signing keys matter most. Clients pin them: the apt and rpm OpenPGP key, and the F-Droid certificate fingerprint. A new key means reconfiguring every client. Back up the database together with `FORGESHELF_SIGNING_KEY_PASSPHRASE` and `FORGESHELF_SECRETS_KEY`, kept apart from the backup files: without the latter, notification channels must have their address, topic and secret entered again (see [Notification secrets](configuration.md#notification-secrets)). For SQLite, copy the file while the server is stopped, or use `sqlite3 forgeshelf.db ".backup …"`. For PostgreSQL, use `pg_dump`.
 
 ## Upgrades
 
@@ -139,6 +140,8 @@ Database migrations run at startup, each in a transaction, SQLite included: a mi
 Upgrading from 0.5.1 or earlier builds every recipe's packages again, with new maintainer scripts. Until a recipe's packages are built again, its repositories list none of them; the packages already installed stay as they are. Builds take at most 4 archives a minute (one per architecture, every format at once), the newest release of each recipe first. Before promoting environments, wait until the "build" task no longer reports "left for the next rounds", and check that no build fails (see each source's builds): promoting earlier pins a snapshot without those packages. Each round publishes a new snapshot, so the snapshots from before the upgrade are pruned sooner: a client holding older metadata may get 404 until it refreshes it.
 
 Upgrading from 0.6.0 or earlier empties the binary cache once: which source downloaded each cached file was not recorded, so none is trusted. The janitor's first round, right after startup, deletes every file cached before the upgrade, and each file is then downloaded again from the forge on its next request (once per origin, a forge and repository, serving it). Expect that bandwidth after the upgrade, and transient `503` answers with `Retry-After` while many files are downloaded at once (see the download limits in [reference.md](reference.md#binary-cache)); clients retry. During a rolling upgrade, an older instance sharing the database neither serves cached files by origin nor forgets proofs when a forge or source changes, and it caches files without recording which source verified them: those files are evicted by the next janitor round of an upgraded instance, and downloaded again. Stop every instance sharing the database before starting the new version on any of them.
+
+Upgrading to the version that brings `FORGESHELF_SECRETS_KEY` changes nothing until the key is set. Once it is, notification channels are encrypted at startup, and an older version can no longer read them: after a downgrade, the Notifications page fails to load and no release is announced until the encrypted channels are deleted (or the backup restored). Keep a backup from before setting the key if you may go back.
 
 ## Monitoring
 
