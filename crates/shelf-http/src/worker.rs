@@ -232,10 +232,13 @@ pub fn spawn_indexer(
                 round("janitor", async move {
                     let task = task_hub.begin("janitor", None);
                     let outcome = match janitor.run(Utc::now()).await {
-                        Ok(s) if s != Default::default() => Ok(Some(format!(
-                            "{} cached files evicted ({} bytes), {} unfinished downloads removed, {} snapshots and {} blobs pruned, {} built packages, {} assets of removed releases, {} old tasks, {} old events and {} unneeded package headers deleted",
-                            s.evicted_files, s.evicted_bytes, s.orphans, s.snapshots.snapshots, s.snapshots.blobs, s.built, s.removed_assets, s.tasks, s.events, s.package_meta
-                        ))),
+                        Ok(s) if !s.warnings.is_empty() => {
+                            for warning in &s.warnings {
+                                task.warn(warning);
+                            }
+                            Ok(Some(janitor_summary(&s)))
+                        }
+                        Ok(s) if s != Default::default() => Ok(Some(janitor_summary(&s))),
                         Ok(_) => Ok(None),
                         Err(e) => Err(format!("janitor failed: {e}")),
                     };
@@ -245,6 +248,26 @@ pub fn spawn_indexer(
             }
         }
     });
+}
+
+fn janitor_summary(s: &crate::janitor::JanitorSummary) -> String {
+    let mut summary = format!(
+        "{} cached files evicted ({} bytes), {} unfinished downloads removed, {} snapshots and {} blobs pruned, {} built packages, {} assets of removed releases, {} old tasks, {} old events and {} unneeded package headers deleted",
+        s.evicted_files,
+        s.evicted_bytes,
+        s.orphans,
+        s.snapshots.snapshots,
+        s.snapshots.blobs,
+        s.built,
+        s.removed_assets,
+        s.tasks,
+        s.events,
+        s.package_meta
+    );
+    if !s.warnings.is_empty() {
+        summary.push_str(&format!(", {} warnings", s.warnings.len()));
+    }
+    summary
 }
 
 /// How often the janitor runs (and once at startup).

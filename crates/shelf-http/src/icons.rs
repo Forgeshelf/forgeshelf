@@ -32,9 +32,18 @@ pub enum IconError {
     #[error(transparent)]
     Format(#[from] shelf_formats::FormatError),
     #[error(transparent)]
-    Storage(#[from] shelf_storage::StorageError),
+    Storage(shelf_storage::StorageError),
     #[error(transparent)]
     Index(#[from] shelf_core::repository::PersistenceError),
+}
+
+impl From<shelf_storage::StorageError> for IconError {
+    fn from(e: shelf_storage::StorageError) -> Self {
+        match e.retry_after() {
+            Some(secs) => Self::Busy(secs),
+            None => Self::Storage(e),
+        }
+    }
 }
 
 pub struct IconCache {
