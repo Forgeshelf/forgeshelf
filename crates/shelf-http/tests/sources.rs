@@ -287,6 +287,8 @@ async fn only_those_who_may_create_a_source_point_it_elsewhere() {
     let mut rules = neovim();
     rules["keepReleases"] = json!(2);
     assert_eq!(put(&source_maintainer, rules).await, 200);
+    // Another case names the same repository on every forge: no move.
+    assert_eq!(put(&source_maintainer, elsewhere("NeoVim")).await, 200);
     assert_eq!(put(&source_maintainer, elsewhere("acme")).await, 403);
     assert_eq!(put(&maintainer, elsewhere("acme")).await, 200);
 

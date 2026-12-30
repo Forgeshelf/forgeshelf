@@ -306,6 +306,12 @@ describe('SourceDialog', () => {
     expect(checked()).toBe(false);
 
     preview.mockResolvedValue({ tag: 'v1', name: null, prerelease: false, publishedAt: '', assets: [], private: true });
+    // Another case is the same repository: no move, the source stays public.
+    await wrapper.get('[data-test="repository"] input').setValue('ACME/Tool');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(checked()).toBe(false);
+
     await wrapper.get('[data-test="repository"] input').setValue('acme/secret');
     expect(checked()).toBe(true);
     await vi.advanceTimersByTimeAsync(400);

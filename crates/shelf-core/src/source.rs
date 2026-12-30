@@ -97,6 +97,12 @@ fn valid_name(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Whether two `(owner, repo)` name the same repository: GitHub, GitLab and
+/// Forgejo match names whatever their case, and names are ASCII.
+pub fn same_repository(a: (&str, &str), b: (&str, &str)) -> bool {
+    a.0.eq_ignore_ascii_case(b.0) && a.1.eq_ignore_ascii_case(b.1)
+}
+
 /// Whether `owner` and `repo` name a repository: names of letters,
 /// digits, dots, dashes and underscores; `owner` may hold subgroups
 /// (`group/subgroup`).

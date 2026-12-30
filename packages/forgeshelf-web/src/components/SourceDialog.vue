@@ -233,7 +233,11 @@ watch(
     previewState.value = 'idle';
     const s = props.source;
     // Moved, a public source follows the forge's answer, as the server does.
-    const moved = !!s && !!target && (target.owner !== s.owner || target.repo !== s.repo);
+    // Forges match names whatever their case: a new case is no move.
+    const moved =
+      !!s &&
+      !!target &&
+      (target.owner.toLowerCase() !== s.owner.toLowerCase() || target.repo.toLowerCase() !== s.repo.toLowerCase());
     if (s && !privateTouched.value) isPrivate.value = s.private || moved;
     // A new source stays private until the forge reports its repository public.
     if (!s) {

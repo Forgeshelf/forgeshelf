@@ -19,7 +19,7 @@ use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
     ReleaseRepository, Result, SourceRepository, UserRepository,
 };
-use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
+use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput, same_repository};
 use shelf_core::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpdate};
 use uuid::Uuid;
 
@@ -468,7 +468,8 @@ impl SeaOrmRepository {
         privacy: Option<PrivacySwitch>,
         expected: Option<&ExpectedSource>,
     ) -> Result<(Source, Option<bool>)> {
-        let txn = self.begin_write().await?;
+        // Read committed: what `refuse_watched` reads after its lock is current.
+        let txn = self.begin_write_read_committed().await?;
         let existing = source::Entity::find_by_id(id)
             .lock_exclusive()
             .one(&txn)
@@ -489,8 +490,10 @@ impl SeaOrmRepository {
             existing.owner.clone(),
             existing.repo.clone(),
         );
-        let moves =
-            (input.owner.as_str(), input.repo.as_str()) != (before.1.as_str(), before.2.as_str());
+        let moves = !same_repository((&input.owner, &input.repo), (&before.1, &before.2));
+        if moves {
+            refuse_watched(&txn, before.0, &input.owner, &input.repo, Some(id)).await?;
+        }
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
         // Changed below, by `set_private` (`set_source_private` too) or by
@@ -508,7 +511,7 @@ impl SeaOrmRepository {
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);
         let mut updated = row.update(&txn).await.map_err(map_db_err)?;
-        if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
+        if moves {
             forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
             // The history of the former repository is not the source's own
             // any more: like a deleted source's, only instance readers see it.
@@ -611,7 +614,7 @@ pub struct ExpectedSource {
 
 impl ExpectedSource {
     fn matches(&self, row: &source::Model) -> bool {
-        (row.owner.as_str(), row.repo.as_str()) == (self.owner.as_str(), self.repo.as_str())
+        same_repository((&row.owner, &row.repo), (&self.owner, &self.repo))
             && self
                 .updated_at
                 .is_none_or(|at| at.timestamp_micros() == row.updated_at.timestamp_micros())
@@ -661,8 +664,62 @@ fn mark_republish(
 fn watching(source: &Source) -> sea_orm::Condition {
     sea_orm::Condition::all()
         .add(source::Column::ForgeId.eq(source.forge_id))
-        .add(source::Column::Owner.eq(source.owner.as_str()))
-        .add(source::Column::Repo.eq(source.repo.as_str()))
+        .add(named(source::Column::Owner, &source.owner))
+        .add(named(source::Column::Repo, &source.repo))
+}
+
+/// `column` holds `name`, whatever the case (see `same_repository`).
+fn named(
+    column: impl sea_orm::sea_query::IntoColumnRef,
+    name: &str,
+) -> sea_orm::sea_query::SimpleExpr {
+    sea_orm::ExprTrait::eq(
+        Expr::expr(sea_orm::sea_query::Func::lower(Expr::col(column))),
+        name.to_ascii_lowercase(),
+    )
+}
+
+/// Advisory lock class (two-key form) serialising, per forge, the
+/// sources claiming a repository.
+const REPOSITORY_CLAIMS: i32 = 0x666f_7267;
+
+/// `UniqueViolation` when another source watches `owner/repo` on the
+/// forge, in any case: the unique index only refuses the same case.
+async fn refuse_watched(
+    txn: &sea_orm::DatabaseTransaction,
+    forge_id: Uuid,
+    owner: &str,
+    repo: &str,
+    except: Option<Uuid>,
+) -> Result<()> {
+    // Read committed on PostgreSQL: two claims of one repository in
+    // different cases would both find none. SQLite writers run one at a time.
+    if sea_orm::ConnectionTrait::get_database_backend(txn) == sea_orm::DbBackend::Postgres {
+        let bytes = forge_id.as_bytes();
+        let key = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        sea_orm::ConnectionTrait::query_one_raw(
+            txn,
+            sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                format!("SELECT pg_advisory_xact_lock({REPOSITORY_CLAIMS}, {key})"),
+            ),
+        )
+        .await
+        .map_err(map_db_err)?;
+    }
+    let mut query = source::Entity::find()
+        .filter(source::Column::ForgeId.eq(forge_id))
+        .filter(named(source::Column::Owner, owner))
+        .filter(named(source::Column::Repo, repo));
+    if let Some(id) = except {
+        query = query.filter(source::Column::Id.ne(id));
+    }
+    if query.one(txn).await.map_err(map_db_err)?.is_some() {
+        return Err(PersistenceError::UniqueViolation(
+            "this repository is already watched".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// `source`, locked until the transaction ends, if it still watches the
@@ -780,8 +837,12 @@ impl SourceRepository for SeaOrmRepository {
             created_at: Set(now),
             ..Default::default()
         };
+        let txn = self.begin_write_read_committed().await?;
+        refuse_watched(&txn, forge_id, &input.owner, &input.repo, None).await?;
         apply_input(&mut row, input);
-        source_from_row(row.insert(&self.conn).await.map_err(map_db_err)?)
+        let row = row.insert(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        source_from_row(row)
     }
 
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source> {
@@ -937,8 +998,8 @@ async fn forget_proofs<C: sea_orm::ConnectionTrait>(
         cache_proof::Entity::delete_many().filter(cache_proof::Column::ForgeId.eq(forge_id));
     if let Some((owner, name)) = repo {
         delete = delete
-            .filter(cache_proof::Column::Owner.eq(owner))
-            .filter(cache_proof::Column::Repo.eq(name));
+            .filter(named(cache_proof::Column::Owner, owner))
+            .filter(named(cache_proof::Column::Repo, name));
     }
     delete.exec(conn).await.map_err(map_db_err)?;
     Ok(())

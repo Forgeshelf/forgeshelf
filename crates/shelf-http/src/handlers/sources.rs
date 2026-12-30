@@ -267,8 +267,10 @@ pub async fn update(
     if edited.is_some_and(|at| at.timestamp_micros() != existing.updated_at.timestamp_micros()) {
         return Err(changed());
     }
-    let moved = (existing.owner.as_str(), existing.repo.as_str())
-        != (input.owner.as_str(), input.repo.as_str());
+    let moved = !shelf_core::source::same_repository(
+        (&existing.owner, &existing.repo),
+        (&input.owner, &input.repo),
+    );
     if moved {
         auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
             .await?;

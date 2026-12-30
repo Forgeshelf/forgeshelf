@@ -643,6 +643,91 @@ mod sources {
         );
     }
 
+    /// A new case names the same repository: its history and proofs stay.
+    /// A move afterwards forgets the proofs, whatever case they were
+    /// recorded with.
+    #[tokio::test]
+    async fn a_new_case_is_no_move() {
+        use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
+        use shelf_core::repository::EventRepository;
+
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        let origin = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "neovim".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &origin,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        repo.record_events(vec![NewEvent {
+            source_id: Some(source.id),
+            payload: EventPayload::ReleasePublished(ReleasePublished {
+                owner: "neovim".into(),
+                repo: "neovim".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: chrono::Utc::now(),
+                packages: 0,
+                url: None,
+            }),
+        }])
+        .await
+        .unwrap();
+
+        let mut renamed = input("NeoVim");
+        renamed.owner = "NeoVim".into();
+        let expected = ExpectedSource {
+            owner: "neovim".into(),
+            repo: "neovim".into(),
+            updated_at: None,
+        };
+        let (updated, _) = repo
+            .update_source_with_privacy(source.id, renamed, None, Some(&expected))
+            .await
+            .unwrap();
+        assert_eq!(
+            (updated.owner.as_str(), updated.repo.as_str()),
+            ("NeoVim", "NeoVim")
+        );
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &origin)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            repo.list_events(10, Some(&[source.id]))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        repo.update_source(source.id, input("moved")).await.unwrap();
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &origin)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repo.list_events(10, Some(&[source.id]))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     /// An update not asking to change privacy leaves it as stored.
     #[tokio::test]
     async fn an_update_without_privacy_leaves_it_as_stored() {
@@ -664,11 +749,30 @@ mod sources {
         let repo = repo().await;
         let github = repo.forge_id(ForgeKind::Github).await.unwrap();
         repo.create_source(github, input("neovim")).await.unwrap();
+        let taken = PersistenceError::UniqueViolation("this repository is already watched".into());
         assert_eq!(
             repo.create_source(github, input("neovim"))
                 .await
                 .unwrap_err(),
-            PersistenceError::UniqueViolation("this repository is already watched".into())
+            taken
+        );
+        // The same repository on every forge, whatever the case.
+        let mut other_case = input("NeoVim");
+        other_case.owner = "NEOVIM".into();
+        assert_eq!(
+            repo.create_source(github, other_case.clone())
+                .await
+                .unwrap_err(),
+            taken
+        );
+        let other = repo.create_source(github, input("other")).await.unwrap();
+        assert_eq!(
+            repo.update_source(other.id, other_case).await.unwrap_err(),
+            taken
+        );
+        assert_eq!(
+            repo.find_source(other.id).await.unwrap().unwrap().repo,
+            "other"
         );
     }
 
@@ -882,6 +986,17 @@ mod polls {
                 .unwrap()
                 .len(),
             1
+        );
+
+        // Another case is the same repository: still stored.
+        let mut renamed = input.clone();
+        renamed.repo = "R".into();
+        repo.update_source(polled.id, renamed).await.unwrap();
+        assert!(
+            repo.sync_polled_releases(&polled, vec![release("1")])
+                .await
+                .unwrap()
+                .is_some()
         );
 
         let mut moved = input;
