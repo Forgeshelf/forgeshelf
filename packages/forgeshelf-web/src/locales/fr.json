@@ -309,6 +309,7 @@
       "alreadyWatched": "Ce dépôt est déjà surveillé.",
       "pollingDisabled": "La vérification en arrière-plan est désactivée sur ce serveur.",
       "sourceDisabled": "Cette source est désactivée : activez-la d'abord.",
+      "sourceChanged": "Cette source a été modifiée entre-temps. Rechargez la page et modifiez-la à nouveau.",
       "sourceNotFound": "Cette source n'existe plus.",
       "notFound": "Introuvable.",
       "invalidOwner": "Le propriétaire n'est pas un nom valide.",

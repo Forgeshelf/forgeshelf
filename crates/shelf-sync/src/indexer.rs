@@ -130,8 +130,12 @@ async fn index_one(
                 meta.summary.arch,
                 requests
             );
-            match repo.store_package_meta(&job.key, meta).await {
-                Ok(()) => Ok(true),
+            match repo.store_indexed_meta(&job, meta).await {
+                Ok(true) => Ok(true),
+                Ok(false) => {
+                    log::debug!("{} dropped: its source points elsewhere now", job.key);
+                    Ok(false)
+                }
                 // Record why instead of leaving the header pending for ever
                 // (retried later, like a network error).
                 Err(e) => {

@@ -13,6 +13,8 @@ const KNOWN: Record<string, string> = {
   'background polling is disabled': 'errors.server.pollingDisabled',
   'the source is disabled': 'errors.server.sourceDisabled',
   'source not found': 'errors.server.sourceNotFound',
+  'the source was changed meanwhile, reload and retry': 'errors.server.sourceChanged',
+  'the source was made private or public meanwhile, reload and retry': 'errors.server.sourceChanged',
   'resource not found': 'errors.server.notFound',
   'not found': 'errors.server.notFound',
   'owner is not a valid name': 'errors.server.invalidOwner',

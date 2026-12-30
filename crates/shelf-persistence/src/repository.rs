@@ -19,13 +19,14 @@ use shelf_core::repository::{
     AccessRepository, EventRepository, ForgeInfo, ForgeRepository, PersistenceError,
     ReleaseRepository, Result, SourceRepository, UserRepository,
 };
-use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput};
+use shelf_core::source::{PollRecord, SelectionRules, Source, SourceInput, same_repository};
 use shelf_core::user::{ExternalIdentity, NewExternalUser, NewUser, User, UserUpdate};
 use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
 use crate::entity::{
-    asset, cache_proof, event, forge, grant, read_token, recipe, release, shelf, source, user,
+    asset, cache_proof, event, forge, grant, package_meta, read_token, recipe, release, shelf,
+    source, user,
 };
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
@@ -451,29 +452,36 @@ impl SeaOrmRepository {
     /// Sets whether a source is private, and nothing else: a concurrent
     /// edit of its other fields is kept.
     pub async fn set_source_private(&self, id: Uuid, private: bool) -> Result<()> {
-        set_private(&self.conn, id, private, Utc::now()).await
+        set_private(&self.conn, id, private, version_now()).await
     }
 
     /// `update_source`, and with `privacy`, whether it is private, in one
     /// transaction with the cache proofs the change voids: a failure leaves
     /// all of them as they were. A source no longer as private as
     /// `privacy.expected` (switched meanwhile) is a `Conflict`, and nothing
-    /// changes. Returns the source and the switch made, if any.
+    /// changes, unless it was switched to `privacy.private` already.
+    /// A source that no longer matches `expected` is a `Conflict` too.
+    /// Returns the source and the switch made, if any.
     pub async fn update_source_with_privacy(
         &self,
         id: Uuid,
         input: SourceInput,
         privacy: Option<PrivacySwitch>,
+        expected: Option<&ExpectedSource>,
     ) -> Result<(Source, Option<bool>)> {
-        let txn = self.begin_write().await?;
+        // Read committed: what `refuse_watched` reads after its lock is current.
+        let txn = self.begin_write_read_committed().await?;
         let existing = source::Entity::find_by_id(id)
             .lock_exclusive()
             .one(&txn)
             .await
             .map_err(map_db_err)?
             .ok_or(PersistenceError::NotFound)?;
+        if expected.is_some_and(|e| !e.matches(&existing)) {
+            return Err(PersistenceError::Conflict(SOURCE_CHANGED.into()));
+        }
         let was_private = existing.private;
-        if privacy.is_some_and(|p| p.expected != was_private) {
+        if privacy.is_some_and(|p| p.expected != was_private && p.private != was_private) {
             return Err(PersistenceError::Conflict(
                 "the source was made private or public meanwhile, reload and retry".into(),
             ));
@@ -483,22 +491,64 @@ impl SeaOrmRepository {
             existing.owner.clone(),
             existing.repo.clone(),
         );
+        let moves = !same_repository((&input.owner, &input.repo), (&before.1, &before.2));
+        if moves {
+            refuse_watched(&txn, before.0, &input.owner, &input.repo, Some(id)).await?;
+        }
         let mut row: source::ActiveModel = existing.into();
         apply_input(&mut row, input);
         // Changed below, by `set_private` (`set_source_private` too) or by
         // `record_visibility_check` only.
         row.private = sea_orm::ActiveValue::Unchanged(was_private);
+        // Decided now, for the repository it watches from now on: the check
+        // of sources from before private sources must not undo it.
+        if privacy.is_some_and(|p| moves || p.private != p.expected) {
+            row.visibility_checked = Set(true);
+        } else if privacy.is_none() && moves {
+            // Moved without deciding: the next start asks the forge.
+            row.visibility_checked = Set(false);
+        }
         // New rules may need releases the last list did not include (more
         // kept releases, another repository): fetch the full list again.
         row.etag = Set(None);
         let mut updated = row.update(&txn).await.map_err(map_db_err)?;
-        if (updated.forge_id, &updated.owner, &updated.repo) != (before.0, &before.1, &before.2) {
+        if moves {
             forget_proofs(&txn, before.0, Some((&before.1, &before.2))).await?;
             // The history of the former repository is not the source's own
             // any more: like a deleted source's, only instance readers see it.
             event::Entity::update_many()
                 .col_expr(event::Column::SourceId, Expr::value(Option::<Uuid>::None))
                 .filter(event::Column::SourceId.eq(id))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+            // Nor are its releases: hidden now, not at the first poll of the
+            // new repository, so that no publication meanwhile lists them
+            // with the new repository's visibility. Kept for the snapshots
+            // listing them, as a release gone from the forge, under an id no
+            // forge release matches: a release of the new repository with the
+            // same id (GitLab uses the tag) must never revive one, built
+            // packages included.
+            let former = release::Entity::find()
+                .filter(release::Column::SourceId.eq(id))
+                .all(&txn)
+                .await
+                .map_err(map_db_err)?;
+            for row in former {
+                if row.forge_release_id.starts_with(MOVED_RELEASE) {
+                    continue;
+                }
+                let marker = format!("{MOVED_RELEASE}{}", row.id);
+                let hidden = row.removed_at.unwrap_or(updated.updated_at);
+                let mut active: release::ActiveModel = row.into();
+                active.removed_at = Set(Some(hidden));
+                active.forge_release_id = Set(marker);
+                active.update(&txn).await.map_err(map_db_err)?;
+            }
+            // Headers parsed from the former repository's files are not to be
+            // reused for the new one's.
+            package_meta::Entity::delete_many()
+                .filter(package_meta::Column::Scope.eq(id.to_string()))
                 .exec(&txn)
                 .await
                 .map_err(map_db_err)?;
@@ -582,6 +632,34 @@ pub struct PrivacySwitch {
     pub private: bool,
 }
 
+/// Prefix of the `forge_release_id` of releases a move left behind.
+pub(crate) const MOVED_RELEASE: &str = "moved:";
+
+/// The releases a move did not leave behind.
+pub(crate) fn not_moved() -> sea_orm::sea_query::SimpleExpr {
+    release::Column::ForgeReleaseId.not_like(format!("{MOVED_RELEASE}%"))
+}
+
+pub const SOURCE_CHANGED: &str = "the source was changed meanwhile, reload and retry";
+
+/// What the caller read of a source before deciding an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedSource {
+    pub owner: String,
+    pub repo: String,
+    /// The version the client edited, when it sent one.
+    pub updated_at: Option<chrono::DateTime<Utc>>,
+}
+
+impl ExpectedSource {
+    fn matches(&self, row: &source::Model) -> bool {
+        same_repository((&row.owner, &row.repo), (&self.owner, &self.repo))
+            && self
+                .updated_at
+                .is_none_or(|at| at.timestamp_micros() == row.updated_at.timestamp_micros())
+    }
+}
+
 /// A source made private, as read before a publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepublishMark {
@@ -621,6 +699,85 @@ fn mark_republish(
         )
 }
 
+/// The source rows still watching the repository `source` was read with.
+fn watching(source: &Source) -> sea_orm::Condition {
+    watching_repo(source.forge_id, &source.owner, &source.repo)
+}
+
+/// The source rows watching `owner/repo` on the forge `forge_id`.
+pub(crate) fn watching_repo(forge_id: Uuid, owner: &str, repo: &str) -> sea_orm::Condition {
+    sea_orm::Condition::all()
+        .add(source::Column::ForgeId.eq(forge_id))
+        .add(named(source::Column::Owner, owner))
+        .add(named(source::Column::Repo, repo))
+}
+
+/// `column` holds `name`, whatever the case (see `same_repository`).
+fn named(
+    column: impl sea_orm::sea_query::IntoColumnRef,
+    name: &str,
+) -> sea_orm::sea_query::SimpleExpr {
+    sea_orm::ExprTrait::eq(
+        Expr::expr(sea_orm::sea_query::Func::lower(Expr::col(column))),
+        name.to_ascii_lowercase(),
+    )
+}
+
+/// Advisory lock class (two-key form) serialising, per forge, the
+/// sources claiming a repository.
+const REPOSITORY_CLAIMS: i32 = 0x666f_7267;
+
+/// `UniqueViolation` when another source watches `owner/repo` on the
+/// forge, in any case: the unique index only refuses the same case.
+async fn refuse_watched(
+    txn: &sea_orm::DatabaseTransaction,
+    forge_id: Uuid,
+    owner: &str,
+    repo: &str,
+    except: Option<Uuid>,
+) -> Result<()> {
+    // Read committed on PostgreSQL: two claims of one repository in
+    // different cases would both find none. SQLite writers run one at a time.
+    if sea_orm::ConnectionTrait::get_database_backend(txn) == sea_orm::DbBackend::Postgres {
+        let bytes = forge_id.as_bytes();
+        let key = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        sea_orm::ConnectionTrait::query_one_raw(
+            txn,
+            sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                format!("SELECT pg_advisory_xact_lock({REPOSITORY_CLAIMS}, {key})"),
+            ),
+        )
+        .await
+        .map_err(map_db_err)?;
+    }
+    let mut query = source::Entity::find()
+        .filter(source::Column::ForgeId.eq(forge_id))
+        .filter(named(source::Column::Owner, owner))
+        .filter(named(source::Column::Repo, repo));
+    if let Some(id) = except {
+        query = query.filter(source::Column::Id.ne(id));
+    }
+    if query.one(txn).await.map_err(map_db_err)?.is_some() {
+        return Err(PersistenceError::UniqueViolation(
+            "this repository is already watched".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `source`, locked until the transaction ends, if it still watches the
+/// repository it was read with.
+async fn lock_if_watching(txn: &sea_orm::DatabaseTransaction, source: &Source) -> Result<bool> {
+    Ok(source::Entity::find_by_id(source.id)
+        .filter(watching(source))
+        .lock(sea_orm::sea_query::LockType::NoKeyUpdate)
+        .one(txn)
+        .await
+        .map_err(map_db_err)?
+        .is_some())
+}
+
 fn source_from_row(row: source::Model) -> Result<Source> {
     Ok(Source {
         id: row.id,
@@ -652,6 +809,12 @@ fn source_from_row(row: source::Model) -> Result<Source> {
     })
 }
 
+/// A source's `updated_at`, which clients send back as the version they
+/// edited: at the precision every backend keeps.
+fn version_now() -> chrono::DateTime<Utc> {
+    chrono::SubsecRound::trunc_subsecs(Utc::now(), 6)
+}
+
 /// Copy the editable fields of `input` into `row`. Callers validate first,
 /// so the numeric conversions cannot overflow.
 fn apply_input(row: &mut source::ActiveModel, input: SourceInput) {
@@ -670,7 +833,7 @@ fn apply_input(row: &mut source::ActiveModel, input: SourceInput) {
         .map(|n| i32::try_from(n).unwrap_or(i32::MAX)));
     row.include_prereleases = Set(rules.include_prereleases);
     row.poll_interval_secs = Set(i32::try_from(input.poll_interval_secs).unwrap_or(i32::MAX));
-    row.updated_at = Set(Utc::now());
+    row.updated_at = Set(version_now());
 }
 
 #[async_trait]
@@ -718,17 +881,27 @@ impl SourceRepository for SeaOrmRepository {
             created_at: Set(now),
             ..Default::default()
         };
+        let txn = self.begin_write_read_committed().await?;
+        refuse_watched(&txn, forge_id, &input.owner, &input.repo, None).await?;
         apply_input(&mut row, input);
-        source_from_row(row.insert(&self.conn).await.map_err(map_db_err)?)
+        let row = row.insert(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
+        source_from_row(row)
     }
 
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source> {
-        Ok(self.update_source_with_privacy(id, input, None).await?.0)
+        Ok(self
+            .update_source_with_privacy(id, input, None, None)
+            .await?
+            .0)
     }
 
     async fn delete_source(&self, id: Uuid) -> Result<()> {
         let txn = self.begin_write().await?;
+        // Locked: a concurrent move commits before or after, never between
+        // this read and the proofs forgotten.
         let existing = source::Entity::find_by_id(id)
+            .lock_exclusive()
             .one(&txn)
             .await
             .map_err(map_db_err)?
@@ -751,26 +924,46 @@ impl SourceRepository for SeaOrmRepository {
 
     async fn record_poll(
         &self,
-        id: Uuid,
+        source: &Source,
         at: chrono::DateTime<Utc>,
         record: PollRecord,
     ) -> Result<()> {
-        let existing = source::Entity::find_by_id(id)
-            .one(&self.conn)
+        let txn = self.begin_write().await?;
+        let Some(row) = source::Entity::find_by_id(source.id)
+            .filter(watching(source))
+            .lock(sea_orm::sea_query::LockType::NoKeyUpdate)
+            .one(&txn)
             .await
             .map_err(map_db_err)?
-            .ok_or(PersistenceError::NotFound)?;
-        let mut row: source::ActiveModel = existing.into();
-        row.last_polled_at = Set(Some(at));
+        else {
+            let exists = source::Entity::find_by_id(source.id)
+                .one(&txn)
+                .await
+                .map_err(map_db_err)?
+                .is_some();
+            return if exists {
+                Ok(())
+            } else {
+                Err(PersistenceError::NotFound)
+            };
+        };
+        // Edited during the poll: the ETag it cleared stays cleared, so the
+        // next poll fetches the full list under the new rules.
+        let edited = row.updated_at.timestamp_micros() != source.updated_at.timestamp_micros();
+        let mut active: source::ActiveModel = row.into();
+        active.last_polled_at = Set(Some(at));
         match record {
-            PollRecord::Unchanged => row.last_error = Set(None),
+            PollRecord::Unchanged => active.last_error = Set(None),
             PollRecord::Changed { etag } => {
-                row.etag = Set(etag);
-                row.last_error = Set(None);
+                if !edited {
+                    active.etag = Set(etag);
+                }
+                active.last_error = Set(None);
             }
-            PollRecord::Failed { message } => row.last_error = Set(Some(message)),
+            PollRecord::Failed { message } => active.last_error = Set(Some(message)),
         }
-        row.update(&self.conn).await.map_err(map_db_err)?;
+        active.update(&txn).await.map_err(map_db_err)?;
+        txn.commit().await.map_err(map_db_err)?;
         Ok(())
     }
 }
@@ -849,8 +1042,8 @@ async fn forget_proofs<C: sea_orm::ConnectionTrait>(
         cache_proof::Entity::delete_many().filter(cache_proof::Column::ForgeId.eq(forge_id));
     if let Some((owner, name)) = repo {
         delete = delete
-            .filter(cache_proof::Column::Owner.eq(owner))
-            .filter(cache_proof::Column::Repo.eq(name));
+            .filter(named(cache_proof::Column::Owner, owner))
+            .filter(named(cache_proof::Column::Repo, name));
     }
     delete.exec(conn).await.map_err(map_db_err)?;
     Ok(())
@@ -1164,107 +1357,105 @@ async fn live_copies<C: sea_orm::ConnectionTrait>(
     Ok(live)
 }
 
-#[async_trait]
-impl ReleaseRepository for SeaOrmRepository {
-    async fn sync_releases(
-        &self,
-        source_id: Uuid,
-        releases: Vec<ReleaseData>,
-    ) -> Result<SyncReport> {
-        let txn = self.begin_write().await?;
-        let existing = release::Entity::find()
-            .filter(release::Column::SourceId.eq(source_id))
-            .all(&txn)
-            .await
-            .map_err(map_db_err)?;
-        let mut report = SyncReport {
-            initial: existing.is_empty(),
-            ..SyncReport::default()
-        };
+async fn sync_releases_in(
+    txn: &sea_orm::DatabaseTransaction,
+    source_id: Uuid,
+    releases: Vec<ReleaseData>,
+) -> Result<SyncReport> {
+    let existing = release::Entity::find()
+        .filter(release::Column::SourceId.eq(source_id))
+        .all(txn)
+        .await
+        .map_err(map_db_err)?;
+    let mut report = SyncReport {
+        initial: existing.is_empty(),
+        ..SyncReport::default()
+    };
 
-        for data in &releases {
-            match existing
-                .iter()
-                .find(|r| r.forge_release_id == data.forge_release_id)
-            {
-                Some(row) => {
-                    let fields_changed = row.removed_at.is_some()
-                        || row.tag != data.tag
-                        || row.name != data.name
-                        || row.prerelease != data.prerelease
-                        // PostgreSQL keeps microseconds: compare at that precision.
-                        || row.published_at.timestamp_micros() != data.published_at.timestamp_micros();
-                    if fields_changed {
-                        let mut active: release::ActiveModel = row.clone().into();
-                        active.tag = Set(data.tag.clone());
-                        active.name = Set(data.name.clone());
-                        active.prerelease = Set(data.prerelease);
-                        active.published_at = Set(data.published_at);
-                        active.removed_at = Set(None);
-                        active.update(&txn).await.map_err(map_db_err)?;
-                    }
-                    let assets_changed = sync_assets(&txn, row.id, &data.assets).await?;
-                    if fields_changed || assets_changed {
-                        report.updated += 1;
-                    }
+    for data in &releases {
+        match existing
+            .iter()
+            .find(|r| r.forge_release_id == data.forge_release_id)
+        {
+            Some(row) => {
+                let fields_changed = row.removed_at.is_some()
+                    || row.tag != data.tag
+                    || row.name != data.name
+                    || row.prerelease != data.prerelease
+                    // PostgreSQL keeps microseconds: compare at that precision.
+                    || row.published_at.timestamp_micros() != data.published_at.timestamp_micros();
+                if fields_changed {
+                    let mut active: release::ActiveModel = row.clone().into();
+                    active.tag = Set(data.tag.clone());
+                    active.name = Set(data.name.clone());
+                    active.prerelease = Set(data.prerelease);
+                    active.published_at = Set(data.published_at);
+                    active.removed_at = Set(None);
+                    active.update(txn).await.map_err(map_db_err)?;
                 }
-                None => {
-                    let id = Uuid::now_v7();
-                    release::ActiveModel {
-                        id: Set(id),
-                        source_id: Set(source_id),
-                        forge_release_id: Set(data.forge_release_id.clone()),
-                        tag: Set(data.tag.clone()),
-                        name: Set(data.name.clone()),
-                        prerelease: Set(data.prerelease),
-                        published_at: Set(data.published_at),
-                        created_at: Set(Utc::now()),
-                        removed_at: Set(None),
-                    }
-                    .insert(&txn)
-                    .await
-                    .map_err(map_db_err)?;
-                    for asset in &data.assets {
-                        new_asset_row(id, asset)
-                            .insert(&txn)
-                            .await
-                            .map_err(map_db_err)?;
-                    }
-                    report.added.push(data.tag.clone());
+                let assets_changed = sync_assets(txn, row.id, &data.assets).await?;
+                if fields_changed || assets_changed {
+                    report.updated += 1;
                 }
             }
-        }
-
-        let gone: Vec<&release::Model> = existing
-            .iter()
-            .filter(|r| r.removed_at.is_none())
-            .filter(|r| {
-                !releases
-                    .iter()
-                    .any(|d| d.forge_release_id == r.forge_release_id)
-            })
-            .collect();
-        if !gone.is_empty() {
-            report.removed = gone.len();
-            // Kept, hidden, with their assets: a kept snapshot or environment
-            // version may still list them. The janitor deletes them after.
-            release::Entity::update_many()
-                .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
-                .filter(release::Column::Id.is_in(gone.iter().map(|r| r.id)))
-                .exec(&txn)
+            None => {
+                let id = Uuid::now_v7();
+                release::ActiveModel {
+                    id: Set(id),
+                    source_id: Set(source_id),
+                    forge_release_id: Set(data.forge_release_id.clone()),
+                    tag: Set(data.tag.clone()),
+                    name: Set(data.name.clone()),
+                    prerelease: Set(data.prerelease),
+                    published_at: Set(data.published_at),
+                    created_at: Set(Utc::now()),
+                    removed_at: Set(None),
+                }
+                .insert(txn)
                 .await
                 .map_err(map_db_err)?;
+                for asset in &data.assets {
+                    new_asset_row(id, asset)
+                        .insert(txn)
+                        .await
+                        .map_err(map_db_err)?;
+                }
+                report.added.push(data.tag.clone());
+            }
         }
-
-        txn.commit().await.map_err(map_db_err)?;
-        Ok(report)
     }
 
-    async fn find_asset_by_sha256(
+    let gone: Vec<&release::Model> = existing
+        .iter()
+        .filter(|r| r.removed_at.is_none())
+        .filter(|r| {
+            !releases
+                .iter()
+                .any(|d| d.forge_release_id == r.forge_release_id)
+        })
+        .collect();
+    if !gone.is_empty() {
+        report.removed = gone.len();
+        // Kept, hidden, with their assets: a kept snapshot or environment
+        // version may still list them. The janitor deletes them after.
+        release::Entity::update_many()
+            .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
+            .filter(release::Column::Id.is_in(gone.iter().map(|r| r.id)))
+            .exec(txn)
+            .await
+            .map_err(map_db_err)?;
+    }
+
+    Ok(report)
+}
+
+impl SeaOrmRepository {
+    async fn asset_by_sha256(
         &self,
         format: PackageFormat,
         sha256: &str,
         sources: &[Uuid],
+        current: bool,
     ) -> Result<Option<(Asset, Uuid)>> {
         // A digest the forge computed first: a release claiming another
         // source's digest is never fetched in its place.
@@ -1280,9 +1471,13 @@ impl ReleaseRepository for SeaOrmRepository {
             return Ok(None);
         }
         let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
-        let owners: HashMap<Uuid, (Uuid, bool)> = release::Entity::find()
+        let mut owners = release::Entity::find()
             .filter(release::Column::Id.is_in(release_ids))
-            .filter(release::Column::SourceId.is_in(sources.iter().copied()))
+            .filter(release::Column::SourceId.is_in(sources.iter().copied()));
+        if current {
+            owners = owners.filter(not_moved());
+        }
+        let owners: HashMap<Uuid, (Uuid, bool)> = owners
             .all(&self.conn)
             .await
             .map_err(map_db_err)?
@@ -1306,6 +1501,52 @@ impl ReleaseRepository for SeaOrmRepository {
             .next()
             .map(|(_, source, row)| asset_from_row(row).map(|a| (a, source)))
             .transpose()
+    }
+}
+
+#[async_trait]
+impl ReleaseRepository for SeaOrmRepository {
+    async fn sync_releases(
+        &self,
+        source_id: Uuid,
+        releases: Vec<ReleaseData>,
+    ) -> Result<SyncReport> {
+        let txn = self.begin_write().await?;
+        let report = sync_releases_in(&txn, source_id, releases).await?;
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(report)
+    }
+
+    async fn sync_polled_releases(
+        &self,
+        source: &Source,
+        releases: Vec<ReleaseData>,
+    ) -> Result<Option<SyncReport>> {
+        let txn = self.begin_write().await?;
+        if !lock_if_watching(&txn, source).await? {
+            return Ok(None);
+        }
+        let report = sync_releases_in(&txn, source.id, releases).await?;
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(Some(report))
+    }
+
+    async fn find_asset_by_sha256(
+        &self,
+        format: PackageFormat,
+        sha256: &str,
+        sources: &[Uuid],
+    ) -> Result<Option<(Asset, Uuid)>> {
+        self.asset_by_sha256(format, sha256, sources, false).await
+    }
+
+    async fn find_current_asset_by_sha256(
+        &self,
+        format: PackageFormat,
+        sha256: &str,
+        sources: &[Uuid],
+    ) -> Result<Option<(Asset, Uuid)>> {
+        self.asset_by_sha256(format, sha256, sources, true).await
     }
 
     async fn asset_origins(
@@ -1467,8 +1708,11 @@ impl ReleaseRepository for SeaOrmRepository {
     }
 
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
+        // A move's leftovers claim no version: their built packages never
+        // move to a release of the new repository.
         let all = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))
+            .filter(not_moved())
             .order_by_desc(release::Column::PublishedAt)
             .all(&self.conn)
             .await
@@ -1686,23 +1930,44 @@ fn event_from_row(row: event::Model) -> Result<Event> {
     })
 }
 
+async fn insert_events<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    events: Vec<NewEvent>,
+) -> Result<Vec<Event>> {
+    let mut stored = Vec::with_capacity(events.len());
+    for new in events {
+        let row = event::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            kind: Set(new.payload.kind().to_owned()),
+            source_id: Set(new.source_id),
+            payload: Set(payload_to_json(&new.payload)),
+            created_at: Set(Utc::now()),
+        }
+        .insert(conn)
+        .await
+        .map_err(map_db_err)?;
+        stored.push(event_from_row(row)?);
+    }
+    Ok(stored)
+}
+
 #[async_trait]
 impl EventRepository for SeaOrmRepository {
     async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>> {
-        let mut stored = Vec::with_capacity(events.len());
-        for new in events {
-            let row = event::ActiveModel {
-                id: Set(Uuid::now_v7()),
-                kind: Set(new.payload.kind().to_owned()),
-                source_id: Set(new.source_id),
-                payload: Set(payload_to_json(&new.payload)),
-                created_at: Set(Utc::now()),
-            }
-            .insert(&self.conn)
-            .await
-            .map_err(map_db_err)?;
-            stored.push(event_from_row(row)?);
+        insert_events(&self.conn, events).await
+    }
+
+    async fn record_polled_events(
+        &self,
+        source: &Source,
+        events: Vec<NewEvent>,
+    ) -> Result<Vec<Event>> {
+        let txn = self.begin_write().await?;
+        if !lock_if_watching(&txn, source).await? {
+            return Ok(Vec::new());
         }
+        let stored = insert_events(&txn, events).await?;
+        txn.commit().await.map_err(map_db_err)?;
         Ok(stored)
     }
 

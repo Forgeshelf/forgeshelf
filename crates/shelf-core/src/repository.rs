@@ -107,9 +107,16 @@ pub trait SourceRepository: Send + Sync {
     async fn update_source(&self, id: Uuid, input: SourceInput) -> Result<Source>;
     /// `NotFound` if the source is gone.
     async fn delete_source(&self, id: Uuid) -> Result<()>;
-    /// Store the outcome of a poll made at `at`. `Unchanged` and `Changed`
-    /// clear the last error; `Failed` keeps the ETag.
-    async fn record_poll(&self, id: Uuid, at: DateTime<Utc>, record: PollRecord) -> Result<()>;
+    /// Store the outcome of a poll of `source` made at `at`. `Unchanged`
+    /// and `Changed` clear the last error; `Failed` keeps the ETag. Nothing
+    /// is stored once the source points at another repository than the one
+    /// polled.
+    async fn record_poll(
+        &self,
+        source: &Source,
+        at: DateTime<Utc>,
+        record: PollRecord,
+    ) -> Result<()>;
 }
 
 /// A configured forge.
@@ -159,6 +166,13 @@ pub trait ReleaseRepository: Send + Sync {
         source_id: Uuid,
         releases: Vec<ReleaseData>,
     ) -> Result<SyncReport>;
+    /// `sync_releases` of a list fetched from `source`'s repository: `None`,
+    /// and nothing stored, once the source points at another one.
+    async fn sync_polled_releases(
+        &self,
+        source: &Source,
+        releases: Vec<ReleaseData>,
+    ) -> Result<Option<SyncReport>>;
     /// Stored releases of a source with their assets, newest first. Built
     /// packages appear only for the current revision of the source's
     /// recipe.
@@ -168,6 +182,14 @@ pub trait ReleaseRepository: Send + Sync {
     /// forge first, then one whose digest the forge computed, then the
     /// oldest.
     async fn find_asset_by_sha256(
+        &self,
+        format: crate::model::PackageFormat,
+        sha256: &str,
+        sources: &[Uuid],
+    ) -> Result<Option<(crate::release::Asset, Uuid)>>;
+    /// `find_asset_by_sha256` among the releases of the repository each
+    /// source watches now: none a move left behind.
+    async fn find_current_asset_by_sha256(
         &self,
         format: crate::model::PackageFormat,
         sha256: &str,
@@ -250,6 +272,13 @@ pub trait RecipeRepository: Send + Sync {
 pub trait EventRepository: Send + Sync {
     /// Store events in order and return them with their ids and dates.
     async fn record_events(&self, events: Vec<NewEvent>) -> Result<Vec<Event>>;
+    /// `record_events` of news polled from `source`'s repository: none is
+    /// stored once the source points at another one.
+    async fn record_polled_events(
+        &self,
+        source: &Source,
+        events: Vec<NewEvent>,
+    ) -> Result<Vec<Event>>;
     /// The `limit` most recent events, newest first; with `sources`, only
     /// the events of those sources.
     async fn list_events(&self, limit: u64, sources: Option<&[Uuid]>) -> Result<Vec<Event>>;
@@ -278,6 +307,9 @@ pub trait PackageMetaRepository: Send + Sync {
     ) -> Result<Vec<IndexJob>>;
     /// Store a parsed header, replacing a previous failure.
     async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()>;
+    /// `store_package_meta` of a header read for `job`: dropped, `false`,
+    /// once its source points at another repository than the job's.
+    async fn store_indexed_meta(&self, job: &IndexJob, meta: ParsedMeta) -> Result<bool>;
     /// Record a failed attempt. `transient`: retry later with a growing
     /// delay, up to `MAX_INDEX_ATTEMPTS`; otherwise (or past that) never
     /// retry with this parser version.

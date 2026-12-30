@@ -79,6 +79,7 @@ describe('SourceDialog', () => {
     await wrapper.get('[data-test="use-detected"]').trigger('click');
     await wrapper.get('form').trigger('submit');
     expect(submitted(wrapper).formats).toEqual(['deb', 'rpm']);
+    expect(submitted(wrapper)).not.toHaveProperty('updatedAt');
   });
 
   it('says when a repository has no release yet', async () => {
@@ -144,7 +145,7 @@ describe('SourceDialog', () => {
       lastPolledAt: null,
       lastError: null,
       createdAt: '',
-      updatedAt: '',
+      updatedAt: '2026-12-30T10:00:00.123456Z',
     });
     expect((wrapper.get('[data-test="repository"] input').element as HTMLInputElement).value).toBe(
       'neovim/neovim'
@@ -158,7 +159,17 @@ describe('SourceDialog', () => {
       includePrereleases: true,
       pollIntervalSecs: 1800,
       enabled: false,
+      updatedAt: '2026-12-30T10:00:00.123456Z',
     });
+
+    // Refreshed while the form is open (a poll seen by the detail page):
+    // the save still names the version the form was filled from.
+    await wrapper.setProps({
+      source: { ...wrapper.props('source')!, lastPolledAt: '2026-12-30T11:00:00Z', updatedAt: '2026-12-30T11:00:00Z' },
+    });
+    await wrapper.get('form').trigger('submit');
+    const events = wrapper.emitted('submit') as unknown as [SourceInput][];
+    expect(events[1][0].updatedAt).toBe('2026-12-30T10:00:00.123456Z');
   });
 
   it('keeps the repository of a source the caller may not point elsewhere', async () => {
@@ -295,6 +306,12 @@ describe('SourceDialog', () => {
     expect(checked()).toBe(false);
 
     preview.mockResolvedValue({ tag: 'v1', name: null, prerelease: false, publishedAt: '', assets: [], private: true });
+    // Another case is the same repository: no move, the source stays public.
+    await wrapper.get('[data-test="repository"] input').setValue('ACME/Tool');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(checked()).toBe(false);
+
     await wrapper.get('[data-test="repository"] input').setValue('acme/secret');
     expect(checked()).toBe(true);
     await vi.advanceTimersByTimeAsync(400);

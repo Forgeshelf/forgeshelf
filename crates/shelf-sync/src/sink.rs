@@ -134,11 +134,14 @@ impl ReleaseSink for DbReleaseSink {
             .map(|r| release_data_with(r, recipe.as_ref()))
             .collect();
         let packages: usize = data.iter().map(package_count).sum();
-        let report = self
+        let Some(report) = self
             .releases
-            .sync_releases(source.id, data.clone())
+            .sync_polled_releases(source, data.clone())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        else {
+            return Err("the source was pointed at another repository meanwhile".into());
+        };
         if report != Default::default() {
             log::info!(
                 "{}/{}: {} new release(s) {:?}, {} updated, {} removed ({packages} packages)",
@@ -173,7 +176,7 @@ impl ReleaseSink for DbReleaseSink {
             .collect();
         // The releases are stored: a failure here only loses the news, so it
         // must not fail the poll (which would refetch and store them again).
-        match self.events.record_events(news).await {
+        match self.events.record_polled_events(source, news).await {
             Ok(stored) => stored.into_iter().for_each(|e| self.bus.publish(e)),
             Err(e) => log::error!(
                 "{}/{}: recording release events failed: {e}",

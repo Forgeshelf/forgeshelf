@@ -78,6 +78,9 @@ export interface SourceInput {
   includePrereleases?: boolean;
   /** 300 to 604800, default 3600. */
   pollIntervalSecs?: number;
+  /** On update: the `updatedAt` edited; the server answers 409 when the
+   *  source changed since. */
+  updatedAt?: string;
 }
 
 /** A watched repository. */

@@ -26,7 +26,7 @@ pub async fn get(
         crate::handlers::sources::readable(&auth, &rbac, repo.list_sources().await?).await;
     let ids: Vec<_> = sources.iter().map(|s| s.id).collect();
     let (asset, source) = repo
-        .find_asset_by_sha256(PackageFormat::Apk, &sha256.to_ascii_lowercase(), &ids)
+        .find_current_asset_by_sha256(PackageFormat::Apk, &sha256.to_ascii_lowercase(), &ids)
         .await?
         .and_then(|(asset, id)| Some((asset, sources.into_iter().find(|s| s.id == id)?)))
         .ok_or_else(|| ApiError::not_found("no such Android package"))?;

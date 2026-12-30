@@ -123,6 +123,36 @@ fn upsert() -> OnConflict {
     .to_owned()
 }
 
+async fn insert_meta<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    key: &MetaKey,
+    meta: ParsedMeta,
+) -> Result<()> {
+    let data: serde_json::Value = serde_json::from_str(&meta.data)
+        .map_err(|e| PersistenceError::Mapping(format!("package meta: {e}")))?;
+    let (format, parser_version, sha256, scope) = row_key(key);
+    package_meta::Entity::insert(package_meta::ActiveModel {
+        format: Set(format),
+        parser_version: Set(parser_version),
+        sha256: Set(sha256),
+        scope: Set(scope),
+        status: Set(INDEXED.to_owned()),
+        package_name: Set(Some(meta.summary.name)),
+        package_version: Set(Some(meta.summary.version)),
+        package_arch: Set(Some(meta.summary.arch)),
+        data: Set(Some(data)),
+        error: Set(None),
+        attempts: Set(0),
+        retry_at: Set(None),
+        updated_at: Set(Utc::now()),
+    })
+    .on_conflict(upsert())
+    .exec(conn)
+    .await
+    .map_err(map_db_err)?;
+    Ok(())
+}
+
 #[async_trait]
 impl PackageMetaRepository for SeaOrmRepository {
     async fn pending_index_jobs(
@@ -214,29 +244,28 @@ impl PackageMetaRepository for SeaOrmRepository {
     }
 
     async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()> {
-        let data: serde_json::Value = serde_json::from_str(&meta.data)
-            .map_err(|e| PersistenceError::Mapping(format!("package meta: {e}")))?;
-        let (format, parser_version, sha256, scope) = row_key(key);
-        package_meta::Entity::insert(package_meta::ActiveModel {
-            format: Set(format),
-            parser_version: Set(parser_version),
-            sha256: Set(sha256),
-            scope: Set(scope),
-            status: Set(INDEXED.to_owned()),
-            package_name: Set(Some(meta.summary.name)),
-            package_version: Set(Some(meta.summary.version)),
-            package_arch: Set(Some(meta.summary.arch)),
-            data: Set(Some(data)),
-            error: Set(None),
-            attempts: Set(0),
-            retry_at: Set(None),
-            updated_at: Set(Utc::now()),
-        })
-        .on_conflict(upsert())
-        .exec(self.connection())
-        .await
-        .map_err(map_db_err)?;
-        Ok(())
+        insert_meta(self.connection(), key, meta).await
+    }
+
+    async fn store_indexed_meta(&self, job: &IndexJob, meta: ParsedMeta) -> Result<bool> {
+        let txn = self.begin_write().await?;
+        let watching = source::Entity::find_by_id(job.key.scope)
+            .filter(crate::repository::watching_repo(
+                job.forge_id,
+                &job.owner,
+                &job.repo,
+            ))
+            .lock(sea_orm::sea_query::LockType::NoKeyUpdate)
+            .one(&txn)
+            .await
+            .map_err(map_db_err)?
+            .is_some();
+        if !watching {
+            return Ok(false);
+        }
+        insert_meta(&txn, &job.key, meta).await?;
+        txn.commit().await.map_err(map_db_err)?;
+        Ok(true)
     }
 
     async fn record_index_failure(

@@ -309,6 +309,7 @@
       "alreadyWatched": "This repository is already watched.",
       "pollingDisabled": "Background polling is disabled on this server.",
       "sourceDisabled": "This source is disabled: enable it first.",
+      "sourceChanged": "This source was changed meanwhile. Reload the page and edit it again.",
       "sourceNotFound": "This source no longer exists.",
       "notFound": "Not found.",
       "invalidOwner": "The owner is not a valid name.",

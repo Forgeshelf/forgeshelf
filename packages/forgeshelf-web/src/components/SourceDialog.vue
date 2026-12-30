@@ -129,8 +129,13 @@ function choose(id: string | null) {
   includePrereleases.value = false;
 }
 
+/** The `updatedAt` of the source the form was filled from: the server
+ *  refuses the save once the source changed since. */
+const editedVersion = ref<string | null>(null);
+
 function reset() {
   const s = props.source;
+  editedVersion.value = s?.updatedAt ?? null;
   forgeName.value = (s ? forges.value.find((f) => f.id === s.forgeId)?.name : forges.value[0]?.name) ?? '';
   repository.value = s ? `${s.owner}/${s.repo}` : '';
   formats.value = s ? [...s.formats] : ['deb'];
@@ -228,7 +233,11 @@ watch(
     previewState.value = 'idle';
     const s = props.source;
     // Moved, a public source follows the forge's answer, as the server does.
-    const moved = !!s && !!target && (target.owner !== s.owner || target.repo !== s.repo);
+    // Forges match names whatever their case: a new case is no move.
+    const moved =
+      !!s &&
+      !!target &&
+      (target.owner.toLowerCase() !== s.owner.toLowerCase() || target.repo.toLowerCase() !== s.repo.toLowerCase());
     if (s && !privateTouched.value) isPrivate.value = s.private || moved;
     // A new source stays private until the forge reports its repository public.
     if (!s) {
@@ -300,6 +309,7 @@ function submit() {
       keepReleases.value === null || (keepReleases.value as unknown) === '' ? null : Number(keepReleases.value),
     includePrereleases: includePrereleases.value,
     pollIntervalSecs: pollIntervalSecs.value,
+    ...(props.source && editedVersion.value ? { updatedAt: editedVersion.value } : {}),
   }, chosen.value?.recipe ?? null);
 }
 </script>

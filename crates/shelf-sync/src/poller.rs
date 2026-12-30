@@ -207,7 +207,7 @@ impl Poller {
             Err(err) => failed(err.to_string()),
         };
 
-        if let Err(e) = self.repo.record_poll(source.id, now, record).await {
+        if let Err(e) = self.repo.record_poll(source, now, record).await {
             log::error!("recording the poll of {repo_ref} failed: {e}");
         }
         match &outcome {

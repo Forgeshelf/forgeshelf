@@ -244,3 +244,51 @@ async fn batches_are_chained_until_nothing_is_pending() {
         }
     );
 }
+
+/// Pointed at another repository: the former one's releases are hidden at
+/// once, its packages are no longer queued, and a header read for it
+/// meanwhile is dropped.
+#[tokio::test]
+async fn a_move_drops_the_former_repository_from_indexing() {
+    use shelf_core::package::{PackageSummary, ParsedMeta};
+
+    let repo = repo_with(vec![asset("good", 'a')]).await;
+    let versions = shelf_formats::parser_versions();
+    let jobs = repo
+        .pending_index_jobs(&versions, Utc::now(), 10)
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    let source = repo.list_sources().await.unwrap().remove(0);
+    let mut moved = SourceInput {
+        owner: source.owner.clone(),
+        repo: "moved".into(),
+        enabled: true,
+        private: false,
+        rules: source.rules.clone(),
+        poll_interval_secs: source.poll_interval_secs,
+    };
+    moved.rules.keep_releases = None;
+    repo.update_source(source.id, moved).await.unwrap();
+
+    assert!(repo.list_releases(source.id).await.unwrap().is_empty());
+    assert!(
+        repo.pending_index_jobs(&versions, Utc::now(), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let meta = ParsedMeta {
+        summary: PackageSummary {
+            name: "tool".into(),
+            version: "1.0".into(),
+            arch: "amd64".into(),
+        },
+        data: r#"{"Package":"tool"}"#.into(),
+    };
+    assert!(!repo.store_indexed_meta(&jobs[0], meta).await.unwrap());
+    assert_eq!(
+        repo.index_states(&[jobs[0].key.clone()]).await.unwrap(),
+        [IndexState::Pending]
+    );
+}

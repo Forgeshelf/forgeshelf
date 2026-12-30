@@ -56,6 +56,10 @@ pub struct SourceRequest {
     include_prereleases: bool,
     #[serde(default = "default_poll_interval")]
     poll_interval_secs: u32,
+    /// On update: the `updatedAt` the client edited; a source changed
+    /// since is a conflict. Omitted: no check. Ignored at creation.
+    #[serde(default)]
+    updated_at: Option<DateTime<Utc>>,
 }
 
 impl SourceRequest {
@@ -140,6 +144,10 @@ fn scope(id: Uuid) -> [Object; 2] {
 
 fn not_found() -> ApiError {
     ApiError::not_found("source not found")
+}
+
+fn changed() -> ApiError {
+    ApiError::Conflict(shelf_persistence::SOURCE_CHANGED.into())
 }
 
 /// Whether the forge reports `owner/repo` private; private when it cannot
@@ -235,7 +243,8 @@ pub async fn get(
 /// `PUT /api/v1/sources/{id}`: replace every editable field. Pointing the
 /// source at another repository, or changing whether it is private, takes
 /// what creating one takes, and the right to write its recipe when it has
-/// one for the former.
+/// one for the former. 409 when the source changed since the `updatedAt`
+/// the body carries, or was pointed elsewhere while this was decided.
 #[allow(clippy::too_many_arguments)]
 pub async fn update(
     auth: AuthUser,
@@ -252,10 +261,16 @@ pub async fn update(
         .await?;
     let body = body.into_inner();
     let private = body.private;
+    let edited = body.updated_at;
     let mut input = body.into_input()?;
     let existing = repo.find_source(id).await?.ok_or_else(not_found)?;
-    let moved = (existing.owner.as_str(), existing.repo.as_str())
-        != (input.owner.as_str(), input.repo.as_str());
+    if edited.is_some_and(|at| at.timestamp_micros() != existing.updated_at.timestamp_micros()) {
+        return Err(changed());
+    }
+    let moved = !shelf_core::source::same_repository(
+        (&existing.owner, &existing.repo),
+        (&input.owner, &input.repo),
+    );
     if moved {
         auth.require(&rbac, &[Object::Instance], GrantLevel::Maintain)
             .await?;
@@ -293,6 +308,12 @@ pub async fn update(
         shelf_core::repository::PersistenceError::NotFound => not_found(),
         other => other.into(),
     };
+    // Decided from `existing`: pointed elsewhere since, it is a conflict.
+    let expected = shelf_persistence::ExpectedSource {
+        owner: existing.owner.clone(),
+        repo: existing.repo.clone(),
+        updated_at: edited,
+    };
     // Updated and switched together, or not at all: a source switched
     // since `existing` was read is a conflict, never switched back.
     let privacy = shelf_persistence::PrivacySwitch {
@@ -300,7 +321,7 @@ pub async fn update(
         private,
     };
     let (source, switched) = repo
-        .update_source_with_privacy(id, input, Some(privacy))
+        .update_source_with_privacy(id, input, Some(privacy), Some(&expected))
         .await
         .map_err(gone)?;
     if let Some(private) = switched {

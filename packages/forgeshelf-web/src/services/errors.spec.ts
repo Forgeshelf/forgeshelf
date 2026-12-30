@@ -22,6 +22,9 @@ describe('errorMessage', () => {
     expect(errorMessage(new HttpError(400, 'excludePattern is not a valid regex: unclosed group'), t)).toBe(
       "excludePattern n'est pas une expression régulière valide : unclosed group"
     );
+    expect(errorMessage(new HttpError(409, 'the source was changed meanwhile, reload and retry'), t)).toBe(
+      'Cette source a été modifiée entre-temps. Rechargez la page et modifiez-la à nouveau.'
+    );
   });
 
   it('explains other errors by status, with the server words as detail', () => {

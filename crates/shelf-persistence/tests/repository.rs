@@ -300,7 +300,7 @@ mod sources {
     use shelf_core::model::{ForgeKind, PackageFormat};
     use shelf_core::repository::{CacheRepository, PersistenceError, SourceRepository};
     use shelf_core::source::{SelectionRules, SourceInput};
-    use shelf_persistence::{PrivacySwitch, SeaOrmRepository};
+    use shelf_persistence::{ExpectedSource, PrivacySwitch, SeaOrmRepository};
     use uuid::Uuid;
 
     use super::repo;
@@ -399,7 +399,7 @@ mod sources {
         repo.create_source(github, input("taken")).await.unwrap();
 
         let refused = repo
-            .update_source_with_privacy(moving.id, input("taken"), switch(false, true))
+            .update_source_with_privacy(moving.id, input("taken"), switch(false, true), None)
             .await;
         assert!(matches!(refused, Err(PersistenceError::UniqueViolation(_))));
         let kept = repo.find_source(moving.id).await.unwrap().unwrap();
@@ -421,7 +421,7 @@ mod sources {
         .await
         .unwrap();
         let (moved, switched) = repo
-            .update_source_with_privacy(moving.id, input("moved"), switch(false, true))
+            .update_source_with_privacy(moving.id, input("moved"), switch(false, true), None)
             .await
             .unwrap();
         assert_eq!((moved.repo.as_str(), moved.private), ("moved", true));
@@ -463,7 +463,7 @@ mod sources {
         .unwrap();
         // Read private, made public meanwhile.
         let stale = repo
-            .update_source_with_privacy(source.id, input("moved"), switch(true, true))
+            .update_source_with_privacy(source.id, input("moved"), switch(true, true), None)
             .await;
         assert!(
             matches!(stale, Err(PersistenceError::Conflict(_))),
@@ -479,6 +479,97 @@ mod sources {
         );
     }
 
+    /// Switched meanwhile to what the caller asks: no conflict, and no
+    /// switch of its own. Switched to the other value: still a conflict.
+    #[tokio::test]
+    async fn a_privacy_already_reached_is_no_conflict() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        // Read public, made private meanwhile.
+        repo.set_source_private(source.id, true).await.unwrap();
+        let before = republish(&repo, source.id).await;
+        let (kept, switched) = repo
+            .update_source_with_privacy(source.id, input("moved"), switch(false, true), None)
+            .await
+            .unwrap();
+        assert_eq!((kept.repo.as_str(), kept.private), ("moved", true));
+        assert_eq!(switched, None);
+        assert_eq!(republish(&repo, source.id).await, before);
+
+        let stale = repo
+            .update_source_with_privacy(source.id, input("neovim"), switch(false, false), None)
+            .await;
+        assert!(
+            matches!(stale, Err(PersistenceError::Conflict(_))),
+            "{stale:?}"
+        );
+        assert!(repo.find_source(source.id).await.unwrap().unwrap().private);
+    }
+
+    /// An update decided from an older read: a source pointed elsewhere
+    /// since, or of another version than the one the client edited, is a
+    /// conflict and keeps what it holds.
+    #[tokio::test]
+    async fn a_stale_update_is_a_conflict() {
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let read = repo.create_source(github, input("neovim")).await.unwrap();
+        let expected = |r: &shelf_core::source::Source, versioned: bool| ExpectedSource {
+            owner: r.owner.clone(),
+            repo: r.repo.clone(),
+            updated_at: versioned.then_some(r.updated_at),
+        };
+        let moved = repo
+            .update_source_with_privacy(read.id, input("moved"), None, Some(&expected(&read, true)))
+            .await
+            .unwrap()
+            .0;
+
+        for versioned in [false, true] {
+            let stale = repo
+                .update_source_with_privacy(
+                    read.id,
+                    input("neovim"),
+                    None,
+                    Some(&expected(&read, versioned)),
+                )
+                .await;
+            assert!(
+                matches!(stale, Err(PersistenceError::Conflict(_))),
+                "{stale:?}"
+            );
+        }
+        assert_eq!(
+            repo.find_source(read.id).await.unwrap().unwrap().repo,
+            "moved"
+        );
+
+        let mut disabled = input("moved");
+        disabled.enabled = false;
+        let current = repo
+            .update_source_with_privacy(read.id, disabled, None, Some(&expected(&moved, true)))
+            .await
+            .unwrap()
+            .0;
+        assert!(!current.enabled);
+        let stale = repo
+            .update_source_with_privacy(
+                read.id,
+                input("moved"),
+                None,
+                Some(&expected(&moved, true)),
+            )
+            .await;
+        assert!(
+            matches!(stale, Err(PersistenceError::Conflict(_))),
+            "{stale:?}"
+        );
+        let stored = repo.find_source(read.id).await.unwrap().unwrap();
+        assert!(!stored.enabled);
+        assert_eq!(stored.updated_at, current.updated_at);
+    }
+
     /// Already private: no switch, and no new republication generation.
     #[tokio::test]
     async fn keeping_a_source_private_is_no_switch() {
@@ -488,7 +579,7 @@ mod sources {
         repo.set_source_private(source.id, true).await.unwrap();
         let before = republish(&repo, source.id).await;
         let (kept, switched) = repo
-            .update_source_with_privacy(source.id, input("neovim"), switch(true, true))
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, true), None)
             .await
             .unwrap();
         assert!(kept.private);
@@ -505,7 +596,7 @@ mod sources {
         repo.set_source_private(source.id, true).await.unwrap();
         let before = republish(&repo, source.id).await;
         let (public, switched) = repo
-            .update_source_with_privacy(source.id, input("neovim"), switch(true, false))
+            .update_source_with_privacy(source.id, input("neovim"), switch(true, false), None)
             .await
             .unwrap();
         assert_eq!(switched, Some(false));
@@ -541,7 +632,7 @@ mod sources {
         .unwrap();
         let mut changed = input("neovim");
         changed.enabled = false;
-        repo.update_source_with_privacy(source.id, changed, switch(false, true))
+        repo.update_source_with_privacy(source.id, changed, switch(false, true), None)
             .await
             .unwrap();
         assert!(
@@ -549,6 +640,91 @@ mod sources {
                 .await
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    /// A new case names the same repository: its history and proofs stay.
+    /// A move afterwards forgets the proofs, whatever case they were
+    /// recorded with.
+    #[tokio::test]
+    async fn a_new_case_is_no_move() {
+        use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
+        use shelf_core::repository::EventRepository;
+
+        let repo = repo().await;
+        let github = repo.forge_id(ForgeKind::Github).await.unwrap();
+        let source = repo.create_source(github, input("neovim")).await.unwrap();
+        let origin = CacheOrigin {
+            forge_id: github,
+            owner: "neovim".into(),
+            repo: "neovim".into(),
+        };
+        repo.commit_cache_entry(
+            &"a".repeat(64),
+            1,
+            "packages/aa/a",
+            &origin,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        repo.record_events(vec![NewEvent {
+            source_id: Some(source.id),
+            payload: EventPayload::ReleasePublished(ReleasePublished {
+                owner: "neovim".into(),
+                repo: "neovim".into(),
+                tag: "v1".into(),
+                name: None,
+                prerelease: false,
+                published_at: chrono::Utc::now(),
+                packages: 0,
+                url: None,
+            }),
+        }])
+        .await
+        .unwrap();
+
+        let mut renamed = input("NeoVim");
+        renamed.owner = "NeoVim".into();
+        let expected = ExpectedSource {
+            owner: "neovim".into(),
+            repo: "neovim".into(),
+            updated_at: None,
+        };
+        let (updated, _) = repo
+            .update_source_with_privacy(source.id, renamed, None, Some(&expected))
+            .await
+            .unwrap();
+        assert_eq!(
+            (updated.owner.as_str(), updated.repo.as_str()),
+            ("NeoVim", "NeoVim")
+        );
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &origin)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            repo.list_events(10, Some(&[source.id]))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        repo.update_source(source.id, input("moved")).await.unwrap();
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &origin)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repo.list_events(10, Some(&[source.id]))
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -560,7 +736,7 @@ mod sources {
         let source = repo.create_source(github, input("neovim")).await.unwrap();
         repo.set_source_private(source.id, true).await.unwrap();
         let (updated, switched) = repo
-            .update_source_with_privacy(source.id, input("neovim"), None)
+            .update_source_with_privacy(source.id, input("neovim"), None, None)
             .await
             .unwrap();
         assert!(updated.private);
@@ -573,11 +749,30 @@ mod sources {
         let repo = repo().await;
         let github = repo.forge_id(ForgeKind::Github).await.unwrap();
         repo.create_source(github, input("neovim")).await.unwrap();
+        let taken = PersistenceError::UniqueViolation("this repository is already watched".into());
         assert_eq!(
             repo.create_source(github, input("neovim"))
                 .await
                 .unwrap_err(),
-            PersistenceError::UniqueViolation("this repository is already watched".into())
+            taken
+        );
+        // The same repository on every forge, whatever the case.
+        let mut other_case = input("NeoVim");
+        other_case.owner = "NEOVIM".into();
+        assert_eq!(
+            repo.create_source(github, other_case.clone())
+                .await
+                .unwrap_err(),
+            taken
+        );
+        let other = repo.create_source(github, input("other")).await.unwrap();
+        assert_eq!(
+            repo.update_source(other.id, other_case).await.unwrap_err(),
+            taken
+        );
+        assert_eq!(
+            repo.find_source(other.id).await.unwrap().unwrap().repo,
+            "other"
         );
     }
 
@@ -627,11 +822,12 @@ mod polls {
             },
             poll_interval_secs: 3600,
         };
-        let id = repo.create_source(github.id, input).await.unwrap().id;
+        let source = repo.create_source(github.id, input.clone()).await.unwrap();
+        let id = source.id;
         let at = Utc::now();
 
         repo.record_poll(
-            id,
+            &source,
             at,
             PollRecord::Changed {
                 etag: Some("e1".into()),
@@ -650,7 +846,7 @@ mod polls {
         );
 
         repo.record_poll(
-            id,
+            &source,
             at,
             PollRecord::Failed {
                 message: "boom".into(),
@@ -664,13 +860,170 @@ mod polls {
             (Some("e1"), Some("boom"))
         );
 
-        repo.record_poll(id, at, PollRecord::Unchanged)
+        repo.record_poll(&source, at, PollRecord::Unchanged)
             .await
             .unwrap();
         let s = repo.find_source(id).await.unwrap().unwrap();
         assert_eq!(
             (s.etag.as_deref(), s.last_error.as_deref()),
             (Some("e1"), None)
+        );
+
+        // Edited during the poll: its ETag is not kept, the edit cleared it.
+        let read = repo.find_source(id).await.unwrap().unwrap();
+        let mut rules = input.clone();
+        rules.rules.keep_releases = Some(3);
+        repo.update_source(id, rules).await.unwrap();
+        repo.record_poll(
+            &read,
+            at,
+            PollRecord::Changed {
+                etag: Some("e2".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!((s.etag.as_deref(), s.last_error.as_deref()), (None, None));
+        repo.record_poll(
+            &s,
+            at,
+            PollRecord::Changed {
+                etag: Some("e3".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            repo.find_source(id).await.unwrap().unwrap().etag.as_deref(),
+            Some("e3")
+        );
+
+        // A poll of the repository it watched before: nothing recorded.
+        let mut moved = input;
+        moved.repo = "moved".into();
+        repo.update_source(id, moved).await.unwrap();
+        repo.record_poll(
+            &source,
+            at + chrono::Duration::hours(1),
+            PollRecord::Changed {
+                etag: Some("old".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let s = repo.find_source(id).await.unwrap().unwrap();
+        assert_eq!(s.etag, None, "a move forgets the ETag");
+        assert_eq!(
+            s.last_polled_at.map(|t| t.timestamp()),
+            Some(at.timestamp())
+        );
+        repo.delete_source(id).await.unwrap();
+        assert_eq!(
+            repo.record_poll(&s, at, PollRecord::Unchanged).await,
+            Err(shelf_core::repository::PersistenceError::NotFound)
+        );
+    }
+
+    /// Releases and news fetched from the repository a source watched
+    /// before it moved are dropped.
+    #[tokio::test]
+    async fn a_poll_of_the_former_repository_stores_nothing() {
+        use shelf_core::event::{EventPayload, NewEvent, ReleasePublished};
+        use shelf_core::release::ReleaseData;
+        use shelf_core::repository::{EventRepository, ReleaseRepository};
+
+        let repo = repo().await;
+        let github = repo.find_forge(ForgeKind::Github).await.unwrap();
+        let input = SourceInput {
+            owner: "o".into(),
+            repo: "r".into(),
+            enabled: true,
+            private: false,
+            rules: SelectionRules {
+                formats: vec![PackageFormat::Deb],
+                architectures: vec![],
+                include_pattern: None,
+                exclude_pattern: None,
+                keep_releases: None,
+                include_prereleases: false,
+            },
+            poll_interval_secs: 3600,
+        };
+        let polled = repo.create_source(github.id, input.clone()).await.unwrap();
+        let release = |id: &str| ReleaseData {
+            forge_release_id: id.into(),
+            tag: format!("v{id}"),
+            name: None,
+            prerelease: false,
+            published_at: Utc::now(),
+            assets: vec![],
+        };
+        let news = || {
+            vec![NewEvent {
+                source_id: Some(polled.id),
+                payload: EventPayload::ReleasePublished(ReleasePublished {
+                    owner: "o".into(),
+                    repo: "r".into(),
+                    tag: "v2".into(),
+                    name: None,
+                    prerelease: false,
+                    published_at: Utc::now(),
+                    packages: 0,
+                    url: None,
+                }),
+            }]
+        };
+        assert!(
+            repo.sync_polled_releases(&polled, vec![release("1")])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            repo.record_polled_events(&polled, news())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Another case is the same repository: still stored.
+        let mut renamed = input.clone();
+        renamed.repo = "R".into();
+        repo.update_source(polled.id, renamed).await.unwrap();
+        assert!(
+            repo.sync_polled_releases(&polled, vec![release("1")])
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let mut moved = input;
+        moved.repo = "moved".into();
+        repo.update_source(polled.id, moved).await.unwrap();
+        assert_eq!(
+            repo.sync_polled_releases(&polled, vec![release("1"), release("2")])
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            repo.list_releases(polled.id).await.unwrap().is_empty(),
+            "the former repository's release is hidden by the move, none added"
+        );
+        assert!(
+            repo.record_polled_events(&polled, news())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            repo.list_events(10, Some(&[polled.id]))
+                .await
+                .unwrap()
+                .is_empty(),
+            "the move detached the first one, none came after"
         );
     }
 }
@@ -1160,6 +1513,58 @@ mod package_index {
             },
             data: format!(r#"{{"Package":"{name}"}}"#),
         }
+    }
+
+    /// The headers parsed from the former repository's files are forgotten
+    /// by a move: the new one's files, even with the same digest, are read
+    /// again.
+    #[tokio::test]
+    async fn a_move_forgets_the_headers_of_the_former_repository() {
+        let repo = repo().await;
+        let src = source_with(
+            &repo,
+            "former",
+            true,
+            vec![asset("a", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = versions()
+            .key(PackageFormat::Deb, &"a".repeat(64), src)
+            .unwrap();
+        repo.store_package_meta(&key, parsed("tool")).await.unwrap();
+        assert!(matches!(
+            repo.index_states(std::slice::from_ref(&key)).await.unwrap()[0],
+            IndexState::Indexed(_)
+        ));
+        let source = repo.find_source(src).await.unwrap().unwrap();
+        let input = SourceInput {
+            owner: source.owner,
+            repo: "new".into(),
+            enabled: true,
+            private: false,
+            rules: source.rules,
+            poll_interval_secs: source.poll_interval_secs,
+        };
+        repo.update_source(src, input).await.unwrap();
+        assert_eq!(
+            repo.index_states(std::slice::from_ref(&key)).await.unwrap(),
+            [IndexState::Pending]
+        );
+        // Its files: still found for the snapshots listing them, never as
+        // the source's current ones.
+        let sha = "a".repeat(64);
+        assert!(
+            repo.find_asset_by_sha256(PackageFormat::Deb, &sha, &[src])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            repo.find_current_asset_by_sha256(PackageFormat::Deb, &sha, &[src])
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -3724,6 +4129,51 @@ mod recipes {
         .id
     }
 
+    /// A release of the new repository with the id of one of the former's
+    /// (GitLab uses the tag) is a release of its own: the former's built
+    /// packages never come back with it.
+    #[tokio::test]
+    async fn a_move_never_revives_the_former_repository_releases() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![release("1", 1, vec![raw("r1")])])
+            .await
+            .unwrap();
+        let former = repo.list_releases(src).await.unwrap().remove(0).id;
+        repo.record_built_asset(former, built(1, "r1", 'b'))
+            .await
+            .unwrap();
+        let built_count = |releases: Vec<shelf_core::release::Release>| {
+            releases
+                .iter()
+                .flat_map(|r| &r.assets)
+                .filter(|a| a.is_built())
+                .count()
+        };
+        assert_eq!(built_count(repo.list_releases(src).await.unwrap()), 1);
+
+        let mut moved = repo.find_source(src).await.unwrap().unwrap();
+        let input = SourceInput {
+            owner: moved.owner.clone(),
+            repo: "public".into(),
+            enabled: true,
+            private: false,
+            rules: moved.rules.clone(),
+            poll_interval_secs: moved.poll_interval_secs,
+        };
+        moved = repo.update_source(src, input).await.unwrap();
+        assert!(repo.list_releases(src).await.unwrap().is_empty());
+        repo.sync_polled_releases(&moved, vec![release("1", 1, vec![raw("r1")])])
+            .await
+            .unwrap()
+            .unwrap();
+        let live = repo.list_releases(src).await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_ne!(live[0].id, former);
+        assert_eq!(built_count(live), 0);
+    }
+
     #[tokio::test]
     async fn a_change_raises_the_revision_and_forgets_the_etag() {
         let repo = repo().await;
@@ -3747,7 +4197,7 @@ mod recipes {
             Some(first.updated_at.timestamp_micros())
         );
         repo.record_poll(
-            src,
+            &repo.find_source(src).await.unwrap().unwrap(),
             Utc::now(),
             PollRecord::Changed {
                 etag: Some("\"e\"".into()),
