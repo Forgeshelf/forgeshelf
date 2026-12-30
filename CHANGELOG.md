@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.10.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.9.0...v0.10.0) (2026-12-30)
+
+
+### Features
+
+* add a keyring sealing secrets at rest ([20107df](https://github.com/Forgeshelf/forgeshelf/commit/20107df233eaf8d1ab5050a3d11fdbc3968d7639)), refs [#114](https://github.com/Forgeshelf/forgeshelf/issues/114)
+* encrypt notification channel settings at rest ([1973e5b](https://github.com/Forgeshelf/forgeshelf/commit/1973e5b34fb6876056653cf4332db1299fcfba94))
+* encrypt notification channel settings at rest ([cc773f6](https://github.com/Forgeshelf/forgeshelf/commit/cc773f6c99c545a45fb9248be6000ab5dfc7a679)), refs [#114](https://github.com/Forgeshelf/forgeshelf/issues/114)
+* **storage:** add a circuit breaker around the S3 store ([e30e50f](https://github.com/Forgeshelf/forgeshelf/commit/e30e50f2ef2a9242ee1ee9d3109c1004ce2d2ca2)), refs [#113](https://github.com/Forgeshelf/forgeshelf/issues/113)
+
+
+### Bug Fixes
+
+* **core:** blame packageName when it is the refused command ([aa7769f](https://github.com/Forgeshelf/forgeshelf/commit/aa7769f64a02e66004d2b81d3f7e34e1fecdc9ed)), refs [#112](https://github.com/Forgeshelf/forgeshelf/issues/112)
+* **core:** follow-ups to the distribution name refusal ([1a1d8ec](https://github.com/Forgeshelf/forgeshelf/commit/1a1d8ec9230de57468d20ec95577627621e3ec55))
+* **core:** list every root in the distribution directory refusal ([0f95657](https://github.com/Forgeshelf/forgeshelf/commit/0f95657f1f7da5e3f59106602af24de20b5bd110)), refs [#112](https://github.com/Forgeshelf/forgeshelf/issues/112)
+* **forge:** apply one proxy-address rule at startup and runtime ([db5b051](https://github.com/Forgeshelf/forgeshelf/commit/db5b051cc4d2fe1f3cf86f3751d83a898768b749))
+* **forge:** apply one proxy-address rule at startup and runtime ([70eaee8](https://github.com/Forgeshelf/forgeshelf/commit/70eaee8c5199ac86f0baca5f2596887b539d502a)), refs [#117](https://github.com/Forgeshelf/forgeshelf/issues/117)
+* **janitor:** report an unreadable index as a task warning ([cce3b5e](https://github.com/Forgeshelf/forgeshelf/commit/cce3b5ee92e99c9df66223d6ee86655a3e9065e3)), refs [#113](https://github.com/Forgeshelf/forgeshelf/issues/113)
+* **sources:** accept a privacy switch already made meanwhile ([1b702ed](https://github.com/Forgeshelf/forgeshelf/commit/1b702ed69a856ae5cdaa8a15284ba68a1d666f51)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **sources:** compare owner and repo whatever their case ([eaaff3f](https://github.com/Forgeshelf/forgeshelf/commit/eaaff3f15251142004d62b2be256c22bdb05a165)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **sources:** fix races and case handling around source updates and moves ([2862438](https://github.com/Forgeshelf/forgeshelf/commit/28624385e55b95d5d6834acd8fb20ba27a799ddb))
+* **sources:** keep a privacy choice from the startup visibility check ([8f98837](https://github.com/Forgeshelf/forgeshelf/commit/8f98837dae9c1b299dbc83b8766182e8e5b5e77e)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **sources:** lock the source row while deleting it ([ae73c0e](https://github.com/Forgeshelf/forgeshelf/commit/ae73c0e0a51b62d8592e0f887b5aa1d7a2ab6b6d)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **sources:** refuse a source update based on a stale read ([e7bdc6d](https://github.com/Forgeshelf/forgeshelf/commit/e7bdc6d3a2d9bdd78680cc5243a04ebe3ead888c)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **sources:** retire the former repository's releases when a source moves ([748ae91](https://github.com/Forgeshelf/forgeshelf/commit/748ae91cc23897b52c1c7eb94a1e59c0cac75d71)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **storage:** bound object store calls with a timeout ([5637c4a](https://github.com/Forgeshelf/forgeshelf/commit/5637c4afdb7760c362f04a4ee82da830c0cb8f6a)), refs [#113](https://github.com/Forgeshelf/forgeshelf/issues/113)
+* **storage:** bound store calls and add an S3 circuit breaker ([a61996c](https://github.com/Forgeshelf/forgeshelf/commit/a61996cc06fe2a08bf02cfe8b1d92734eddf0e7a))
+* **sync:** drop poll results of a repository the source no longer watches ([84d02f2](https://github.com/Forgeshelf/forgeshelf/commit/84d02f2ffcf9db2625e6a104f25a8875fe3355a1)), refs [#115](https://github.com/Forgeshelf/forgeshelf/issues/115)
+* **web:** gate repositories and API tokens on permissions ([c13048d](https://github.com/Forgeshelf/forgeshelf/commit/c13048de8487eb2fc57b18692624ef8ccd624e1c)), refs [#116](https://github.com/Forgeshelf/forgeshelf/issues/116)
+* **web:** gate views on permissions and keep the task stream open ([eb451f1](https://github.com/Forgeshelf/forgeshelf/commit/eb451f1c075722ec7530cf59da39f44bfce34f6b))
+* **web:** keep reopening the task stream while the tasks may be read ([90d54ad](https://github.com/Forgeshelf/forgeshelf/commit/90d54add1963945814ef72a6739c47077d882d3e)), refs [#116](https://github.com/Forgeshelf/forgeshelf/issues/116)
+
 ## [0.9.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.8.2...v0.9.0) (2026-12-29)
 
 
