@@ -25,7 +25,7 @@ mod m0022_recipe_publish_floor;
 mod m0023_cache_proofs;
 mod m0024_event_source_index;
 mod m0025_user_session_epoch;
-mod m0026_source_repo_nocase;
+pub(crate) mod m0026_source_repo_nocase;
 
 pub struct Migrator;
 
