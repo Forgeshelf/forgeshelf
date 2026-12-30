@@ -167,14 +167,15 @@ describe('TasksView', () => {
     expect(taskEvents).not.toHaveBeenCalled();
   });
 
-  it('gives up on a stream refused to a valid session', async () => {
-    const { stream } = await mountView([], []);
+  it('keeps opening a refused stream while the user may read the tasks', async () => {
+    const auth = signInAs({ instance: 'read' });
+    const { wrapper, stream } = await mountView([], []);
     vi.useFakeTimers();
     try {
-      vi.spyOn(client, 'me').mockResolvedValue({} as never);
+      vi.spyOn(client, 'me').mockResolvedValue(auth.user!);
       const taskEvents = vi.mocked(client.taskEvents);
       let current = stream;
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 5; i++) {
         const next = new FakeStream();
         taskEvents.mockReturnValue(next as unknown as EventSource);
         current.readyState = 2;
@@ -183,19 +184,39 @@ describe('TasksView', () => {
         await vi.advanceTimersByTimeAsync(60_000);
         current = next;
       }
-      // Three refusals in a row: opened twice more, never a third time.
-      expect(taskEvents).toHaveBeenCalledTimes(3);
+      expect(taskEvents).toHaveBeenCalledTimes(6);
+      expect(wrapper.text()).not.toContain('You do not have the rights');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops once the user may no longer read the tasks', async () => {
+    const auth = signInAs({ instance: 'read' });
+    const { wrapper, stream } = await mountView([task('f1')], []);
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client, 'me').mockResolvedValue({ ...auth.user!, permissions: { instance: null, shelves: {}, sources: {} } });
+      const taskEvents = vi.mocked(client.taskEvents);
+      stream.readyState = 2;
+      stream.onerror?.();
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(taskEvents).toHaveBeenCalledOnce();
+      expect(auth.canReadInstance).toBe(false);
+      expect(wrapper.find('[data-test="task-f1"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain('You do not have the rights');
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('opens the stream again for an instance reader it was refused to', async () => {
-    signInAs({ instance: 'read' });
+    const auth = signInAs({ instance: 'read' });
     const { wrapper, stream } = await mountView([], []);
     vi.useFakeTimers();
     try {
-      vi.spyOn(client, 'me').mockResolvedValue({} as never);
+      vi.spyOn(client, 'me').mockResolvedValue(auth.user!);
       const next = new FakeStream();
       const taskEvents = vi.mocked(client.taskEvents).mockReturnValue(next as unknown as EventSource);
       stream.readyState = 2;
@@ -207,32 +228,6 @@ describe('TasksView', () => {
       next.onopen?.();
       await flushPromises();
       expect(wrapper.get('[data-test="live"]').text()).toBe('Live');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('counts only refusals in a row', async () => {
-    const { stream } = await mountView([], []);
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(client, 'me').mockResolvedValue({} as never);
-      const taskEvents = vi.mocked(client.taskEvents);
-      const refuse = async (current: FakeStream, opens: boolean) => {
-        const next = new FakeStream();
-        taskEvents.mockReturnValue(next as unknown as EventSource);
-        current.readyState = 2;
-        current.onerror?.();
-        await flushPromises();
-        await vi.advanceTimersByTimeAsync(60_000);
-        if (opens) next.onopen?.();
-        return next;
-      };
-      // Refused, opened, then refused twice: three refusals, not in a row.
-      let current = await refuse(stream, true);
-      current = await refuse(current, false);
-      current = await refuse(current, false);
-      expect(taskEvents).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }

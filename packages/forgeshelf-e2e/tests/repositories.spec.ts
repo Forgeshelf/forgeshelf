@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { signIn } from '../fixtures/ui';
+import { signIn, switchTo } from '../fixtures/ui';
 
 // One test switches a repository to private: run them one after the other.
 test.describe.configure({ mode: 'serial' });
@@ -121,6 +121,38 @@ test('a repository is created, served under /s/ and deleted', async ({ page, req
   await page.getByTestId('confirm').click();
   await expect(card).toHaveCount(0);
   expect((await request.get(`/s/${slug}/apt/dists/stable/InRelease`)).status()).toBe(404);
+});
+
+test('an administrator by grant creates and deletes a repository', async ({ page }) => {
+  const CSRF = { 'X-Forgeshelf-Csrf': '1' };
+  const stamp = Date.now();
+  const username = `shelf-admin-${stamp}`;
+  const password = 'e2e password';
+  const slug = `granted${stamp % 100000}`;
+  await signIn(page);
+  const user = await page.request.post('/api/v1/users', { headers: CSRF, data: { username, password, role: 'user' } });
+  expect(user.ok()).toBe(true);
+  const { id } = (await user.json()) as { id: string };
+  const grants = await page.request.put(`/api/v1/users/${id}/grants`, {
+    headers: CSRF,
+    data: [{ object: 'instance', level: 'admin' }],
+  });
+  expect(grants.ok()).toBe(true);
+
+  await switchTo(page, username, password);
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  await page.getByTestId('create-shelf').click();
+  const slugField = page.getByTestId('shelf-slug').getByRole('textbox');
+  await expect(slugField).toBeFocused();
+  await slugField.fill(slug);
+  await page.getByTestId('shelf-name').getByRole('textbox').fill('Granted');
+  await page.getByTestId('shelf-auto').getByRole('checkbox').check();
+  await page.getByTestId('save-shelf').click();
+  await expect(page.getByTestId('snackbar')).toContainText('Repository “Granted” saved.');
+  const card = page.getByTestId(`shelf-apt-${slug}`);
+  await card.getByTestId('delete-shelf').click();
+  await page.getByTestId('confirm').click();
+  await expect(card).toHaveCount(0);
 });
 
 const REPOMD = '/rpm/stable/repodata/repomd.xml';

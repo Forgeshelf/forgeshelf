@@ -19,3 +19,22 @@ test('the tasks page shows the publications live, with their logs', async ({ pag
   await publication.click();
   await expect(page.getByTestId('task-logs')).toContainText(/published [a-z]+\/\S+ \S+: \d+ packages?/);
 });
+
+test('the tasks page keeps opening the stream while the server refuses it', async ({ page }) => {
+  await signIn(page);
+  let refusals = 0;
+  await page.route('**/api/v1/tasks/events', (route) => {
+    if (refusals < 4) {
+      refusals++;
+      return route.fulfill({ status: 503, body: '' });
+    }
+    return route.continue();
+  });
+  await page.clock.install();
+  await page.goto('/tasks');
+  await expect(async () => {
+    await page.clock.fastForward('01:00');
+    await expect(page.getByTestId('live')).toHaveText('Live', { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  expect(refusals).toBe(4);
+});
