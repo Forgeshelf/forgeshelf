@@ -21,12 +21,34 @@ pub struct CacheEntry {
 
 /// A forge and repository a cached file was downloaded from and verified
 /// against: proof that the file is theirs to serve. A digest another source
-/// only claims proves nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// only claims proves nothing. Origins are equal when they name the same
+/// repository of the same forge, whatever the case (see
+/// [`same_repository`](crate::source::same_repository)).
+#[derive(Debug, Clone)]
 pub struct CacheOrigin {
     pub forge_id: Uuid,
     pub owner: String,
     pub repo: String,
+}
+
+impl PartialEq for CacheOrigin {
+    fn eq(&self, other: &Self) -> bool {
+        self.forge_id == other.forge_id
+            && crate::source::same_repository(
+                (&self.owner, &self.repo),
+                (&other.owner, &other.repo),
+            )
+    }
+}
+
+impl Eq for CacheOrigin {}
+
+impl std::hash::Hash for CacheOrigin {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.forge_id.hash(state);
+        self.owner.to_ascii_lowercase().hash(state);
+        self.repo.to_ascii_lowercase().hash(state);
+    }
 }
 
 impl From<&crate::source::Source> for CacheOrigin {
@@ -81,6 +103,22 @@ mod tests {
             last_access_at: now - chrono::Duration::days(idle_days),
             hit_count: 0,
         }
+    }
+
+    #[test]
+    fn origins_match_whatever_the_case_on_the_same_forge_only() {
+        use std::collections::HashSet;
+        let forge = Uuid::new_v4();
+        let origin = |forge_id, owner: &str, repo: &str| CacheOrigin {
+            forge_id,
+            owner: owner.into(),
+            repo: repo.into(),
+        };
+        let proofs: HashSet<_> = [origin(forge, "owner", "repo")].into();
+        assert!(proofs.contains(&origin(forge, "Owner", "Repo")));
+        assert!(!proofs.contains(&origin(forge, "owner", "other")));
+        assert!(!proofs.contains(&origin(forge, "other", "repo")));
+        assert!(!proofs.contains(&origin(Uuid::new_v4(), "owner", "repo")));
     }
 
     #[test]
