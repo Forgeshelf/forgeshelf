@@ -614,8 +614,13 @@ pub fn distribution_package(name: &str) -> bool {
         .contains(name)
 }
 
+/// The roots below which `distro_dirs.txt` lists the directories
+/// distribution packages own.
+const DISTRIBUTION_DIR_ROOTS: &str =
+    "/etc, /usr/lib, /usr/share, /var/lib, /var/log, /var/cache or /run";
+
 /// Whether a distribution package owns a directory of this name right
-/// below /etc, /usr/lib or /usr/share (`distro_dirs.txt`, from
+/// below one of `DISTRIBUTION_DIR_ROOTS` (`distro_dirs.txt`, from
 /// `scripts/distro-packages.sh`).
 pub fn distribution_dir(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
@@ -754,13 +759,15 @@ fn system_command(name: &str) -> bool {
 
 /// What a distribution makes of `name`, if anything: one of its packages,
 /// or a directory its packages own.
-fn shipped(name: &str) -> Option<&'static str> {
+fn shipped(name: &str) -> Option<String> {
     if distribution_package(name) {
         Some(
-            "a package distributions or common third-party repositories ship (Debian, Ubuntu, Fedora, Alpine, Arch Linux, popcon)",
+            "a package distributions or common third-party repositories ship (Debian, Ubuntu, Fedora, Alpine, Arch Linux, popcon)".to_owned(),
         )
     } else if distribution_dir(name) {
-        Some("a directory distribution packages own below /etc, /usr/lib or /usr/share")
+        Some(format!(
+            "a directory distribution packages own below {DISTRIBUTION_DIR_ROOTS}"
+        ))
     } else {
         None
     }
@@ -1124,7 +1131,7 @@ impl Recipe {
                     "packageName",
                     &self.package_name,
                     &candidate,
-                    what,
+                    &what,
                     valid_package_name,
                 );
                 let name = &self.package_name;
@@ -1181,10 +1188,17 @@ impl Recipe {
         }
         let bin = self.binary_name();
         if system_command(bin) {
-            return Err(InvalidRecipe(format!(
-                "binaryName {bin:?} is a system command or name (Alpine's busybox applets included): \
-                 install the binary under another name"
-            )));
+            return Err(InvalidRecipe(if self.binary_name.is_some() {
+                format!(
+                    "binaryName {bin:?} is a system command or name (Alpine's busybox applets included): \
+                     install the binary under another name"
+                )
+            } else {
+                format!(
+                    "packageName {bin:?} is a system command or name (Alpine's busybox applets included), \
+                     and the binary is installed under it: set binaryName to another name"
+                )
+            }));
         }
         if self.binary_path.as_deref().is_some_and(|p| {
             !valid_line(p, 500) || p.starts_with('/') || p.split('/').any(|s| s == "..")
@@ -1569,7 +1583,7 @@ impl Recipe {
                     "user.name",
                     &user.name,
                     &user.name,
-                    what,
+                    &what,
                     valid_user_name,
                 ));
             }
@@ -3403,7 +3417,9 @@ mod tests {
                 "{name}: {err}"
             );
         }
-        assert!(refused("dhcp").contains("a directory distribution packages own"));
+        assert!(refused("dhcp").contains(
+            "a directory distribution packages own below /etc, /usr/lib, /usr/share, /var/lib, /var/log, /var/cache or /run"
+        ));
         // Only the stem is listed: the message names it.
         assert!(
             refused("hexchat.python3").contains("stands for \"hexchat-python3\""),
@@ -3502,6 +3518,20 @@ mod tests {
             r.binary_name = Some(bin.into());
             let err = r.validated().unwrap_err().0;
             assert!(err.starts_with("binaryName"), "{bin}: {err}");
+        }
+        // Without binaryName, the package name is to blame.
+        for name in ["arping", "basename", "cal"] {
+            let mut r = recipe();
+            r.package_name = name.into();
+            r.binary_name = None;
+            let err = r.validated().unwrap_err().0;
+            assert!(err.starts_with(&format!("packageName {name:?}")), "{err}");
+            assert!(
+                err.ends_with(
+                    "and the binary is installed under it: set binaryName to another name"
+                ),
+                "{err}"
+            );
         }
         // The distributions' package names stay free for binaries: fzf-bin
         // installs fzf.

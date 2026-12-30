@@ -1635,6 +1635,185 @@ mod tests {
         ]
     }
 
+    /// Variables whose value is no command line.
+    const NOT_COMMANDS: &[&str] = &[
+        "command_args",
+        "command_background",
+        "command_user",
+        "description",
+        "directory",
+        "pidfile",
+        "respawn_delay",
+        "respawn_period",
+    ];
+
+    /// The commands a simple shell command line runs: its first word, past
+    /// `NAME=value` assignments, then the word each prefix (`exec`, `env`,
+    /// `nice`, `xargs`, `command`) runs, past its options and their
+    /// arguments and, for `env`, its assignments. Assignments alone run the
+    /// value's first word (`supervisor=supervise-daemon`,
+    /// `output_logger="logger -t tool"`).
+    fn script_commands(part: &str) -> Vec<&str> {
+        let mut words = part
+            .split_whitespace()
+            .filter(|w| {
+                !matches!(
+                    *w,
+                    "if" | "then" | "do" | "else" | "elif" | "while" | "until"
+                )
+            })
+            .peekable();
+        let mut assigned = None;
+        while let Some((name, value)) = take_assignment(&mut words) {
+            if !NOT_COMMANDS.contains(&name) && !value.is_empty() {
+                assigned = Some(value);
+            }
+        }
+        let Some(mut word) = words.next().map(unquote).or(assigned) else {
+            return Vec::new();
+        };
+        let mut commands = Vec::new();
+        loop {
+            commands.push(word);
+            let prefix = matches!(word, "exec" | "xargs" | "nice" | "env")
+                || (word == "command" && !matches!(words.peek(), Some(&"-v") | Some(&"-V")));
+            if !prefix {
+                break;
+            }
+            let next = loop {
+                let Some(w) = words.peek().copied() else {
+                    break None;
+                };
+                if w == "--" {
+                    words.next();
+                    break words.next().map(unquote);
+                }
+                if w.starts_with('-') {
+                    words.next();
+                    if option_takes_argument(word, w) {
+                        words.next();
+                    }
+                } else if word == "env" && assignment(w).is_some() {
+                    take_assignment(&mut words);
+                } else {
+                    words.next();
+                    break Some(unquote(w));
+                }
+            };
+            match next {
+                Some(next) => word = next,
+                None => break,
+            }
+        }
+        commands
+    }
+
+    fn unquote(word: &str) -> &str {
+        word.trim_matches(|c| c == '"' || c == '\'')
+    }
+
+    /// `NAME=value`, as a raw word: its name and value.
+    fn assignment(word: &str) -> Option<(&str, &str)> {
+        word.split_once('=').filter(|(name, _)| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    }
+
+    /// The assignment at the head of `words`, taken with the words its
+    /// quoted value spans: its name and its value's first word.
+    fn take_assignment<'a>(
+        words: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+    ) -> Option<(&'a str, &'a str)> {
+        let (name, value) = words.peek().copied().and_then(assignment)?;
+        words.next();
+        if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'')
+            && (value.len() == 1 || !value.ends_with(quote))
+        {
+            for word in words.by_ref() {
+                if word.ends_with(quote) {
+                    break;
+                }
+            }
+        }
+        Some((name, unquote(value)))
+    }
+
+    fn option_takes_argument(prefix: &str, option: &str) -> bool {
+        match prefix {
+            "env" => matches!(
+                option,
+                "-u" | "-C" | "-S" | "--unset" | "--chdir" | "--split-string"
+            ),
+            "nice" => matches!(option, "-n" | "--adjustment"),
+            "xargs" => matches!(
+                option,
+                "-n" | "-I"
+                    | "-L"
+                    | "-P"
+                    | "-d"
+                    | "-s"
+                    | "-E"
+                    | "--max-args"
+                    | "--max-lines"
+                    | "--max-procs"
+                    | "--delimiter"
+                    | "--max-chars"
+                    | "--eof"
+                    | "--arg-file"
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether a word taken as the command a prefix runs looks like one.
+    fn command_name(word: &str) -> bool {
+        word.starts_with(|c: char| c.is_ascii_lowercase())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    }
+
+    #[test]
+    fn script_commands_skip_assignments_and_prefixes() {
+        for (line, expected) in [
+            ("getent passwd tool", vec!["getent"]),
+            ("FOO=bar install -d /x", vec!["install"]),
+            ("A=1 B='2' stat -c %U /x", vec!["stat"]),
+            ("X=\"a b\" Y='c d' grep -q x", vec!["grep"]),
+            ("env LANG=C sed -n p", vec!["env", "sed"]),
+            ("env -i PATH=/bin FOO=x find /", vec!["env", "find"]),
+            ("env -u X sed", vec!["env", "sed"]),
+            ("env -C /dir --unset X sed", vec!["env", "sed"]),
+            ("env FOO=\"a b\" sed p", vec!["env", "sed"]),
+            ("env -- sed p", vec!["env", "sed"]),
+            ("FOO=bar env BAR=baz logger hi", vec!["env", "logger"]),
+            ("exec nice chown a b", vec!["exec", "nice", "chown"]),
+            ("nice -n 10 chown a b", vec!["nice", "chown"]),
+            ("xargs -n 1 -I {} rm {}", vec!["xargs", "rm"]),
+            ("command -v systemctl", vec!["command"]),
+            (
+                "if command systemd-sysusers",
+                vec!["command", "systemd-sysusers"],
+            ),
+            ("supervisor=supervise-daemon", vec!["supervise-daemon"]),
+            (
+                "output_logger=\"logger -t tool -p daemon.info\"",
+                vec!["logger"],
+            ),
+            (
+                "supervisor=supervise-daemon command_args=\"--x\"",
+                vec!["supervise-daemon"],
+            ),
+            ("command_args=\"--flag\"", vec![]),
+            ("1X=y cat", vec!["1X=y"]),
+            ("x=", vec![]),
+            ("", vec![]),
+        ] {
+            assert_eq!(script_commands(line), expected, "{line}");
+        }
+    }
+
     /// Every command the generated scripts run is one a recipe's binary
     /// may not be installed as.
     #[test]
@@ -1677,17 +1856,6 @@ mod tests {
             "stop_post",
             "upgrade",
             "use",
-        ];
-        // Variables whose value is no command line.
-        const NOT_COMMANDS: &[&str] = &[
-            "command_args",
-            "command_background",
-            "command_user",
-            "description",
-            "directory",
-            "pidfile",
-            "respawn_delay",
-            "respawn_period",
         ];
         let mut recipes = vec![
             recipe(),
@@ -1755,57 +1923,9 @@ mod tests {
                     line = line.replace(sep, "\n");
                 }
                 for part in line.lines() {
-                    let mut words = part
-                        .split_whitespace()
-                        .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
-                        .filter(|w| {
-                            !matches!(
-                                *w,
-                                "if" | "then" | "do" | "else" | "elif" | "while" | "until"
-                            )
-                        })
-                        .peekable();
-                    // `NAME=value`: the value is the command line.
-                    let mut first = None;
-                    for word in words.by_ref() {
-                        match word.split_once('=') {
-                            Some((name, value))
-                                if !name.is_empty()
-                                    && name
-                                        .chars()
-                                        .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-                            {
-                                if NOT_COMMANDS.contains(&name) {
-                                    break;
-                                }
-                                let value = value.trim_matches(|c| c == '"' || c == '\'');
-                                if !value.is_empty() {
-                                    first = Some(value);
-                                    break;
-                                }
-                            }
-                            _ => {
-                                first = Some(word);
-                                break;
-                            }
-                        }
-                    }
-                    let Some(mut word) = first else {
-                        continue;
-                    };
-                    // Prefixes run the next word.
-                    loop {
+                    for (n, word) in script_commands(part).into_iter().enumerate() {
+                        assert!(n == 0 || command_name(word), "{word:?} in {part:?}");
                         check(word);
-                        let prefix = matches!(word, "exec" | "xargs" | "nice" | "env")
-                            || (word == "command"
-                                && !matches!(words.peek(), Some(&"-v") | Some(&"-V")));
-                        if !prefix {
-                            break;
-                        }
-                        match words.find(|w| !w.starts_with('-')) {
-                            Some(next) => word = next,
-                            None => break,
-                        }
                     }
                 }
             }

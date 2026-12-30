@@ -133,11 +133,24 @@ mod tests {
         )
         .await
         .unwrap();
+        // Past the deadline, the lookup may still conclude first.
         assert_eq!(late.warnings.len(), 1, "{:?}", late.warnings);
+        let warning = &late.warnings[0];
         assert!(
-            late.warnings[0].contains("took too long"),
-            "{:?}",
-            late.warnings
+            warning.contains("forge.invalid")
+                && warning.contains(": not checked against FORGESHELF_FORGE_PROXY: "),
+            "{warning}"
+        );
+        assert!(
+            [
+                "its lookup took too long",
+                "forge.invalid does not resolve",
+                "the lookup timed out",
+                "no lookup slot was free",
+            ]
+            .iter()
+            .any(|reason| warning.ends_with(reason)),
+            "{warning}"
         );
         assert!(!late.warnings[0].contains("s3cret"), "{:?}", late.warnings);
     }
