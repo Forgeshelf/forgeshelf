@@ -62,24 +62,30 @@ const form = ref({
   sourceIds: [] as string[],
 });
 
+/** The stored settings do not decrypt: nothing stored is kept. */
+const unreadable = computed(() => !!editing.value?.unreadable);
+
 const hasStoredSecret = computed(() => {
   const target = editing.value?.target;
-  if (!target || target.kind !== form.value.kind) return false;
+  if (!target || unreadable.value || target.kind !== form.value.kind) return false;
   return target.kind === 'webhook' ? target.hasSecret : target.kind === 'ntfy' ? target.hasToken : false;
 });
 
 /** The stored webhook URL and ntfy topic are never read back: an empty field keeps them. */
-const keepsUrl = computed(() => editing.value?.target.kind === 'webhook' && form.value.kind === 'webhook');
+const keepsUrl = computed(() => !unreadable.value && editing.value?.target.kind === 'webhook' && form.value.kind === 'webhook');
 const serverChanged = computed(() => {
   const target = editing.value?.target;
   return (
+    !unreadable.value &&
     target?.kind === 'ntfy' &&
     form.value.kind === 'ntfy' &&
     (target.serverNeedsTopic || form.value.server.trim().replace(/\/+$/, '') !== target.server)
   );
 });
 /** A kept topic would leave for the new server: it must be typed again. */
-const keepsTopic = computed(() => editing.value?.target.kind === 'ntfy' && form.value.kind === 'ntfy' && !serverChanged.value);
+const keepsTopic = computed(
+  () => !unreadable.value && editing.value?.target.kind === 'ntfy' && form.value.kind === 'ntfy' && !serverChanged.value,
+);
 
 const urlPlaceholder = computed(() => {
   const target = editing.value?.target;
@@ -129,7 +135,7 @@ function openEdit(channel: NotificationChannel) {
     name: channel.name,
     kind: tg.kind,
     url: '',
-    server: tg.kind === 'ntfy' ? tg.server : 'https://ntfy.sh',
+    server: tg.kind === 'ntfy' && !channel.unreadable ? tg.server : 'https://ntfy.sh',
     topic: '',
     to: tg.kind === 'email' ? tg.to.join(', ') : '',
     secret: '',
@@ -226,6 +232,7 @@ async function remove() {
 }
 
 function destination(channel: NotificationChannel): string {
+  if (channel.unreadable) return t('notifications.unreadable');
   const tg = channel.target;
   if (tg.kind === 'webhook') return tg.url;
   if (tg.kind === 'ntfy') return `${tg.server}/…`;
@@ -284,7 +291,14 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
               <span class="font-weight-medium">{{ c.name }}</span>
               <v-chip v-if="!c.enabled" size="x-small" variant="tonal">{{ t('notifications.disabled') }}</v-chip>
             </div>
-            <div class="text-caption text-medium-emphasis text-break">{{ destination(c) }}</div>
+            <div
+              class="text-caption text-break"
+              :class="c.unreadable ? 'text-error' : 'text-medium-emphasis'"
+              :title="c.unreadable ?? undefined"
+              data-test="destination"
+            >
+              {{ destination(c) }}
+            </div>
           </td>
           <td class="text-body-2">{{ scope(c) }}</td>
           <td class="text-body-2" data-test="last-delivery">
@@ -323,6 +337,9 @@ const sourceItems = computed(() => sources.value.map((s) => ({ value: s.id, titl
       <v-card-text class="pt-4">
         <v-form id="channel-form" @submit.prevent="valid ? save() : undefined">
           <v-alert v-if="formError" type="error" variant="tonal" class="mb-4" data-test="channel-error">{{ formError }}</v-alert>
+          <v-alert v-if="unreadable" type="warning" variant="tonal" class="mb-4" data-test="channel-unreadable">
+            {{ t('notifications.unreadableEdit') }}
+          </v-alert>
           <v-text-field v-model="form.name" :label="t('notifications.name')" maxlength="100" autofocus data-test="channel-name" class="mb-2" />
           <v-btn-toggle v-model="form.kind" mandatory variant="outlined" density="compact" divided class="mb-4" :aria-label="t('notifications.kind')">
             <v-btn v-for="k in KINDS" :key="k" :value="k" :prepend-icon="ICONS[k]" :data-test="`kind-${k}`">{{ t(`notifications.kinds.${k}`) }}</v-btn>

@@ -54,11 +54,29 @@ pub struct ChannelView {
     created_at: DateTime<Utc>,
     last_sent_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
+    /// The stored settings do not decrypt with the configured keys: why.
+    unreadable: Option<String>,
 }
 
 impl From<NotificationChannel> for ChannelView {
     fn from(c: NotificationChannel) -> Self {
+        let mut unreadable = None;
         let target = match c.input.target {
+            NotifyTarget::Unreadable { kind, reason } => {
+                unreadable = Some(crate::notify::unreadable(&reason));
+                match kind.as_str() {
+                    "webhook" => TargetView::Webhook {
+                        url: "…".to_owned(),
+                        has_secret: false,
+                    },
+                    "ntfy" => TargetView::Ntfy {
+                        server: "…".to_owned(),
+                        has_token: false,
+                        server_needs_topic: true,
+                    },
+                    _ => TargetView::Email { to: vec![] },
+                }
+            }
             NotifyTarget::Webhook { url, secret } => TargetView::Webhook {
                 url: masked(&url),
                 has_secret: secret.is_some(),
@@ -80,6 +98,7 @@ impl From<NotificationChannel> for ChannelView {
             created_at: c.created_at,
             last_sent_at: c.last_sent_at,
             last_error: c.last_error,
+            unreadable,
         }
     }
 }

@@ -2671,6 +2671,7 @@ mod notifications {
     use chrono::Utc;
     use shelf_core::notify::{ChannelInput, NotifyTarget};
     use shelf_core::repository::{NotificationRepository, PersistenceError};
+    use shelf_persistence::secrets::Keyring;
     use uuid::Uuid;
 
     use super::repo;
@@ -2773,6 +2774,150 @@ mod notifications {
             repo.update_channel(hook.id, changed).await,
             Err(PersistenceError::NotFound)
         ));
+    }
+
+    const OLD: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const NEW: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+
+    fn hook() -> NotifyTarget {
+        NotifyTarget::Webhook {
+            url: "https://hooks.example/T0/B0/XXXX".into(),
+            secret: Some("whsec_1".into()),
+        }
+    }
+
+    async fn stored(repo: &shelf_persistence::SeaOrmRepository, id: Uuid) -> serde_json::Value {
+        use sea_orm::EntityTrait;
+        shelf_persistence::entity::notification_channel::Entity::find_by_id(id)
+            .one(repo.connection())
+            .await
+            .unwrap()
+            .unwrap()
+            .target
+    }
+
+    #[tokio::test]
+    async fn channel_settings_are_encrypted_at_rest_once_a_key_is_set() {
+        let plain = repo().await;
+        let legacy = plain.create_channel(input("legacy", hook())).await.unwrap();
+        assert!(stored(&plain, legacy.id).await.to_string().contains("XXXX"));
+        assert_eq!(plain.seal_channels().await.unwrap().in_clear, 1);
+
+        let keyed = plain.clone().with_keyring(Keyring::new(OLD, &[]).unwrap());
+        assert_eq!(
+            keyed
+                .find_channel(legacy.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .input
+                .target,
+            hook(),
+            "rows stored in clear stay readable"
+        );
+        let report = keyed.seal_channels().await.unwrap();
+        assert_eq!((report.sealed, report.in_clear), (1, 0));
+        assert!(report.unreadable.is_empty());
+        let created = keyed.create_channel(input("new", hook())).await.unwrap();
+        for id in [legacy.id, created.id] {
+            let raw = stored(&keyed, id).await;
+            assert_eq!(raw["kind"], "webhook");
+            let shown = raw.to_string();
+            assert!(
+                !shown.contains("XXXX") && !shown.contains("whsec_1"),
+                "{shown}"
+            );
+            assert_eq!(
+                keyed.find_channel(id).await.unwrap().unwrap().input.target,
+                hook()
+            );
+        }
+        assert_eq!(keyed.seal_channels().await.unwrap().sealed, 0);
+
+        // Rotation: the old key reads, the new one seals again.
+        let rotated = plain
+            .clone()
+            .with_keyring(Keyring::new(NEW, &[OLD]).unwrap());
+        assert_eq!(rotated.list_channels().await.unwrap().len(), 2);
+        assert_eq!(rotated.seal_channels().await.unwrap().sealed, 2);
+        let only_new = plain.clone().with_keyring(Keyring::new(NEW, &[]).unwrap());
+        assert!(
+            only_new
+                .list_channels()
+                .await
+                .unwrap()
+                .iter()
+                .all(|c| c.input.target == hook())
+        );
+    }
+
+    #[tokio::test]
+    async fn channels_that_do_not_decrypt_are_listed_and_reported() {
+        let plain = repo().await;
+        let keyed = plain.clone().with_keyring(Keyring::new(OLD, &[]).unwrap());
+        let a = keyed.create_channel(input("a", hook())).await.unwrap();
+        let b = keyed
+            .create_channel(input(
+                "b",
+                NotifyTarget::Email {
+                    to: vec!["ops@example.org".into()],
+                },
+            ))
+            .await
+            .unwrap();
+
+        let unreadable = |c: &shelf_core::notify::NotificationChannel| match &c.input.target {
+            NotifyTarget::Unreadable { kind, reason } => Some((kind.clone(), reason.clone())),
+            _ => None,
+        };
+        let other = plain.clone().with_keyring(Keyring::new(NEW, &[]).unwrap());
+        let listed = other.list_channels().await.unwrap();
+        let (kind, reason) = unreadable(&listed[0]).unwrap();
+        assert_eq!(kind, "webhook");
+        assert!(reason.contains("not configured"), "{reason}");
+        let report = other.seal_channels().await.unwrap();
+        assert_eq!(report.sealed, 0);
+        let names: Vec<_> = report.unreadable.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(
+            stored(&other, a.id).await,
+            stored(&keyed, a.id).await,
+            "left as is"
+        );
+
+        let (_, reason) = unreadable(&plain.find_channel(a.id).await.unwrap().unwrap()).unwrap();
+        assert!(
+            reason.contains("FORGESHELF_SECRETS_KEY is not set"),
+            "{reason}"
+        );
+        assert_eq!(plain.seal_channels().await.unwrap().unreadable.len(), 2);
+
+        // A sealed target copied to another row does not decrypt there.
+        use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+        let moved = shelf_persistence::entity::notification_channel::ActiveModel {
+            id: Set(b.id),
+            target: Set(stored(&keyed, a.id).await),
+            ..Default::default()
+        };
+        moved.update(keyed.connection()).await.unwrap();
+        assert!(unreadable(&keyed.find_channel(b.id).await.unwrap().unwrap()).is_some());
+
+        // Entering the settings again with the configured key recovers it.
+        let recovered = other
+            .update_channel(a.id, input("a", hook()))
+            .await
+            .unwrap();
+        assert_eq!(recovered.input.target, hook());
+        assert_eq!(
+            other
+                .find_channel(a.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .input
+                .target,
+            hook()
+        );
     }
 }
 

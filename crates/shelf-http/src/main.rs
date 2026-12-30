@@ -22,6 +22,43 @@ fn fatal(message: impl std::fmt::Display) -> std::io::Error {
 /// deadline: a DNS server that does not answer must not hold the start.
 const FORGE_CHECKS: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Encrypts the channels stored in clear or with an earlier key. Those
+/// that do not decrypt are reported, and fail their deliveries.
+async fn seal_channels(repo: &SeaOrmRepository, keyed: bool) -> std::io::Result<()> {
+    let report = repo
+        .seal_channels()
+        .await
+        .map_err(|e| fatal(format!("encrypting notification channels: {e}")))?;
+    if report.sealed > 0 {
+        log::info!(
+            "encrypted the settings of {} notification channel(s)",
+            report.sealed
+        );
+    }
+    if !keyed {
+        log::warn!(
+            "FORGESHELF_SECRETS_KEY not set: notification channel settings are stored \
+             in clear in the database ({} webhook or ntfy channel(s) now)",
+            report.in_clear
+        );
+        if !report.unreadable.is_empty() {
+            log::warn!(
+                "notification channels were encrypted before: without FORGESHELF_SECRETS_KEY, \
+                 those created or edited from now on are stored unencrypted"
+            );
+        }
+    }
+    for channel in &report.unreadable {
+        log::error!(
+            "notification channel {:?} ({}): {}",
+            channel.name,
+            channel.id,
+            shelf_http::notify::unreadable(&channel.reason)
+        );
+    }
+    Ok(())
+}
+
 /// Create the first administrator when the database holds no user.
 async fn ensure_initial_admin(
     repo: &SeaOrmRepository,
@@ -84,7 +121,18 @@ async fn main() -> std::io::Result<()> {
         .await
         .map_err(|e| fatal(format!("migrations failed: {e}")))?;
     log::info!("database ready, migrations applied");
-    let repo = SeaOrmRepository::new(db);
+    let repo = match &config.secrets_keys {
+        Some(keys) => {
+            let keyring = keys.keyring().map_err(fatal)?;
+            log::info!(
+                "notification channel settings encrypted with key {}",
+                keyring.current_id()
+            );
+            SeaOrmRepository::new(db).with_keyring(keyring)
+        }
+        None => SeaOrmRepository::new(db),
+    };
+    seal_channels(&repo, config.secrets_keys.is_some()).await?;
 
     ensure_initial_admin(&repo, config.initial_admin.as_ref()).await?;
     let rbac = Rbac::bootstrap(&repo)

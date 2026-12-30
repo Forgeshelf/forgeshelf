@@ -683,7 +683,7 @@ async fn a_new_destination_does_not_inherit_the_stored_secret() {
             match repo.find_channel(id).await.unwrap().unwrap().input.target {
                 NotifyTarget::Webhook { secret, .. } => secret,
                 NotifyTarget::Ntfy { token, .. } => token,
-                NotifyTarget::Email { .. } => None,
+                other => panic!("{other:?}"),
             }
         }
     };
@@ -1354,4 +1354,71 @@ async fn ntfy_servers_written_another_way_keep_their_topic() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[actix_web::test]
+async fn channels_that_do_not_decrypt_say_so_and_take_new_settings() {
+    use shelf_persistence::secrets::Keyring;
+    const LOST: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    let plain = common::repo().await;
+    let lost = plain.clone().with_keyring(Keyring::new(LOST, &[]).unwrap());
+    let channel = lost
+        .create_channel(ChannelInput {
+            name: "ci".into(),
+            target: NotifyTarget::Webhook {
+                url: "https://1.1.1.1/hook".into(),
+                secret: Some("whsec_1".into()),
+            },
+            enabled: true,
+            include_prereleases: false,
+            source_ids: vec![],
+        })
+        .await
+        .unwrap();
+    let repo = plain.with_keyring(Keyring::new(KEY, &[]).unwrap());
+    let admin = common::token(&common::create_user(&repo, "admin", Role::Admin).await);
+    let app = common::app(repo.clone()).await;
+
+    let list: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::GET, "/api/v1/notifications", &admin, None),
+        )
+        .await,
+    )
+    .await;
+    let listed = &list["channels"][0];
+    assert_eq!(
+        listed["target"],
+        json!({"kind": "webhook", "url": "…", "hasSecret": false})
+    );
+    let reason = listed["unreadable"].as_str().unwrap();
+    assert!(reason.contains("not configured"), "{reason}");
+    assert!(reason.contains("FORGESHELF_SECRETS_OLD_KEYS"), "{reason}");
+
+    let uri = format!("/api/v1/notifications/{}", channel.id);
+    let sent: Value = test::read_body_json(
+        test::call_service(
+            &app,
+            req(Method::POST, &format!("{uri}/test"), &admin, None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(sent["ok"], false);
+    assert!(sent["error"].as_str().unwrap().contains("do not decrypt"));
+
+    let keep = json!({"name": "ci", "target": {"kind": "webhook"}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(keep))).await;
+    assert_eq!(resp.status(), 400);
+    let again = json!({"name": "ci", "target": {"kind": "webhook", "url": "https://1.1.1.1/hook"}});
+    let resp = test::call_service(&app, req(Method::PUT, &uri, &admin, Some(again))).await;
+    assert_eq!(resp.status(), 200);
+    let saved: Value = test::read_body_json(resp).await;
+    assert_eq!(saved["unreadable"], Value::Null);
+    assert_eq!(
+        saved["target"]["hasSecret"], false,
+        "the lost secret is gone"
+    );
 }

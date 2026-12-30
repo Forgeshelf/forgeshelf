@@ -488,6 +488,8 @@
     "test": "Envoyer un test",
     "testSent": "Test envoyé à « {name} ».",
     "testFailed": "Échec du test : {error}",
+    "unreadable": "Réglages chiffrés avec une clé qui n’est pas configurée : saisissez-les à nouveau, ou configurez cette clé.",
+    "unreadableEdit": "Les réglages enregistrés ne se déchiffrent avec aucune des clés configurées : saisissez à nouveau l’adresse, le topic et le secret.",
     "saved": "Canal « {name} » enregistré.",
     "kind": "Type",
     "kinds": {

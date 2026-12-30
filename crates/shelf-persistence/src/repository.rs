@@ -32,11 +32,25 @@ use crate::entity::{
 #[derive(Clone)]
 pub struct SeaOrmRepository {
     conn: DatabaseConnection,
+    keyring: Option<std::sync::Arc<crate::secrets::Keyring>>,
 }
 
 impl SeaOrmRepository {
     pub fn new(conn: DatabaseConnection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            keyring: None,
+        }
+    }
+
+    /// Secrets are sealed with `keyring` from now on.
+    pub fn with_keyring(mut self, keyring: crate::secrets::Keyring) -> Self {
+        self.keyring = Some(std::sync::Arc::new(keyring));
+        self
+    }
+
+    pub(crate) fn keyring(&self) -> Option<&crate::secrets::Keyring> {
+        self.keyring.as_deref()
     }
 
     pub fn connection(&self) -> &DatabaseConnection {

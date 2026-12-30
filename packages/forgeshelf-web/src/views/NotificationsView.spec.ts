@@ -25,6 +25,7 @@ function channel(name: string, overrides: Partial<NotificationChannel> = {}): No
     createdAt: new Date().toISOString(),
     lastSentAt: null,
     lastError: null,
+    unreadable: null,
     ...overrides,
   };
 }
@@ -121,6 +122,36 @@ describe('NotificationsView', () => {
     await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
     await wrapper.get('[data-test="channel-topic"] input').setValue('other');
     expect(wrapper.text()).toContain('The destination changes: type the secret again, or remove it.');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
+  });
+
+  it('asks for every setting of a channel that does not decrypt', async () => {
+    const update = vi.spyOn(client, 'updateNotification').mockResolvedValue(channel('ci'));
+    const reason = 'its settings do not decrypt: sealed with key 0a1b2c3d, which is not configured';
+    const wrapper = await mountView([
+      channel('ci', { target: { kind: 'webhook', url: '…', hasSecret: false }, unreadable: reason }),
+      channel('phones', {
+        target: { kind: 'ntfy', server: '…', hasToken: false, serverNeedsTopic: true },
+        unreadable: reason,
+      }),
+    ]);
+    const destination = wrapper.get('[data-test="channel-ci"] [data-test="destination"]');
+    expect(destination.text()).toBe('Settings encrypted with a key that is not configured: enter them again, or configure that key.');
+    expect(destination.attributes('title')).toBe(reason);
+
+    await wrapper.get('[data-test="channel-ci"] [data-test="edit-channel"]').trigger('click');
+    expect(wrapper.find('[data-test="channel-unreadable"]').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain('Leave empty to keep the current address');
+    expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="channel-url"] input').setValue('https://ci.example/hook');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(update.mock.calls[0][1].target).toEqual({ kind: 'webhook', url: 'https://ci.example/hook', secret: undefined });
+
+    await wrapper.get('[data-test="channel-phones"] [data-test="edit-channel"]').trigger('click');
+    expect(wrapper.get('[data-test="channel-server"] input').element).toHaveProperty('value', 'https://ntfy.sh');
+    expect(wrapper.text()).not.toContain('Leave empty to keep the current topic.');
+    expect(wrapper.text()).not.toContain('The server changes');
     expect(wrapper.get('[data-test="save-channel"]').attributes('disabled')).toBeDefined();
   });
 

@@ -479,6 +479,8 @@ export interface NotificationChannel {
   lastSentAt: string | null;
   /** Error of the last delivery; null after a success. */
   lastError: string | null;
+  /** Why the stored settings do not decrypt with the configured keys; null when they do. They must be entered again. */
+  unreadable: string | null;
 }
 
 /** Secrets: absent keeps the stored one while the destination stays the same, `''` removes it. A webhook `url` or ntfy `topic` absent from an update is kept. */
