@@ -25,7 +25,8 @@ use uuid::Uuid;
 
 use crate::db::{map_db_err, parse_enum};
 use crate::entity::{
-    asset, cache_proof, event, forge, grant, read_token, recipe, release, shelf, source, user,
+    asset, cache_proof, event, forge, grant, package_meta, read_token, recipe, release, shelf,
+    source, user,
 };
 
 /// Repository implementation over a sea-orm connection pool (cheap to clone).
@@ -521,6 +522,36 @@ impl SeaOrmRepository {
                 .exec(&txn)
                 .await
                 .map_err(map_db_err)?;
+            // Nor are its releases: hidden now, not at the first poll of the
+            // new repository, so that no publication meanwhile lists them
+            // with the new repository's visibility. Kept for the snapshots
+            // listing them, as a release gone from the forge, under an id no
+            // forge release matches: a release of the new repository with the
+            // same id (GitLab uses the tag) must never revive one, built
+            // packages included.
+            let former = release::Entity::find()
+                .filter(release::Column::SourceId.eq(id))
+                .all(&txn)
+                .await
+                .map_err(map_db_err)?;
+            for row in former {
+                if row.forge_release_id.starts_with(MOVED_RELEASE) {
+                    continue;
+                }
+                let marker = format!("{MOVED_RELEASE}{}", row.id);
+                let hidden = row.removed_at.unwrap_or(updated.updated_at);
+                let mut active: release::ActiveModel = row.into();
+                active.removed_at = Set(Some(hidden));
+                active.forge_release_id = Set(marker);
+                active.update(&txn).await.map_err(map_db_err)?;
+            }
+            // Headers parsed from the former repository's files are not to be
+            // reused for the new one's.
+            package_meta::Entity::delete_many()
+                .filter(package_meta::Column::Scope.eq(id.to_string()))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
         }
         let switched = privacy
             .map(|p| p.private)
@@ -601,6 +632,14 @@ pub struct PrivacySwitch {
     pub private: bool,
 }
 
+/// Prefix of the `forge_release_id` of releases a move left behind.
+pub(crate) const MOVED_RELEASE: &str = "moved:";
+
+/// The releases a move did not leave behind.
+pub(crate) fn not_moved() -> sea_orm::sea_query::SimpleExpr {
+    release::Column::ForgeReleaseId.not_like(format!("{MOVED_RELEASE}%"))
+}
+
 pub const SOURCE_CHANGED: &str = "the source was changed meanwhile, reload and retry";
 
 /// What the caller read of a source before deciding an update.
@@ -662,10 +701,15 @@ fn mark_republish(
 
 /// The source rows still watching the repository `source` was read with.
 fn watching(source: &Source) -> sea_orm::Condition {
+    watching_repo(source.forge_id, &source.owner, &source.repo)
+}
+
+/// The source rows watching `owner/repo` on the forge `forge_id`.
+pub(crate) fn watching_repo(forge_id: Uuid, owner: &str, repo: &str) -> sea_orm::Condition {
     sea_orm::Condition::all()
-        .add(source::Column::ForgeId.eq(source.forge_id))
-        .add(named(source::Column::Owner, &source.owner))
-        .add(named(source::Column::Repo, &source.repo))
+        .add(source::Column::ForgeId.eq(forge_id))
+        .add(named(source::Column::Owner, owner))
+        .add(named(source::Column::Repo, repo))
 }
 
 /// `column` holds `name`, whatever the case (see `same_repository`).
@@ -1405,6 +1449,61 @@ async fn sync_releases_in(
     Ok(report)
 }
 
+impl SeaOrmRepository {
+    async fn asset_by_sha256(
+        &self,
+        format: PackageFormat,
+        sha256: &str,
+        sources: &[Uuid],
+        current: bool,
+    ) -> Result<Option<(Asset, Uuid)>> {
+        // A digest the forge computed first: a release claiming another
+        // source's digest is never fetched in its place.
+        let rows = asset::Entity::find()
+            .filter(asset::Column::Format.eq(format.as_str()))
+            .filter(asset::Column::Sha256.eq(sha256))
+            .order_by_asc(asset::Column::Sha256Claimed)
+            .order_by_asc(asset::Column::CreatedAt)
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?;
+        if rows.is_empty() || sources.is_empty() {
+            return Ok(None);
+        }
+        let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
+        let mut owners = release::Entity::find()
+            .filter(release::Column::Id.is_in(release_ids))
+            .filter(release::Column::SourceId.is_in(sources.iter().copied()));
+        if current {
+            owners = owners.filter(not_moved());
+        }
+        let owners: HashMap<Uuid, (Uuid, bool)> = owners
+            .all(&self.conn)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|r| (r.id, (r.source_id, r.removed_at.is_some())))
+            .collect();
+        // A digest the forge computed first, then a release still on the
+        // forge (one gone from its list may have a dead address, or only
+        // have fallen out of the list), then the oldest.
+        let mut found: Vec<(bool, Uuid, asset::Model)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                owners
+                    .get(&row.release_id)
+                    .map(|&(source, removed)| (removed, source, row))
+            })
+            .collect();
+        found.sort_by_key(|(removed, _, row)| (row.sha256_claimed, *removed));
+        found
+            .into_iter()
+            .next()
+            .map(|(_, source, row)| asset_from_row(row).map(|a| (a, source)))
+            .transpose()
+    }
+}
+
 #[async_trait]
 impl ReleaseRepository for SeaOrmRepository {
     async fn sync_releases(
@@ -1438,46 +1537,16 @@ impl ReleaseRepository for SeaOrmRepository {
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(Asset, Uuid)>> {
-        // A digest the forge computed first: a release claiming another
-        // source's digest is never fetched in its place.
-        let rows = asset::Entity::find()
-            .filter(asset::Column::Format.eq(format.as_str()))
-            .filter(asset::Column::Sha256.eq(sha256))
-            .order_by_asc(asset::Column::Sha256Claimed)
-            .order_by_asc(asset::Column::CreatedAt)
-            .all(&self.conn)
-            .await
-            .map_err(map_db_err)?;
-        if rows.is_empty() || sources.is_empty() {
-            return Ok(None);
-        }
-        let release_ids: Vec<Uuid> = rows.iter().map(|r| r.release_id).collect();
-        let owners: HashMap<Uuid, (Uuid, bool)> = release::Entity::find()
-            .filter(release::Column::Id.is_in(release_ids))
-            .filter(release::Column::SourceId.is_in(sources.iter().copied()))
-            .all(&self.conn)
-            .await
-            .map_err(map_db_err)?
-            .into_iter()
-            .map(|r| (r.id, (r.source_id, r.removed_at.is_some())))
-            .collect();
-        // A digest the forge computed first, then a release still on the
-        // forge (one gone from its list may have a dead address, or only
-        // have fallen out of the list), then the oldest.
-        let mut found: Vec<(bool, Uuid, asset::Model)> = rows
-            .into_iter()
-            .filter_map(|row| {
-                owners
-                    .get(&row.release_id)
-                    .map(|&(source, removed)| (removed, source, row))
-            })
-            .collect();
-        found.sort_by_key(|(removed, _, row)| (row.sha256_claimed, *removed));
-        found
-            .into_iter()
-            .next()
-            .map(|(_, source, row)| asset_from_row(row).map(|a| (a, source)))
-            .transpose()
+        self.asset_by_sha256(format, sha256, sources, false).await
+    }
+
+    async fn find_current_asset_by_sha256(
+        &self,
+        format: PackageFormat,
+        sha256: &str,
+        sources: &[Uuid],
+    ) -> Result<Option<(Asset, Uuid)>> {
+        self.asset_by_sha256(format, sha256, sources, true).await
     }
 
     async fn asset_origins(
@@ -1639,8 +1708,11 @@ impl ReleaseRepository for SeaOrmRepository {
     }
 
     async fn list_releases(&self, source_id: Uuid) -> Result<Vec<Release>> {
+        // A move's leftovers claim no version: their built packages never
+        // move to a release of the new repository.
         let all = release::Entity::find()
             .filter(release::Column::SourceId.eq(source_id))
+            .filter(not_moved())
             .order_by_desc(release::Column::PublishedAt)
             .all(&self.conn)
             .await

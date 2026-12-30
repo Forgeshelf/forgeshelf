@@ -1008,14 +1008,10 @@ mod polls {
                 .unwrap(),
             None
         );
-        let tags: Vec<_> = repo
-            .list_releases(polled.id)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|r| r.tag)
-            .collect();
-        assert_eq!(tags, ["v1"]);
+        assert!(
+            repo.list_releases(polled.id).await.unwrap().is_empty(),
+            "the former repository's release is hidden by the move, none added"
+        );
         assert!(
             repo.record_polled_events(&polled, news())
                 .await
@@ -1517,6 +1513,58 @@ mod package_index {
             },
             data: format!(r#"{{"Package":"{name}"}}"#),
         }
+    }
+
+    /// The headers parsed from the former repository's files are forgotten
+    /// by a move: the new one's files, even with the same digest, are read
+    /// again.
+    #[tokio::test]
+    async fn a_move_forgets_the_headers_of_the_former_repository() {
+        let repo = repo().await;
+        let src = source_with(
+            &repo,
+            "former",
+            true,
+            vec![asset("a", 'a', PackageFormat::Deb)],
+        )
+        .await;
+        let key = versions()
+            .key(PackageFormat::Deb, &"a".repeat(64), src)
+            .unwrap();
+        repo.store_package_meta(&key, parsed("tool")).await.unwrap();
+        assert!(matches!(
+            repo.index_states(std::slice::from_ref(&key)).await.unwrap()[0],
+            IndexState::Indexed(_)
+        ));
+        let source = repo.find_source(src).await.unwrap().unwrap();
+        let input = SourceInput {
+            owner: source.owner,
+            repo: "new".into(),
+            enabled: true,
+            private: false,
+            rules: source.rules,
+            poll_interval_secs: source.poll_interval_secs,
+        };
+        repo.update_source(src, input).await.unwrap();
+        assert_eq!(
+            repo.index_states(std::slice::from_ref(&key)).await.unwrap(),
+            [IndexState::Pending]
+        );
+        // Its files: still found for the snapshots listing them, never as
+        // the source's current ones.
+        let sha = "a".repeat(64);
+        assert!(
+            repo.find_asset_by_sha256(PackageFormat::Deb, &sha, &[src])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            repo.find_current_asset_by_sha256(PackageFormat::Deb, &sha, &[src])
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -4079,6 +4127,51 @@ mod recipes {
         .await
         .unwrap()
         .id
+    }
+
+    /// A release of the new repository with the id of one of the former's
+    /// (GitLab uses the tag) is a release of its own: the former's built
+    /// packages never come back with it.
+    #[tokio::test]
+    async fn a_move_never_revives_the_former_repository_releases() {
+        let repo = repo().await;
+        let src = source(&repo).await;
+        repo.set_recipe(src, recipe("tool")).await.unwrap();
+        repo.sync_releases(src, vec![release("1", 1, vec![raw("r1")])])
+            .await
+            .unwrap();
+        let former = repo.list_releases(src).await.unwrap().remove(0).id;
+        repo.record_built_asset(former, built(1, "r1", 'b'))
+            .await
+            .unwrap();
+        let built_count = |releases: Vec<shelf_core::release::Release>| {
+            releases
+                .iter()
+                .flat_map(|r| &r.assets)
+                .filter(|a| a.is_built())
+                .count()
+        };
+        assert_eq!(built_count(repo.list_releases(src).await.unwrap()), 1);
+
+        let mut moved = repo.find_source(src).await.unwrap().unwrap();
+        let input = SourceInput {
+            owner: moved.owner.clone(),
+            repo: "public".into(),
+            enabled: true,
+            private: false,
+            rules: moved.rules.clone(),
+            poll_interval_secs: moved.poll_interval_secs,
+        };
+        moved = repo.update_source(src, input).await.unwrap();
+        assert!(repo.list_releases(src).await.unwrap().is_empty());
+        repo.sync_polled_releases(&moved, vec![release("1", 1, vec![raw("r1")])])
+            .await
+            .unwrap()
+            .unwrap();
+        let live = repo.list_releases(src).await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_ne!(live[0].id, former);
+        assert_eq!(built_count(live), 0);
     }
 
     #[tokio::test]

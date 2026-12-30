@@ -207,6 +207,7 @@ impl RecipeRepository for SeaOrmRepository {
             .column(release::Column::Id)
             .column(release::Column::Tag)
             .filter(release::Column::SourceId.eq(source_id))
+            .filter(crate::repository::not_moved())
             .into_tuple()
             .all(db)
             .await

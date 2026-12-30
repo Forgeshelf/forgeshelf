@@ -187,6 +187,14 @@ pub trait ReleaseRepository: Send + Sync {
         sha256: &str,
         sources: &[Uuid],
     ) -> Result<Option<(crate::release::Asset, Uuid)>>;
+    /// `find_asset_by_sha256` among the releases of the repository each
+    /// source watches now: none a move left behind.
+    async fn find_current_asset_by_sha256(
+        &self,
+        format: crate::model::PackageFormat,
+        sha256: &str,
+        sources: &[Uuid],
+    ) -> Result<Option<(crate::release::Asset, Uuid)>>;
     /// Name and source of every asset with one of these hashes: those of
     /// removed releases first, then live ones, oldest first in each (the
     /// last of a hash is the one to show).
@@ -299,6 +307,9 @@ pub trait PackageMetaRepository: Send + Sync {
     ) -> Result<Vec<IndexJob>>;
     /// Store a parsed header, replacing a previous failure.
     async fn store_package_meta(&self, key: &MetaKey, meta: ParsedMeta) -> Result<()>;
+    /// `store_package_meta` of a header read for `job`: dropped, `false`,
+    /// once its source points at another repository than the job's.
+    async fn store_indexed_meta(&self, job: &IndexJob, meta: ParsedMeta) -> Result<bool>;
     /// Record a failed attempt. `transient`: retry later with a growing
     /// delay, up to `MAX_INDEX_ATTEMPTS`; otherwise (or past that) never
     /// retry with this parser version.
