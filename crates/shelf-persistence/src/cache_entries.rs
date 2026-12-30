@@ -4,7 +4,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sea_orm::ActiveValue::Set;
-use sea_orm::sea_query::{Expr, ExprTrait, Query, SelectStatement};
+use sea_orm::sea_query::{
+    Expr, ExprTrait, Func, IntoColumnRef, Query, SelectStatement, SimpleExpr,
+};
 use sea_orm::{
     ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -36,6 +38,12 @@ fn proofs() -> SelectStatement {
                 .equals((cache_entry::Entity, cache_entry::Column::Sha256)),
         )
         .to_owned()
+}
+
+/// `column` in lower case: owners and repositories match whatever the case
+/// (see `same_repository`), and names are ASCII.
+fn lower(column: impl IntoColumnRef) -> SimpleExpr {
+    Expr::expr(Func::lower(Expr::col(column)))
 }
 
 async fn insert_proof(
@@ -78,13 +86,12 @@ impl CacheRepository for SeaOrmRepository {
         sha256: &str,
         origin: &CacheOrigin,
     ) -> Result<Option<CacheEntry>> {
-        let id = (
-            sha256.to_owned(),
-            origin.forge_id,
-            origin.owner.clone(),
-            origin.repo.clone(),
-        );
-        let Some(proof) = cache_proof::Entity::find_by_id(id)
+        let Some(proof) = cache_proof::Entity::find()
+            .filter(cache_proof::Column::Sha256.eq(sha256))
+            .filter(cache_proof::Column::ForgeId.eq(origin.forge_id))
+            .filter(lower(cache_proof::Column::Owner).eq(origin.owner.to_ascii_lowercase()))
+            .filter(lower(cache_proof::Column::Repo).eq(origin.repo.to_ascii_lowercase()))
+            .order_by_asc(cache_proof::Column::CreatedAt)
             .one(self.connection())
             .await
             .map_err(map_db_err)?
@@ -293,12 +300,12 @@ impl CacheRepository for SeaOrmRepository {
                     .equals((cache_proof::Entity, cache_proof::Column::ForgeId)),
             )
             .and_where(
-                Expr::col((source::Entity, source::Column::Owner))
-                    .equals((cache_proof::Entity, cache_proof::Column::Owner)),
+                lower((source::Entity, source::Column::Owner))
+                    .eq(lower((cache_proof::Entity, cache_proof::Column::Owner))),
             )
             .and_where(
-                Expr::col((source::Entity, source::Column::Repo))
-                    .equals((cache_proof::Entity, cache_proof::Column::Repo)),
+                lower((source::Entity, source::Column::Repo))
+                    .eq(lower((cache_proof::Entity, cache_proof::Column::Repo))),
             )
             .to_owned();
         let deleted = cache_proof::Entity::delete_many()

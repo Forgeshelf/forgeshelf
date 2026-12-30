@@ -1729,6 +1729,81 @@ async fn a_shelf_prefers_the_source_that_verified_the_cached_file() {
     assert_eq!(forge.downloads(), 1);
 }
 
+/// A source whose owner and repository only changed case keeps its cached
+/// file: still proven after the janitor's pruning, preferred in a shelf
+/// and named in the statistics; another repository listing the same
+/// digest still proves nothing.
+#[actix_web::test]
+async fn a_source_whose_case_changed_keeps_its_cached_files() {
+    const OTHER: &str = "https://gitlab.example/a/b/-/releases/v1/downloads/x.deb";
+    let digest = sha(&package());
+    let repo = common::repo().await;
+    let admin =
+        common::token(&common::create_user(&repo, "admin", shelf_core::model::Role::Admin).await);
+    let claiming = add_source(&repo, "a", "b", OTHER, &digest, false).await;
+    let verified = add_source(&repo, "o", "r", URL, &digest, true).await;
+    shelf_of(&repo, "verified", vec![verified.id]).await;
+    shelf_of(&repo, "both", vec![claiming.id, verified.id]).await;
+    shelf_of(&repo, "claiming", vec![claiming.id]).await;
+    let forge = Arc::new(common::FileForge::default());
+    forge.serve(URL, package());
+    let mut forged = package();
+    forged[10] ^= 0xff;
+    forge.serve(OTHER, forged);
+    let app = common::app_with(repo.clone(), None, common::test_cache(&repo, forge.clone())).await;
+    let get = |slug: &'static str| {
+        let uri = shelf_pool(slug, &digest);
+        let app = &app;
+        async move { test::call_service(app, test::TestRequest::get().uri(&uri).to_request()).await }
+    };
+
+    let resp = get("verified").await;
+    assert_eq!(test::read_body(resp).await.to_vec(), package());
+    wait_for_entry(&repo, &digest).await;
+
+    let renamed = repo
+        .update_source(
+            verified.id,
+            SourceInput {
+                owner: "O".into(),
+                repo: "R".into(),
+                enabled: true,
+                private: true,
+                rules: verified.rules.clone(),
+                poll_interval_secs: verified.poll_interval_secs,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!((renamed.owner.as_str(), renamed.repo.as_str()), ("O", "R"));
+    assert_eq!(repo.prune_cache_proofs().await.unwrap(), 0);
+
+    for slug in ["verified", "both"] {
+        let resp = get(slug).await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers().get("X-Cache").unwrap(), "HIT", "{slug}");
+        assert_eq!(test::read_body(resp).await.to_vec(), package());
+    }
+    assert_eq!(forge.downloads(), 1);
+
+    let stats: serde_json::Value = test::read_body_json(
+        test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/v1/cache")
+                .insert_header(("Authorization", format!("Bearer {admin}")))
+                .to_request(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(stats["packages"][0]["source"]["owner"], "O");
+    assert_eq!(stats["packages"][0]["source"]["repo"], "R");
+
+    let resp = get("claiming").await;
+    assert_ne!(resp.headers().get("X-Cache").unwrap(), "HIT");
+}
+
 /// A shelf holding only a source listing the digest of a private source's
 /// cached file: the request misses, reveals nothing of the cached file,
 /// and gets its bytes from that source's own upstream.
