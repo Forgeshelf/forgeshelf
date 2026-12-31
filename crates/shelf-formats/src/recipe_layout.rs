@@ -1649,12 +1649,13 @@ mod tests {
 
     /// The commands a simple shell command line runs: its first word, past
     /// `NAME=value` assignments, then the word each prefix (`exec`, `env`,
-    /// `nice`, `xargs`, `command`) runs, past its options and their
-    /// arguments and, for `env`, its assignments. Assignments alone run the
-    /// value's first word (`supervisor=supervise-daemon`,
+    /// `nice`, `nohup`, `timeout`, `xargs`, `command`) runs, past its
+    /// options and their arguments, `timeout`'s duration and, for `env`, its
+    /// assignments and the command line `-S` splits. Assignments alone run
+    /// the value's first word (`supervisor=supervise-daemon`,
     /// `output_logger="logger -t tool"`).
     fn script_commands(part: &str) -> Vec<&str> {
-        let mut words = part
+        let mut words: std::collections::VecDeque<&str> = part
             .split_whitespace()
             .filter(|w| {
                 !matches!(
@@ -1662,41 +1663,55 @@ mod tests {
                     "if" | "then" | "do" | "else" | "elif" | "while" | "until"
                 )
             })
-            .peekable();
+            .collect();
         let mut assigned = None;
         while let Some((name, value)) = take_assignment(&mut words) {
             if !NOT_COMMANDS.contains(&name) && !value.is_empty() {
                 assigned = Some(value);
             }
         }
-        let Some(mut word) = words.next().map(unquote).or(assigned) else {
+        let Some(mut word) = words.pop_front().map(unquote).or(assigned) else {
             return Vec::new();
         };
         let mut commands = Vec::new();
         loop {
             commands.push(word);
-            let prefix = matches!(word, "exec" | "xargs" | "nice" | "env")
-                || (word == "command" && !matches!(words.peek(), Some(&"-v") | Some(&"-V")));
+            let prefix = matches!(
+                word,
+                "exec" | "xargs" | "nice" | "env" | "nohup" | "timeout"
+            ) || (word == "command"
+                && !matches!(words.front(), Some(&"-v") | Some(&"-V")));
             if !prefix {
                 break;
             }
+            let mut duration = word == "timeout";
             let next = loop {
-                let Some(w) = words.peek().copied() else {
+                let Some(w) = words.pop_front() else {
                     break None;
                 };
                 if w == "--" {
-                    words.next();
-                    break words.next().map(unquote);
+                    if duration {
+                        words.pop_front();
+                    }
+                    break words.pop_front().map(unquote);
                 }
-                if w.starts_with('-') {
-                    words.next();
+                if word == "env"
+                    && let Some(line) = split_string(w, &mut words)
+                {
+                    let line = line.strip_prefix(['"', '\'']).unwrap_or(line);
+                    if !line.is_empty() {
+                        words.push_front(line);
+                    }
+                } else if w.starts_with('-') {
                     if option_takes_argument(word, w) {
-                        words.next();
+                        words.pop_front();
                     }
                 } else if word == "env" && assignment(w).is_some() {
+                    words.push_front(w);
                     take_assignment(&mut words);
+                } else if duration {
+                    duration = false;
                 } else {
-                    words.next();
                     break Some(unquote(w));
                 }
             };
@@ -1706,6 +1721,20 @@ mod tests {
             }
         }
         commands
+    }
+
+    /// The command line `env -S` splits, attached to the option or in the
+    /// word after it.
+    fn split_string<'a>(
+        option: &'a str,
+        words: &mut std::collections::VecDeque<&'a str>,
+    ) -> Option<&'a str> {
+        match option {
+            "-S" | "--split-string" => words.pop_front(),
+            _ => option
+                .strip_prefix("--split-string=")
+                .or_else(|| option.strip_prefix("-S")),
+        }
     }
 
     fn unquote(word: &str) -> &str {
@@ -1723,15 +1752,15 @@ mod tests {
     /// The assignment at the head of `words`, taken with the words its
     /// quoted value spans: its name and its value's first word.
     fn take_assignment<'a>(
-        words: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+        words: &mut std::collections::VecDeque<&'a str>,
     ) -> Option<(&'a str, &'a str)> {
-        let (name, value) = words.peek().copied().and_then(assignment)?;
-        words.next();
+        let (name, value) = words.front().copied().and_then(assignment)?;
+        words.pop_front();
         if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'')
-            && (value.len() == 1 || !value.ends_with(quote))
+            && !closes_quote(&value[1..], quote)
         {
-            for word in words.by_ref() {
-                if word.ends_with(quote) {
+            while let Some(word) = words.pop_front() {
+                if closes_quote(word, quote) {
                     break;
                 }
             }
@@ -1739,28 +1768,39 @@ mod tests {
         Some((name, unquote(value)))
     }
 
+    /// Whether `word` ends a value quoted with `quote`: a backslash escapes
+    /// a double quote, not a single one.
+    fn closes_quote(word: &str, quote: char) -> bool {
+        word.strip_suffix(quote).is_some_and(|body| {
+            quote == '\'' || body.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0
+        })
+    }
+
     fn option_takes_argument(prefix: &str, option: &str) -> bool {
         match prefix {
             "env" => matches!(
                 option,
-                "-u" | "-C" | "-S" | "--unset" | "--chdir" | "--split-string"
+                "-u" | "-C" | "-a" | "--unset" | "--chdir" | "--argv0"
             ),
             "nice" => matches!(option, "-n" | "--adjustment"),
+            "timeout" => matches!(option, "-k" | "-s" | "--kill-after" | "--signal"),
             "xargs" => matches!(
                 option,
-                "-n" | "-I"
+                "-a" | "-n"
+                    | "-I"
                     | "-L"
                     | "-P"
                     | "-d"
                     | "-s"
                     | "-E"
+                    | "--arg-file"
                     | "--max-args"
                     | "--max-lines"
                     | "--max-procs"
                     | "--delimiter"
                     | "--max-chars"
                     | "--eof"
-                    | "--arg-file"
+                    | "--process-slot-var"
             ),
             _ => false,
         }
@@ -1781,6 +1821,9 @@ mod tests {
             ("FOO=bar install -d /x", vec!["install"]),
             ("A=1 B='2' stat -c %U /x", vec!["stat"]),
             ("X=\"a b\" Y='c d' grep -q x", vec!["grep"]),
+            ("X=\"a \\\"b c\\\" d\" Y='e\\' grep x", vec!["grep"]),
+            ("X=\"a\\\" b\" grep", vec!["grep"]),
+            ("X=\"a\\\\\" grep", vec!["grep"]),
             ("env LANG=C sed -n p", vec!["env", "sed"]),
             ("env -i PATH=/bin FOO=x find /", vec!["env", "find"]),
             ("env -u X sed", vec!["env", "sed"]),
@@ -1791,6 +1834,26 @@ mod tests {
             ("exec nice chown a b", vec!["exec", "nice", "chown"]),
             ("nice -n 10 chown a b", vec!["nice", "chown"]),
             ("xargs -n 1 -I {} rm {}", vec!["xargs", "rm"]),
+            ("xargs -a list -r rm", vec!["xargs", "rm"]),
+            ("xargs --arg-file list -0 -P 2 rm", vec!["xargs", "rm"]),
+            ("env -S 'sed -n p'", vec!["env", "sed"]),
+            ("env -S\"-i FOO=x sed\"", vec!["env", "sed"]),
+            (
+                "env --split-string='LANG=C grep -q x' f",
+                vec!["env", "grep"],
+            ),
+            ("env --split-string \"logger -t x\"", vec!["env", "logger"]),
+            ("env -S", vec!["env"]),
+            ("nohup logger hi", vec!["nohup", "logger"]),
+            ("timeout 5 sed p", vec!["timeout", "sed"]),
+            (
+                "timeout -k 2 -s TERM --preserve-status 10s systemctl stop x",
+                vec!["timeout", "systemctl"],
+            ),
+            (
+                "exec nohup timeout -- 5 nice -n 1 chown a b",
+                vec!["exec", "nohup", "timeout", "nice", "chown"],
+            ),
             ("command -v systemctl", vec!["command"]),
             (
                 "if command systemd-sysusers",
