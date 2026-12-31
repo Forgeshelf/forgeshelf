@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.11.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.10.0...v0.11.0) (2026-12-31)
+
+
+### Features
+
+* **persistence:** name sources differing only in case before the index ([99a75ff](https://github.com/Forgeshelf/forgeshelf/commit/99a75ff9813ef876cdbc3f2eb052f233a6a04cb9)), refs [#127](https://github.com/Forgeshelf/forgeshelf/issues/127)
+* **persistence:** refuse sources differing only in case in the database ([e4779d1](https://github.com/Forgeshelf/forgeshelf/commit/e4779d109304cd9b1c2f883dfe30add9eddce575)), refs [#127](https://github.com/Forgeshelf/forgeshelf/issues/127)
+
+
+### Bug Fixes
+
+* **core:** compare cache origins whatever the case of owner and repo ([6d0b21f](https://github.com/Forgeshelf/forgeshelf/commit/6d0b21f895a78c93a954146e6626755eb0f341a5)), refs [#128](https://github.com/Forgeshelf/forgeshelf/issues/128)
+* **deps:** Update Rust crates ([e1ffa8c](https://github.com/Forgeshelf/forgeshelf/commit/e1ffa8c4cee6104e4adba83bb27ecbd449ebe9b8))
+* **deps:** Update Rust crates ([b5ae1cc](https://github.com/Forgeshelf/forgeshelf/commit/b5ae1cc6e07402d12258597b14f99e8ecc845aea))
+* **deps:** update ws and glob past their advisories ([422eb17](https://github.com/Forgeshelf/forgeshelf/commit/422eb179f676484cc4db88c302d2bd356cc755d9))
+* **deps:** update ws and glob past their advisories ([aed1190](https://github.com/Forgeshelf/forgeshelf/commit/aed1190da51a22acb9700d138b901a5a03b48222)), refs [#133](https://github.com/Forgeshelf/forgeshelf/issues/133)
+* match cache proofs whatever the case of owner and repo ([18d13b3](https://github.com/Forgeshelf/forgeshelf/commit/18d13b366e8a0dd4631b91ce6f209eba5fa54a71))
+* **persistence:** match cache proofs whatever the case of owner and repo ([24e2198](https://github.com/Forgeshelf/forgeshelf/commit/24e2198c8e06d235bb82b048842f9bd12c011bab)), refs [#128](https://github.com/Forgeshelf/forgeshelf/issues/128)
+* **persistence:** refuse sources differing only in case in the database ([3e2f6e0](https://github.com/Forgeshelf/forgeshelf/commit/3e2f6e06d4c80d6de2408cab5979d22f4a3039bc))
+
 ## [0.10.0](https://github.com/Forgeshelf/forgeshelf/compare/v0.9.0...v0.10.0) (2026-12-30)
 
 
