@@ -5499,7 +5499,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5514,7 +5514,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-forge"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5535,7 +5535,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-formats"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5562,7 +5562,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-http"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "actix-cors",
  "actix-files",
@@ -5610,7 +5610,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-persistence"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -5630,7 +5630,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-signing"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "base64 0.23.1",
  "blake2",
@@ -5656,7 +5656,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-storage"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5670,7 +5670,7 @@ dependencies = [
 
 [[package]]
 name = "shelf-sync"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
