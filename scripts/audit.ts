@@ -17,15 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const IGNORED_WEB = [
-  // glob 13 / minimatch 10 only reach js-beautify's CLI (js/src/cli.js),
-  // through @vue/test-utils, a test-only dependency that calls the library
-  // API and never the CLI. js-beautify pins glob ^13.
-  'GHSA-qxr8-q827-836c',
-  'GHSA-c6wh-w8c3-cv3g',
-  'GHSA-g3hv-75wg-m249',
-  'GHSA-c859-jr93-m5j4',
-];
+const IGNORED_WEB: string[] = [];
 
 interface Advisory {
   id: string;
