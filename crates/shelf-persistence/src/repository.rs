@@ -728,7 +728,8 @@ fn named(
 const REPOSITORY_CLAIMS: i32 = 0x666f_7267;
 
 /// `UniqueViolation` when another source watches `owner/repo` on the
-/// forge, in any case: the unique index only refuses the same case.
+/// forge, in any case, before the write: `uq_sources_repo_nocase` refuses
+/// it too, for any write path.
 async fn refuse_watched(
     txn: &sea_orm::DatabaseTransaction,
     forge_id: Uuid,
@@ -736,8 +737,9 @@ async fn refuse_watched(
     repo: &str,
     except: Option<Uuid>,
 ) -> Result<()> {
-    // Read committed on PostgreSQL: two claims of one repository in
-    // different cases would both find none. SQLite writers run one at a time.
+    // On PostgreSQL, claims of one forge take turns so that the check below
+    // answers before `uq_sources_repo_nocase` refuses a concurrent claim.
+    // SQLite writers run one at a time.
     if sea_orm::ConnectionTrait::get_database_backend(txn) == sea_orm::DbBackend::Postgres {
         let bytes = forge_id.as_bytes();
         let key = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);

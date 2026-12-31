@@ -1,7 +1,7 @@
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr};
 use sea_orm_migration::MigratorTrait;
 
-use crate::migration::Migrator;
+use crate::migration::{Migrator, m0026_source_repo_nocase};
 
 /// Open a connection pool. The backend follows the URL scheme:
 /// `sqlite://…` or `postgres://…`.
@@ -18,6 +18,17 @@ pub async fn connect(database_url: &str) -> Result<DatabaseConnection, DbErr> {
 
 /// Apply every pending migration.
 pub async fn run_migrations(conn: &DatabaseConnection) -> Result<(), DbErr> {
+    // sea-orm commits each migration on its own: checked before any runs,
+    // so a refused upgrade leaves a database the previous version opens.
+    let pending: Vec<String> = Migrator::get_pending_migrations(conn)
+        .await?
+        .iter()
+        .map(|m| m.name().to_owned())
+        .collect();
+    let has = |name: &str| pending.iter().any(|p| p == name);
+    if has("m0026_source_repo_nocase") && !has("m0001_init") {
+        m0026_source_repo_nocase::refuse_case_duplicates(conn).await?;
+    }
     Migrator::up(conn, None).await
 }
 
@@ -69,4 +80,23 @@ where
 {
     raw.parse()
         .map_err(|e: T::Err| PersistenceError::Mapping(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_violation_message;
+
+    #[test]
+    fn a_repository_watched_in_another_case_is_already_watched() {
+        for detail in [
+            "UNIQUE constraint failed: index 'uq_sources_repo_nocase'",
+            "duplicate key value violates unique constraint \"uq_sources_repo_nocase\"",
+            "UNIQUE constraint failed: sources.forge_id, sources.owner, sources.repo",
+        ] {
+            assert_eq!(
+                unique_violation_message(detail),
+                "this repository is already watched"
+            );
+        }
+    }
 }
