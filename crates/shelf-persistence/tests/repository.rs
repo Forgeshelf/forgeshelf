@@ -705,6 +705,33 @@ mod sources {
                 .unwrap()
                 .is_some()
         );
+        let renamed_origin = CacheOrigin::from(&updated);
+        assert_eq!(repo.prune_cache_proofs().await.unwrap(), 0);
+        assert!(
+            repo.find_proven_cache_entry(&"a".repeat(64), &renamed_origin)
+                .await
+                .unwrap()
+                .is_some(),
+            "proven for the source in its new case, and kept by the janitor"
+        );
+        for (forge_id, owner, name) in [
+            (github, "NeoVim", "other"),
+            (github, "other", "NeoVim"),
+            (Uuid::now_v7(), "neovim", "neovim"),
+        ] {
+            let other = CacheOrigin {
+                forge_id,
+                owner: owner.into(),
+                repo: name.into(),
+            };
+            assert!(
+                repo.find_proven_cache_entry(&"a".repeat(64), &other)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{forge_id} {owner}/{name}"
+            );
+        }
         assert_eq!(
             repo.list_events(10, Some(&[source.id]))
                 .await

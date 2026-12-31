@@ -91,7 +91,7 @@ pub async fn get(
     let shas: Vec<String> = entries.iter().map(|e| e.sha256.clone()).collect();
     let sources = repo.list_sources().await?;
     let proven: HashSet<(String, Uuid)> = {
-        // One source per origin (unique forge, owner and repository).
+        // One source per origin: same forge, owner and repository whatever the case.
         let by_origin: HashMap<CacheOrigin, Uuid> =
             sources.iter().map(|s| (s.into(), s.id)).collect();
         repo.list_cache_proofs(&shas)
